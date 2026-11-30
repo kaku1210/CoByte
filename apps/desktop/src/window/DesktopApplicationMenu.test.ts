@@ -269,6 +269,40 @@ describe("DesktopApplicationMenu", () => {
     }).pipe(Effect.ensuring(applyLanguage("en").pipe(Effect.provide(layerElectronApp(["en-US"]))))),
   );
 
+  it.effect(
+    "auto-selects Chinese or English from OS language on a fresh install with no saved settings",
+    () =>
+      Effect.gen(function* () {
+        const zhSelectedAction = yield* Deferred.make<string>();
+        const zhMenuTemplate =
+          yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+        yield* configureMenu(
+          zhSelectedAction,
+          zhMenuTemplate,
+          { platform: "win32" },
+          { systemLanguages: ["zh-Hans-CN", "en-US"] },
+          Option.none(),
+        );
+        const zhTemplate = yield* Deferred.await(zhMenuTemplate);
+        assert.isDefined(zhTemplate.find((item) => item.label === "文件"));
+
+        const enSelectedAction = yield* Deferred.make<string>();
+        const enMenuTemplate =
+          yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+        yield* configureMenu(
+          enSelectedAction,
+          enMenuTemplate,
+          { platform: "win32" },
+          { systemLanguages: ["en-US"] },
+          Option.none(),
+        );
+        const enTemplate = yield* Deferred.await(enMenuTemplate);
+        assert.isDefined(enTemplate.find((item) => item.label === "File"));
+      }).pipe(
+        Effect.ensuring(applyLanguage("en").pipe(Effect.provide(layerElectronApp(["en-US"])))),
+      ),
+  );
+
   it.effect.each(["linux", "win32"] as const)(
     "leaves the %s accelerator to Chromium instead of injecting a paste",
     (platform) =>

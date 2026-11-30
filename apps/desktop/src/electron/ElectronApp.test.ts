@@ -3,13 +3,17 @@ import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { beforeEach, vi } from "vite-plus/test";
 
-const { getSystemLocaleMock, getUserDefaultMock } = vi.hoisted(() => ({
-  getSystemLocaleMock: vi.fn(() => "en-GB"),
-  getUserDefaultMock: vi.fn((_key: string) => false),
-}));
+const { getPreferredSystemLanguagesMock, getSystemLocaleMock, getUserDefaultMock } = vi.hoisted(
+  () => ({
+    getPreferredSystemLanguagesMock: vi.fn<() => string[]>(() => ["en-GB"]),
+    getSystemLocaleMock: vi.fn(() => "en-GB"),
+    getUserDefaultMock: vi.fn((_key: string) => false),
+  }),
+);
 
 vi.mock("electron", () => ({
   app: {
+    getPreferredSystemLanguages: getPreferredSystemLanguagesMock,
     getSystemLocale: getSystemLocaleMock,
   },
   systemPreferences: {
@@ -21,6 +25,7 @@ import * as ElectronApp from "./ElectronApp.ts";
 
 describe("ElectronApp", () => {
   beforeEach(() => {
+    getPreferredSystemLanguagesMock.mockReset();
     getSystemLocaleMock.mockReset();
     getUserDefaultMock.mockReset();
   });
@@ -61,6 +66,15 @@ describe("ElectronApp", () => {
       );
 
       assert.strictEqual(systemLocale, "fr-FR");
+    }).pipe(Effect.provide(ElectronApp.layer)),
+  );
+
+  it.effect("falls back to getSystemLocale when getPreferredSystemLanguages is empty", () =>
+    Effect.gen(function* () {
+      getPreferredSystemLanguagesMock.mockReturnValueOnce([]);
+      getSystemLocaleMock.mockReturnValueOnce("zh-CN");
+      const electronApp = yield* ElectronApp.ElectronApp;
+      assert.deepStrictEqual(yield* electronApp.preferredSystemLanguages, ["zh-CN"]);
     }).pipe(Effect.provide(ElectronApp.layer)),
   );
 });

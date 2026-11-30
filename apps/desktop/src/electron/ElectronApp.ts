@@ -156,7 +156,15 @@ export const make = ElectronApp.of({
     }
     return toSystemLocaleTag(identifier, hourCycle);
   }),
-  preferredSystemLanguages: Effect.sync(() => Electron.app.getPreferredSystemLanguages()),
+  preferredSystemLanguages: Effect.sync(() => {
+    const languages = Electron.app
+      .getPreferredSystemLanguages()
+      .map((tag) => tag.trim())
+      .filter((tag) => tag.length > 0);
+    if (languages.length > 0) return languages;
+    const fallback = Electron.app.getSystemLocale().trim();
+    return fallback ? [fallback] : [];
+  }),
   whenReady: Effect.gen(function* () {
     const isPackaged = Electron.app.isPackaged;
     yield* Effect.tryPromise({

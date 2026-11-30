@@ -1,3 +1,4 @@
+import { resolveLanguagePreference } from "@cobyte/shared/uiLanguage";
 import { getTranslationsSnapshot } from "gt-react";
 
 import {
@@ -6,7 +7,11 @@ import {
   updateClientSettings,
 } from "../hooks/useSettings";
 import { initializeI18n } from "./initializeI18n";
-import { DEFAULT_LOCALE, resolveWebLocaleSelection } from "./locales";
+import {
+  DEFAULT_LOCALE,
+  resolveHostPreferredLanguages,
+  resolveWebLocaleSelection,
+} from "./locales";
 import { setActiveLocale } from "./messages";
 
 type LocaleTranslations = Awaited<ReturnType<typeof getTranslationsSnapshot>>;
@@ -65,8 +70,16 @@ function activateLocale(locale: string): void {
 }
 
 function applyLanguageSetting(): void {
-  // Not desktopBridge.getSystemLocale(): that is the regional/time locale, not the UI language.
-  requestedLocale = resolveWebLocaleSelection(getClientSettings().language, navigator.languages);
+  const hostLanguages = resolveHostPreferredLanguages({
+    desktopLanguages: window.desktopBridge?.getPreferredSystemLanguages?.(),
+    desktopSystemLocale: window.desktopBridge?.getSystemLocale?.(),
+    browserLanguages: navigator.languages,
+    browserLanguage: navigator.language,
+  });
+  requestedLocale = resolveWebLocaleSelection(
+    resolveLanguagePreference(getClientSettings()),
+    hostLanguages,
+  );
   void whenLocaleReady();
 }
 
@@ -75,9 +88,15 @@ export function persistGTLocale(locale: string): void {
   void updateClientSettings({ language: locale });
 }
 
+let listeningToLanguageChange = false;
+
 export function startI18n(): void {
   initializeI18n(persistGTLocale);
   subscribeClientSettings(applyLanguageSetting);
+  if (!listeningToLanguageChange) {
+    listeningToLanguageChange = true;
+    window.addEventListener("languagechange", applyLanguageSetting);
+  }
   applyLanguageSetting();
 }
 
