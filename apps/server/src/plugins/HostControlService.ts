@@ -24,6 +24,7 @@ import * as Stream from "effect/Stream";
 import * as PluginKernel from "@cobyte/plugin-kernel";
 import * as Keybindings from "../keybindings.ts";
 import * as DatabaseStorage from "../persistence/DatabaseStorage.ts";
+import * as StorageRetentionService from "../persistence/StorageRetentionService.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -399,6 +400,9 @@ export interface HostControlDependencies {
   readonly keybindings?: Context.Service.Shape<typeof Keybindings.Keybindings> | undefined;
   readonly hostResources?: Context.Service.Shape<typeof HostResources.HostResources> | undefined;
   readonly storageCleanup?: Context.Service.Shape<typeof StorageCleanup.StorageCleanup> | undefined;
+  readonly storageRetention?:
+    | Context.Service.Shape<typeof StorageRetentionService.StorageRetentionService>
+    | undefined;
   readonly databaseStorage?:
     | Context.Service.Shape<typeof DatabaseStorage.DatabaseStorage>
     | undefined;
@@ -704,13 +708,22 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               }),
           ),
         );
+        const retentionSweep = deps.storageRetention
+          ? yield* deps.storageRetention.sweep().pipe(Effect.orElseSucceed(() => null))
+          : null;
         yield* controlPlane.approvals.recordAudit({
           event: "host_system_action_applied",
           requestId: request.requestId,
           actorId,
           action,
+          ...(retentionSweep
+            ? {
+                removedLogFiles: retentionSweep.removedLogFiles,
+                removedOrphanAttachments: retentionSweep.removedOrphanAttachments,
+              }
+            : {}),
         });
-        return report;
+        return retentionSweep ? { ...report, retentionSweep } : report;
       }
 
       if (action === "database_reclaim") {
@@ -1783,6 +1796,12 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           )
         : { available: false as const };
 
+      const storageRetention = deps.storageRetention
+        ? yield* deps.storageRetention
+            .inspect()
+            .pipe(Effect.map((diagnostics) => ({ available: true as const, diagnostics })))
+        : { available: false as const };
+
       const databaseStorage = deps.databaseStorage
         ? yield* Stream.runHead(deps.databaseStorage.status).pipe(
             Effect.map((head) => ({
@@ -1816,6 +1835,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         data: {
           hostResources,
           storageCleanup,
+          storageRetention,
           databaseStorage,
           externalTunnel,
           externalLauncher,

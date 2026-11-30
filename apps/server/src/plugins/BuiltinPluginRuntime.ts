@@ -171,6 +171,58 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           ),
         );
     }
+    if (input.method === "getRegistryCatalog") {
+      return yield* input.controlPlane.getRegistryCatalog();
+    }
+    if (input.method === "revertBundled") {
+      if (typeof body.pluginId !== "string") {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "revertBundled requires string pluginId.",
+        });
+      }
+      return yield* input.controlPlane
+        .revertBundledPlugin({
+          pluginId: body.pluginId,
+          actor,
+        })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new PluginRpcError({
+                code: err.code === "plugin_not_found" ? "plugin_not_found" : "invoke_failed",
+                pluginId: err.pluginId ?? input.pluginId,
+                message: err.message,
+              }),
+          ),
+        );
+    }
+    if (input.method === "uninstallPlugin") {
+      if (typeof body.pluginId !== "string") {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "uninstallPlugin requires string pluginId.",
+        });
+      }
+      return yield* input.controlPlane
+        .uninstallPlugin({
+          pluginId: body.pluginId,
+          deleteData: body.deleteData === true,
+          actor,
+        })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new PluginRpcError({
+                code: err.code === "plugin_not_found" ? "plugin_not_found" : "invoke_failed",
+                pluginId: err.pluginId ?? input.pluginId,
+                message: err.message,
+              }),
+          ),
+        );
+    }
     if (input.method === "resolveApproval") {
       if (
         typeof body.requestId !== "string" ||

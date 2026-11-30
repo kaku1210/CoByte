@@ -3,6 +3,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import * as HostProcess from "@cobyte/shared/HostProcess";
+
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -25,7 +27,15 @@ import {
   type PluginsStreamEvent,
 } from "@cobyte/contracts";
 import * as PluginKernel from "@cobyte/plugin-kernel";
-import type { CoBytePluginManifest, PluginRuntimeDescriptor } from "@cobyte/plugin-kernel";
+import {
+  isApiVersionCompatible,
+  resolveHostPlatform,
+  selectRegistryAssetForPlatform,
+  type CoBytePluginManifest,
+  type PluginHostPlatform,
+  type PluginRegistryEntry,
+  type PluginRuntimeDescriptor,
+} from "@cobyte/plugin-kernel";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -139,11 +149,52 @@ export interface ControlPlanePluginEntry {
   readonly approved: boolean;
   readonly permissionsFingerprint?: string | undefined;
   readonly sourcePath?: string | undefined;
+  readonly bundled?: boolean | undefined;
+  readonly overridden?: boolean | undefined;
+  readonly bundledVersion?: string | undefined;
+  readonly activeVersion?: string | undefined;
+  readonly previousVersion?: string | undefined;
+  readonly entryMode?: CoBytePluginManifest["entryMode"] | undefined;
+  readonly runtimeKind?: CoBytePluginManifest["runtimeKind"] | undefined;
+  readonly defaultEnabled?: boolean | undefined;
+  readonly description?: string | undefined;
+  readonly diskSizeBytes?: number | undefined;
+  readonly restartRequired?: boolean | undefined;
+  readonly clientAssets?: CoBytePluginManifest["clientAssets"] | undefined;
+}
+
+export interface ControlPlaneRegistryCatalogItem {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly minApiVersion: string;
+  readonly description?: string | undefined;
+  readonly runtimeKind?: CoBytePluginManifest["runtimeKind"] | undefined;
+  readonly trust?: PluginRegistryEntry["trust"] | undefined;
+  readonly defaultEnabled?: boolean | undefined;
+  readonly signatureVerified: boolean;
+  readonly compatible: boolean;
+  readonly incompatibleReason?: string | undefined;
+  readonly platformLabel: string;
+  readonly downloadSizeBytes?: number | undefined;
+  readonly installed: boolean;
+  readonly installedVersion?: string | undefined;
+  readonly updateAvailable: boolean;
+  readonly permissions?: CoBytePluginManifest["permissions"] | undefined;
+}
+
+export interface ControlPlaneRegistryCatalog {
+  readonly hostPlatform: PluginHostPlatform;
+  readonly signatureVerified: boolean;
+  readonly keyId?: string | undefined;
+  readonly generatedAt?: string | undefined;
+  readonly entries: ReadonlyArray<ControlPlaneRegistryCatalogItem>;
 }
 
 export interface ControlPlaneStateSnapshot {
   readonly pluginConfigPath: string;
   readonly pluginsDir: string;
+  readonly bundledPluginsDir?: string | undefined;
   readonly mtimeMs: number;
   readonly activeRevision: number;
   readonly plugins: ReadonlyArray<ControlPlanePluginEntry>;
@@ -151,6 +202,9 @@ export interface ControlPlaneStateSnapshot {
   readonly lastConfigDiagnostic?: ConfigDiagnostic | undefined;
   readonly lastReloadDiagnostic?: PluginKernel.HotReloadErrorDiagnostic | undefined;
   readonly approvals: ReadonlyArray<ControlPlaneApprovalRequest>;
+  readonly restartRequiredPlugins?: ReadonlyArray<string> | undefined;
+  readonly pendingCleanupCount?: number | undefined;
+  readonly hostPlatform?: PluginHostPlatform | undefined;
 }
 
 export type ControlPlaneMutationOutcome =
@@ -186,19 +240,27 @@ export interface ControlPlaneApprovalResolution {
   readonly hostResult?: unknown;
 }
 
-interface DiscoveredLocalPlugin {
+interface DiscoveredPlugin {
   readonly manifest: CoBytePluginManifest;
   readonly entryPath: string;
   readonly sourcePath: string;
   readonly permissionsFingerprint: string;
+  readonly layer: "bundled" | "user";
+  readonly diskSizeBytes: number;
 }
 
 interface InternalRuntimeState {
   readonly mtimeMs: number;
   readonly enabledByPlugin: Readonly<Record<string, boolean>>;
   readonly configByPlugin: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  readonly localPlugins: ReadonlyArray<DiscoveredLocalPlugin>;
+  readonly activeVersionByPlugin: Readonly<Record<string, string>>;
+  readonly previousVersionByPlugin: Readonly<Record<string, string>>;
+  readonly bundledPlugins: ReadonlyArray<DiscoveredPlugin>;
+  readonly localPlugins: ReadonlyArray<DiscoveredPlugin>;
   readonly degradedLocalPluginIds: ReadonlySet<string>;
+  readonly restartRequiredPluginIds: ReadonlySet<string>;
+  readonly pendingCleanupCount: number;
+  readonly hadLoadedDynamicPlugins: boolean;
   readonly lastConfigDiagnostic: ConfigDiagnostic | undefined;
   readonly lastReloadDiagnostic: PluginKernel.HotReloadErrorDiagnostic | undefined;
   readonly cursor: number;
@@ -214,6 +276,7 @@ export interface PluginControlPlaneService {
   readonly stateDir: string;
   readonly pluginConfigPath: string;
   readonly pluginsDir: string;
+  readonly bundledPluginsDir?: string | undefined;
   readonly setThreadBridge: (bridge: BotsThreadBridge | undefined) => void;
   readonly listChannelCatalog: () => Effect.Effect<ReadonlyArray<BotChannelCatalogEntry>>;
   readonly getState: () => Effect.Effect<ControlPlaneStateSnapshot>;
@@ -232,6 +295,44 @@ export interface PluginControlPlaneService {
     readonly expectedMtimeMs?: number | undefined;
     readonly actor: ControlPlaneActor;
   }) => Effect.Effect<ControlPlaneMutationOutcome, ControlPlaneError>;
+  readonly revertBundledPlugin: (input: {
+    readonly pluginId: string;
+    readonly actor: ControlPlaneActor;
+  }) => Effect.Effect<
+    {
+      readonly pluginId: string;
+      readonly revertedToVersion: string;
+      readonly restartRequired: boolean;
+      readonly activeRevision: number;
+    },
+    ControlPlaneError
+  >;
+  readonly uninstallPlugin: (input: {
+    readonly pluginId: string;
+    readonly deleteData?: boolean | undefined;
+    readonly actor: ControlPlaneActor;
+  }) => Effect.Effect<
+    {
+      readonly pluginId: string;
+      readonly uninstalled: boolean;
+      readonly pendingCleanup: boolean;
+      readonly deletedData: boolean;
+      readonly activeRevision: number;
+    },
+    ControlPlaneError
+  >;
+  readonly getRegistryCatalog: () => Effect.Effect<ControlPlaneRegistryCatalog>;
+  readonly resolveClientAssetFile: (input: {
+    readonly pluginId: string;
+    readonly version: string;
+    readonly relativeAssetPath: string;
+  }) => Effect.Effect<
+    | { readonly ok: true; readonly filePath: string; readonly expectedSha256?: string | undefined }
+    | { readonly ok: false; readonly status: 400 | 403 | 404; readonly message: string }
+  >;
+  readonly onPluginsSynced: (
+    listener: (state: { readonly enabledByPlugin: Readonly<Record<string, boolean>> }) => void,
+  ) => () => void;
   readonly setHostMutationExecutor: (executor: HostMutationExecutor) => void;
   readonly createHostApproval: (input: {
     readonly kind: ApprovalKind;
@@ -273,11 +374,39 @@ const CONTROL_PLANE_METHODS: ReadonlyArray<{
 }> = [
   { method: "getState", minScopes: [AuthOrchestrationReadScope] },
   { method: "listApprovals", minScopes: [AuthOrchestrationReadScope] },
+  { method: "getRegistryCatalog", minScopes: [AuthOrchestrationReadScope] },
   { method: CONTROL_PLANE_EVENTS_TOPIC, minScopes: [AuthOrchestrationReadScope] },
   { method: "setEnabled", minScopes: [AuthOrchestrationOperateScope] },
   { method: "patchConfig", minScopes: [AuthOrchestrationOperateScope] },
   { method: "resolveApproval", minScopes: [AuthOrchestrationOperateScope] },
+  { method: "revertBundled", minScopes: [AuthOrchestrationOperateScope] },
+  { method: "uninstallPlugin", minScopes: [AuthOrchestrationOperateScope] },
 ];
+
+function notifySyncListeners(
+  listeners: ReadonlySet<
+    (state: { readonly enabledByPlugin: Readonly<Record<string, boolean>> }) => void
+  >,
+  enabledByPlugin: Readonly<Record<string, boolean>>,
+): void {
+  for (const listener of listeners) {
+    try {
+      listener({ enabledByPlugin });
+    } catch {
+      // Keep plugin sync resilient to observer errors.
+    }
+  }
+}
+
+function tryRemoveEmptyDir(dirPath: string): void {
+  try {
+    if (NodeFS.existsSync(dirPath) && NodeFS.readdirSync(dirPath).length === 0) {
+      NodeFS.rmdirSync(dirPath);
+    }
+  } catch {
+    // Best-effort cleanup of empty parent folder.
+  }
+}
 
 function isoFromMs(ms: number): string {
   return DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -305,24 +434,69 @@ function buildDefaultState(): InternalRuntimeState {
     mtimeMs: 0,
     enabledByPlugin,
     configByPlugin,
+    activeVersionByPlugin: {},
+    previousVersionByPlugin: {},
+    bundledPlugins: [],
     localPlugins: [],
     degradedLocalPluginIds: new Set(),
+    restartRequiredPluginIds: new Set(),
+    pendingCleanupCount: 0,
+    hadLoadedDynamicPlugins: false,
     lastConfigDiagnostic: undefined,
     lastReloadDiagnostic: undefined,
     cursor: 0,
   };
 }
 
+/**
+ * Resolves the read-only bundled official plugins directory for packaged desktop builds
+ * (`resources/bundled-plugins`) or dev workspace checkouts (`apps/desktop/bundled-plugins`).
+ */
+export function resolveDefaultBundledPluginsDir(): string | undefined {
+  const envOverride = process.env.COBYTE_BUNDLED_PLUGINS_DIR?.trim();
+  if (envOverride && NodeFS.existsSync(envOverride)) {
+    return NodePath.resolve(envOverride);
+  }
+  const resourcesPath = (process as NodeJS.Process & { readonly resourcesPath?: string })
+    .resourcesPath;
+  if (typeof resourcesPath === "string" && resourcesPath.length > 0) {
+    const packagedDir = NodePath.join(resourcesPath, "bundled-plugins");
+    if (NodeFS.existsSync(packagedDir)) {
+      return packagedDir;
+    }
+  }
+  // When Electron spawns `resources/{server,app}.asar/apps/server/dist/bin.mjs` with
+  // `ELECTRON_RUN_AS_NODE=1`, `process.resourcesPath` is unset, so probe ASAR-sibling resources too.
+  const relativeCandidates = [
+    NodePath.resolve(import.meta.dirname, "../../../../bundled-plugins"),
+    NodePath.resolve(import.meta.dirname, "../../../bundled-plugins"),
+    NodePath.resolve(import.meta.dirname, "../../../desktop/bundled-plugins"),
+  ];
+  for (const candidate of relativeCandidates) {
+    if (NodeFS.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 function isValidManifestObject(raw: unknown): raw is CoBytePluginManifest {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const m = raw as Partial<CoBytePluginManifest>;
+  const apiCompatible =
+    m.apiVersion === "0.1" ||
+    (typeof m.apiVersion === "string" &&
+      isApiVersionCompatible(
+        PluginKernel.DEFAULT_PLUGIN_API_VERSION,
+        typeof m.minApiVersion === "string" ? m.minApiVersion : m.apiVersion,
+      ));
   return (
     typeof m.id === "string" &&
     m.id.trim().length > 0 &&
     typeof m.name === "string" &&
     m.name.trim().length > 0 &&
     typeof m.version === "string" &&
-    m.apiVersion === "0.1" &&
+    apiCompatible &&
     typeof m.execution === "string" &&
     typeof m.trust === "string" &&
     m.permissions !== undefined &&
@@ -330,15 +504,115 @@ function isValidManifestObject(raw: unknown): raw is CoBytePluginManifest {
   );
 }
 
-function scanDefaultPluginsDir(pluginsDir: string): {
-  readonly discovered: ReadonlyArray<DiscoveredLocalPlugin>;
+function findManifestPath(dirPath: string): string | undefined {
+  const v2Path = NodePath.join(dirPath, "cobyte-plugin.json");
+  if (NodeFS.existsSync(v2Path)) return v2Path;
+  const legacyPath = NodePath.join(dirPath, "manifest.json");
+  if (NodeFS.existsSync(legacyPath)) return legacyPath;
+  return undefined;
+}
+
+function computeDirectorySizeBytes(rootDir: string, maxFiles = 2000): number {
+  let total = 0;
+  let seen = 0;
+  const stack: Array<string> = [rootDir];
+  while (stack.length > 0 && seen < maxFiles) {
+    const current = stack.pop();
+    if (!current) continue;
+    let entries: ReadonlyArray<NodeFS.Dirent>;
+    try {
+      entries = NodeFS.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (seen >= maxFiles) break;
+      const fullPath = NodePath.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile()) {
+        seen += 1;
+        try {
+          total += NodeFS.statSync(fullPath).size;
+        } catch {
+          // Ignore transient race during scan.
+        }
+      }
+    }
+  }
+  return total;
+}
+
+function compareSemverDesc(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10));
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10));
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return b.localeCompare(a);
+}
+
+function resolvePluginRootForEntry(
+  containerDir: string,
+  pluginDirName: string,
+  layer: "bundled" | "user",
+  activeVersionsByPlugin: Readonly<Record<string, string>>,
+): { readonly pluginRoot: string; readonly manifestPath: string } | undefined {
+  const flatManifest = findManifestPath(containerDir);
+  if (flatManifest) {
+    return { pluginRoot: containerDir, manifestPath: flatManifest };
+  }
+  if (layer !== "user") return undefined;
+
+  const preferredVersion = activeVersionsByPlugin[pluginDirName];
+  if (preferredVersion) {
+    const versionDir = NodePath.join(containerDir, preferredVersion);
+    if (NodeFS.existsSync(versionDir)) {
+      const manifestPath = findManifestPath(versionDir);
+      if (manifestPath) {
+        return { pluginRoot: versionDir, manifestPath };
+      }
+    }
+  }
+
+  let subdirs: ReadonlyArray<NodeFS.Dirent> = [];
+  try {
+    subdirs = NodeFS.readdirSync(containerDir, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  const versionCandidates = subdirs
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .sort(compareSemverDesc);
+
+  for (const versionName of versionCandidates) {
+    const candidateRoot = NodePath.join(containerDir, versionName);
+    const manifestPath = findManifestPath(candidateRoot);
+    if (manifestPath) {
+      return { pluginRoot: candidateRoot, manifestPath };
+    }
+  }
+  return undefined;
+}
+
+function scanPluginsDirectory(
+  pluginsDir: string | undefined,
+  options: {
+    readonly layer: "bundled" | "user";
+    readonly activeVersionsByPlugin?: Readonly<Record<string, string>> | undefined;
+  },
+): {
+  readonly discovered: ReadonlyArray<DiscoveredPlugin>;
   readonly errors: ReadonlyArray<PluginKernel.HotReloadErrorDiagnostic>;
 } {
-  if (!NodeFS.existsSync(pluginsDir)) {
+  if (!pluginsDir || !NodeFS.existsSync(pluginsDir)) {
     return { discovered: [], errors: [] };
   }
-  const discovered: Array<DiscoveredLocalPlugin> = [];
+  const discovered: Array<DiscoveredPlugin> = [];
   const errors: Array<PluginKernel.HotReloadErrorDiagnostic> = [];
+  const activeVersions = options.activeVersionsByPlugin ?? {};
 
   let entries: ReadonlyArray<NodeFS.Dirent> = [];
   try {
@@ -348,7 +622,7 @@ function scanDefaultPluginsDir(pluginsDir: string): {
       discovered: [],
       errors: [
         {
-          pluginId: "local-scan",
+          pluginId: options.layer === "bundled" ? "bundled-scan" : "local-scan",
           tag: "ScanError",
           file: pluginsDir,
           line: 1,
@@ -360,10 +634,16 @@ function scanDefaultPluginsDir(pluginsDir: string): {
   }
 
   for (const dir of entries) {
-    if (!dir.isDirectory()) continue;
-    const pluginRoot = NodePath.join(pluginsDir, dir.name);
-    const manifestPath = NodePath.join(pluginRoot, "manifest.json");
-    if (!NodeFS.existsSync(manifestPath)) continue;
+    if (!dir.isDirectory() || dir.name.startsWith(".")) continue;
+    const containerDir = NodePath.join(pluginsDir, dir.name);
+    const resolved = resolvePluginRootForEntry(
+      containerDir,
+      dir.name,
+      options.layer,
+      activeVersions,
+    );
+    if (!resolved) continue;
+    const { pluginRoot, manifestPath } = resolved;
 
     try {
       const parsed = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as unknown;
@@ -375,7 +655,7 @@ function scanDefaultPluginsDir(pluginsDir: string): {
           line: 1,
           column: 1,
           message:
-            "Invalid plugin manifest.json schema (requires id, name, version, apiVersion:'0.1', execution, trust, permissions).",
+            "Invalid plugin manifest schema (requires id, name, version, compatible apiVersion, execution, trust, permissions).",
         });
         continue;
       }
@@ -386,13 +666,18 @@ function scanDefaultPluginsDir(pluginsDir: string): {
           file: manifestPath,
           line: 1,
           column: 1,
-          message: `Local plugin id "${parsed.id}" collides with a builtin CoByte plugin.`,
+          message: `Plugin id "${parsed.id}" collides with a builtin CoByte plugin.`,
         });
         continue;
       }
       const relativeEntry =
         parsed.entry?.server ??
-        (NodeFS.existsSync(NodePath.join(pluginRoot, "index.ts")) ? "./index.ts" : "./index.js");
+        (parsed.entryMode === "prebuilt" &&
+        NodeFS.existsSync(NodePath.join(pluginRoot, "dist/server.cjs"))
+          ? "./dist/server.cjs"
+          : NodeFS.existsSync(NodePath.join(pluginRoot, "index.ts"))
+            ? "./index.ts"
+            : "./index.js");
       const entryPath = NodePath.resolve(pluginRoot, relativeEntry);
       const resolvedRoot = NodePath.resolve(pluginRoot);
       if (entryPath !== resolvedRoot && !entryPath.startsWith(`${resolvedRoot}${NodePath.sep}`)) {
@@ -411,6 +696,8 @@ function scanDefaultPluginsDir(pluginsDir: string): {
         entryPath,
         sourcePath: pluginRoot,
         permissionsFingerprint: PluginKernel.computePluginPermissionsFingerprint(parsed),
+        layer: options.layer,
+        diskSizeBytes: computeDirectorySizeBytes(pluginRoot),
       });
     } catch (cause) {
       errors.push({
@@ -437,6 +724,15 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   readonly logsDir: string;
   readonly pluginConfigPath: string;
   readonly pluginsDir: string;
+  readonly bundledPluginsDir?: string | undefined;
+  readonly registryCatalogProvider?:
+    | (() => Effect.Effect<{
+        readonly signatureVerified: boolean;
+        readonly keyId?: string | undefined;
+        readonly generatedAt?: string | undefined;
+        readonly entries: ReadonlyArray<PluginRegistryEntry>;
+      }>)
+    | undefined;
   readonly secretStore?: ServerSecretStore.ServerSecretStore["Service"] | undefined;
   readonly getWorkspaceRoots?: (() => Effect.Effect<ReadonlyArray<string>>) | undefined;
   readonly fetchImpl?: typeof globalThis.fetch | undefined;
@@ -641,6 +937,67 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     yield* botsCore.attachKernelHooks(options.kernel, active.rev);
   });
 
+  const syncListeners = new Set<
+    (state: { readonly enabledByPlugin: Readonly<Record<string, boolean>> }) => void
+  >();
+
+  interface ResolvedDynamicPlugin {
+    readonly effective: DiscoveredPlugin;
+    readonly bundled?: DiscoveredPlugin | undefined;
+    readonly overridden: boolean;
+    readonly approved: boolean;
+    readonly effectiveEnabled: boolean;
+  }
+
+  const resolveDynamicPlugins = Effect.fn("PluginControlPlane.resolveDynamicPlugins")(function* (
+    st: InternalRuntimeState,
+  ) {
+    const localById = new Map<string, DiscoveredPlugin>(
+      st.localPlugins.map((p) => [p.manifest.id, p]),
+    );
+    const bundledIds = new Set<string>();
+    const resolved: Array<ResolvedDynamicPlugin> = [];
+
+    for (const bundled of st.bundledPlugins) {
+      const id = bundled.manifest.id;
+      bundledIds.add(id);
+      const userOverride = localById.get(id);
+      let overrideApproved = false;
+      if (userOverride) {
+        overrideApproved = yield* approvals.isLocalPluginApproved(
+          id,
+          userOverride.permissionsFingerprint,
+        );
+      }
+      const effective = userOverride && overrideApproved ? userOverride : bundled;
+      const defaultEnabled = bundled.manifest.defaultEnabled !== false;
+      const explicitEnabled = st.enabledByPlugin[id];
+      const effectiveEnabled = explicitEnabled !== undefined ? explicitEnabled : defaultEnabled;
+      resolved.push({
+        effective,
+        bundled,
+        overridden: Boolean(userOverride && overrideApproved),
+        approved: true,
+        effectiveEnabled,
+      });
+    }
+
+    for (const local of st.localPlugins) {
+      const id = local.manifest.id;
+      if (bundledIds.has(id)) continue;
+      const approved = yield* approvals.isLocalPluginApproved(id, local.permissionsFingerprint);
+      const effectiveEnabled = approved && st.enabledByPlugin[id] === true;
+      resolved.push({
+        effective: local,
+        overridden: false,
+        approved,
+        effectiveEnabled,
+      });
+    }
+
+    return resolved as ReadonlyArray<ResolvedDynamicPlugin>;
+  });
+
   const syncRuntimeEffects = Effect.fn("PluginControlPlane.syncRuntimeEffects")(function* (
     next: InternalRuntimeState,
   ) {
@@ -651,14 +1008,12 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       yield* options.kernel.hooks.setPluginEnabled(manifest.id, enabled);
       options.kernel.mcpBridge.setPluginEnabled(manifest.id, enabled);
     }
-    for (const local of next.localPlugins) {
-      const approved = yield* approvals.isLocalPluginApproved(
-        local.manifest.id,
-        local.permissionsFingerprint,
-      );
-      const enabled = approved && next.enabledByPlugin[local.manifest.id] === true;
-      yield* options.kernel.hooks.setPluginEnabled(local.manifest.id, enabled);
-      options.kernel.mcpBridge.setPluginEnabled(local.manifest.id, enabled);
+    const dynamicPlugins = yield* resolveDynamicPlugins(next);
+    for (const entry of dynamicPlugins) {
+      const id = entry.effective.manifest.id;
+      resolvedEnabled[id] = entry.effectiveEnabled;
+      yield* options.kernel.hooks.setPluginEnabled(id, entry.effectiveEnabled);
+      options.kernel.mcpBridge.setPluginEnabled(id, entry.effectiveEnabled);
     }
     const egressCfg =
       next.configByPlugin["builtin.egress-guard"] ??
@@ -682,6 +1037,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       configByPlugin: next.configByPlugin,
       botsConfig: botsCfg,
     });
+    notifySyncListeners(syncListeners, resolvedEnabled);
   });
 
   const buildPluginEntries = Effect.fn("PluginControlPlane.buildPluginEntries")(function* (
@@ -702,29 +1058,51 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         enabled,
         config: st.configByPlugin[manifest.id] ?? PluginKernel.getDefaultPluginConfig(manifest.id),
         approved: true,
+        ...(manifest.entryMode !== undefined ? { entryMode: manifest.entryMode } : {}),
+        ...(manifest.runtimeKind !== undefined ? { runtimeKind: manifest.runtimeKind } : {}),
+        ...(manifest.description !== undefined ? { description: manifest.description } : {}),
       });
     }
-    for (const local of st.localPlugins) {
-      const approved = yield* approvals.isLocalPluginApproved(
-        local.manifest.id,
-        local.permissionsFingerprint,
-      );
-      const rawEnabled = st.enabledByPlugin[local.manifest.id] === true;
-      const effectiveEnabled = approved && rawEnabled;
-      const isDegraded = st.degradedLocalPluginIds.has(local.manifest.id);
+    const dynamicPlugins = yield* resolveDynamicPlugins(st);
+    for (const item of dynamicPlugins) {
+      const target = item.effective;
+      const id = target.manifest.id;
+      const isDegraded = st.degradedLocalPluginIds.has(id);
       list.push({
-        id: local.manifest.id,
-        name: local.manifest.name,
-        version: local.manifest.version,
+        id,
+        name: target.manifest.name,
+        version: target.manifest.version,
         revision: activeRev,
-        execution: local.manifest.execution,
-        trust: local.manifest.trust,
-        status: isDegraded ? "degraded" : effectiveEnabled ? "active" : "disabled",
-        enabled: effectiveEnabled,
-        config: st.configByPlugin[local.manifest.id] ?? {},
-        approved,
-        permissionsFingerprint: local.permissionsFingerprint,
-        sourcePath: local.sourcePath,
+        execution: target.manifest.execution,
+        trust: target.manifest.trust,
+        status: isDegraded ? "degraded" : item.effectiveEnabled ? "active" : "disabled",
+        enabled: item.effectiveEnabled,
+        config: st.configByPlugin[id] ?? {},
+        approved: item.approved,
+        permissionsFingerprint: target.permissionsFingerprint,
+        sourcePath: target.sourcePath,
+        bundled: item.bundled !== undefined,
+        overridden: item.overridden,
+        ...(item.bundled ? { bundledVersion: item.bundled.manifest.version } : {}),
+        ...(st.activeVersionByPlugin[id] ? { activeVersion: st.activeVersionByPlugin[id] } : {}),
+        ...(st.previousVersionByPlugin[id]
+          ? { previousVersion: st.previousVersionByPlugin[id] }
+          : {}),
+        ...(target.manifest.entryMode !== undefined
+          ? { entryMode: target.manifest.entryMode }
+          : {}),
+        ...(target.manifest.runtimeKind !== undefined
+          ? { runtimeKind: target.manifest.runtimeKind }
+          : {}),
+        ...(target.manifest.defaultEnabled !== undefined
+          ? { defaultEnabled: target.manifest.defaultEnabled }
+          : {}),
+        ...(target.manifest.description !== undefined
+          ? { description: target.manifest.description }
+          : {}),
+        diskSizeBytes: target.diskSizeBytes,
+        restartRequired: st.restartRequiredPluginIds.has(id),
+        ...(target.manifest.clientAssets ? { clientAssets: target.manifest.clientAssets } : {}),
       });
     }
     return list as ReadonlyArray<ControlPlanePluginEntry>;
@@ -739,6 +1117,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     let nextMtimeMs = prevState.mtimeMs;
     let nextEnabled = { ...prevState.enabledByPlugin };
     let nextConfigs = { ...prevState.configByPlugin };
+    let nextActiveVersions = { ...prevState.activeVersionByPlugin };
+    let nextPreviousVersions = { ...prevState.previousVersionByPlugin };
     let nextConfigDiag: ConfigDiagnostic | undefined = undefined;
     let configChanged = false;
 
@@ -751,6 +1131,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     } else {
       const candidateEnabled: Record<string, boolean> = {};
       const candidateConfigs: Record<string, Readonly<Record<string, unknown>>> = {};
+      const candidateActiveVersions: Record<string, string> = {};
+      const candidatePreviousVersions: Record<string, string> = {};
       for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
         candidateEnabled[manifest.id] = getDefaultPluginEnabled(manifest.id);
         candidateConfigs[manifest.id] = PluginKernel.getDefaultPluginConfig(manifest.id);
@@ -775,6 +1157,12 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         if (rawEntry.enabled !== undefined) {
           candidateEnabled[pluginId] = rawEntry.enabled;
         }
+        if (typeof rawEntry.activeVersion === "string" && rawEntry.activeVersion.length > 0) {
+          candidateActiveVersions[pluginId] = rawEntry.activeVersion;
+        }
+        if (typeof rawEntry.previousVersion === "string" && rawEntry.previousVersion.length > 0) {
+          candidatePreviousVersions[pluginId] = rawEntry.previousVersion;
+        }
         const validated = PluginKernel.validatePluginConfig(pluginId, rawEntry.config);
         if (!validated.ok) {
           validationError = { pluginId, message: validated.message };
@@ -795,34 +1183,54 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         configChanged =
           readRes.snapshot.mtimeMs !== prevState.mtimeMs ||
           !isJsonEqual(candidateEnabled, prevState.enabledByPlugin) ||
-          !isJsonEqual(candidateConfigs, prevState.configByPlugin);
+          !isJsonEqual(candidateConfigs, prevState.configByPlugin) ||
+          !isJsonEqual(candidateActiveVersions, prevState.activeVersionByPlugin);
         nextMtimeMs = readRes.snapshot.mtimeMs;
         nextEnabled = candidateEnabled;
         nextConfigs = candidateConfigs;
+        nextActiveVersions = candidateActiveVersions;
+        nextPreviousVersions = candidatePreviousVersions;
         nextConfigDiag = undefined;
       }
     }
 
-    const scan = scanDefaultPluginsDir(options.pluginsDir);
+    const bundledScan = scanPluginsDirectory(options.bundledPluginsDir, { layer: "bundled" });
+    const userScan = scanPluginsDirectory(options.pluginsDir, {
+      layer: "user",
+      activeVersionsByPlugin: nextActiveVersions,
+    });
+    const combinedScanErrors = [...bundledScan.errors, ...userScan.errors];
+
+    const candidateState: InternalRuntimeState = {
+      ...prevState,
+      mtimeMs: nextMtimeMs,
+      enabledByPlugin: nextEnabled,
+      configByPlugin: nextConfigs,
+      activeVersionByPlugin: nextActiveVersions,
+      previousVersionByPlugin: nextPreviousVersions,
+      bundledPlugins: bundledScan.discovered,
+      localPlugins: userScan.discovered,
+    };
+
+    const dynamicPlugins = yield* resolveDynamicPlugins(candidateState);
     const degraded = new Set<string>();
+    const nextRestartRequired = new Set<string>(prevState.restartRequiredPluginIds);
     const approvedEnabledSources: Array<PluginKernel.HotReloadPluginSource> = [];
-    for (const local of scan.discovered) {
-      const isApproved = yield* approvals.isLocalPluginApproved(
-        local.manifest.id,
-        local.permissionsFingerprint,
-      );
-      if (isApproved && nextEnabled[local.manifest.id] === true) {
+    for (const item of dynamicPlugins) {
+      if (item.effectiveEnabled) {
         approvedEnabledSources.push({
-          manifest: local.manifest,
-          entryPath: local.entryPath,
+          manifest: item.effective.manifest,
+          entryPath: item.effective.entryPath,
+          entryMode: item.effective.manifest.entryMode,
         });
       }
     }
 
     let reloadStatus: ControlPlaneReloadOutcome["status"] = "skipped-unchanged";
-    let nextReloadDiag: PluginKernel.HotReloadErrorDiagnostic | undefined = scan.errors[0];
+    let nextReloadDiag: PluginKernel.HotReloadErrorDiagnostic | undefined = combinedScanErrors[0];
+    let nextHadLoadedDynamicPlugins = prevState.hadLoadedDynamicPlugins;
 
-    if (approvedEnabledSources.length > 0) {
+    if (approvedEnabledSources.length > 0 || prevState.hadLoadedDynamicPlugins) {
       const hr = yield* options.kernel.hotReload.reloadFromSources(approvedEnabledSources, {
         nowMs,
         extraManifests: BUILTIN_PLUGIN_MANIFESTS,
@@ -833,11 +1241,19 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         degraded.add(hr.error.pluginId);
       } else if (hr.status === "reloaded") {
         reloadStatus = "reloaded";
-        nextReloadDiag = scan.errors[0];
+        nextReloadDiag = combinedScanErrors[0];
+        nextHadLoadedDynamicPlugins = approvedEnabledSources.length > 0;
+        for (const restartId of hr.restartRequiredPlugins ?? []) {
+          nextRestartRequired.add(restartId);
+        }
       }
-    } else if (scan.errors.length > 0) {
+    } else if (combinedScanErrors.length > 0) {
       reloadStatus = "kept-previous-on-error";
-    } else if (configChanged || prevState.localPlugins.length !== scan.discovered.length) {
+    } else if (
+      configChanged ||
+      prevState.localPlugins.length !== userScan.discovered.length ||
+      prevState.bundledPlugins.length !== bundledScan.discovered.length
+    ) {
       reloadStatus = "reloaded";
     }
 
@@ -846,12 +1262,10 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     }
 
     const nextState: InternalRuntimeState = {
-      ...prevState,
-      mtimeMs: nextMtimeMs,
-      enabledByPlugin: nextEnabled,
-      configByPlugin: nextConfigs,
-      localPlugins: scan.discovered,
+      ...candidateState,
       degradedLocalPluginIds: degraded,
+      restartRequiredPluginIds: nextRestartRequired,
+      hadLoadedDynamicPlugins: nextHadLoadedDynamicPlugins,
       lastConfigDiagnostic: nextConfigDiag,
       lastReloadDiagnostic: nextReloadDiag,
     };
@@ -893,11 +1307,18 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     pluginId: string,
   ):
     | { readonly kind: "builtin"; readonly manifest: CoBytePluginManifest }
-    | { readonly kind: "local"; readonly local: DiscoveredLocalPlugin }
+    | {
+        readonly kind: "bundled";
+        readonly bundled: DiscoveredPlugin;
+        readonly localOverride?: DiscoveredPlugin | undefined;
+      }
+    | { readonly kind: "local"; readonly local: DiscoveredPlugin }
     | undefined => {
     const builtin = BUILTIN_BY_ID.get(pluginId);
     if (builtin) return { kind: "builtin", manifest: builtin };
+    const bundled = st.bundledPlugins.find((p) => p.manifest.id === pluginId);
     const local = st.localPlugins.find((p) => p.manifest.id === pluginId);
+    if (bundled) return { kind: "bundled", bundled, localOverride: local };
     if (local) return { kind: "local", local };
     return undefined;
   };
@@ -1066,7 +1487,10 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         const prevEnabled =
           found.kind === "builtin"
             ? (st.enabledByPlugin[input.pluginId] ?? getDefaultPluginEnabled(input.pluginId))
-            : st.enabledByPlugin[input.pluginId] === true;
+            : found.kind === "bundled"
+              ? (st.enabledByPlugin[input.pluginId] ??
+                found.bundled.manifest.defaultEnabled !== false)
+              : st.enabledByPlugin[input.pluginId] === true;
 
         // Determine if human approval is required for MCP callers.
         if (input.actor.kind !== "host-client") {
@@ -1160,8 +1584,12 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         }
 
         const approvedLocalFingerprint =
-          input.actor.kind === "host-client" && found.kind === "local" && input.enabled
-            ? found.local.permissionsFingerprint
+          input.actor.kind === "host-client" && input.enabled
+            ? found.kind === "local"
+              ? found.local.permissionsFingerprint
+              : found.kind === "bundled" && found.localOverride
+                ? found.localOverride.permissionsFingerprint
+                : undefined
             : undefined;
         return yield* applyPersistedMutationUnlocked({
           pluginId: input.pluginId,
@@ -1456,15 +1884,19 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
 
   const getState: PluginControlPlaneService["getState"] = Effect.fn("PluginControlPlane.getState")(
     function* () {
-      const [st, active, approvalList] = yield* Effect.all([
+      const [st, active, approvalList, platform, arch] = yield* Effect.all([
         Ref.get(stateRef),
         options.kernel.revisions.active(),
         exposedApprovals.listApprovals(),
+        HostProcess.Platform,
+        HostProcess.Architecture,
       ]);
       const plugins = yield* buildPluginEntries(st, active.rev);
+      const restartRequiredPlugins = [...st.restartRequiredPluginIds].sort();
       return {
         pluginConfigPath: options.pluginConfigPath,
         pluginsDir: options.pluginsDir,
+        ...(options.bundledPluginsDir ? { bundledPluginsDir: options.bundledPluginsDir } : {}),
         mtimeMs: st.mtimeMs,
         activeRevision: active.rev,
         plugins,
@@ -1472,6 +1904,9 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         ...(st.lastConfigDiagnostic ? { lastConfigDiagnostic: st.lastConfigDiagnostic } : {}),
         ...(st.lastReloadDiagnostic ? { lastReloadDiagnostic: st.lastReloadDiagnostic } : {}),
         approvals: approvalList,
+        ...(restartRequiredPlugins.length > 0 ? { restartRequiredPlugins } : {}),
+        ...(st.pendingCleanupCount > 0 ? { pendingCleanupCount: st.pendingCleanupCount } : {}),
+        hostPlatform: resolveHostPlatform(platform, arch) ?? "noarch",
       } satisfies ControlPlaneStateSnapshot;
     },
   );
@@ -1487,6 +1922,11 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           execution: p.execution,
           trust: p.trust,
           status: p.status,
+          ...(p.bundled !== undefined ? { bundled: p.bundled } : {}),
+          ...(p.overridden !== undefined ? { overridden: p.overridden } : {}),
+          ...(p.entryMode !== undefined ? { entryMode: p.entryMode } : {}),
+          ...(p.runtimeKind !== undefined ? { runtimeKind: p.runtimeKind } : {}),
+          ...(p.restartRequired !== undefined ? { restartRequired: p.restartRequired } : {}),
         })),
       ),
     );
@@ -1497,6 +1937,13 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         if (BUILTIN_BY_ID.has(pluginId)) {
           return Effect.succeed(st.enabledByPlugin[pluginId] ?? getDefaultPluginEnabled(pluginId));
         }
+        const bundled = st.bundledPlugins.find((p) => p.manifest.id === pluginId);
+        if (bundled) {
+          const explicit = st.enabledByPlugin[pluginId];
+          return Effect.succeed(
+            explicit !== undefined ? explicit : bundled.manifest.defaultEnabled !== false,
+          );
+        }
         const local = st.localPlugins.find((p) => p.manifest.id === pluginId);
         if (!local) return Effect.succeed(false);
         return approvals
@@ -1504,6 +1951,377 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           .pipe(Effect.map((approved) => approved && st.enabledByPlugin[pluginId] === true));
       }),
     );
+
+  const revertBundledPlugin: PluginControlPlaneService["revertBundledPlugin"] = (input) =>
+    opGate.withPermits(1)(
+      Effect.gen(function* () {
+        if (input.actor.kind !== "host-client") {
+          return yield* new ControlPlaneError({
+            code: "host_client_required",
+            pluginId: input.pluginId,
+            message: "Reverting a bundled plugin requires an authenticated local host UI client.",
+          });
+        }
+        const st = yield* Ref.get(stateRef);
+        const bundled = st.bundledPlugins.find((p) => p.manifest.id === input.pluginId);
+        if (!bundled) {
+          return yield* new ControlPlaneError({
+            code: "plugin_not_found",
+            pluginId: input.pluginId,
+            message: `Plugin "${input.pluginId}" is not a bundled official plugin.`,
+          });
+        }
+
+        const userOverride = st.localPlugins.find((p) => p.manifest.id === input.pluginId);
+        const userContainerDir = NodePath.join(options.pluginsDir, input.pluginId);
+        let pendingCleanup = false;
+        if (userOverride) {
+          const isVersionedDir =
+            NodePath.resolve(userOverride.sourcePath) ===
+            NodePath.resolve(userContainerDir, userOverride.manifest.version);
+          if (isVersionedDir) {
+            const removeResult = yield* PluginKernel.uninstallPluginVersion({
+              pluginId: input.pluginId,
+              version: userOverride.manifest.version,
+              pluginsDir: options.pluginsDir,
+              stateDir: options.stateDir,
+              configService,
+              expectedMtimeMs: st.mtimeMs,
+              purgeData: false,
+            }).pipe(
+              Effect.mapError(
+                (err) =>
+                  new ControlPlaneError({
+                    code: "action_failed",
+                    pluginId: input.pluginId,
+                    message: err.message,
+                  }),
+              ),
+            );
+            pendingCleanup = removeResult.pendingCleanup;
+            tryRemoveEmptyDir(userContainerDir);
+          } else if (NodeFS.existsSync(userContainerDir)) {
+            yield* Effect.try({
+              try: () => NodeFS.rmSync(userContainerDir, { recursive: true, force: true }),
+              catch: (cause) =>
+                new ControlPlaneError({
+                  code: "io_error",
+                  pluginId: input.pluginId,
+                  message: `Failed removing user override directory: ${String(cause)}`,
+                }),
+            });
+          }
+          // Restore default enabled state for the bundled plugin after clearing user override.
+          const afterUninstall = yield* configService.read();
+          const restoredSnap = yield* configService
+            .updatePluginConfig({
+              pluginId: input.pluginId,
+              expectedMtimeMs: afterUninstall.mtimeMs,
+              enabled: bundled.manifest.defaultEnabled !== false,
+              activeVersion: null,
+              previousVersion: null,
+            })
+            .pipe(
+              Effect.mapError(
+                (err) =>
+                  new ControlPlaneError({
+                    code: "io_error",
+                    pluginId: input.pluginId,
+                    message: `Failed updating plugins.yml after bundled revert: ${String(err)}`,
+                  }),
+              ),
+            );
+          yield* Ref.set(lastWrittenMtimeRef, restoredSnap.mtimeMs);
+        }
+
+        if (pendingCleanup) {
+          yield* Ref.update(stateRef, (cur) => ({
+            ...cur,
+            pendingCleanupCount: cur.pendingCleanupCount + 1,
+            restartRequiredPluginIds: new Set([...cur.restartRequiredPluginIds, input.pluginId]),
+          }));
+        }
+
+        const outcome = yield* reloadUnlocked(`revert-bundled:${input.pluginId}`);
+        const postState = yield* Ref.get(stateRef);
+        const restartRequired =
+          pendingCleanup || postState.restartRequiredPluginIds.has(input.pluginId);
+        yield* approvals.recordAudit({
+          event: "bundled_plugin_reverted",
+          pluginId: input.pluginId,
+          revertedToVersion: bundled.manifest.version,
+          actor: `host:${input.actor.actorId}`,
+          restartRequired,
+        });
+        return {
+          pluginId: input.pluginId,
+          revertedToVersion: bundled.manifest.version,
+          restartRequired,
+          activeRevision: outcome.activeRevision,
+        };
+      }),
+    );
+
+  const uninstallPlugin: PluginControlPlaneService["uninstallPlugin"] = (input) =>
+    opGate.withPermits(1)(
+      Effect.gen(function* () {
+        if (input.actor.kind !== "host-client") {
+          return yield* new ControlPlaneError({
+            code: "host_client_required",
+            pluginId: input.pluginId,
+            message: "Uninstalling a plugin requires an authenticated local host UI client.",
+          });
+        }
+        const st = yield* Ref.get(stateRef);
+        if (BUILTIN_BY_ID.has(input.pluginId)) {
+          return yield* new ControlPlaneError({
+            code: "action_failed",
+            pluginId: input.pluginId,
+            message: `Core builtin plugin "${input.pluginId}" cannot be uninstalled.`,
+          });
+        }
+        const userPlugin = st.localPlugins.find((p) => p.manifest.id === input.pluginId);
+        if (!userPlugin) {
+          return yield* new ControlPlaneError({
+            code: "plugin_not_found",
+            pluginId: input.pluginId,
+            message: `Installed plugin "${input.pluginId}" was not found in ${options.pluginsDir}.`,
+          });
+        }
+
+        const userContainerDir = NodePath.join(options.pluginsDir, input.pluginId);
+        const isVersionedDir =
+          NodePath.resolve(userPlugin.sourcePath) ===
+          NodePath.resolve(userContainerDir, userPlugin.manifest.version);
+        const pluginDataDir = NodePath.join(options.stateDir, "plugin-data");
+
+        let pendingCleanup = false;
+        let deletedData = false;
+        if (isVersionedDir) {
+          const res = yield* PluginKernel.uninstallPluginVersion({
+            pluginId: input.pluginId,
+            version: userPlugin.manifest.version,
+            pluginsDir: options.pluginsDir,
+            stateDir: options.stateDir,
+            configService,
+            expectedMtimeMs: st.mtimeMs,
+            purgeData: input.deleteData === true,
+            pluginDataDir,
+          }).pipe(
+            Effect.mapError(
+              (err) =>
+                new ControlPlaneError({
+                  code: "action_failed",
+                  pluginId: input.pluginId,
+                  message: err.message,
+                }),
+            ),
+          );
+          pendingCleanup = res.pendingCleanup;
+          deletedData = res.purgedData;
+          tryRemoveEmptyDir(userContainerDir);
+        } else {
+          yield* configService
+            .updatePluginConfig({
+              pluginId: input.pluginId,
+              expectedMtimeMs: st.mtimeMs,
+              enabled: false,
+              activeVersion: null,
+              previousVersion: null,
+            })
+            .pipe(
+              Effect.mapError(
+                (err) =>
+                  new ControlPlaneError({
+                    code: "io_error",
+                    pluginId: input.pluginId,
+                    message: `Failed updating plugins.yml during uninstall: ${String(err)}`,
+                  }),
+              ),
+            );
+          if (NodeFS.existsSync(userContainerDir)) {
+            yield* Effect.try({
+              try: () => NodeFS.rmSync(userContainerDir, { recursive: true, force: true }),
+              catch: (cause) =>
+                new ControlPlaneError({
+                  code: "io_error",
+                  pluginId: input.pluginId,
+                  message: `Failed removing plugin directory: ${String(cause)}`,
+                }),
+            });
+          }
+        }
+
+        const afterSnap = yield* configService.read();
+        yield* Ref.set(lastWrittenMtimeRef, afterSnap.mtimeMs);
+        if (pendingCleanup) {
+          yield* Ref.update(stateRef, (cur) => ({
+            ...cur,
+            pendingCleanupCount: cur.pendingCleanupCount + 1,
+            restartRequiredPluginIds: new Set([...cur.restartRequiredPluginIds, input.pluginId]),
+          }));
+        }
+
+        const outcome = yield* reloadUnlocked(`uninstall:${input.pluginId}`);
+        yield* approvals.recordAudit({
+          event: "plugin_uninstalled",
+          pluginId: input.pluginId,
+          actor: `host:${input.actor.actorId}`,
+          pendingCleanup,
+          deletedData,
+        });
+        return {
+          pluginId: input.pluginId,
+          uninstalled: true,
+          pendingCleanup,
+          deletedData,
+          activeRevision: outcome.activeRevision,
+        };
+      }),
+    );
+
+  const getRegistryCatalog: PluginControlPlaneService["getRegistryCatalog"] = Effect.fn(
+    "PluginControlPlane.getRegistryCatalog",
+  )(function* () {
+    const [platform, arch] = yield* Effect.all([HostProcess.Platform, HostProcess.Architecture]);
+    const hostPlatform = resolveHostPlatform(platform, arch) ?? "noarch";
+    const st = yield* Ref.get(stateRef);
+    const dynamicPlugins = yield* resolveDynamicPlugins(st);
+    const installedById = new Map<string, string>(
+      dynamicPlugins.map((p) => [p.effective.manifest.id, p.effective.manifest.version]),
+    );
+
+    const rawCatalog = options.registryCatalogProvider
+      ? yield* options.registryCatalogProvider()
+      : {
+          signatureVerified: true,
+          keyId: "bundled-official-v1",
+          generatedAt: undefined,
+          entries: [] as ReadonlyArray<PluginRegistryEntry>,
+        };
+
+    const items: Array<ControlPlaneRegistryCatalogItem> = rawCatalog.entries.map((entry) => {
+      const apiOk = isApiVersionCompatible(
+        PluginKernel.DEFAULT_PLUGIN_API_VERSION,
+        entry.minApiVersion,
+      );
+      const selectedAsset = selectRegistryAssetForPlatform(entry, hostPlatform);
+      const compatible = apiOk && selectedAsset !== undefined;
+      const incompatibleReason = !apiOk
+        ? `Requires CoByte Plugin API >= ${entry.minApiVersion}`
+        : selectedAsset === undefined
+          ? `No asset available for ${hostPlatform}`
+          : undefined;
+      const installedVersion = installedById.get(entry.id);
+      const installed = installedVersion !== undefined;
+      const updateAvailable =
+        installedVersion !== undefined && compareSemverDesc(entry.version, installedVersion) < 0;
+      return {
+        id: entry.id,
+        name: entry.name,
+        version: entry.version,
+        minApiVersion: entry.minApiVersion,
+        ...(entry.description ? { description: entry.description } : {}),
+        ...(entry.runtimeKind ? { runtimeKind: entry.runtimeKind } : {}),
+        ...(entry.trust ? { trust: entry.trust } : {}),
+        ...(entry.defaultEnabled !== undefined ? { defaultEnabled: entry.defaultEnabled } : {}),
+        signatureVerified: rawCatalog.signatureVerified,
+        compatible,
+        ...(incompatibleReason ? { incompatibleReason } : {}),
+        platformLabel: selectedAsset?.platform ?? hostPlatform,
+        ...(selectedAsset?.sizeBytes !== undefined
+          ? { downloadSizeBytes: selectedAsset.sizeBytes }
+          : {}),
+        installed,
+        ...(installedVersion ? { installedVersion } : {}),
+        updateAvailable,
+        ...(entry.permissions ? { permissions: entry.permissions } : {}),
+      };
+    });
+
+    return {
+      hostPlatform,
+      signatureVerified: rawCatalog.signatureVerified,
+      ...(rawCatalog.keyId ? { keyId: rawCatalog.keyId } : {}),
+      ...(rawCatalog.generatedAt ? { generatedAt: rawCatalog.generatedAt } : {}),
+      entries: items,
+    } satisfies ControlPlaneRegistryCatalog;
+  });
+
+  const resolveClientAssetFile: PluginControlPlaneService["resolveClientAssetFile"] = Effect.fn(
+    "PluginControlPlane.resolveClientAssetFile",
+  )(function* (input) {
+    if (
+      input.relativeAssetPath.length === 0 ||
+      input.relativeAssetPath.includes("\0") ||
+      input.relativeAssetPath.includes("\\") ||
+      input.relativeAssetPath.startsWith("/")
+    ) {
+      return { ok: false as const, status: 400 as const, message: "Invalid plugin asset path." };
+    }
+    const segments = input.relativeAssetPath.split("/");
+    if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+      return {
+        ok: false as const,
+        status: 400 as const,
+        message: "Path traversal segments are not allowed in plugin client asset paths.",
+      };
+    }
+
+    const st = yield* Ref.get(stateRef);
+    const dynamicPlugins = yield* resolveDynamicPlugins(st);
+    const matched = dynamicPlugins.find((p) => p.effective.manifest.id === input.pluginId);
+    if (!matched) {
+      return { ok: false as const, status: 404 as const, message: "Plugin not found." };
+    }
+    if (!matched.effectiveEnabled) {
+      return { ok: false as const, status: 403 as const, message: "Plugin is disabled." };
+    }
+    if (matched.effective.manifest.version !== input.version) {
+      return {
+        ok: false as const,
+        status: 404 as const,
+        message: "Requested plugin version does not match active version.",
+      };
+    }
+
+    const assetRoot = NodePath.resolve(matched.effective.sourcePath, "client");
+    const candidatePath = NodePath.resolve(assetRoot, ...segments);
+    if (candidatePath !== assetRoot && !candidatePath.startsWith(`${assetRoot}${NodePath.sep}`)) {
+      return {
+        ok: false as const,
+        status: 400 as const,
+        message: "Resolved plugin asset escapes client directory.",
+      };
+    }
+    if (!NodeFS.existsSync(candidatePath) || !NodeFS.statSync(candidatePath).isFile()) {
+      return {
+        ok: false as const,
+        status: 404 as const,
+        message: "Plugin client asset not found.",
+      };
+    }
+
+    const declaredAsset = matched.effective.manifest.clientAssets?.find(
+      (asset) =>
+        asset.path === input.relativeAssetPath ||
+        asset.path === `client/${input.relativeAssetPath}` ||
+        asset.path === `./client/${input.relativeAssetPath}`,
+    );
+
+    return {
+      ok: true as const,
+      filePath: candidatePath,
+      ...(declaredAsset?.sha256 ? { expectedSha256: declaredAsset.sha256 } : {}),
+    };
+  });
+
+  const onPluginsSynced: PluginControlPlaneService["onPluginsSynced"] = (listener) => {
+    syncListeners.add(listener);
+    return () => {
+      syncListeners.delete(listener);
+    };
+  };
 
   const listChannelCatalog: PluginControlPlaneService["listChannelCatalog"] = () =>
     Ref.get(stateRef).pipe(
@@ -1586,7 +2404,29 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   const subscribeEvents: PluginControlPlaneService["subscribeEvents"] = () =>
     Stream.fromPubSub(eventsPubSub);
 
-  // Boot sequence: register builtins, load initial plugins.yml & default pluginsDir.
+  // Boot sequence: apply pending Windows EBUSY plugin cleanups safely before loading plugins.
+  const initialConfigRead = yield* configService.readSafe();
+  const activePluginPaths: Array<string> = [];
+  if (initialConfigRead.ok) {
+    for (const [pluginId, entry] of Object.entries(initialConfigRead.snapshot.document.plugins)) {
+      if (entry.activeVersion) {
+        activePluginPaths.push(NodePath.join(options.pluginsDir, pluginId, entry.activeVersion));
+      }
+    }
+  }
+  const startupCleanup = PluginKernel.applyPendingPluginCleanups({
+    stateDir: options.stateDir,
+    pluginsDir: options.pluginsDir,
+    activePluginPaths: new Set(activePluginPaths),
+  });
+  if (startupCleanup.remaining.length > 0) {
+    yield* Ref.update(stateRef, (cur) => ({
+      ...cur,
+      pendingCleanupCount: startupCleanup.remaining.length,
+    }));
+  }
+
+  // Register builtins, load initial plugins.yml, bundled official plugins & user pluginsDir.
   yield* registerBuiltinsOnce;
   yield* reloadFromDisk({ reason: "boot" });
   yield* expireDueAndEmit();
@@ -1661,6 +2501,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     stateDir: options.stateDir,
     pluginConfigPath: options.pluginConfigPath,
     pluginsDir: options.pluginsDir,
+    ...(options.bundledPluginsDir ? { bundledPluginsDir: options.bundledPluginsDir } : {}),
     setThreadBridge: (bridge) => {
       currentThreadBridge = bridge;
       napcat.setThreadBridge(bridge);
@@ -1672,6 +2513,11 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     getPluginConfig,
     setPluginEnabled,
     patchPluginConfig,
+    revertBundledPlugin,
+    uninstallPlugin,
+    getRegistryCatalog,
+    resolveClientAssetFile,
+    onPluginsSynced,
     setHostMutationExecutor,
     createHostApproval,
     emitUiCommand,
@@ -1717,6 +2563,7 @@ export const layer = Layer.effect(
       logsDir: config.logsDir,
       pluginConfigPath: config.pluginConfigPath,
       pluginsDir: config.pluginsDir,
+      bundledPluginsDir: resolveDefaultBundledPluginsDir(),
       secretStore: Option.getOrUndefined(maybeSecretStore),
       getWorkspaceRoots,
       watchFiles: true,

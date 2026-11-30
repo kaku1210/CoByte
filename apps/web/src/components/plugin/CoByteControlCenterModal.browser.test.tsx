@@ -402,4 +402,143 @@ describe("CoByteControlCenterModal", () => {
     await expect.element(modal.getByText("Expired before human review.")).toBeVisible();
     expect(getPluginSlotSnapshot().pendingApprovalCount).toBe(0);
   });
+
+  it("renders bundled, installed, and registry sections, triggers revertBundled and uninstallPlugin with deleteData, and shows restart banner", async () => {
+    using _scope = pluginSlotStoreScope();
+    const envId = EnvironmentId.make("env-plugins-wave2");
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, envId);
+
+    const invokedCalls: Array<{ readonly method: string; readonly payload: unknown }> = [];
+
+    testState.runCommand.mockImplementation(
+      (arg?: {
+        readonly input?: {
+          readonly pluginId?: string;
+          readonly method?: string;
+          readonly payload?: unknown;
+        };
+      }) => {
+        const pluginId = arg?.input?.pluginId;
+        const method = arg?.input?.method;
+        if (pluginId === "builtin.control-plane" && method) {
+          invokedCalls.push({ method, payload: arg?.input?.payload });
+        }
+        if (pluginId === "builtin.control-plane" && method === "getState") {
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 4,
+              result: {
+                activeRevision: 4,
+                mtimeMs: 1_700_000_000_000,
+                restartRequiredPlugins: ["official.preview"],
+                plugins: [
+                  {
+                    id: "official.scm-github",
+                    name: "GitHub Integration",
+                    version: "1.1.0",
+                    bundledVersion: "1.0.0",
+                    revision: 4,
+                    execution: "trusted-worker",
+                    trust: "builtin",
+                    status: "active",
+                    enabled: true,
+                    bundled: true,
+                    overridden: true,
+                    runtimeKind: "pure-js",
+                  },
+                  {
+                    id: "community.cursor-provider",
+                    name: "Cursor Provider Plugin",
+                    version: "2.0.0",
+                    revision: 4,
+                    execution: "trusted-worker",
+                    trust: "community",
+                    status: "active",
+                    enabled: true,
+                    bundled: false,
+                    runtimeKind: "child-process-native",
+                    diskSizeBytes: 204_800,
+                  },
+                ],
+                approvals: [],
+              },
+            }),
+          );
+        }
+        if (pluginId === "builtin.control-plane" && method === "getRegistryCatalog") {
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 4,
+              result: {
+                hostPlatform: "win32-x64",
+                signatureVerified: true,
+                entries: [
+                  {
+                    id: "official.provider-cursor",
+                    name: "Cursor CLI Provider",
+                    version: "1.0.0",
+                    minApiVersion: "1.0.0",
+                    signatureVerified: true,
+                    compatible: true,
+                    platformLabel: "noarch",
+                    installed: false,
+                    updateAvailable: false,
+                  },
+                ],
+              },
+            }),
+          );
+        }
+        if (pluginId === "builtin.egress-guard" && method === "status") {
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 4,
+              result: { policy: { mode: "enforce" }, blockedCount: 0, allowedCount: 1 },
+            }),
+          );
+        }
+        return Promise.resolve(AsyncResult.success({ revision: 4, result: { ok: true } }));
+      },
+    );
+
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <SettingsAndChatHarness initialShowSettings={false} />
+      </AppAtomRegistryProvider>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Open from Chat" }));
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal).toBeVisible();
+
+    await expect
+      .element(modal.getByText("Restart required to finish plugin changes"))
+      .toBeVisible();
+    await expect.element(modal.getByText("Bundled · Default On")).toBeVisible();
+    await expect.element(modal.getByText("Installed On-Demand")).toBeVisible();
+    await expect.element(modal.getByText("Registry Catalog")).toBeVisible();
+    await expect.element(modal.getByText("Ed25519 verified")).toBeVisible();
+
+    await userEvent.click(modal.getByRole("button", { name: "Revert to bundled" }));
+    expect(
+      invokedCalls.some(
+        (c) =>
+          c.method === "revertBundled" &&
+          (c.payload as { pluginId?: string })?.pluginId === "official.scm-github",
+      ),
+    ).toBe(true);
+
+    await userEvent.click(modal.getByRole("button", { name: "Uninstall" }));
+    await userEvent.click(modal.getByLabelText("Also delete plugin data"));
+    await userEvent.click(modal.getByRole("button", { name: "Confirm Uninstall" }));
+    expect(
+      invokedCalls.some(
+        (c) =>
+          c.method === "uninstallPlugin" &&
+          (c.payload as { pluginId?: string; deleteData?: boolean })?.pluginId ===
+            "community.cursor-provider" &&
+          (c.payload as { deleteData?: boolean })?.deleteData === true,
+      ),
+    ).toBe(true);
+  });
 });

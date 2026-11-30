@@ -6,6 +6,7 @@ import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
+import * as StorageRetentionService from "./persistence/StorageRetentionService.ts"; // cobyte-idea-sync:wave1-core-slimming
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
@@ -109,8 +110,7 @@ import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
-import * as DeviceService from "./device/DeviceService.ts";
-import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
+// cobyte-idea-sync:wave1-core-slimming -- retired device simulator runtime
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
@@ -262,7 +262,9 @@ import {
 import * as ServerActivation from "./serverActivation.ts";
 import * as PluginKernel from "@cobyte/plugin-kernel"; // cobyte-seam-import:kernel-mount
 import * as PluginControlPlane from "./plugins/PluginControlPlane.ts"; // cobyte-seam-import:kernel-mount
+import * as PluginClientAssetsHttp from "./plugins/PluginClientAssetsHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginWebhookHttp from "./plugins/PluginWebhookHttp.ts"; // cobyte-seam-import:kernel-mount
+import * as ScmPluginBridge from "./plugins/ScmPluginBridge.ts"; // cobyte-seam-import:kernel-mount
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -573,12 +575,7 @@ const layerPreview = Layer.empty.pipe(
   Layer.provideMerge(PreviewManager.layer),
   Layer.provideMerge(layerPortScanner),
 );
-
-const layerDevice = DeviceService.layer.pipe(
-  Layer.provide(layerServerSettings),
-  Layer.provide(ProcessRunner.layer),
-  Layer.provide(NetService.layer),
-);
+// cobyte-idea-sync:wave1-core-slimming -- retired layerDevice
 
 const layerWorkspaceEntries = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));
 
@@ -756,10 +753,16 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-  DatabaseStorage.layer.pipe(
-    Layer.provide(ProjectionMaintenance.layer),
-    Layer.provide(layerServerRestart),
-  ),
+  StorageRetentionService.layer.pipe(
+    // cobyte-idea-sync:wave1-core-slimming
+    Layer.provideMerge(
+      // cobyte-idea-sync:wave1-core-slimming
+      DatabaseStorage.layer.pipe(
+        Layer.provide(ProjectionMaintenance.layer),
+        Layer.provide(layerServerRestart),
+      ),
+    ), // cobyte-idea-sync:wave1-core-slimming
+  ), // cobyte-idea-sync:wave1-core-slimming
   layerThreadPullRequestWorker,
   KeepAwake.layer,
   DelegatedTaskAnalytics.layer,
@@ -816,7 +819,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(layerSourceControlProviderRegistry),
     Layer.provideMerge(layerGit),
     Layer.provideMerge(layerVcs),
-    Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
+    // cobyte-idea-sync:wave1-core-slimming
+    Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview)),
+    // end-cobyte-idea-sync:wave1-core-slimming
     Layer.provideMerge(layerPersistence),
   )
   .pipe(
@@ -945,13 +950,15 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
-    DeviceHubProxy.layer,
+    // cobyte-idea-sync:wave1-core-slimming -- retired DeviceHubProxy.layer
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     // cobyte-seam:kernel-mount
     PluginWebhookHttp.routeLayer,
+    PluginClientAssetsHttp.routeLayer,
+    ScmPluginBridge.layer,
     // end-cobyte-seam:kernel-mount
     speechStreamRouteLayer,
   ),

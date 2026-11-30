@@ -45,6 +45,13 @@ export interface SourceControlProviderHandle {
   readonly context: SourceControlProvider.SourceControlProviderContext | null;
 }
 
+export const SCM_BUNDLED_PLUGIN_TO_KIND = {
+  "official.scm-github": "github",
+  "official.scm-gitlab": "gitlab",
+} as const;
+
+export type BundledScmPluginId = keyof typeof SCM_BUNDLED_PLUGIN_TO_KIND;
+
 export class SourceControlProviderRegistry extends Context.Service<
   SourceControlProviderRegistry,
   {
@@ -66,6 +73,14 @@ export class SourceControlProviderRegistry extends Context.Service<
       SourceControlProviderError
     >;
     readonly discover: Effect.Effect<ReadonlyArray<SourceControlProviderDiscoveryItem>>;
+    readonly registerAdapter: (
+      registration: SourceControlProviderRegistration,
+    ) => Effect.Effect<() => Effect.Effect<void>>;
+    readonly setPluginEnabled: (
+      pluginId: BundledScmPluginId,
+      enabled: boolean,
+    ) => Effect.Effect<void>;
+    readonly isKindEnabled: (kind: SourceControlProviderKind) => Effect.Effect<boolean>;
   }
 >()("cobyte/sourceControl/SourceControlProviderRegistry") {}
 
@@ -266,10 +281,26 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
       SourceControlProviderKind,
       SourceControlProvider.SourceControlProvider["Service"]
     >(registrations.map((registration) => [registration.kind, registration.provider]));
-    const discoverySpecs = registrations.map((registration) => registration.discovery);
+    const discoveryByKind = new Map<SourceControlProviderKind, SourceControlProviderDiscoverySpec>(
+      registrations.map((registration) => [registration.kind, registration.discovery]),
+    );
+    const disabledKinds = new Set<SourceControlProviderKind>();
+
+    const activeProvider = (kind: SourceControlProviderKind) =>
+      disabledKinds.has(kind) ? undefined : providers.get(kind);
+
+    const activeDiscoverySpecs = (): ReadonlyArray<SourceControlProviderDiscoverySpec> => {
+      const specs: Array<SourceControlProviderDiscoverySpec> = [];
+      for (const [kind, spec] of discoveryByKind.entries()) {
+        if (!disabledKinds.has(kind)) {
+          specs.push(spec);
+        }
+      }
+      return specs;
+    };
 
     const get: SourceControlProviderRegistry["Service"]["get"] = (kind) =>
-      Effect.succeed(providers.get(kind) ?? unsupportedProvider(kind));
+      Effect.succeed(activeProvider(kind) ?? unsupportedProvider(kind));
 
     const unknownRemoteCache = yield* Cache.makeWith(
       (request: UnknownRemoteLookup) => request.lookup,
@@ -296,7 +327,12 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
             unknownRemoteCache,
             new UnknownRemoteLookup(
               context,
-              refineUnknownRemoteProvider({ specs: discoverySpecs, process, cwd, context }),
+              refineUnknownRemoteProvider({
+                specs: activeDiscoverySpecs(),
+                process,
+                cwd,
+                context,
+              }),
             ),
           ).pipe(Effect.map(({ provider }) => (provider ? { ...context, provider } : context)));
 
@@ -339,6 +375,11 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
       timeToLive: (exit) => (Exit.isSuccess(exit) ? PROVIDER_DETECTION_CACHE_TTL : Duration.zero),
     });
 
+    const invalidateAllCaches = Effect.all([
+      Cache.invalidateAll(providerContextCache),
+      Cache.invalidateAll(unknownRemoteCache),
+    ]).pipe(Effect.asVoid);
+
     const resolveHandle: SourceControlProviderRegistry["Service"]["resolveHandle"] = (input) =>
       (input.context === undefined
         ? Cache.get(providerContextCache, input.cwd)
@@ -346,7 +387,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
       ).pipe(
         Effect.map((context) => {
           const kind = context?.provider.kind ?? SourceControlProviderKind.make("unknown");
-          const provider = providers.get(kind) ?? unsupportedProvider(kind);
+          const provider = activeProvider(kind) ?? unsupportedProvider(kind);
           return {
             provider: bindProviderContext(provider, context),
             context,
@@ -354,28 +395,75 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
         }),
       );
 
+    const registerAdapter: SourceControlProviderRegistry["Service"]["registerAdapter"] = Effect.fn(
+      "SourceControlProviderRegistry.registerAdapter",
+    )(function* (registration) {
+      const previousProvider = providers.get(registration.kind);
+      const previousDiscovery = discoveryByKind.get(registration.kind);
+      providers.set(registration.kind, registration.provider);
+      discoveryByKind.set(registration.kind, registration.discovery);
+      yield* invalidateAllCaches;
+
+      let removed = false;
+      return Effect.fn("SourceControlProviderRegistry.unregisterAdapter")(function* () {
+        if (removed) return;
+        removed = true;
+        if (providers.get(registration.kind) === registration.provider) {
+          if (previousProvider) {
+            providers.set(registration.kind, previousProvider);
+          } else {
+            providers.delete(registration.kind);
+          }
+        }
+        if (discoveryByKind.get(registration.kind) === registration.discovery) {
+          if (previousDiscovery) {
+            discoveryByKind.set(registration.kind, previousDiscovery);
+          } else {
+            discoveryByKind.delete(registration.kind);
+          }
+        }
+        yield* invalidateAllCaches;
+      });
+    });
+
+    const setPluginEnabled: SourceControlProviderRegistry["Service"]["setPluginEnabled"] =
+      Effect.fn("SourceControlProviderRegistry.setPluginEnabled")(function* (pluginId, enabled) {
+        const kind = SourceControlProviderKind.make(SCM_BUNDLED_PLUGIN_TO_KIND[pluginId]);
+        if (enabled) {
+          disabledKinds.delete(kind);
+        } else {
+          disabledKinds.add(kind);
+        }
+        yield* invalidateAllCaches;
+      });
+
+    const isKindEnabled: SourceControlProviderRegistry["Service"]["isKindEnabled"] = (kind) =>
+      Effect.sync(() => providers.has(kind) && !disabledKinds.has(kind));
+
     return SourceControlProviderRegistry.of({
       resolveLink: (input) => {
         if (input.url.protocol !== "https:" || input.url.username || input.url.password) {
           return undefined;
         }
         const kind = sourceControlDefinitions.recognizeRemote(input.url.href)?.kind;
-        return kind ? providers.get(kind)?.resolveLink?.(input) : undefined;
+        return kind ? activeProvider(kind)?.resolveLink?.(input) : undefined;
       },
       get,
       resolveHandle,
       resolve: Effect.fn("SourceControlProviderRegistry.resolve")(function (input) {
         return resolveHandle(input).pipe(Effect.map((handle) => handle.provider));
       }),
-      discover: Effect.forEach(
-        discoverySpecs,
-        (spec) =>
-          probeSourceControlProvider({
-            spec,
-            process,
-            cwd: config.cwd,
-          }),
-        { concurrency: "unbounded" },
+      discover: Effect.suspend(() =>
+        Effect.forEach(
+          activeDiscoverySpecs(),
+          (spec) =>
+            probeSourceControlProvider({
+              spec,
+              process,
+              cwd: config.cwd,
+            }),
+          { concurrency: "unbounded" },
+        ),
       ).pipe(
         // A CLI installed or signed in since the last check may claim a remote no forge claimed.
         Effect.tap((items) => {
@@ -386,6 +474,9 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
           return changed ? Cache.invalidateAll(unknownRemoteCache) : Effect.void;
         }),
       ),
+      registerAdapter,
+      setPluginEnabled,
+      isKindEnabled,
     });
   },
 );

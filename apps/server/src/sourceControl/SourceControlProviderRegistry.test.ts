@@ -205,7 +205,7 @@ it.effect("leaves a remote no integration claims unknown, with its server's addr
 it.effect.each([
   ["github.com:team/project.git", "github"],
   ["gitlab.com:team/project.git", "gitlab"],
-  ["bitbucket.org:team/project.git", "bitbucket"],
+  ["bitbucket.org:team/project.git", "unknown"],
   ["code.example.test:team/project.git", "unknown"],
 ] as const)(
   "reads the host of an SSH remote that leaves its user to ssh config: %s",
@@ -248,12 +248,12 @@ it.effect("refines the caller-selected remote instead of choosing another config
 it.effect("falls back to a non-origin remote when origin is not configured", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry({
-      remotes: [{ name: "upstream", url: "https://dev.azure.com/acme/project/_git/repo" }],
+      remotes: [{ name: "upstream", url: "https://gitlab.com/acme/project.git" }],
     });
 
     const provider = yield* registry.resolve({ cwd: "/repo" });
 
-    assert.strictEqual(provider.kind, "azure-devops");
+    assert.strictEqual(provider.kind, "gitlab");
   }),
 );
 
@@ -533,4 +533,62 @@ it.effect("answers discovery without waiting on a hosting API that stalls", () =
     assert.strictEqual(bitbucket?.auth.status, "unknown");
     assert.strictEqual(items.find((item) => item.kind === "gitlab")?.status, "available");
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
+);
+
+it.effect(
+  "gates official.scm-github and official.scm-gitlab cleanly without breaking other adapters and supports dynamic registerAdapter",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* makeRegistry({
+        remotes: [{ name: "origin", url: "https://github.com/kaku1210/CoByte.git" }],
+        discovery: [claimingCli("github"), claimingCli("gitlab")],
+      });
+
+      assert.strictEqual(yield* registry.isKindEnabled(kind("github")), true);
+      assert.strictEqual(yield* registry.isKindEnabled(kind("gitlab")), true);
+      assert.isDefined(
+        registry.resolveLink({
+          url: new URL("https://github.com/kaku1210/CoByte/pull/1"),
+          cwd: "/repo",
+        }),
+      );
+
+      // Disabling official.scm-github degrades GitHub provider & link resolution while keeping GitLab active.
+      yield* registry.setPluginEnabled("official.scm-github", false);
+      assert.strictEqual(yield* registry.isKindEnabled(kind("github")), false);
+      assert.strictEqual(yield* registry.isKindEnabled(kind("gitlab")), true);
+      assert.isUndefined(
+        registry.resolveLink({
+          url: new URL("https://github.com/kaku1210/CoByte/pull/1"),
+          cwd: "/repo",
+        }),
+      );
+      const degradedGithub = yield* registry.get(kind("github"));
+      const degradedErr = yield* degradedGithub
+        .getDefaultBranch({ cwd: "/repo" })
+        .pipe(Effect.flip);
+      assert.include(degradedErr.detail, "No github source control provider is registered");
+
+      // Re-enabling official.scm-github restores link resolution immediately.
+      yield* registry.setPluginEnabled("official.scm-github", true);
+      assert.strictEqual(yield* registry.isKindEnabled(kind("github")), true);
+      assert.isDefined(
+        registry.resolveLink({
+          url: new URL("https://github.com/kaku1210/CoByte/pull/1"),
+          cwd: "/repo",
+        }),
+      );
+
+      // Dynamic registerAdapter adds a custom SCM adapter at runtime and unregisters cleanly.
+      const customKind = kind("custom-forge");
+      const unregister = yield* registry.registerAdapter({
+        kind: customKind,
+        provider: fakeSourceControlProvider(customKind),
+        discovery: claimingCli("custom-forge"),
+      });
+      assert.strictEqual(yield* registry.isKindEnabled(customKind), true);
+
+      yield* unregister();
+      assert.strictEqual(yield* registry.isKindEnabled(customKind), false);
+    }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
 );

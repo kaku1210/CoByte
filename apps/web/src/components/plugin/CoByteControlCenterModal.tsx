@@ -14,7 +14,6 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
-  SlidersHorizontalIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
@@ -28,6 +27,11 @@ import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { BotsNapCatPanel } from "./BotsNapCatPanel";
 import { LegacyMigrationPanel } from "./LegacyMigrationPanel";
+import {
+  PluginManagementSections,
+  type ControlPlanePluginListItem,
+  type ControlPlaneRegistryCatalogView,
+} from "./PluginManagementSections";
 import { PluginNodeRenderer } from "./PluginNodeRenderer";
 import { PluginSandboxFrame } from "./PluginSandboxFrame";
 import { TokenOptimizerXRayPanel } from "./TokenOptimizerXRayPanel";
@@ -55,18 +59,7 @@ const pluginsInvokeCommand = createEnvironmentRpcCommand(connectionAtomRuntime, 
   tag: WS_METHODS.pluginsInvoke,
 });
 
-interface PluginListItem {
-  readonly id: string;
-  readonly name: string;
-  readonly version: string;
-  readonly revision: number;
-  readonly execution: string;
-  readonly trust: string;
-  readonly status: "active" | "degraded" | "disabled";
-  readonly enabled?: boolean;
-  readonly approved?: boolean;
-  readonly config?: Readonly<Record<string, unknown>>;
-}
+type PluginListItem = ControlPlanePluginListItem;
 
 interface ControlPlaneApprovalItem {
   readonly requestId: string;
@@ -109,6 +102,8 @@ interface ControlPlaneStatePayload {
     readonly message: string;
   };
   readonly approvals?: ReadonlyArray<ControlPlaneApprovalItem>;
+  readonly restartRequiredPlugins?: ReadonlyArray<string>;
+  readonly pendingCleanupCount?: number;
 }
 
 interface EgressStatusPayload {
@@ -345,6 +340,11 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   const [pluginConfigPath, setPluginConfigPath] = useState<string>("");
   const [pluginsDir, setPluginsDir] = useState<string>("");
   const [plugins, setPlugins] = useState<ReadonlyArray<PluginListItem>>([]);
+  const [registryCatalog, setRegistryCatalog] = useState<ControlPlaneRegistryCatalogView | null>(
+    null,
+  );
+  const [restartRequiredPlugins, setRestartRequiredPlugins] = useState<ReadonlyArray<string>>([]);
+  const [pendingCleanupCount, setPendingCleanupCount] = useState<number>(0);
   const [approvals, setApprovals] = useState<ReadonlyArray<ControlPlaneApprovalItem>>([]);
   const [configDiagnostic, setConfigDiagnostic] =
     useState<ControlPlaneStatePayload["lastConfigDiagnostic"]>(undefined);
@@ -379,6 +379,8 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
       setPluginConfigPath(payload.pluginConfigPath ?? "");
       setPluginsDir(payload.pluginsDir ?? "");
       setPlugins(payload.plugins ?? []);
+      setRestartRequiredPlugins(payload.restartRequiredPlugins ?? []);
+      setPendingCleanupCount(payload.pendingCleanupCount ?? 0);
       setConfigDiagnostic(payload.lastConfigDiagnostic);
       setReloadDiagnostic(payload.lastReloadDiagnostic);
       const nextApprovals = payload.approvals ?? [];
@@ -392,6 +394,19 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
       } else {
         setErrorText(gt("Failed to load CoByte plugin registry."));
       }
+    }
+
+    const catalogRes = await runInvoke({
+      environmentId: envId,
+      input: { pluginId: "builtin.control-plane", method: "getRegistryCatalog", payload: {} },
+    });
+    if (
+      AsyncResult.isSuccess(catalogRes) &&
+      catalogRes.value.result &&
+      typeof catalogRes.value.result === "object" &&
+      Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
+    ) {
+      setRegistryCatalog(catalogRes.value.result as ControlPlaneRegistryCatalogView);
     }
 
     const egressRes = await runInvoke({
@@ -429,6 +444,8 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
         setPluginConfigPath(payload.pluginConfigPath ?? "");
         setPluginsDir(payload.pluginsDir ?? "");
         setPlugins(payload.plugins ?? []);
+        setRestartRequiredPlugins(payload.restartRequiredPlugins ?? []);
+        setPendingCleanupCount(payload.pendingCleanupCount ?? 0);
         setConfigDiagnostic(payload.lastConfigDiagnostic);
         setReloadDiagnostic(payload.lastReloadDiagnostic);
         const nextApprovals = payload.approvals ?? [];
@@ -441,6 +458,19 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
           setActiveRevision(listRes.value.activeRevision);
           setPlugins(listRes.value.plugins as ReadonlyArray<PluginListItem>);
         }
+      }
+      const catalogRes = await runInvoke({
+        environmentId,
+        input: { pluginId: "builtin.control-plane", method: "getRegistryCatalog", payload: {} },
+      });
+      if (
+        !cancelled &&
+        AsyncResult.isSuccess(catalogRes) &&
+        catalogRes.value.result &&
+        typeof catalogRes.value.result === "object" &&
+        Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
+      ) {
+        setRegistryCatalog(catalogRes.value.result as ControlPlaneRegistryCatalogView);
       }
       const egressRes = await runInvoke({
         environmentId,
@@ -574,6 +604,54 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     }
     await refreshControlPlane(envId);
     setBusy(false);
+  };
+
+  const handleRevertBundled = async (pluginId: string) => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const res = await runInvoke({
+      environmentId: envId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "revertBundled",
+        payload: { pluginId },
+      },
+    });
+    if (!AsyncResult.isSuccess(res)) {
+      setErrorText(gt("Failed to revert plugin to its bundled version."));
+    }
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleUninstallPlugin = async (pluginId: string, deleteData: boolean) => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const res = await runInvoke({
+      environmentId: envId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "uninstallPlugin",
+        payload: { pluginId, deleteData },
+      },
+    });
+    if (!AsyncResult.isSuccess(res)) {
+      setErrorText(gt("Failed to uninstall plugin."));
+    }
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleRestartApp = () => {
+    if (window.desktopBridge?.relaunchApp) {
+      void window.desktopBridge.relaunchApp("plugin-restart-required");
+      return;
+    }
+    setErrorText(gt("Restart the CoByte server or desktop app to apply pending plugin changes."));
   };
 
   const handleRunEgressProof = async () => {
@@ -797,104 +875,25 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
                 </section>
               ) : null}
 
-              <section className="flex flex-col gap-2">
-                <div className="text-xs font-medium text-foreground">
-                  <T>Registered Plugins</T>
-                </div>
-                {plugins.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    <T>Click Refresh Registry to inspect live plugins from the CoByte server.</T>
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {plugins.map((plugin) => {
-                      const isEnabled = plugin.enabled ?? plugin.status === "active";
-                      const isEditing = editingPluginId === plugin.id;
-                      return (
-                        <div
-                          key={plugin.id}
-                          data-cobyte-plugin-card={plugin.id}
-                          className="flex flex-col gap-2 rounded-md border border-border bg-background/60 p-2.5 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-foreground">{plugin.name}</span>
-                            <div className="flex items-center gap-1">
-                              <span
-                                className={
-                                  plugin.status === "active"
-                                    ? "rounded bg-success/15 px-1.5 py-0.5 font-mono text-3xs text-success"
-                                    : plugin.status === "degraded"
-                                      ? "rounded bg-warning/15 px-1.5 py-0.5 font-mono text-3xs text-warning"
-                                      : "rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground"
-                                }
-                              >
-                                {plugin.status}
-                              </span>
-                              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-                                {`r${plugin.revision}`}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="font-mono text-2xs text-muted-foreground">
-                            {`${plugin.id} · ${plugin.trust} · ${plugin.execution}`}
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant={isEnabled ? "outline" : "default"}
-                              disabled={busy}
-                              onClick={() => void handleTogglePlugin(plugin)}
-                            >
-                              {isEnabled ? gt("Disable") : gt("Enable")}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => handleOpenConfigEditor(plugin)}
-                            >
-                              <SlidersHorizontalIcon className="size-3" />
-                              <T>Config</T>
-                            </Button>
-                          </div>
-                          {isEditing ? (
-                            <div className="flex flex-col gap-1.5 border-t border-border pt-2">
-                              <textarea
-                                value={configDraft}
-                                onChange={(e) => setConfigDraft(e.currentTarget.value)}
-                                rows={5}
-                                aria-label={gt("Plugin JSON configuration")}
-                                className="w-full rounded border border-border bg-background p-2 font-mono text-3xs text-foreground"
-                              />
-                              <div className="flex justify-end gap-1.5">
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="ghost"
-                                  onClick={() => setEditingPluginId(null)}
-                                >
-                                  <T>Cancel</T>
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="default"
-                                  disabled={busy}
-                                  onClick={() => void handleSavePluginConfig(plugin.id)}
-                                >
-                                  <T>Save &amp; Hot Reload</T>
-                                </Button>
-                              </div>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
+              <PluginManagementSections
+                plugins={plugins}
+                registryCatalog={registryCatalog}
+                restartRequiredPlugins={restartRequiredPlugins}
+                pendingCleanupCount={pendingCleanupCount}
+                busy={busy}
+                editingPluginId={editingPluginId}
+                configDraft={configDraft}
+                onConfigDraftChange={setConfigDraft}
+                onCancelEditConfig={() => setEditingPluginId(null)}
+                onSaveConfig={(pluginId) => void handleSavePluginConfig(pluginId)}
+                onTogglePlugin={(plugin) => void handleTogglePlugin(plugin)}
+                onOpenConfigEditor={handleOpenConfigEditor}
+                onRevertBundled={(pluginId) => void handleRevertBundled(pluginId)}
+                onUninstallPlugin={(pluginId, deleteData) =>
+                  void handleUninstallPlugin(pluginId, deleteData)
+                }
+                onRestartApp={handleRestartApp}
+              />
 
               <section className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
