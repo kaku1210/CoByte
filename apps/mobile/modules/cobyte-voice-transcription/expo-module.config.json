@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["CoByteVoiceTranscriptionModule"],
+    "podspecPath": "ios/CoByteVoiceTranscription.podspec"
+  },
+  "android": {
+    "modules": ["expo.modules.cobytevoicetranscription.CoByteVoiceTranscriptionModule"]
+  }
+}

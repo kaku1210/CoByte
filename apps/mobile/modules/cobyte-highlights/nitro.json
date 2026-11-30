@@ -1,0 +1,20 @@
+{
+  "$schema": "https://nitro.margelo.com/nitro.schema.json",
+  "cxxNamespace": ["cobytehighlights"],
+  "ios": {
+    "iosModuleName": "CoByteHighlightsNative"
+  },
+  "android": {
+    "androidNamespace": ["cobytehighlights"],
+    "androidCxxLibName": "cobytehighlights"
+  },
+  "autolinking": {
+    "CoByteHighlights": {
+      "all": {
+        "language": "c++",
+        "implementationClassName": "HybridCoByteHighlights"
+      }
+    }
+  },
+  "ignorePaths": ["node_modules", "Vendor"]
+}

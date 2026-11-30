@@ -1,0 +1,9 @@
+src/
+pkg/
+*.AppImage
+*.pkg.tar.zst
+.SRCINFO
+cobyte-bin-*.png
+cobyte-bin-*-LICENSE
+cobyte-nightly-bin-*.png
+cobyte-nightly-bin-*-LICENSE

@@ -1,0 +1,405 @@
+import "~/index.css";
+
+import { EnvironmentId } from "@cobyte/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+import { useState, useSyncExternalStore } from "react";
+
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { act, render } from "../../../test/render";
+import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { ScrollArea } from "../ui/scroll-area";
+import { CoByteControlCenterModal } from "./CoByteControlCenterModal";
+import {
+  applyUiControlCommand,
+  getPluginSlotSnapshot,
+  handleControlPlaneStreamPayload,
+  openCoByteModal,
+  resetPluginSlotStoreForTest,
+} from "./PluginSlotStore";
+
+const testState = vi.hoisted(() => {
+  let nowMs = 1_700_000_000_000;
+  const nowListeners = new Set<() => void>();
+  return {
+    runCommand: vi.fn(),
+    getNowMs: () => nowMs,
+    setNowMs: (next: number) => {
+      nowMs = next;
+      for (const listener of nowListeners) listener();
+    },
+    subscribeNow: (listener: () => void) => {
+      nowListeners.add(listener);
+      return () => {
+        nowListeners.delete(listener);
+      };
+    },
+  };
+});
+
+const testPrimaryEnvironmentIdAtom = vi.hoisted(() => ({
+  atom: null as Atom.Writable<EnvironmentId | null, EnvironmentId | null> | null,
+}));
+
+vi.mock("../../state/primaryEnvironment", () => {
+  const atom = Atom.make<EnvironmentId | null>(null);
+  testPrimaryEnvironmentIdAtom.atom = atom;
+  return {
+    primaryEnvironmentIdAtom: atom,
+  };
+});
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => testState.runCommand,
+}));
+
+vi.mock("~/hooks/useNowSecond", () => ({
+  useNowSecond: () =>
+    useSyncExternalStore(testState.subscribeNow, testState.getNowMs, testState.getNowMs),
+}));
+
+const MODAL_NAME = "CoByte Plugins & Data Importer";
+
+function pluginSlotStoreScope(): Disposable {
+  resetPluginSlotStoreForTest();
+  testState.runCommand.mockReset();
+  testState.setNowMs(1_700_000_000_000);
+  if (testPrimaryEnvironmentIdAtom.atom) {
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
+  }
+  return {
+    [Symbol.dispose]() {
+      resetPluginSlotStoreForTest();
+      testState.runCommand.mockReset();
+      testState.setNowMs(1_700_000_000_000);
+      if (testPrimaryEnvironmentIdAtom.atom) {
+        appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
+      }
+    },
+  };
+}
+
+function SettingsAndChatHarness({
+  initialShowSettings = true,
+  onOuterSettingsOpenChange,
+}: {
+  readonly initialShowSettings?: boolean;
+  readonly onOuterSettingsOpenChange?: (open: boolean) => void;
+}) {
+  const [showSettings, setShowSettings] = useState(initialShowSettings);
+  return (
+    <div data-testid="app-shell">
+      <div data-testid="chat-entry">
+        <button type="button" onClick={() => openCoByteModal("plugins", "chat")}>
+          Open from Chat
+        </button>
+        <CoByteControlCenterModal host="chat" />
+      </div>
+
+      {showSettings ? (
+        <Dialog
+          open
+          onOpenChange={(nextOpen) => {
+            onOuterSettingsOpenChange?.(nextOpen);
+            if (!nextOpen) setShowSettings(false);
+          }}
+        >
+          <DialogPopup aria-label="Settings">
+            <DialogTitle>Settings</DialogTitle>
+            <div style={{ display: "flex", width: "900px", height: "500px" }}>
+              <nav
+                data-testid="settings-sidebar"
+                style={{
+                  width: "240px",
+                  flexShrink: 0,
+                  overflow: "hidden",
+                }}
+              >
+                <ScrollArea
+                  hideScrollbars
+                  scrollFade
+                  scrollFadePadding={false}
+                  style={{ height: "100%" }}
+                >
+                  <button type="button" onClick={() => openCoByteModal("plugins", "settings")}>
+                    Plugins &amp; Guard
+                  </button>
+                  <button type="button" onClick={() => openCoByteModal("import", "settings")}>
+                    Import Data to CoByte
+                  </button>
+                  <CoByteControlCenterModal host="settings" />
+                </ScrollArea>
+              </nav>
+              <main data-testid="settings-general" style={{ flex: 1 }}>
+                <button type="button" onClick={() => setShowSettings(false)}>
+                  Exit Settings
+                </button>
+              </main>
+            </div>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}
+
+describe("CoByteControlCenterModal", () => {
+  it("portals out of the masked Settings sidebar ScrollArea and closes without dismissing Settings", async () => {
+    using _store = pluginSlotStoreScope();
+    await page.viewport(1280, 900);
+    const onOuterSettingsOpenChange = vi.fn();
+    await using _screen = await render(
+      <SettingsAndChatHarness onOuterSettingsOpenChange={onOuterSettingsOpenChange} />,
+    );
+
+    const sidebar = page.getByTestId("settings-sidebar");
+    await expect.element(sidebar).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Plugins & Guard" }));
+
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal).toBeVisible();
+
+    const modalEl = modal.element() as HTMLElement;
+    const sidebarEl = sidebar.element() as HTMLElement;
+    expect(modalEl.dataset.cobyteModalHost).toBe("settings");
+    // Must render via DialogPortal outside the 240px scrollFade sidebar so mask-image cannot clip it.
+    expect(sidebarEl.contains(modalEl)).toBe(false);
+    const modalRect = modalEl.getBoundingClientRect();
+    const sidebarRect = sidebarEl.getBoundingClientRect();
+    expect(modalRect.width).toBeGreaterThan(500);
+    expect(modalRect.right).toBeGreaterThan(sidebarRect.right);
+
+    // Switching tabs inside the modal works while nested above Settings.
+    await userEvent.click(modal.getByRole("button", { name: /Import into CoByte/i }));
+    expect(getPluginSlotSnapshot().modalTab).toBe("import");
+
+    // Closing via Escape closes only the CoByte Control Center, leaving outer Settings intact.
+    await userEvent.keyboard("{Escape}");
+    await expect.element(modal).not.toBeInTheDocument();
+    expect(getPluginSlotSnapshot().modalOpen).toBe(false);
+    expect(onOuterSettingsOpenChange).not.toHaveBeenCalled();
+    await expect.element(sidebar).toBeVisible();
+
+    // Re-open and close via the built-in DialogPopup Close button.
+    await userEvent.click(page.getByRole("button", { name: "Import Data to CoByte" }));
+    await expect.element(modal).toBeVisible();
+    await userEvent.click(modal.getByRole("button", { name: "Close" }));
+    await expect.element(modal).not.toBeInTheDocument();
+    expect(getPluginSlotSnapshot().modalOpen).toBe(false);
+    expect(onOuterSettingsOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("opens and closes cleanly from the Chat entry", async () => {
+    using _store = pluginSlotStoreScope();
+    await page.viewport(1280, 900);
+    await using _screen = await render(<SettingsAndChatHarness initialShowSettings={false} />);
+
+    await userEvent.click(page.getByRole("button", { name: "Open from Chat" }));
+
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal).toBeVisible();
+    expect((modal.element() as HTMLElement).dataset.cobyteModalHost).toBe("chat");
+
+    await userEvent.click(modal.getByRole("button", { name: "Close" }));
+    await expect.element(modal).not.toBeInTheDocument();
+    expect(getPluginSlotSnapshot().modalOpen).toBe(false);
+  });
+
+  it("resets stale Settings host state on exit so AI open_control_center opens in Chat", async () => {
+    using _store = pluginSlotStoreScope();
+    await page.viewport(1280, 900);
+    await using screen = await render(<SettingsAndChatHarness />);
+
+    // Open from Settings, close, then exit Settings.
+    await userEvent.click(page.getByRole("button", { name: "Plugins & Guard" }));
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal).toBeVisible();
+    expect((modal.element() as HTMLElement).dataset.cobyteModalHost).toBe("settings");
+
+    await userEvent.click(modal.getByRole("button", { name: "Close" }));
+    await expect.element(modal).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Exit Settings" }));
+    await expect.element(page.getByTestId("settings-sidebar")).not.toBeInTheDocument();
+
+    expect(getPluginSlotSnapshot().modalOpen).toBe(false);
+    expect(getPluginSlotSnapshot().modalHost).toBe("chat");
+
+    // AI control-plane command must now target the mounted Chat host and open visibly.
+    await act(() => {
+      const result = applyUiControlCommand({
+        commandId: "ai-open-after-settings-exit",
+        action: "open_control_center",
+        tab: "import",
+      });
+      expect(result.applied).toBe(true);
+    });
+
+    await expect.element(modal).toBeVisible();
+    expect((modal.element() as HTMLElement).dataset.cobyteModalHost).toBe("chat");
+    expect(getPluginSlotSnapshot().modalTab).toBe("import");
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(modal).not.toBeInTheDocument();
+
+    // Unmounting Settings while the control center is still open must clear modalOpen and fall back to Chat.
+    await screen.rerender(<SettingsAndChatHarness key="reopen-settings" initialShowSettings />);
+    await userEvent.click(page.getByRole("button", { name: "Plugins & Guard" }));
+    await expect.element(modal).toBeVisible();
+    expect((modal.element() as HTMLElement).dataset.cobyteModalHost).toBe("settings");
+
+    await screen.rerender(
+      <SettingsAndChatHarness key="unmount-settings" initialShowSettings={false} />,
+    );
+    await expect.element(modal).not.toBeInTheDocument();
+    expect(getPluginSlotSnapshot().modalOpen).toBe(false);
+    expect(getPluginSlotSnapshot().modalHost).toBe("chat");
+
+    await act(() => {
+      const result = applyUiControlCommand({
+        commandId: "ai-open-after-forced-settings-unmount",
+        action: "open_control_center",
+        tab: "plugins",
+      });
+      expect(result.applied).toBe(true);
+    });
+
+    await expect.element(modal).toBeVisible();
+    expect((modal.element() as HTMLElement).dataset.cobyteModalHost).toBe("chat");
+  });
+
+  it("auto-refreshes approvals on stream events, renders TTL countdowns, disables locally expired actions, and separates expired/resolved history", async () => {
+    using _store = pluginSlotStoreScope();
+    await page.viewport(1280, 900);
+
+    const BASE_NOW_MS = 1_700_000_000_000;
+    testState.setNowMs(BASE_NOW_MS);
+    if (testPrimaryEnvironmentIdAtom.atom) {
+      appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, EnvironmentId.make("env-approvals"));
+    }
+
+    let serverApprovals: Array<Record<string, unknown>> = [
+      {
+        requestId: "req-approved-old",
+        kind: "plugin-config-patch",
+        pluginId: "builtin.egress-guard",
+        riskLevel: "high",
+        reasons: ["firewall-mode-change"],
+        summary: "Earlier approved firewall update",
+        diffPreview: { before: { mode: "audit-only" }, after: { mode: "strict" } },
+        status: "approved",
+        createdAt: "2023-11-14T22:00:00.000Z",
+        createdAtMs: BASE_NOW_MS - 800_000,
+        expiresAt: "2023-11-14T22:10:00.000Z",
+        expiresAtMs: BASE_NOW_MS - 200_000,
+        resolvedAt: "2023-11-14T22:01:00.000Z",
+        resolvedBy: "desktop-user",
+      },
+    ];
+
+    testState.runCommand.mockImplementation(
+      async (call: {
+        readonly input?: { readonly pluginId?: string; readonly method?: string };
+      }) => {
+        if (call.input?.pluginId === "builtin.control-plane" && call.input?.method === "getState") {
+          return AsyncResult.success({
+            revision: 3,
+            result: {
+              activeRevision: 3,
+              mtimeMs: 1234,
+              plugins: [],
+              approvals: serverApprovals,
+            },
+          });
+        }
+        return AsyncResult.success({
+          revision: 3,
+          result: { policy: { mode: "audit-only" }, blockedCount: 0, allowedCount: 0 },
+        });
+      },
+    );
+
+    openCoByteModal("plugins", "chat");
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <CoByteControlCenterModal host="chat" />
+      </AppAtomRegistryProvider>,
+    );
+
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal).toBeVisible();
+    await expect.element(modal.getByText("Earlier approved firewall update")).toBeVisible();
+    await expect.element(modal.getByText("Recent Expired & Resolved Approvals")).toBeVisible();
+
+    // Emit approval-created while modal is already open -> modal auto-refreshes via approvalsRevision.
+    serverApprovals = [
+      {
+        requestId: "req-live-pending",
+        kind: "plugin-config-patch",
+        pluginId: "builtin.egress-guard",
+        riskLevel: "high",
+        reasons: ["firewall-relaxation"],
+        summary: "Allow api.example.com egress",
+        diffPreview: { before: { allowedHosts: [] }, after: { allowedHosts: ["api.example.com"] } },
+        status: "pending",
+        createdAt: "2023-11-14T22:13:20.000Z",
+        createdAtMs: BASE_NOW_MS,
+        expiresAt: "2023-11-14T22:23:20.000Z",
+        expiresAtMs: BASE_NOW_MS + 10 * 60_000,
+      },
+      ...serverApprovals,
+    ];
+    await act(() => {
+      handleControlPlaneStreamPayload({
+        kind: "approval-created",
+        requestId: "req-live-pending",
+        pendingApprovals: 1,
+      });
+    });
+
+    await expect.element(modal.getByText("Allow api.example.com egress")).toBeVisible();
+    await expect.element(modal.getByText("10:00")).toBeVisible();
+    const approveBtn = modal.getByRole("button", { name: "Approve & Apply" });
+    const rejectBtn = modal.getByRole("button", { name: "Reject" });
+    await expect.element(approveBtn).toBeEnabled();
+    await expect.element(rejectBtn).toBeEnabled();
+
+    // Advance wall-clock hook to < 60s remaining -> warning color and mm:ss format.
+    await act(() => {
+      testState.setNowMs(BASE_NOW_MS + 9 * 60_000 + 15_000);
+    });
+    const countdown = modal.getByText("00:45");
+    await expect.element(countdown).toBeVisible();
+    expect((countdown.element() as HTMLElement).className).toContain("text-warning");
+
+    // Advance wall-clock hook past expiresAtMs -> shows "Expired" and disables Approve/Reject immediately.
+    await act(() => {
+      testState.setNowMs(BASE_NOW_MS + 10 * 60_000 + 1_000);
+    });
+    await expect.element(modal.getByText("Expired", { exact: true })).toBeVisible();
+    await expect.element(approveBtn).toBeDisabled();
+    await expect.element(rejectBtn).toBeDisabled();
+
+    // Server emits approval-expired -> modal refreshes and moves record into Expired / Resolved section with note.
+    serverApprovals = [
+      {
+        ...serverApprovals[0],
+        status: "expired",
+        resolvedAt: "2023-11-14T22:23:21.000Z",
+        resolutionNote: "Expired before human review.",
+      },
+      serverApprovals[1]!,
+    ];
+    await act(() => {
+      handleControlPlaneStreamPayload({
+        kind: "approval-expired",
+        requestIds: ["req-live-pending"],
+        pendingApprovals: 0,
+      });
+    });
+
+    await expect.element(modal.getByText("Expired before human review.")).toBeVisible();
+    expect(getPluginSlotSnapshot().pendingApprovalCount).toBe(0);
+  });
+});

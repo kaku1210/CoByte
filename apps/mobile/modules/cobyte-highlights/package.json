@@ -1,0 +1,9 @@
+{
+  "name": "@cobyte/mobile-highlights-native",
+  "version": "0.0.0",
+  "private": true,
+  "types": "./src/CoByteHighlights.nitro.ts",
+  "peerDependencies": {
+    "react-native-nitro-modules": "*"
+  }
+}

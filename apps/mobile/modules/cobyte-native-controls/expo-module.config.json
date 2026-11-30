@@ -1,0 +1,20 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["CoByteNativeControlsModule", "CoByteKeyboardCommandsModule"],
+    "appDelegateSubscribers": [
+      "CoByteWorkspaceOrientationSubscriber",
+      "CoByteMenuDismissTouchGateSubscriber",
+      "CoByteBackgroundGraceSubscriber"
+    ]
+  },
+  "android": {
+    "modules": [
+      "expo.modules.cobytenativecontrols.CoByteNativeControlsModule",
+      "expo.modules.cobytenativecontrols.CoByteWorkspaceNavigationModule",
+      "expo.modules.cobytenativecontrols.CoByteKeyboardCommandsModule",
+      "expo.modules.cobytenativecontrols.CoByteFoldPostureModule",
+      "expo.modules.cobytenativecontrols.CoByteSecretInputModule"
+    ]
+  }
+}

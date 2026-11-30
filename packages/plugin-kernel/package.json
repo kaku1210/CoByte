@@ -1,0 +1,85 @@
+{
+  "name": "@cobyte/plugin-kernel",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./hostModules": {
+      "types": "./src/hostModules.ts",
+      "import": "./src/hostModules.ts"
+    },
+    "./revision": {
+      "types": "./src/revision.ts",
+      "import": "./src/revision.ts"
+    },
+    "./sessionGate": {
+      "types": "./src/sessionGate.ts",
+      "import": "./src/sessionGate.ts"
+    },
+    "./broker": {
+      "types": "./src/broker.ts",
+      "import": "./src/broker.ts"
+    },
+    "./storage": {
+      "types": "./src/storage.ts",
+      "import": "./src/storage.ts"
+    },
+    "./configService": {
+      "types": "./src/configService.ts",
+      "import": "./src/configService.ts"
+    },
+    "./pluginConfigSchemas": {
+      "types": "./src/pluginConfigSchemas.ts",
+      "import": "./src/pluginConfigSchemas.ts"
+    },
+    "./compiler": {
+      "types": "./src/compiler.ts",
+      "import": "./src/compiler.ts"
+    },
+    "./hooks": {
+      "types": "./src/hooks.ts",
+      "import": "./src/hooks.ts"
+    },
+    "./egressGuard": {
+      "types": "./src/egressGuard.ts",
+      "import": "./src/egressGuard.ts"
+    },
+    "./hotReload": {
+      "types": "./src/hotReload.ts",
+      "import": "./src/hotReload.ts"
+    },
+    "./mcpBridge": {
+      "types": "./src/mcpBridge.ts",
+      "import": "./src/mcpBridge.ts"
+    },
+    "./webhookGuard": {
+      "types": "./src/webhookGuard.ts",
+      "import": "./src/webhookGuard.ts"
+    },
+    "./layer": {
+      "types": "./src/layer.ts",
+      "import": "./src/layer.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@cobyte/plugin-sdk": "workspace:*",
+    "@cobyte/plugin-ui-renderer": "workspace:*",
+    "effect": "catalog:",
+    "esbuild": "0.28.2",
+    "yaml": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

@@ -1,0 +1,963 @@
+import { useAtomValue } from "@effect/atom-react";
+import { WS_METHODS, type EnvironmentId } from "@cobyte/contracts";
+import { createEnvironmentRpcCommand } from "@cobyte/client-runtime/state/runtime";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT, Var } from "gt-react";
+import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  BotIcon,
+  CheckIcon,
+  ClockIcon,
+  DownloadIcon,
+  PuzzleIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
+
+import { useNowSecond } from "~/hooks/useNowSecond";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { formatDateTimeTimestamp } from "../../timestampFormat";
+import { Button } from "../ui/button";
+import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
+import { BotsNapCatPanel } from "./BotsNapCatPanel";
+import { LegacyMigrationPanel } from "./LegacyMigrationPanel";
+import { PluginNodeRenderer } from "./PluginNodeRenderer";
+import { PluginSandboxFrame } from "./PluginSandboxFrame";
+import { TokenOptimizerXRayPanel } from "./TokenOptimizerXRayPanel";
+import {
+  closeCoByteModal,
+  registerCoByteModalHost,
+  setCoByteModalTab,
+  setPendingApprovalCount,
+  usePluginSlotState,
+  type CoByteModalHost,
+} from "./PluginSlotStore";
+
+const pluginsListCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "cobyte:plugins:list",
+  tag: WS_METHODS.pluginsList,
+});
+
+const pluginsReloadCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "cobyte:plugins:reload",
+  tag: WS_METHODS.pluginsReload,
+});
+
+const pluginsInvokeCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "cobyte:plugins:invoke",
+  tag: WS_METHODS.pluginsInvoke,
+});
+
+interface PluginListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly revision: number;
+  readonly execution: string;
+  readonly trust: string;
+  readonly status: "active" | "degraded" | "disabled";
+  readonly enabled?: boolean;
+  readonly approved?: boolean;
+  readonly config?: Readonly<Record<string, unknown>>;
+}
+
+interface ControlPlaneApprovalItem {
+  readonly requestId: string;
+  readonly kind: string;
+  readonly pluginId: string;
+  readonly riskLevel: string;
+  readonly reasons: ReadonlyArray<string>;
+  readonly summary: string;
+  readonly diffPreview: {
+    readonly before: unknown;
+    readonly after: unknown;
+  };
+  readonly status: "pending" | "approved" | "rejected" | "expired";
+  readonly createdAt: string;
+  readonly createdAtMs?: number;
+  readonly expiresAt: string;
+  readonly expiresAtMs?: number;
+  readonly resolvedAt?: string;
+  readonly resolvedBy?: string;
+  readonly resolutionNote?: string;
+}
+
+interface ControlPlaneStatePayload {
+  readonly pluginConfigPath?: string;
+  readonly pluginsDir?: string;
+  readonly mtimeMs?: number;
+  readonly activeRevision?: number;
+  readonly plugins?: ReadonlyArray<PluginListItem>;
+  readonly lastConfigDiagnostic?: {
+    readonly filePath: string;
+    readonly pluginId?: string;
+    readonly message: string;
+    readonly observedAt: string;
+  };
+  readonly lastReloadDiagnostic?: {
+    readonly pluginId: string;
+    readonly file: string;
+    readonly line: number;
+    readonly column: number;
+    readonly message: string;
+  };
+  readonly approvals?: ReadonlyArray<ControlPlaneApprovalItem>;
+}
+
+interface EgressStatusPayload {
+  readonly policy?: { readonly mode?: string };
+  readonly blockedCount?: number;
+  readonly allowedCount?: number;
+  readonly disclosures?: {
+    readonly coverageScope: string;
+    readonly verifiablePromise: string;
+    readonly tierMatrix: string;
+  };
+}
+
+interface EgressProofSummary {
+  readonly liveAttribution?: { readonly verdict?: string };
+  readonly detachedAllBlock?: {
+    readonly verdict?: string;
+    readonly probes?: ReadonlyArray<{ readonly name: string; readonly blocked: boolean }>;
+  };
+}
+
+function buildEgressKpiNode(
+  status: EgressStatusPayload | null,
+  proof: EgressProofSummary | null,
+): JsonNode {
+  const proofVerdict =
+    proof?.liveAttribution?.verdict === "pass" && proof?.detachedAllBlock?.verdict === "pass"
+      ? "PASS"
+      : proof
+        ? "CHECK"
+        : "IDLE";
+  return {
+    k: "cobyte-egress-overview",
+    t: "Card",
+    p: {
+      titleI18n: "Egress Guard L1",
+      kpiColumns: 4,
+      kpi: [
+        {
+          labelI18n: "Mode",
+          value: status?.policy?.mode ?? "audit-only",
+          tone: "info",
+        },
+        {
+          labelI18n: "Blocked",
+          value: status?.blockedCount ?? 0,
+          tone: (status?.blockedCount ?? 0) > 0 ? "warning" : "success",
+        },
+        {
+          labelI18n: "Allowed",
+          value: status?.allowedCount ?? 0,
+          tone: "neutral",
+        },
+        {
+          labelI18n: "EgressProof",
+          value: proofVerdict,
+          tone: proofVerdict === "PASS" ? "success" : "info",
+        },
+      ],
+    },
+  };
+}
+
+function resolveApprovalExpiresAtMs(item: ControlPlaneApprovalItem): number | undefined {
+  if (typeof item.expiresAtMs === "number" && Number.isFinite(item.expiresAtMs)) {
+    return item.expiresAtMs;
+  }
+  const parsed = Date.parse(item.expiresAt);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function formatRemainingMmSs(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1_000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatApprovalTimestamp(iso: string | undefined): string | null {
+  if (!iso) return null;
+  return formatDateTimeTimestamp(iso, "locale") || iso;
+}
+
+function PendingApprovalCountdown({ expiresAtMs }: { readonly expiresAtMs: number | undefined }) {
+  const gt = useGT();
+  const nowMs = useNowSecond();
+  if (expiresAtMs === undefined || !Number.isFinite(expiresAtMs)) {
+    return null;
+  }
+  const remainingMs = expiresAtMs - nowMs;
+  const isExpired = remainingMs <= 0;
+  const isWarning = !isExpired && remainingMs < 60_000;
+  return (
+    <span
+      data-cobyte-approval-countdown="true"
+      data-cobyte-approval-expired={isExpired ? "true" : "false"}
+      className={
+        isExpired
+          ? "inline-flex items-center gap-1 rounded bg-error-surface px-1.5 py-0.5 font-mono text-3xs font-medium text-error"
+          : isWarning
+            ? "inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 font-mono text-3xs font-medium text-warning"
+            : "inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground"
+      }
+    >
+      <ClockIcon className="size-3" />
+      {isExpired ? gt("Expired") : formatRemainingMmSs(remainingMs)}
+    </span>
+  );
+}
+
+function PendingApprovalCard({
+  item,
+  busy,
+  onResolve,
+}: {
+  readonly item: ControlPlaneApprovalItem;
+  readonly busy: boolean;
+  readonly onResolve: (requestId: string, decision: "approve" | "reject") => Promise<void>;
+}) {
+  const nowMs = useNowSecond();
+  const expiresAtMs = resolveApprovalExpiresAtMs(item);
+  const isLocallyExpired = expiresAtMs !== undefined && expiresAtMs - nowMs <= 0;
+
+  return (
+    <div
+      data-cobyte-approval-id={item.requestId}
+      data-cobyte-approval-status={item.status}
+      className="flex flex-col gap-1.5 rounded-md border border-warning/40 bg-background/80 p-2.5 text-xs"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-3xs text-primary">
+            {item.kind}
+          </span>
+          <span className="font-medium text-foreground">{item.summary}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <PendingApprovalCountdown expiresAtMs={expiresAtMs} />
+          <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-3xs uppercase text-warning">
+            {item.status}
+          </span>
+        </div>
+      </div>
+      <div className="font-mono text-2xs text-muted-foreground">
+        {`${item.pluginId} · ${item.reasons.join(", ")}`}
+      </div>
+      <pre className="max-h-28 overflow-auto rounded bg-muted/40 p-2 font-mono text-3xs text-foreground">
+        {JSON.stringify(item.diffPreview, null, 2)}
+      </pre>
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={busy || isLocallyExpired}
+          onClick={() => void onResolve(item.requestId, "reject")}
+        >
+          <T>Reject</T>
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="default"
+          disabled={busy || isLocallyExpired}
+          onClick={() => void onResolve(item.requestId, "approve")}
+        >
+          <CheckIcon className="size-3.5" />
+          <T>Approve &amp; Apply</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ResolvedApprovalCard({ item }: { readonly item: ControlPlaneApprovalItem }) {
+  const timestamp = formatApprovalTimestamp(item.resolvedAt ?? item.expiresAt ?? item.createdAt);
+  const statusBadgeClass =
+    item.status === "approved"
+      ? "rounded bg-success/15 px-1.5 py-0.5 font-mono text-3xs uppercase text-success"
+      : item.status === "expired"
+        ? "rounded bg-warning/15 px-1.5 py-0.5 font-mono text-3xs uppercase text-warning"
+        : "rounded bg-error-surface px-1.5 py-0.5 font-mono text-3xs uppercase text-error";
+
+  return (
+    <div
+      data-cobyte-approval-id={item.requestId}
+      data-cobyte-approval-status={item.status}
+      className="flex flex-col gap-1 rounded-md border border-border bg-background/60 p-2.5 text-xs"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+            {item.kind}
+          </span>
+          <span className="font-medium text-foreground">{item.summary}</span>
+        </div>
+        <span className={statusBadgeClass}>{item.status}</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs text-muted-foreground">
+        <span>{`${item.pluginId} · ${item.reasons.join(", ")}`}</span>
+        {timestamp ? <span>{timestamp}</span> : null}
+      </div>
+      {item.resolvedBy ? (
+        <div className="text-2xs text-muted-foreground">
+          <T>
+            Resolved by <Var>{item.resolvedBy}</Var>
+          </T>
+        </div>
+      ) : null}
+      {item.resolutionNote ? (
+        <div
+          data-cobyte-approval-note="true"
+          className="rounded bg-muted/40 px-2 py-1 text-2xs text-muted-foreground"
+        >
+          {item.resolutionNote}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalHost }) {
+  const gt = useGT();
+  const slotState = usePluginSlotState();
+  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const runList = useAtomCommand(pluginsListCommand);
+  const runReload = useAtomCommand(pluginsReloadCommand);
+  const runInvoke = useAtomCommand(pluginsInvokeCommand);
+
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [activeRevision, setActiveRevision] = useState<number | null>(null);
+  const [configMtimeMs, setConfigMtimeMs] = useState<number | undefined>(undefined);
+  const [pluginConfigPath, setPluginConfigPath] = useState<string>("");
+  const [pluginsDir, setPluginsDir] = useState<string>("");
+  const [plugins, setPlugins] = useState<ReadonlyArray<PluginListItem>>([]);
+  const [approvals, setApprovals] = useState<ReadonlyArray<ControlPlaneApprovalItem>>([]);
+  const [configDiagnostic, setConfigDiagnostic] =
+    useState<ControlPlaneStatePayload["lastConfigDiagnostic"]>(undefined);
+  const [reloadDiagnostic, setReloadDiagnostic] =
+    useState<ControlPlaneStatePayload["lastReloadDiagnostic"]>(undefined);
+  const [editingPluginId, setEditingPluginId] = useState<string | null>(null);
+  const [configDraft, setConfigDraft] = useState<string>("{}");
+  const [egressStatus, setEgressStatus] = useState<EgressStatusPayload | null>(null);
+  const [egressProof, setEgressProof] = useState<EgressProofSummary | null>(null);
+  const [showSandboxDemo, setShowSandboxDemo] = useState(false);
+  const [sandboxReady, setSandboxReady] = useState(false);
+
+  const isVisible = slotState.modalOpen && slotState.modalHost === host;
+
+  const requireEnvId = (): EnvironmentId | null => {
+    if (!environmentId) {
+      setErrorText(gt("No connected CoByte server environment."));
+      return null;
+    }
+    return environmentId;
+  };
+
+  const refreshControlPlane = async (envId: EnvironmentId) => {
+    const cpRes = await runInvoke({
+      environmentId: envId,
+      input: { pluginId: "builtin.control-plane", method: "getState", payload: {} },
+    });
+    if (AsyncResult.isSuccess(cpRes) && cpRes.value.result) {
+      const payload = cpRes.value.result as ControlPlaneStatePayload;
+      setActiveRevision(payload.activeRevision ?? cpRes.value.revision);
+      setConfigMtimeMs(payload.mtimeMs);
+      setPluginConfigPath(payload.pluginConfigPath ?? "");
+      setPluginsDir(payload.pluginsDir ?? "");
+      setPlugins(payload.plugins ?? []);
+      setConfigDiagnostic(payload.lastConfigDiagnostic);
+      setReloadDiagnostic(payload.lastReloadDiagnostic);
+      const nextApprovals = payload.approvals ?? [];
+      setApprovals(nextApprovals);
+      setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length);
+    } else {
+      const listRes = await runList({ environmentId: envId, input: {} });
+      if (AsyncResult.isSuccess(listRes)) {
+        setActiveRevision(listRes.value.activeRevision);
+        setPlugins(listRes.value.plugins as ReadonlyArray<PluginListItem>);
+      } else {
+        setErrorText(gt("Failed to load CoByte plugin registry."));
+      }
+    }
+
+    const egressRes = await runInvoke({
+      environmentId: envId,
+      input: { pluginId: "builtin.egress-guard", method: "status", payload: {} },
+    });
+    if (AsyncResult.isSuccess(egressRes) && egressRes.value.result) {
+      setEgressStatus(egressRes.value.result as EgressStatusPayload);
+    }
+  };
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks mounted modal hosts so AI commands target a live host and unmount clears stale open state
+  useEffect(() => registerCoByteModalHost(host), [host]);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- fetches live CoByte control-plane state from the server when the modal opens or config/approval revisions advance
+  useEffect(() => {
+    if (!isVisible || !environmentId) return;
+    let cancelled = false;
+    const rev = slotState.configRevision;
+    const approvalsRev = slotState.approvalsRevision;
+    void (async () => {
+      const cpRes = await runInvoke({
+        environmentId,
+        input: {
+          pluginId: "builtin.control-plane",
+          method: "getState",
+          payload: { rev, approvalsRev },
+        },
+      });
+      if (cancelled) return;
+      if (AsyncResult.isSuccess(cpRes) && cpRes.value.result) {
+        const payload = cpRes.value.result as ControlPlaneStatePayload;
+        setActiveRevision(payload.activeRevision ?? cpRes.value.revision);
+        setConfigMtimeMs(payload.mtimeMs);
+        setPluginConfigPath(payload.pluginConfigPath ?? "");
+        setPluginsDir(payload.pluginsDir ?? "");
+        setPlugins(payload.plugins ?? []);
+        setConfigDiagnostic(payload.lastConfigDiagnostic);
+        setReloadDiagnostic(payload.lastReloadDiagnostic);
+        const nextApprovals = payload.approvals ?? [];
+        setApprovals(nextApprovals);
+        setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length);
+      } else {
+        const listRes = await runList({ environmentId, input: {} });
+        if (cancelled) return;
+        if (AsyncResult.isSuccess(listRes)) {
+          setActiveRevision(listRes.value.activeRevision);
+          setPlugins(listRes.value.plugins as ReadonlyArray<PluginListItem>);
+        }
+      }
+      const egressRes = await runInvoke({
+        environmentId,
+        input: { pluginId: "builtin.egress-guard", method: "status", payload: {} },
+      });
+      if (!cancelled && AsyncResult.isSuccess(egressRes) && egressRes.value.result) {
+        setEgressStatus(egressRes.value.result as EgressStatusPayload);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isVisible,
+    environmentId,
+    runInvoke,
+    runList,
+    slotState.configRevision,
+    slotState.approvalsRevision,
+  ]);
+
+  const handleLoadPlugins = async () => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleReloadPlugins = async () => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const res = await runReload({ environmentId: envId, input: {} });
+    if (AsyncResult.isSuccess(res)) {
+      await refreshControlPlane(envId);
+    } else {
+      setErrorText(gt("Plugin reload failed."));
+    }
+    setBusy(false);
+  };
+
+  const handleTogglePlugin = async (plugin: PluginListItem) => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const nextEnabled = !(plugin.enabled ?? plugin.status === "active");
+    const res = await runInvoke({
+      environmentId: envId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "setEnabled",
+        payload: {
+          pluginId: plugin.id,
+          enabled: nextEnabled,
+          ...(configMtimeMs !== undefined ? { expectedMtimeMs: configMtimeMs } : {}),
+        },
+      },
+    });
+    if (!AsyncResult.isSuccess(res)) {
+      setErrorText(gt("Failed to update plugin enabled state."));
+    }
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleOpenConfigEditor = (plugin: PluginListItem) => {
+    if (editingPluginId === plugin.id) {
+      setEditingPluginId(null);
+      return;
+    }
+    setEditingPluginId(plugin.id);
+    setConfigDraft(JSON.stringify(plugin.config ?? {}, null, 2));
+  };
+
+  const handleSavePluginConfig = async (pluginId: string) => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(configDraft);
+    } catch {
+      setErrorText(gt("Invalid JSON in plugin config editor."));
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setErrorText(gt("Plugin config must be a JSON object."));
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    const res = await runInvoke({
+      environmentId: envId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "patchConfig",
+        payload: {
+          pluginId,
+          patch: parsed,
+          ...(configMtimeMs !== undefined ? { expectedMtimeMs: configMtimeMs } : {}),
+        },
+      },
+    });
+    if (AsyncResult.isSuccess(res)) {
+      setEditingPluginId(null);
+    } else {
+      setErrorText(gt("Failed to save plugin config (validation or concurrent edit conflict)."));
+    }
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleResolveApproval = async (requestId: string, decision: "approve" | "reject") => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const res = await runInvoke({
+      environmentId: envId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "resolveApproval",
+        payload: { requestId, decision },
+      },
+    });
+    if (!AsyncResult.isSuccess(res)) {
+      setErrorText(gt("Failed to resolve approval request."));
+    }
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleRunEgressProof = async () => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const res = await runInvoke({
+      environmentId: envId,
+      input: { pluginId: "builtin.egress-guard", method: "runProof", payload: {} },
+    });
+    if (AsyncResult.isSuccess(res) && res.value.result) {
+      setEgressProof(res.value.result as EgressProofSummary);
+    } else {
+      setErrorText(gt("Failed to execute dual-segment EgressProof."));
+    }
+    setBusy(false);
+  };
+
+  const pendingApprovals = approvals.filter((item) => item.status === "pending");
+  const historyApprovals = approvals.filter((item) => item.status !== "pending");
+
+  return (
+    <Dialog
+      open={isVisible}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeCoByteModal();
+      }}
+    >
+      <DialogPopup
+        data-cobyte-control-center="true"
+        data-cobyte-modal-host={host}
+        className="max-h-[85dvh] overflow-hidden sm:max-w-3xl"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            <span className="flex items-center gap-2 pr-8">
+              <ShieldCheckIcon className="size-4 shrink-0 text-primary" />
+              <T>CoByte Plugins &amp; Data Importer</T>
+            </span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="flex shrink-0 items-center gap-2 border-y border-border bg-muted/30 px-6 py-2">
+          <Button
+            type="button"
+            size="xs"
+            variant={slotState.modalTab === "plugins" ? "default" : "ghost"}
+            onClick={() => setCoByteModalTab("plugins")}
+          >
+            <PuzzleIcon className="size-3.5" />
+            <T>Plugins &amp; Egress Guard</T>
+            {pendingApprovals.length > 0 ? (
+              <span className="ml-1 rounded-full bg-warning/20 px-1.5 font-mono text-3xs text-warning">
+                {pendingApprovals.length}
+              </span>
+            ) : null}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={slotState.modalTab === "xray" ? "default" : "ghost"}
+            onClick={() => setCoByteModalTab("xray")}
+          >
+            <ActivityIcon className="size-3.5" />
+            <T>Context X-Ray</T>
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={slotState.modalTab === "bots" ? "default" : "ghost"}
+            onClick={() => setCoByteModalTab("bots")}
+          >
+            <BotIcon className="size-3.5" />
+            <T>Bots &amp; Channels</T>
+            {slotState.pendingDecisionGateCount > 0 ? (
+              <span className="ml-1 rounded-full bg-warning/20 px-1.5 font-mono text-3xs text-warning">
+                {slotState.pendingDecisionGateCount}
+              </span>
+            ) : null}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={slotState.modalTab === "import" ? "default" : "ghost"}
+            onClick={() => setCoByteModalTab("import")}
+          >
+            <DownloadIcon className="size-3.5" />
+            <T>Import into CoByte</T>
+          </Button>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          {errorText ? (
+            <div className="rounded-md border border-error/30 bg-error-surface px-3 py-2 text-xs text-error">
+              {errorText}
+            </div>
+          ) : null}
+
+          {slotState.modalTab === "plugins" ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+                  <span>
+                    <T>
+                      Active revision: <Var>{activeRevision ?? "-"}</Var>
+                    </T>
+                  </span>
+                  {pluginConfigPath ? (
+                    <span className="font-mono text-2xs">{pluginConfigPath}</span>
+                  ) : null}
+                  {pluginsDir ? <span className="font-mono text-2xs">{pluginsDir}</span> : null}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void handleLoadPlugins()}
+                  >
+                    <RefreshCwIcon className="size-3.5" />
+                    <T>Refresh Registry</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void handleReloadPlugins()}
+                  >
+                    <T>Hot Reload</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={busy}
+                    onClick={() => void handleRunEgressProof()}
+                  >
+                    <T>Run EgressProof</T>
+                  </Button>
+                </div>
+              </div>
+
+              {configDiagnostic || reloadDiagnostic ? (
+                <section className="flex flex-col gap-1.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs">
+                  <div className="flex items-center gap-1.5 font-medium text-warning">
+                    <AlertTriangleIcon className="size-3.5" />
+                    <T>Hot-Reload Diagnostic (Previous Valid State Kept)</T>
+                  </div>
+                  {configDiagnostic ? (
+                    <div className="font-mono text-2xs text-foreground">
+                      {`${configDiagnostic.pluginId ?? "plugins.yml"}: ${configDiagnostic.message}`}
+                    </div>
+                  ) : null}
+                  {reloadDiagnostic ? (
+                    <div className="font-mono text-2xs text-foreground">
+                      {`${reloadDiagnostic.pluginId} (${reloadDiagnostic.file}:${reloadDiagnostic.line}:${reloadDiagnostic.column}): ${reloadDiagnostic.message}`}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {approvals.length > 0 ? (
+                <section
+                  data-cobyte-approvals-section="true"
+                  className={
+                    pendingApprovals.length > 0
+                      ? "flex flex-col gap-3 rounded-lg border border-warning/40 bg-muted/20 p-3"
+                      : "flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3"
+                  }
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <ShieldAlertIcon
+                      className={
+                        pendingApprovals.length > 0
+                          ? "size-4 text-warning"
+                          : "size-4 text-muted-foreground"
+                      }
+                    />
+                    <T>
+                      Privileged Permission Approvals (<Var>{pendingApprovals.length}</Var> pending)
+                    </T>
+                  </div>
+                  {pendingApprovals.length > 0 ? (
+                    <div data-cobyte-pending-approvals-list="true" className="flex flex-col gap-2">
+                      {pendingApprovals.map((item) => (
+                        <PendingApprovalCard
+                          key={item.requestId}
+                          item={item}
+                          busy={busy}
+                          onResolve={handleResolveApproval}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                  {historyApprovals.length > 0 ? (
+                    <div data-cobyte-resolved-approvals-list="true" className="flex flex-col gap-2">
+                      <div className="text-2xs font-medium text-muted-foreground">
+                        <T>Recent Expired &amp; Resolved Approvals</T>
+                      </div>
+                      {historyApprovals.map((item) => (
+                        <ResolvedApprovalCard key={item.requestId} item={item} />
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              <PluginNodeRenderer node={buildEgressKpiNode(egressStatus, egressProof)} />
+
+              {egressStatus?.disclosures ? (
+                <section className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+                  <div className="font-medium text-foreground">
+                    <T>Egress Security Boundaries (Honest Disclosures)</T>
+                  </div>
+                  <p>{egressStatus.disclosures.coverageScope}</p>
+                  <p>{egressStatus.disclosures.verifiablePromise}</p>
+                  <p>{egressStatus.disclosures.tierMatrix}</p>
+                </section>
+              ) : null}
+
+              <section className="flex flex-col gap-2">
+                <div className="text-xs font-medium text-foreground">
+                  <T>Registered Plugins</T>
+                </div>
+                {plugins.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Click Refresh Registry to inspect live plugins from the CoByte server.</T>
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {plugins.map((plugin) => {
+                      const isEnabled = plugin.enabled ?? plugin.status === "active";
+                      const isEditing = editingPluginId === plugin.id;
+                      return (
+                        <div
+                          key={plugin.id}
+                          data-cobyte-plugin-card={plugin.id}
+                          className="flex flex-col gap-2 rounded-md border border-border bg-background/60 p-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-foreground">{plugin.name}</span>
+                            <div className="flex items-center gap-1">
+                              <span
+                                className={
+                                  plugin.status === "active"
+                                    ? "rounded bg-success/15 px-1.5 py-0.5 font-mono text-3xs text-success"
+                                    : plugin.status === "degraded"
+                                      ? "rounded bg-warning/15 px-1.5 py-0.5 font-mono text-3xs text-warning"
+                                      : "rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground"
+                                }
+                              >
+                                {plugin.status}
+                              </span>
+                              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                                {`r${plugin.revision}`}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="font-mono text-2xs text-muted-foreground">
+                            {`${plugin.id} · ${plugin.trust} · ${plugin.execution}`}
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant={isEnabled ? "outline" : "default"}
+                              disabled={busy}
+                              onClick={() => void handleTogglePlugin(plugin)}
+                            >
+                              {isEnabled ? gt("Disable") : gt("Enable")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => handleOpenConfigEditor(plugin)}
+                            >
+                              <SlidersHorizontalIcon className="size-3" />
+                              <T>Config</T>
+                            </Button>
+                          </div>
+                          {isEditing ? (
+                            <div className="flex flex-col gap-1.5 border-t border-border pt-2">
+                              <textarea
+                                value={configDraft}
+                                onChange={(e) => setConfigDraft(e.currentTarget.value)}
+                                rows={5}
+                                aria-label={gt("Plugin JSON configuration")}
+                                className="w-full rounded border border-border bg-background p-2 font-mono text-3xs text-foreground"
+                              />
+                              <div className="flex justify-end gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() => setEditingPluginId(null)}
+                                >
+                                  <T>Cancel</T>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="default"
+                                  disabled={busy}
+                                  onClick={() => void handleSavePluginConfig(plugin.id)}
+                                >
+                                  <T>Save &amp; Hot Reload</T>
+                                </Button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">
+                    <T>Track-2 Sandbox Frame Self-Check</T>
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setShowSandboxDemo((prev) => !prev)}
+                  >
+                    {showSandboxDemo ? gt("Hide Sandbox Preview") : gt("Test Sandbox Frame")}
+                  </Button>
+                </div>
+                {showSandboxDemo ? (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs text-muted-foreground">
+                      <T>
+                        Handshake status: <Var>{sandboxReady ? "nonce-verified" : "waiting"}</Var>
+                      </T>
+                    </span>
+                    <PluginSandboxFrame
+                      pluginId="builtin.sandbox-selfcheck"
+                      title={gt("CoByte Sandbox Self-Check")}
+                      html="<div style='font-family:sans-serif;padding:12px;font-size:12px;'>Track-2 opaque origin sandbox active (allow-scripts only, no allow-forms).</div>"
+                      onMessage={(envelope) => {
+                        if (envelope.type === "ready") setSandboxReady(true);
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </section>
+            </>
+          ) : slotState.modalTab === "xray" ? (
+            <TokenOptimizerXRayPanel
+              environmentId={environmentId}
+              configMtimeMs={configMtimeMs}
+              onConfigSaved={() => {
+                if (environmentId) {
+                  void refreshControlPlane(environmentId);
+                }
+              }}
+            />
+          ) : slotState.modalTab === "bots" ? (
+            <BotsNapCatPanel
+              environmentId={environmentId}
+              configMtimeMs={configMtimeMs}
+              onConfigSaved={() => {
+                if (environmentId) {
+                  void refreshControlPlane(environmentId);
+                }
+              }}
+            />
+          ) : (
+            <LegacyMigrationPanel
+              environmentId={environmentId}
+              active={isVisible && slotState.modalTab === "import"}
+              mode="panel"
+            />
+          )}
+        </div>
+      </DialogPopup>
+    </Dialog>
+  );
+}

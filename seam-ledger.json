@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "version": "v0.1-lite",
+  "seams": [
+    {
+      "id": "rpc-plugins",
+      "file": "packages/contracts/src/rpc.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "rpc-auth",
+      "file": "apps/server/src/{auth/RpcAuthorization.ts,observability/RpcInstrumentation.ts}",
+      "anchor": "both",
+      "tagCount": 2,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "capability-plugins",
+      "file": "packages/contracts/src/environment.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "kernel-mount",
+      "file": "apps/server/src/server.ts",
+      "anchor": "both",
+      "tagCount": 2,
+      "mode": "strict",
+      "driftThresholdPct": 5,
+      "review": "auto",
+      "cutOrder": "W1",
+      "note": "静态 import 是 knip kernel workspace 闭包前提；含 PluginControlPlane/ServerSecretStore 与 PluginWebhookHttp.routeLayer 挂载；另含 ws.ts handler 块 tag seam:plugins-rpc-handlers"
+    },
+    {
+      "id": "plugins-rpc-handlers",
+      "file": "apps/server/src/ws.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "plugin-kv-migration",
+      "file": "apps/server/src/persistence/Migrations.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1",
+      "note": "Migration #124 (124_PluginKv.ts) 恒为当前最后 1 张；上游先占号则顺延并同步本台账"
+    },
+    {
+      "id": "schedule-bridge",
+      "file": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "outbox-notify",
+      "file": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "anchor": "block",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "secret-ns-broker",
+      "file": "apps/server/src/secrets/SecretResolver.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 8,
+      "review": "auto",
+      "cutOrder": "W1"
+    },
+    {
+      "id": "open-session-rev-pin",
+      "file": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "anchor": "both",
+      "tagCount": 3,
+      "mode": "strict",
+      "driftThresholdPct": 3,
+      "review": "manual",
+      "cutOrder": "W3",
+      "note": "两阶段：prepareMcpSession 前 + adapter.openSession 前；ThreadSessionGate 临界区"
+    },
+    {
+      "id": "run-turn-contrib",
+      "file": "apps/server/src/orchestration-v2/RunExecutionService.ts",
+      "anchor": "both",
+      "tagCount": 2,
+      "mode": "strict",
+      "driftThresholdPct": 3,
+      "review": "manual",
+      "cutOrder": "W3",
+      "note": "/compact 判定行不得触碰"
+    },
+    {
+      "id": "egress-guard-mount",
+      "file": "apps/{server/src/outboundHttp.ts,desktop/src/main.ts}",
+      "anchor": "both",
+      "tagCount": 2,
+      "mode": "strict",
+      "driftThresholdPct": 3,
+      "review": "manual",
+      "cutOrder": "W4",
+      "note": "Desktop main.ts session.setProxy(proxyBypassRules:'') 同卡联审"
+    },
+    {
+      "id": "mcp-dynamic-bridge",
+      "file": "apps/server/src/mcp/McpHttpServer.ts",
+      "anchor": "both",
+      "tagCount": 1,
+      "mode": "strict",
+      "driftThresholdPct": 3,
+      "review": "manual",
+      "cutOrder": "W5"
+    },
+    {
+      "id": "ui-slots-v01",
+      "file": "apps/web/src/components/{chat/RightPanelSurfaceContent.tsx,settings/SettingsSidebarNav.tsx,chat/MessagesTimeline.tsx,ChatView.tsx}",
+      "anchor": "both",
+      "tagCount": 4,
+      "mode": "strict",
+      "driftThresholdPct": 3,
+      "review": "manual",
+      "cutOrder": "W7",
+      "note": "v0.1 仅 4 Slot；composerItem/sidebarView/composerBanner 归 v0.2 子项"
+    }
+  ],
+  "totals": {
+    "seams": 14,
+    "files": 16,
+    "estDiffLines": 585
+  }
+}

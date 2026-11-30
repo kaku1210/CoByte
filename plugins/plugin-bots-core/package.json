@@ -1,0 +1,23 @@
+{
+  "name": "@cobyte/plugin-bots-core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@cobyte/plugin-kernel": "workspace:*",
+    "@cobyte/plugin-sdk": "workspace:*",
+    "@cobyte/plugin-ui-renderer": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  }
+}
