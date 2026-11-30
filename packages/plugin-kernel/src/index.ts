@@ -1,4 +1,14 @@
 export type { CoBytePluginManifest, PluginRuntimeDescriptor } from "@cobyte/plugin-sdk/manifest";
+export {
+  isApiVersionCompatible,
+  resolveHostPlatform,
+  selectRegistryAssetForPlatform,
+  type PluginHostPlatform,
+  type PluginRegistryAsset,
+  type PluginRegistryDocument,
+  type PluginRegistryEntry,
+  type SignedPluginRegistryEnvelope,
+} from "@cobyte/plugin-sdk/registry";
 export * from "./hostModules.ts";
 export * from "./compiler.ts";
 export * from "./revision.ts";
@@ -10,6 +20,8 @@ export * from "./pluginConfigSchemas.ts";
 export * from "./hooks.ts";
 export * from "./egressGuard.ts";
 export * from "./hotReload.ts";
+export * from "./tarExtract.ts";
+export * from "./installer.ts";
 export * from "./mcpBridge.ts";
 export * from "./webhookGuard.ts";
 export * from "./layer.ts";

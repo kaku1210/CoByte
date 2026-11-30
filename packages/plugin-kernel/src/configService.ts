@@ -9,14 +9,16 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as YAML from "yaml";
 
+export interface PluginsYamlPluginEntry {
+  readonly enabled?: boolean;
+  readonly activeVersion?: string;
+  readonly previousVersion?: string;
+  readonly config?: Readonly<Record<string, unknown>>;
+}
+
 export interface PluginsYamlDocument {
   readonly schemaVersion: 1;
-  readonly plugins: Readonly<
-    Record<
-      string,
-      { readonly enabled?: boolean; readonly config?: Readonly<Record<string, unknown>> }
-    >
-  >;
+  readonly plugins: Readonly<Record<string, PluginsYamlPluginEntry>>;
 }
 
 export class StaleConfigWriteError extends Schema.TaggedError<StaleConfigWriteError>()(
@@ -58,6 +60,8 @@ export interface PluginConfigServiceHandle {
     readonly pluginId: string;
     readonly expectedMtimeMs: number;
     readonly enabled?: boolean | undefined;
+    readonly activeVersion?: string | null | undefined;
+    readonly previousVersion?: string | null | undefined;
     readonly config?: Readonly<Record<string, unknown>> | undefined;
   }) => Effect.Effect<PluginConfigSnapshot, StaleConfigWriteError | ConfigWriteIoError>;
 }
@@ -215,6 +219,14 @@ export const makePluginConfigService = Effect.fn("pluginKernel.makePluginConfigS
         }
 
         const prevEntry = current.document.plugins[input.pluginId] ?? {};
+        const nextActiveVersion =
+          input.activeVersion === null
+            ? undefined
+            : (input.activeVersion ?? prevEntry.activeVersion);
+        const nextPreviousVersion =
+          input.previousVersion === null
+            ? undefined
+            : (input.previousVersion ?? prevEntry.previousVersion);
         const nextDocument: PluginsYamlDocument = {
           schemaVersion: 1,
           plugins: {
@@ -225,6 +237,10 @@ export const makePluginConfigService = Effect.fn("pluginKernel.makePluginConfigS
                 : prevEntry.enabled !== undefined
                   ? { enabled: prevEntry.enabled }
                   : {}),
+              ...(nextActiveVersion !== undefined ? { activeVersion: nextActiveVersion } : {}),
+              ...(nextPreviousVersion !== undefined
+                ? { previousVersion: nextPreviousVersion }
+                : {}),
               ...(input.config !== undefined
                 ? { config: input.config }
                 : prevEntry.config !== undefined

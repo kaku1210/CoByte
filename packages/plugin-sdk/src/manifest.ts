@@ -11,6 +11,24 @@ export type PluginExecutionTier = typeof PluginExecutionTier.Type;
 export const PluginTrustLevel = Schema.Literals(["builtin", "local-dev", "community"]);
 export type PluginTrustLevel = typeof PluginTrustLevel.Type;
 
+export const PluginEntryMode = Schema.Literals(["prebuilt", "source"]);
+export type PluginEntryMode = typeof PluginEntryMode.Type;
+
+export const PluginRuntimeKind = Schema.Literals([
+  "pure-js",
+  "child-process-native",
+  "desktop-main",
+]);
+export type PluginRuntimeKind = typeof PluginRuntimeKind.Type;
+
+export const PluginClientAssetEntry = Schema.Struct({
+  path: Schema.String,
+  sha256: Schema.String,
+  mimeType: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.Literals(["esm", "wasm", "css", "asset"])),
+});
+export type PluginClientAssetEntry = typeof PluginClientAssetEntry.Type;
+
 export const PluginHookName = Schema.Literals([
   "agent.open.before",
   "agent.turn.before",
@@ -69,10 +87,15 @@ export type PluginPanelContribution = typeof PluginPanelContribution.Type;
 export const CoBytePluginManifest = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
+  description: Schema.optionalKey(Schema.String),
   version: Schema.String,
   apiVersion: Schema.String,
+  minApiVersion: Schema.optionalKey(Schema.String),
   execution: PluginExecutionTier,
   trust: PluginTrustLevel,
+  entryMode: Schema.optionalKey(PluginEntryMode),
+  runtimeKind: Schema.optionalKey(PluginRuntimeKind),
+  defaultEnabled: Schema.optionalKey(Schema.Boolean),
   entry: Schema.optionalKey(
     Schema.Struct({
       server: Schema.optionalKey(Schema.String),
@@ -80,6 +103,7 @@ export const CoBytePluginManifest = Schema.Struct({
       sandboxHtml: Schema.optionalKey(Schema.String),
     }),
   ),
+  clientAssets: Schema.optionalKey(Schema.Array(PluginClientAssetEntry)),
   permissions: Schema.Struct({
     rpcScopes: Schema.optionalKey(Schema.Array(Schema.String)),
     networkHosts: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -138,6 +162,11 @@ export const PluginRuntimeDescriptor = Schema.Struct({
   revision: Schema.Number,
   execution: PluginExecutionTier,
   trust: PluginTrustLevel,
+  entryMode: Schema.optionalKey(PluginEntryMode),
+  runtimeKind: Schema.optionalKey(PluginRuntimeKind),
+  bundled: Schema.optionalKey(Schema.Boolean),
+  overridden: Schema.optionalKey(Schema.Boolean),
+  restartRequired: Schema.optionalKey(Schema.Boolean),
   status: Schema.Literals(["active", "degraded", "disabled"]),
   localeHash: Schema.optionalKey(Schema.String),
 });

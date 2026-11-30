@@ -13,6 +13,10 @@
       "types": "./src/manifest.ts",
       "import": "./src/manifest.ts"
     },
+    "./registry": {
+      "types": "./src/registry.ts",
+      "import": "./src/registry.ts"
+    },
     "./bridge": {
       "types": "./src/bridge.ts",
       "import": "./src/bridge.ts"

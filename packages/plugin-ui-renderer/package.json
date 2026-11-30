@@ -16,6 +16,10 @@
     "./sandboxBridge": {
       "types": "./src/sandboxBridge.ts",
       "import": "./src/sandboxBridge.ts"
+    },
+    "./moduleProtocol": {
+      "types": "./src/moduleProtocol.ts",
+      "import": "./src/moduleProtocol.ts"
     }
   },
   "scripts": {

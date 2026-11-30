@@ -37,7 +37,9 @@ import * as PluginSdk from "@cobyte/plugin-sdk";
 import * as PluginSdkBridge from "@cobyte/plugin-sdk/bridge";
 import * as PluginSdkCacheGuard from "@cobyte/plugin-sdk/cacheGuard";
 import * as PluginSdkManifest from "@cobyte/plugin-sdk/manifest";
+import * as PluginSdkRegistry from "@cobyte/plugin-sdk/registry";
 import * as PluginSdkServer from "@cobyte/plugin-sdk/server";
+import * as PluginUiModuleProtocol from "@cobyte/plugin-ui-renderer/moduleProtocol";
 import * as PluginUiProtocol from "@cobyte/plugin-ui-renderer/protocol";
 import * as PluginUiSandboxBridge from "@cobyte/plugin-ui-renderer/sandboxBridge";
 
@@ -150,7 +152,9 @@ export function createDefaultHostModuleMap(): ReadonlyMap<string, unknown> {
     ["@cobyte/plugin-sdk/bridge", PluginSdkBridge],
     ["@cobyte/plugin-sdk/cacheGuard", PluginSdkCacheGuard],
     ["@cobyte/plugin-sdk/manifest", PluginSdkManifest],
+    ["@cobyte/plugin-sdk/registry", PluginSdkRegistry],
     ["@cobyte/plugin-sdk/server", PluginSdkServer],
+    ["@cobyte/plugin-ui-renderer/moduleProtocol", PluginUiModuleProtocol],
     ["@cobyte/plugin-ui-renderer/protocol", PluginUiProtocol],
     ["@cobyte/plugin-ui-renderer/sandboxBridge", PluginUiSandboxBridge],
     ["node:path", NodePath],
