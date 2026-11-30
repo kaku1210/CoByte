@@ -44,6 +44,10 @@ import {
 } from "./lib/cli-external-packages.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
+import {
+  assertCleanPackagedArtifacts,
+  pruneStagedArtifactBloat,
+} from "./lib/packaged-artifact-hygiene.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 
@@ -164,7 +168,9 @@ const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
   mac: {
     cliFlag: "--mac",
     defaultTarget: "dmg",
-    archChoices: ["arm64", "x64", "universal"],
+    // Standard CoByte releases ship independent darwin-arm64 (primary) and darwin-x64 (legacy Intel)
+    // DMGs rather than universal fat bundles.
+    archChoices: ["arm64", "x64"],
   },
   linux: {
     cliFlag: "--linux",
@@ -244,22 +250,6 @@ export class KeyringNativePackageMissingError extends Schema.TaggedError<Keyring
   }
 }
 
-export class ClerkPasskeyNativePackageMissingError extends Schema.TaggedError<ClerkPasskeyNativePackageMissingError>()(
-  "ClerkPasskeyNativePackageMissingError",
-  {
-    packageName: Schema.String,
-    binaryFileName: Schema.String,
-    packageEntryPath: Schema.String,
-    platform: BuildPlatform,
-    arch: BuildArch,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Clerk passkey native package is missing: ${this.packageName}`;
-  }
-}
-
 export class UnsupportedHostBuildPlatformError extends Schema.TaggedError<UnsupportedHostBuildPlatformError>()(
   "UnsupportedHostBuildPlatformError",
   {
@@ -280,6 +270,9 @@ export class UnsupportedDesktopBuildArchitectureError extends Schema.TaggedError
   },
 ) {
   override get message(): string {
+    if (this.platform === "mac" && this.arch === "universal") {
+      return "Unsupported architecture 'universal' for mac: CoByte builds independent per-architecture macOS packages (--arch arm64 primary, --arch x64 optional legacy Intel) and does not ship universal fat DMGs.";
+    }
     return `Unsupported architecture '${this.arch}' for ${this.platform}.`;
   }
 }
@@ -1039,6 +1032,19 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   "!**/*.map",
   "!**/*.d.cts",
+  "!**/*.patch",
+  "!**/*.pdb",
+  "!**/*.glb",
+  "!patches",
+  "!patches/**/*",
+  "!apps/desktop/bundled-plugins",
+  "!apps/desktop/bundled-plugins/**/*",
+  "!apps/desktop/prod-resources/bundled-plugins",
+  "!apps/desktop/prod-resources/bundled-plugins/**/*",
+  "!apps/desktop/resources/resource-monitor",
+  "!apps/desktop/resources/resource-monitor/**/*",
+  "!apps/desktop/prod-resources/resource-monitor",
+  "!apps/desktop/prod-resources/resource-monitor/**/*",
   "!apps/desktop/resources/browser-secret",
   "!apps/desktop/resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/browser-secret",
@@ -1091,8 +1097,15 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   "**/node_modules/@cursor/sdk-*/**",
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*",
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*/**",
+  "**/node_modules/node-pty/third_party/conpty",
+  "**/node_modules/node-pty/third_party/conpty/**",
   "**/node_modules/.bin",
   "**/node_modules/.bin/**",
+  "patches",
+  "patches/**",
+  "**/*.patch",
+  "**/*.pdb",
+  "**/*.glb",
   "**/*.map",
 ] as const;
 
@@ -1141,6 +1154,10 @@ export const WSL_RUNTIME_EXTRA_RESOURCES = [
   WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
 ] as const;
 export const DESKTOP_EXTRA_RESOURCES = [
+  {
+    from: "apps/desktop/prod-resources/bundled-plugins",
+    to: "bundled-plugins",
+  },
   {
     from: "apps/desktop/prod-resources/cursor-sdk",
     to: "node_modules/@cursor",
@@ -1515,38 +1532,15 @@ export const stageCursorSdkPlatformPackages = Effect.fn("stageCursorSdkPlatformP
   },
 );
 
-export interface ClerkPasskeyNativeArtifact {
+export interface PlatformNativeArtifact {
   readonly packageName: string;
   readonly binaryFileName: string;
-}
-
-export function resolveClerkPasskeyNativeArtifacts(
-  platform: typeof BuildPlatform.Type,
-  arch: typeof BuildArch.Type,
-): readonly ClerkPasskeyNativeArtifact[] {
-  const architectures = arch === "universal" ? (["arm64", "x64"] as const) : [arch];
-
-  if (platform === "mac") {
-    return architectures.map((architecture) => ({
-      packageName: `@clerk/electron-passkeys-darwin-${architecture}`,
-      binaryFileName: `electron-passkeys.darwin-${architecture}.node`,
-    }));
-  }
-
-  if (platform === "win") {
-    return architectures.map((architecture) => ({
-      packageName: `@clerk/electron-passkeys-win32-${architecture}-msvc`,
-      binaryFileName: `electron-passkeys.win32-${architecture}-msvc.node`,
-    }));
-  }
-
-  return [];
 }
 
 export function resolveKeyringNativeArtifacts(
   platform: typeof BuildPlatform.Type,
   arch: typeof BuildArch.Type,
-): readonly ClerkPasskeyNativeArtifact[] {
+): readonly PlatformNativeArtifact[] {
   const architectures = arch === "universal" ? (["arm64", "x64"] as const) : [arch];
 
   if (platform === "mac") {
@@ -1588,37 +1582,6 @@ const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(funct
       try: () => packageRequire.resolve(`${artifact.packageName}/${artifact.binaryFileName}`),
       catch: (cause) =>
         new KeyringNativePackageMissingError({
-          packageName: artifact.packageName,
-          binaryFileName: artifact.binaryFileName,
-          packageEntryPath,
-          platform,
-          arch,
-          cause,
-        }),
-    });
-    yield* fs.copyFile(sourcePath, path.join(packageDir, artifact.binaryFileName));
-  }
-});
-
-// Stage pnpm-nested Clerk binaries beside index.js so the loader finds them and electron-builder unpacks them.
-const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinaries")(function* (
-  stageAppDir: string,
-  platform: typeof BuildPlatform.Type,
-  arch: typeof BuildArch.Type,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const packageEntryPath = yield* fs.realPath(
-    path.join(stageAppDir, "node_modules", "@clerk", "electron-passkeys", "index.js"),
-  );
-  const packageDir = path.dirname(packageEntryPath);
-  const packageRequire = NodeModule.createRequire(packageEntryPath);
-
-  for (const artifact of resolveClerkPasskeyNativeArtifacts(platform, arch)) {
-    const sourcePath = yield* Effect.try({
-      try: () => packageRequire.resolve(artifact.packageName),
-      catch: (cause) =>
-        new ClerkPasskeyNativePackageMissingError({
           packageName: artifact.packageName,
           binaryFileName: artifact.binaryFileName,
           packageEntryPath,
@@ -3268,6 +3231,12 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     }),
     { label: "vp install --prod (server sidecar)", verbose: input.verbose },
   );
+  // Strip build-time patches, debug PDBs, and duplicate node-pty sources AFTER pnpm install and BEFORE ASAR packing.
+  yield* pruneStagedArtifactBloat({
+    stageDir: serverStageDir,
+    platform: "win",
+    arch: input.arch === "universal" ? "x64" : input.arch,
+  });
 
   yield* Effect.log("[desktop-artifact] Packing server.asar...");
   yield* fs.makeDirectory(path.dirname(input.asarPath), { recursive: true });
@@ -3437,6 +3406,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
   readonly targetArch: typeof BuildArch.Type;
   readonly appVersion: string;
   readonly expectWslRuntime?: boolean;
+  readonly expectBundledPlugins?: boolean;
   readonly fileLimit?: number;
   readonly verbose?: boolean;
 }) {
@@ -3639,6 +3609,13 @@ export const validateWindowsPackagedPayload = Effect.fn(
     });
   }
 
+  yield* assertCleanPackagedArtifacts({
+    resourcesDir,
+    platform: "win",
+    arch: input.targetArch === "universal" ? "x64" : input.targetArch,
+    expectBundledPlugins: input.expectBundledPlugins ?? false,
+  });
+
   yield* verifyWindowsPackagedRuntime({
     packagedAppDir,
     appExecutableName: input.appExecutableName,
@@ -3662,7 +3639,13 @@ export class MacPackagedAppMissingError extends Schema.TaggedError<MacPackagedAp
 }
 
 export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMacPackagedPayload")(
-  function* (input: { readonly stageDistDir: string; readonly verbose?: boolean }) {
+  function* (input: {
+    readonly stageDistDir: string;
+    readonly targetArch?: "arm64" | "x64";
+    readonly expectBundledPlugins?: boolean;
+    readonly runSelfContainedProbe?: boolean;
+    readonly verbose?: boolean;
+  }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const asarPaths: string[] = [];
@@ -3680,10 +3663,18 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
       return yield* new MacPackagedAppMissingError({ stageDistDir: input.stageDistDir });
     }
     for (const asarPath of asarPaths) {
-      yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
+      yield* assertCleanPackagedArtifacts({
+        resourcesDir: path.dirname(asarPath),
+        platform: "mac",
+        arch: input.targetArch ?? "arm64",
+        expectBundledPlugins: input.expectBundledPlugins ?? false,
+      });
+      if (input.runSelfContainedProbe !== false) {
+        yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
+      }
     }
     yield* Effect.log(
-      `[desktop-artifact] Validated macOS payload (${String(asarPaths.length)} app bundle(s)).`,
+      `[desktop-artifact] Validated macOS payload (${String(asarPaths.length)} app bundle(s), arch=${input.targetArch ?? "arm64"}).`,
     );
   },
 );
@@ -3699,7 +3690,12 @@ export class LinuxPackagedAppMissingError extends Schema.TaggedError<LinuxPackag
 
 export const validateLinuxPackagedPayload = Effect.fn(
   "desktopArtifact.validateLinuxPackagedPayload",
-)(function* (input: { readonly stageDistDir: string; readonly verbose?: boolean }) {
+)(function* (input: {
+  readonly stageDistDir: string;
+  readonly targetArch?: "arm64" | "x64";
+  readonly expectBundledPlugins?: boolean;
+  readonly verbose?: boolean;
+}) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const asarPaths = (yield* fs.readDirectory(input.stageDistDir))
@@ -3709,6 +3705,12 @@ export const validateLinuxPackagedPayload = Effect.fn(
     return yield* new LinuxPackagedAppMissingError({ stageDistDir: input.stageDistDir });
   }
   for (const asarPath of asarPaths) {
+    yield* assertCleanPackagedArtifacts({
+      resourcesDir: path.dirname(asarPath),
+      platform: "linux",
+      arch: input.targetArch ?? "x64",
+      expectBundledPlugins: input.expectBundledPlugins ?? false,
+    });
     yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
   }
   yield* Effect.log(
@@ -3989,6 +3991,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
+  // Stage read-only default-bundled official plugin manifests into resources/bundled-plugins/.
+  const repoBundledPluginsDir = path.join(repoRoot, "apps/desktop/bundled-plugins");
+  if (yield* fs.exists(repoBundledPluginsDir)) {
+    yield* fs.copy(repoBundledPluginsDir, path.join(stageProdResourcesDir, "bundled-plugins"));
+  }
 
   const configuredMacPasskeySigning =
     options.platform === "mac" && options.signed
@@ -4116,8 +4123,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
-  yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
+  // Strip build-time patches, debug PDBs, and duplicate node-pty sources AFTER pnpm install and BEFORE ASAR packing.
+  yield* pruneStagedArtifactBloat({
+    stageDir: stageAppDir,
+    platform: options.platform,
+    arch: options.arch === "universal" ? "arm64" : options.arch,
+  });
 
   if (options.platform === "win" && windowsServerAsarPath) {
     yield* stageWindowsServerSidecar({
@@ -4249,6 +4261,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         platform: options.platform,
         runtimeArchivePath: options.wslRuntime,
       }),
+      expectBundledPlugins: true,
       verbose: options.verbose,
     });
   }
@@ -4258,11 +4271,25 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     hostPlatform === "linux" &&
     options.arch === (yield* HostProcess.Architecture)
   ) {
-    yield* validateLinuxPackagedPayload({ stageDistDir, verbose: options.verbose });
+    const linuxArch: "arm64" | "x64" = options.arch === "arm64" ? "arm64" : "x64";
+    yield* validateLinuxPackagedPayload({
+      stageDistDir,
+      targetArch: linuxArch,
+      expectBundledPlugins: true,
+      verbose: options.verbose,
+    });
   }
-  // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
-  if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
-    yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
+  // Validate Mach-O architecture hygiene and artifact cleanliness for both darwin-arm64 and darwin-x64;
+  // run the host JS bundle self-contained probe on matching arm64 builds.
+  if (options.platform === "mac" && hostPlatform === "darwin") {
+    const macArch: "arm64" | "x64" = options.arch === "x64" ? "x64" : "arm64";
+    yield* validateMacPackagedPayload({
+      stageDistDir,
+      targetArch: macArch,
+      expectBundledPlugins: true,
+      runSelfContainedProbe: macArch === "arm64",
+      verbose: options.verbose,
+    });
   }
 
   const copiedArtifacts = yield* copyDesktopBuildArtifacts(

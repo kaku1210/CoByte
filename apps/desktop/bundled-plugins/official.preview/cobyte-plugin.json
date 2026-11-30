@@ -1,0 +1,27 @@
+{
+  "id": "official.preview",
+  "name": "Built-in Browser Preview",
+  "version": "1.0.0",
+  "apiVersion": "1.0.0",
+  "minApiVersion": "1.0.0",
+  "execution": "trusted-worker",
+  "trust": "builtin",
+  "entryMode": "prebuilt",
+  "runtimeKind": "desktop-main",
+  "defaultEnabled": true,
+  "entry": {
+    "server": "dist/server.cjs"
+  },
+  "permissions": {
+    "rpcScopes": ["preview:read", "preview:write"],
+    "storage": "none"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "official.preview.status",
+        "titleI18n": "Preview browser status"
+      }
+    ]
+  }
+}

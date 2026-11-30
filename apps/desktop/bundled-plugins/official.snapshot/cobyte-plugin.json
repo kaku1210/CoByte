@@ -1,0 +1,27 @@
+{
+  "id": "official.snapshot",
+  "name": "Screen & Window SnapShot",
+  "version": "1.0.0",
+  "apiVersion": "1.0.0",
+  "minApiVersion": "1.0.0",
+  "execution": "trusted-worker",
+  "trust": "builtin",
+  "entryMode": "prebuilt",
+  "runtimeKind": "desktop-main",
+  "defaultEnabled": true,
+  "entry": {
+    "server": "dist/server.cjs"
+  },
+  "permissions": {
+    "rpcScopes": ["snapshot:capture"],
+    "storage": "none"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "official.snapshot.status",
+        "titleI18n": "SnapShot capture status"
+      }
+    ]
+  }
+}

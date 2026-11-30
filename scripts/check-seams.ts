@@ -40,9 +40,74 @@ export interface ParsedFileDiff {
 export interface SeamViolation {
   readonly file: string;
   readonly line: number | null;
-  readonly rule: "R1_UNTAGGED_ADDITION" | "R1_UNKNOWN_SEAM_ID" | "R2_UNTAGGED_UPSTREAM_EDIT";
+  readonly rule:
+    | "R1_UNTAGGED_ADDITION"
+    | "R1_UNKNOWN_SEAM_ID"
+    | "R2_UNTAGGED_UPSTREAM_EDIT"
+    | "R4_FORBIDDEN_CORE_IMPORT";
   readonly message: string;
   readonly text: string;
+}
+
+export interface CoreBoundaryRule {
+  readonly id: string;
+  readonly scopePrefix: ReadonlyArray<string>;
+  readonly forbiddenImportPattern: RegExp;
+  readonly reason: string;
+}
+
+export const CORE_BOUNDARY_RULES: ReadonlyArray<CoreBoundaryRule> = [
+  {
+    id: "no-pruned-workspace-imports",
+    scopePrefix: ["apps/server/src/", "apps/web/src/", "apps/desktop/src/", "packages/"],
+    forbiddenImportPattern:
+      /\b(?:from|import)\s+["'](?:@cobyte\/(?:mobile|marketing|issue-tracker-linear|source-control-(?:azure-devops|bitbucket|forgejo|gitcafe|tanstack-source|cursor-origin))(?:\b|\/)|@clerk\/(?:clerk-js|electron|electron-passkeys|react|expo(?:-native-components)?)(?:\b|\/))/,
+    reason:
+      "Core workspaces must not import pruned mobile/marketing/Clerk/Linear/retired-SCM packages.",
+  },
+  {
+    id: "no-core-direct-plugin-source-import",
+    scopePrefix: ["apps/server/src/", "apps/web/src/", "apps/desktop/src/", "packages/"],
+    forbiddenImportPattern: /\b(?:from|import)\s+["'](?:\.\.\/)+plugins\/[^"']+["']/,
+    reason:
+      "Core workspaces must communicate with plugins through @cobyte/plugin-kernel registries rather than importing plugins/* source directly.",
+  },
+  {
+    id: "plugin-ui-renderer-zero-effect",
+    scopePrefix: ["packages/plugin-ui-renderer/src/"],
+    forbiddenImportPattern: /\b(?:from|import)\s+["'](?:effect(?:\/[^"']*)?|@effect\/[^"']+)["']/,
+    reason:
+      "@cobyte/plugin-ui-renderer must stay zero-effect so lightweight remote/mobile surfaces can share its protocol.",
+  },
+];
+
+/** Validates changed/added imports against Core-vs-Plugin reverse-dependency rules. */
+export function checkCoreBoundaryImports(
+  diffs: ReadonlyArray<ParsedFileDiff>,
+  rules: ReadonlyArray<CoreBoundaryRule> = CORE_BOUNDARY_RULES,
+): ReadonlyArray<SeamViolation> {
+  const violations: Array<SeamViolation> = [];
+  for (const diff of diffs) {
+    const matchingRules = rules.filter((rule) =>
+      rule.scopePrefix.some((prefix) => diff.path.startsWith(prefix)),
+    );
+    if (matchingRules.length === 0) continue;
+    for (const change of diff.changes) {
+      if (change.kind !== "add") continue;
+      for (const rule of matchingRules) {
+        if (rule.forbiddenImportPattern.test(change.text)) {
+          violations.push({
+            file: diff.path,
+            line: change.newLine,
+            rule: "R4_FORBIDDEN_CORE_IMPORT",
+            message: `[${rule.id}] ${rule.reason}`,
+            text: change.text,
+          });
+        }
+      }
+    }
+  }
+  return violations;
 }
 
 export interface SeamNotice {
@@ -439,6 +504,9 @@ export function checkSeams(
     }
   }
 
+  const boundaryViolations = checkCoreBoundaryImports(diffs);
+  violations.push(...boundaryViolations);
+
   return {
     ok: violations.length === 0,
     violations,
@@ -458,7 +526,7 @@ function runCli(): void {
   if (baseRef) {
     diffTarget = baseRef;
   } else {
-    for (const candidate of ["main", "develop"]) {
+    for (const candidate of ["develop", "main"]) {
       const mergeBase = NodeChildProcess.spawnSync("git", ["merge-base", "HEAD", candidate], {
         cwd: repoRoot,
         encoding: "utf8",
@@ -470,14 +538,28 @@ function runCli(): void {
     }
   }
 
-  const diffRun = NodeChildProcess.spawnSync("git", ["diff", "-U0", diffTarget], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    maxBuffer: 20 * 1024 * 1024,
-  });
+  const diffRun = NodeChildProcess.spawnSync(
+    "git",
+    [
+      "diff",
+      "-U0",
+      "--diff-filter=AMCR",
+      diffTarget,
+      "--",
+      ":(exclude)pnpm-lock.yaml",
+      ":(exclude)patches",
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 128 * 1024 * 1024,
+    },
+  );
 
   if (diffRun.status !== 0) {
-    console.error(`[check:seams] git diff failed: ${diffRun.stderr}`);
+    console.error(
+      `[check:seams] git diff failed: ${diffRun.stderr || diffRun.error?.message || "unknown error"}`,
+    );
     process.exit(1);
   }
 

@@ -80,4 +80,31 @@ it.layer(NodeServices.layer)("merge release update manifests", (it) => {
       assert.include(String(exit), `Incomplete ${platform} updater manifests`);
     }),
   );
+
+  it.effect("allows standalone macOS arm64 manifests when allowMacArm64Only is enabled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const releaseAssetsDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "merge-release-update-manifests-arm64-only-",
+      });
+      const fixtures = {
+        "latest-mac.yml": manifest("CoByte-1.2.3-arm64.zip"),
+        "latest-win-arm64.yml": manifest("CoByte-1.2.3-arm64.exe"),
+        "latest-win-x64.yml": manifest("CoByte-1.2.3-x64.exe"),
+      };
+      yield* Effect.forEach(Object.entries(fixtures), ([fileName, contents]) =>
+        fs.writeFileString(path.join(releaseAssetsDir, fileName), contents),
+      );
+
+      yield* mergeReleaseUpdateManifestFiles(releaseAssetsDir, { allowMacArm64Only: true });
+
+      const mac = yield* fs.readFileString(path.join(releaseAssetsDir, "latest-mac.yml"));
+      const win = yield* fs.readFileString(path.join(releaseAssetsDir, "latest.yml"));
+      assert.include(mac, "CoByte-1.2.3-arm64.zip");
+      assert.notInclude(mac, "x64");
+      assert.include(win, "CoByte-1.2.3-arm64.exe");
+      assert.include(win, "CoByte-1.2.3-x64.exe");
+    }),
+  );
 });

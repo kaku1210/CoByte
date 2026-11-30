@@ -16,7 +16,6 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "esbuild",
   "@esbuild/",
   "@napi-rs/keyring",
-  "@clerk/electron-passkeys",
   "node-gyp-build",
   "node-addon-api",
   "bufferutil",
@@ -24,13 +23,16 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
 ] as const;
 
 // Match Cursor dependency boundaries so zod does not externalize zod-to-json-schema.
+// `@statsig/*` stay listed here solely to satisfy `@cursor/sdk`'s declared package.json closure
+// (so the bundler never inlines them); `pruneStagedArtifactBloat` strips them before ASAR packing
+// until `@cursor/sdk` moves out in Wave 3.
 const CURSOR_RUNTIME_DEPENDENCIES = [
   "@bufbuild/protobuf",
   "@connectrpc/connect",
   "@connectrpc/connect-node",
   "@connectrpc/connect-web",
-  "@statsig/js-client",
   "@statsig/client-core",
+  "@statsig/js-client",
   "zod",
   "undici",
   "@fastify/busboy",

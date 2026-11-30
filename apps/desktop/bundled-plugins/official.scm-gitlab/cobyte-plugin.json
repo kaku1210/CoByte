@@ -1,0 +1,28 @@
+{
+  "id": "official.scm-gitlab",
+  "name": "GitLab Integration",
+  "version": "1.0.0",
+  "apiVersion": "1.0.0",
+  "minApiVersion": "1.0.0",
+  "execution": "trusted-worker",
+  "trust": "builtin",
+  "entryMode": "prebuilt",
+  "runtimeKind": "pure-js",
+  "defaultEnabled": true,
+  "entry": {
+    "server": "dist/server.cjs"
+  },
+  "permissions": {
+    "rpcScopes": ["scm:read", "scm:write"],
+    "networkHosts": ["gitlab.com"],
+    "storage": "none"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "official.scm-gitlab.status",
+        "titleI18n": "GitLab integration status"
+      }
+    ]
+  }
+}

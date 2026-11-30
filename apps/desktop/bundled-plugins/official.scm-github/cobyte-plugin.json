@@ -1,0 +1,28 @@
+{
+  "id": "official.scm-github",
+  "name": "GitHub Integration",
+  "version": "1.0.0",
+  "apiVersion": "1.0.0",
+  "minApiVersion": "1.0.0",
+  "execution": "trusted-worker",
+  "trust": "builtin",
+  "entryMode": "prebuilt",
+  "runtimeKind": "pure-js",
+  "defaultEnabled": true,
+  "entry": {
+    "server": "dist/server.cjs"
+  },
+  "permissions": {
+    "rpcScopes": ["scm:read", "scm:write"],
+    "networkHosts": ["api.github.com", "github.com"],
+    "storage": "none"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "official.scm-github.status",
+        "titleI18n": "GitHub integration status"
+      }
+    ]
+  }
+}

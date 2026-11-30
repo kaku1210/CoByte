@@ -186,4 +186,23 @@ diff --git a/packages/contracts/src/rpc.ts b/packages/contracts/src/rpc.ts
     expect(result.ok).toBe(true);
     expect(result.violations).toEqual([]);
   });
+
+  it("blocks forbidden reverse-dependency imports into core and effect imports in plugin-ui-renderer (R4)", () => {
+    const forbiddenCoreDiff = `
+diff --git a/apps/server/src/example.ts b/apps/server/src/example.ts
+--- a/apps/server/src/example.ts
++++ b/apps/server/src/example.ts
+@@ -1,0 +1,2 @@
++import { something } from "@clerk/electron";
++import { helper } from "../../../plugins/plugin-bots-core/src/index.ts";
+diff --git a/packages/plugin-ui-renderer/src/protocol.ts b/packages/plugin-ui-renderer/src/protocol.ts
+--- a/packages/plugin-ui-renderer/src/protocol.ts
++++ b/packages/plugin-ui-renderer/src/protocol.ts
+@@ -1,0 +1,1 @@
++import * as Effect from "effect/Effect";
+`;
+    const result = checkSeams(parseUnifiedDiff(forbiddenCoreDiff), LEDGER);
+    expect(result.ok).toBe(false);
+    expect(result.violations.filter((v) => v.rule === "R4_FORBIDDEN_CORE_IMPORT")).toHaveLength(3);
+  });
 });
