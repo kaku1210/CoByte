@@ -323,7 +323,7 @@ it.effect("reports a repository without releases instead of failing", () =>
     yield* center.check;
     const release = (yield* center.getState).release;
     assert.equal(release.status, "unsupported");
-    assert.include(release.message ?? "", "还没有发布 Release");
+    assert.include(release.message ?? "", "no published releases yet");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
 );
 

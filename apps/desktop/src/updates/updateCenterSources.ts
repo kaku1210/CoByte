@@ -31,7 +31,7 @@ export function compareUpstream(build: DesktopBuildInfo, version: string): Deskt
     return {
       ...source,
       status: "unsupported",
-      message: "无法比较上游版本：构建信息或发布版本无效。",
+      message: "Cannot compare upstream version: build info or published version is invalid.",
     };
   const comparison = compareSemverVersions(version, build.upstreamVersion!);
   return {
@@ -42,7 +42,7 @@ export function compareUpstream(build: DesktopBuildInfo, version: string): Deskt
   };
 }
 
-/** The published Plus release against the installed package; both carry the full Plus version. */
+/** The published release against the installed package; both carry the full version. */
 export function compareRelease(build: DesktopBuildInfo, version: string): DesktopUpdateSource {
   const source = updateSource(build.artifactVersion);
   const current = parseSemver(build.artifactVersion);
@@ -52,7 +52,7 @@ export function compareRelease(build: DesktopBuildInfo, version: string): Deskto
       ...source,
       latest: version,
       status: "unsupported",
-      message: "无法比较发布版本：当前版本或发布版本号无效。",
+      message: "Cannot compare release version: installed or published version is invalid.",
     };
   const comparison = compareSemverVersions(version, build.artifactVersion);
   return {
@@ -78,7 +78,7 @@ export function compareLocalPackage(
     return {
       ...source,
       status: "unsupported",
-      message: "待安装包的仓库、平台或架构与当前客户端不一致。",
+      message: "Local installer repository, platform, or architecture does not match this client.",
     };
   }
   const plusVersion = /^\d+\.\d+\.\d+-plus\.\d{8}\.\d+$/;
@@ -90,7 +90,7 @@ export function compareLocalPackage(
     return {
       ...source,
       status: "unsupported",
-      message: "待安装包缺少有效的 Plus 版本信息，请重新打包。",
+      message: "Local installer is missing valid build version metadata. Please rebuild.",
     };
   }
   const comparison = compareSemverVersions(local.version, build.artifactVersion);
@@ -99,7 +99,7 @@ export function compareLocalPackage(
     status: comparison > 0 ? "available" : comparison < 0 ? "ahead" : "current",
     message:
       comparison === 0 && target.sourceRevision !== build.sourceRevision
-        ? "版本号相同但提交不同，请增加打包序号。"
+        ? "Same version number with a different commit; increment the build sequence."
         : null,
   };
 }
@@ -114,9 +114,12 @@ export interface LocalSourceState {
 const PACKAGE_COMMAND = "vp run dist:desktop:win";
 
 const changeSummary = (commits: number, dirty: boolean) =>
-  [commits > 0 ? `${commits} 个新提交` : null, dirty ? "未提交修改" : null]
+  [
+    commits > 0 ? `${commits} new ${commits === 1 ? "commit" : "commits"}` : null,
+    dirty ? "uncommitted changes" : null,
+  ]
     .filter(Boolean)
-    .join("和");
+    .join(" and ");
 
 /**
  * Combines the checkout's prepared installer with its Git state. Uncommitted changes count only
@@ -134,7 +137,7 @@ export function compareLocalSource(
     return commits > 0 || dirty
       ? {
           ...packaged,
-          message: `打包后源码又有${changeSummary(commits, dirty)}。可以先安装此包，或运行 ${PACKAGE_COMMAND} 重新打包。`,
+          message: `Source has ${changeSummary(commits, dirty)} since the package was built. Install this package now or run ${PACKAGE_COMMAND} to rebuild.`,
         }
       : packaged;
   }
@@ -144,14 +147,15 @@ export function compareLocalSource(
     return {
       ...base,
       status: "unsupported",
-      message: "源码仓库中找不到当前安装版本的提交，无法比较。请确认选择的是打包所用的仓库。",
+      message:
+        "Installed commit was not found in this source repository. Verify you selected the matching checkout.",
     };
   const dirty = source.dirty && !build.sourceDirty;
   if (source.commitsSinceInstalled > 0 || dirty)
     return {
       ...base,
       status: "needs-build",
-      message: `源码比当前安装版本多${changeSummary(source.commitsSinceInstalled, dirty)}。运行 ${PACKAGE_COMMAND} 重新打包后即可安装。`,
+      message: `Source is ahead of the installed build by ${changeSummary(source.commitsSinceInstalled, dirty)}. Run ${PACKAGE_COMMAND} to build an update.`,
     };
   return { ...base, status: packaged?.status ?? "current" };
 }
@@ -165,7 +169,12 @@ export function compareBranchCommits(
 ): DesktopUpdateSource {
   const source = updateSource(build.sourceRevision);
   const latest = commits[0];
-  if (!latest) return { ...source, status: "error", message: "无法读取远端分支的提交。" };
+  if (!latest)
+    return {
+      ...source,
+      status: "error",
+      message: "Could not read commits from the remote branch.",
+    };
   const behind = commits.findIndex((commit) => commit.sha === build.sourceRevision);
   if (behind === 0)
     return { ...source, status: "current", latest: latest.sha, commits: [latest], commitCount: 1 };
@@ -176,13 +185,13 @@ export function compareBranchCommits(
       latest: latest.sha,
       commits: commits.slice(0, Math.min(behind, MAX_UPDATE_COMMITS)),
       commitCount: behind,
-      message: `远端领先 ${behind} 个提交。`,
+      message: `Remote branch is ahead by ${behind} ${behind === 1 ? "commit" : "commits"}.`,
     };
   return {
     ...source,
     status: "unsupported",
     latest: latest.sha,
-    message: `远端分支最近 ${commits.length} 个提交里没有当前构建的提交：远端可能领先更多，或当前构建包含未推送的提交。`,
+    message: `Installed commit was not found in the last ${commits.length} remote commits: remote may be further ahead or this build contains unpushed commits.`,
   };
 }
 

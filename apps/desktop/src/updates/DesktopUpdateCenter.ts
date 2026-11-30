@@ -161,8 +161,8 @@ export const make = Effect.gen(function* () {
           throw new UpdateCenterError({
             detail:
               response.status === 429
-                ? "GitHub 暂时限制了访问，请稍后再检查。"
-                : `GitHub 请求失败 (${response.status})，请检查网络、仓库或分支是否存在。`,
+                ? "GitHub rate-limited requests temporarily. Please try again later."
+                : `GitHub request failed (${response.status}). Check your network, repository, or branch.`,
           });
         return await response.text();
       },
@@ -170,7 +170,7 @@ export const make = Effect.gen(function* () {
     }).pipe(
       Effect.timeoutOrElse({
         duration: "20 seconds",
-        orElse: () => fail("GitHub 请求超时，请检查网络与代理。"),
+        orElse: () => fail("GitHub request timed out. Please check your network or proxy."),
       }),
     );
   });
@@ -191,7 +191,7 @@ export const make = Effect.gen(function* () {
       catch: asUpdateError,
     }).pipe(
       Effect.flatMap(decodeApiRelease),
-      Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => fail("GitHub API 超时。") }),
+      Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => fail("GitHub API timed out.") }),
     );
     return release.body ? { notesHtml: release.body, updated: release.published_at } : null;
   });
@@ -203,7 +203,7 @@ export const make = Effect.gen(function* () {
     const manifest = yield* github(`${repository}/releases/latest/download/latest.yml`);
     if (manifest === null) return null;
     const version = releaseManifestVersion(manifest);
-    if (!version) return yield* fail("发布的 latest.yml 里没有版本号。");
+    if (!version) return yield* fail("Published latest.yml does not contain a version.");
     const tag = `v${version}`;
     // Notes are optional: the feed only lists recent releases.
     const feed = yield* github(`${repository}/releases.atom`).pipe(
@@ -262,9 +262,11 @@ export const make = Effect.gen(function* () {
     const state = yield* Ref.get(stateRef);
     const source = state.preferences.sourcePath;
     if (!state.localAllowed || !state.preferences.quickUpdateEnabled || !source)
-      return yield* fail("请在设置中启用快捷本地更新并选择源码仓库。");
+      return yield* fail("Enable Quick Local Update in Settings and choose a source repository.");
     if (Option.isNone(yield* git(source, ["rev-parse", "--is-inside-work-tree"])))
-      return yield* fail("所选目录不是 Git 源码仓库，请在设置中重新选择。");
+      return yield* fail(
+        "Selected folder is not a Git repository. Choose another folder in Settings.",
+      );
     const releaseDirectory = path.join(source, "release");
     const infoPath = path.join(releaseDirectory, LOCAL_PACKAGE_INFO_FILE);
     const local = (yield* fs.exists(infoPath))
@@ -273,7 +275,7 @@ export const make = Effect.gen(function* () {
           Effect.mapError(
             () =>
               new UpdateCenterError({
-                detail: `${LOCAL_PACKAGE_INFO_FILE} 无效，请运行 vp run dist:desktop:win 重新打包。`,
+                detail: `${LOCAL_PACKAGE_INFO_FILE} is invalid. Run vp run dist:desktop:win to rebuild.`,
               }),
           ),
         )
@@ -284,7 +286,7 @@ export const make = Effect.gen(function* () {
       installer &&
       (path.basename(local.installer) !== local.installer || !(yield* fs.exists(installer)))
     )
-      return yield* fail(`安装包 ${local.installer} 不存在，请重新打包。`);
+      return yield* fail(`Installer ${local.installer} was not found. Please rebuild.`);
     const [status, commitsSinceInstalled, commitsSincePackage] = yield* Effect.all(
       [
         git(source, ["status", "--porcelain"]),
@@ -293,7 +295,8 @@ export const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (Option.isNone(status)) return yield* fail("无法读取源码仓库的 Git 状态。");
+    if (Option.isNone(status))
+      return yield* fail("Could not read Git status for the source repository.");
     const update = compareLocalSource(build, local, {
       dirty: status.value.length > 0,
       commitsSinceInstalled,
@@ -352,14 +355,15 @@ export const make = Effect.gen(function* () {
               return {
                 ...state.release,
                 status: "unsupported" as const,
-                message: "当前包未记录发布仓库，请安装新版 Plus 包。",
+                message:
+                  "This build does not record a release repository. Install a newer CoByte build.",
               };
             const release = yield* latestRelease(build.repository);
             if (release === null)
               return {
                 ...state.release,
                 status: "unsupported" as const,
-                message: `${build.repository} 还没有发布 Release。`,
+                message: `${build.repository} has no published releases yet.`,
               };
             const { version, ...details } = release;
             return { ...compareRelease(build, version), ...details };
@@ -376,11 +380,13 @@ export const make = Effect.gen(function* () {
               return {
                 ...state.upstream,
                 status: "unsupported" as const,
-                message: "当前包未记录上游版本，请安装新版 Plus 包。",
+                message: "This build does not record an upstream reference version.",
               };
             const release = yield* latestRelease("pingdotgg/t3code");
             if (release === null)
-              return yield* fail("没有找到上游参考仓 pingdotgg/t3code 的最新发布。");
+              return yield* fail(
+                "No published release found for upstream reference pingdotgg/t3code.",
+              );
             const { version, ...details } = release;
             return { ...compareUpstream(build, version), ...details };
           }),
@@ -398,12 +404,13 @@ export const make = Effect.gen(function* () {
               return {
                 ...state.repository,
                 status: "unsupported" as const,
-                message: "当前包缺少仓库、分支或提交信息，请安装新版 Plus 包。",
+                message: "This build is missing repository, branch, or commit metadata.",
               };
             const feed = yield* github(
               `${build.repository}/commits/${encodeURIComponent(build.sourceBranch)}.atom`,
             );
-            if (feed === null) return yield* fail(`远端没有 ${build.sourceBranch} 分支。`);
+            if (feed === null)
+              return yield* fail(`Remote branch ${build.sourceBranch} was not found.`);
             const result = compareBranchCommits(build, branchFeedCommits(feed));
             return {
               ...result,
@@ -461,7 +468,10 @@ export const make = Effect.gen(function* () {
       Object.fromEntries(
         (["upstream", "repository", "release", "local"] as const)
           .filter((key) => state[key].status === "checking")
-          .map((key) => [key, { ...state[key], status: "idle", message: "检查已取消。" }]),
+          .map((key) => [
+            key,
+            { ...state[key], status: "idle", message: "Update check canceled." },
+          ]),
       ),
     );
   });
@@ -523,14 +533,15 @@ export const make = Effect.gen(function* () {
 
   const chooseSource = Effect.gen(function* () {
     const state = yield* Ref.get(stateRef);
-    if (!state.localAllowed) return yield* fail("快捷本地更新仅限 Windows 安装包。");
+    if (!state.localAllowed)
+      return yield* fail("Quick Local Update is available only for packaged Windows builds.");
     const picked = yield* dialog.pickFolder({
       owner: yield* windows.focusedMainOrFirst,
       defaultPath: Option.fromNullishOr(state.preferences.sourcePath),
     });
     if (Option.isNone(picked)) return state;
     const root = yield* git(picked.value, ["rev-parse", "--show-toplevel"]);
-    if (Option.isNone(root)) return yield* fail("所选目录不是 Git 源码仓库。");
+    if (Option.isNone(root)) return yield* fail("Selected folder is not a Git repository.");
     const preferences = {
       ...state.preferences,
       sourcePath: path.normalize(root.value),
@@ -550,25 +561,27 @@ export const make = Effect.gen(function* () {
       !state.localAllowed ||
       !state.preferences.quickUpdateEnabled
     )
-      return yield* fail("当前客户端未开启快捷本地更新。");
+      return yield* fail("Quick Local Update is not enabled on this client.");
     const { update, local, installer } = yield* readLocal();
     if (update.status !== "available" || !local || !installer)
-      return yield* fail(update.message ?? "没有可安装的更新版本。");
+      return yield* fail(update.message ?? "No installable local update is available.");
     // NSIS installs into the directory that holds the running executable.
     const installDirectory = path.dirname(executable);
     const scriptSource = yield* assets.resolveResourcePath("local-update.ps1");
     if (Option.isNone(scriptSource))
-      return yield* fail("当前包缺少本地更新程序 local-update.ps1，请手动运行一次安装包。");
+      return yield* fail(
+        "This build is missing local-update.ps1. Run the installer manually once.",
+      );
     yield* publish({ installing: true });
     const handoff = Effect.gen(function* () {
       const owner = Option.getOrUndefined(yield* windows.focusedMainOrFirst);
       const answer = yield* dialog.showMessageBox(
         {
           type: "question",
-          title: "更新 CoByte",
-          message: `退出并更新到 ${local.version}？`,
-          detail: `当前版本：${build.artifactVersion}\n安装目录：${installDirectory}\n安装包：${installer}\n\n客户端和本机托管的运行任务将正常退出，独立窗口显示安装进度，完成后自动打开新客户端。`,
-          buttons: ["取消", "退出并更新"],
+          title: "Update CoByte",
+          message: `Quit and update to ${local.version}?`,
+          detail: `Current version: ${build.artifactVersion}\nInstall directory: ${installDirectory}\nInstaller: ${installer}\n\nCoByte and locally managed tasks will exit cleanly, a separate window will show installer progress, and the updated app will relaunch automatically.`,
+          buttons: ["Cancel", "Quit & Update"],
           defaultId: 0,
           cancelId: 0,
           noLink: true,
@@ -618,7 +631,9 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const state = yield* Ref.get(stateRef);
             if (change.quickUpdateEnabled && !state.localAllowed)
-              return yield* fail("快捷本地更新仅限 Windows 安装包。");
+              return yield* fail(
+                "Quick Local Update is available only for packaged Windows builds.",
+              );
             if (
               change.quickUpdateEnabled &&
               (!state.preferences.sourcePath || !(yield* fs.exists(state.preferences.sourcePath)))

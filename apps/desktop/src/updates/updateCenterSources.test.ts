@@ -95,7 +95,7 @@ describe("update source comparisons", () => {
       manifest({ artifactVersion: build.artifactVersion, sourceRevision: "b".repeat(40) }),
     );
     assert.equal(sameVersion.status, "current");
-    assert.include(sameVersion.message!, "增加打包序号");
+    assert.include(sameVersion.message!, "increment the build sequence");
   });
   it.each([
     ["no package, unchanged source", null, cleanSource, "current", null],
@@ -104,14 +104,14 @@ describe("update source comparisons", () => {
       null,
       { ...cleanSource, commitsSinceInstalled: 3 },
       "needs-build",
-      "3 个新提交",
+      "3 new commits",
     ],
     [
       "built package, then new commits",
       manifest(),
       { ...cleanSource, commitsSinceInstalled: 4, commitsSincePackage: 1 },
       "available",
-      "打包后源码又有1 个新提交",
+      "Source has 1 new commit since the package was built",
     ],
     ["fresh package", manifest(), { ...cleanSource, commitsSinceInstalled: 4 }, "available", null],
     [
@@ -119,14 +119,14 @@ describe("update source comparisons", () => {
       manifest({ artifactVersion: build.artifactVersion }),
       { ...cleanSource, commitsSinceInstalled: 2, commitsSincePackage: 2 },
       "needs-build",
-      "2 个新提交",
+      "2 new commits",
     ],
     [
       "installed revision missing from the checkout",
       null,
       { ...cleanSource, commitsSinceInstalled: null },
       "unsupported",
-      "找不到当前安装版本的提交",
+      "Installed commit was not found",
     ],
   ] as const)("reports the checkout state: %s", (_name, local, source, status, message) => {
     const result = compareLocalSource(build, local, source);
@@ -143,7 +143,7 @@ describe("update source comparisons", () => {
     );
     assert.include(
       compareLocalSource(build, manifest({ sourceDirty: false }), dirty).message ?? "",
-      "未提交修改",
+      "uncommitted changes",
     );
   });
   it.each([

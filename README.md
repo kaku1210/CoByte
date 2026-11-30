@@ -2,6 +2,7 @@
 
 <p align="center">
   <strong>Open, zero-telemetry, plugin-first multi-agent AI coding workspace</strong><br />
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a><br />
   <a href="https://cobyte.didyou.eat">cobyte.didyou.eat</a> ·
   <a href="https://github.com/kaku1210/CoByte/releases">Releases</a> ·
   <a href="./docs/cobyte/README.md">Architecture Docs</a> ·
