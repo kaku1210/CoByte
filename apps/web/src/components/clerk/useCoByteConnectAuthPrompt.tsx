@@ -1,17 +1,7 @@
-import { useClerk } from "@clerk/react";
+const NOOP_AUTH_PROMPT = { openAuthPrompt: () => {} } as const;
 
-import { isElectron } from "../../env";
-import { resolveClerkSignInProps } from "./authRedirect";
-import { retryClerkLoad } from "./clerkLoadFailure";
-
+/** Local-first no-op replacement after retiring commercial Clerk sign-in prompts. */
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
 export function useCoByteConnectAuthPrompt() {
-  const clerk = useClerk();
-  const openAuthPrompt = () => {
-    if (clerk.status === "error") {
-      retryClerkLoad();
-      return;
-    }
-    clerk.openSignIn(resolveClerkSignInProps(window.location.href, isElectron));
-  };
-  return { openAuthPrompt };
+  return NOOP_AUTH_PROMPT;
 }

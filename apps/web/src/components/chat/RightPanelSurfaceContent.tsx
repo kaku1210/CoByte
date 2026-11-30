@@ -35,9 +35,7 @@ const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
 const DiffPanel = lazy(() => import("../DiffPanel"));
-const DevicePanel = lazy(() =>
-  import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
-);
+// cobyte-idea-sync:wave1-core-slimming -- retired device simulator panel
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 
 type RightPanelTerminalProps = Omit<
@@ -260,22 +258,10 @@ export function RightPanelSurfaceContent(props: {
           visible={visible && props.activeSurfaceId === surface.id}
         />
       );
+    // cobyte-idea-sync:wave1-core-slimming -- retired device simulator panel
     case "device":
-      return (
-        <Suspense fallback={null}>
-          <DevicePanel
-            mode="embedded"
-            threadRef={threadRef}
-            key={surface.id}
-            surface={surface}
-            visible={visible}
-            onDismissSetup={() => {
-              props.onCloseSurface(surface);
-              useRightPanelStore.getState().show(threadRef);
-            }}
-          />
-        </Suspense>
-      );
+      return null;
+    // end-cobyte-idea-sync:wave1-core-slimming
     case "files":
     case "file": {
       const files = props.files;

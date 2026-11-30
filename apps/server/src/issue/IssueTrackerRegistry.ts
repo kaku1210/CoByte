@@ -2,7 +2,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { IssueTrackerKind } from "@cobyte/contracts";
-import * as LinearDriver from "@cobyte/issue-tracker-linear/server/driver";
 import {
   isStandaloneIssueTracker,
   type IssueTrackerApi,
@@ -35,8 +34,8 @@ export function fromTrackers(
   };
 }
 
-/** Trackers that are not a git host's own. Each signs requests with a credential from Settings. */
-const STANDALONE_TRACKERS = [LinearDriver.make];
+/** Standalone trackers are registered by optional plugins rather than bundled in Core. */
+const STANDALONE_TRACKERS: ReadonlyArray<Effect.Effect<StandaloneIssueTrackerApi>> = [];
 
 const make = Effect.gen(function* () {
   const drivers = yield* BuiltInDrivers.SourceControlDrivers;

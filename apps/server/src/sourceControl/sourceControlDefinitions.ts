@@ -1,27 +1,12 @@
-import * as AzureDevOpsDriver from "@cobyte/source-control-azure-devops/server/driver";
-import * as BitbucketDriver from "@cobyte/source-control-bitbucket/server/driver";
-import * as CursorOriginDriver from "@cobyte/source-control-cursor-origin/server/driver";
 import { builtInSourceControlDefinitions } from "@cobyte/source-control-definitions/registry";
-import * as ForgejoDriver from "@cobyte/source-control-forgejo/server/driver";
-import * as GitCafeDriver from "@cobyte/source-control-gitcafe/server/driver";
 import * as GitHubDriver from "@cobyte/source-control-github/server/driver";
 import * as GitLabDriver from "@cobyte/source-control-gitlab/server/driver";
-import * as TanStackSourceDriver from "@cobyte/source-control-tanstack-source/server/driver";
 
 /**
- * In the shared registry's order, which is the order hosts are listed and probed in. Feature
- * flags leave some out; see `builtInDrivers.ts`.
+ * Default-bundled official SCM drivers (GitHub & GitLab). Additional forges
+ * register dynamically through the Wave 2 ScmAdapterRegistry.
  */
-export const BUILT_IN_SOURCE_CONTROL_DRIVER_LIST = [
-  GitHubDriver.driver,
-  CursorOriginDriver.driver,
-  GitLabDriver.driver,
-  GitCafeDriver.driver,
-  TanStackSourceDriver.driver,
-  ForgejoDriver.driver,
-  BitbucketDriver.driver,
-  AzureDevOpsDriver.driver,
-];
+export const BUILT_IN_SOURCE_CONTROL_DRIVER_LIST = [GitHubDriver.driver, GitLabDriver.driver];
 
 export const sourceControlDefinitions = builtInSourceControlDefinitions;
 

@@ -7,7 +7,11 @@ import {
 } from "~/browser/browserViewportLayout";
 import type { PreviewMiniPlayerPosition, PreviewMiniPlayerSize } from "~/previewMiniPlayerStore";
 
-import type { DeviceScreenSize } from "@cobyte/client-runtime/device/stream";
+export interface DeviceScreenSize {
+  readonly width: number;
+  readonly height: number;
+  readonly orientation?: string | undefined;
+}
 
 export const PREVIEW_MINI_PLAYER_EDGE_GAP = 12;
 export const PREVIEW_MINI_PLAYER_CORNER_RADIUS = 12;

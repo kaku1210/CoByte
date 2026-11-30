@@ -1,6 +1,6 @@
 import { msg } from "gt-react";
 import { managedCapabilityDenial } from "@cobyte/client-runtime/contract-labels";
-import { useAuth } from "@clerk/react";
+import { useAuth } from "~/cloud/managedAuth";
 import { Link } from "@tanstack/react-router";
 import {
   AgentFeedbackMode,

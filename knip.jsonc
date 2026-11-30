@@ -36,8 +36,6 @@
         "check-zero-telemetry.ts",
         "knip-schemas.ts",
         "linux-after-pack.ts",
-        "mobile-behavior/run.ts",
-        "mobile-native-client.ts",
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",
@@ -61,18 +59,22 @@
         "src/claude-history-worker.ts!",
         "src/process-launcher.ts!",
         "scripts/cli.ts",
-        "scripts/fetch-expo-schema.ts",
         "scripts/init-usage-estimates.ts",
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/replay-usage-estimates.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
         "src/provider/testFixtures/*.mjs",
-        // graphqlgen reads its config.
-        "graphql.config.ts",
       ],
-      // The generated operations export every selection's class.
-      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+      // The generated operations export every selection's class; Wave 2 extension registries expose
+      // public server extension seams consumed by Wave 3 plugins and external callers.
+      "ignoreIssues": {
+        "**/*.graphql.ts": ["exports", "types", "namespaceMembers"],
+        "src/persistence/StorageRetentionService.ts": ["exports"],
+        "src/plugins/PluginClientAssetsHttp.ts": ["exports"],
+        "src/provider/ProviderDriverRegistry.ts": ["exports"],
+        "src/sourceControl/SourceControlProviderRegistry.ts": ["exports"],
+      },
       // Keep the transitive Effect runtime pinned for standalone npm installs.
       // The Vite+ web build prerequisite.
       // Native and disk-loaded provider packages stay external to the bundle; the
@@ -87,6 +89,7 @@
       ],
     },
     "apps/desktop": {
+      "ignore": ["bundled-plugins/**"],
       // Electron loads these bundles by filename rather than importing them.
       "entry": [
         "gnome-extension/extension.js!",
@@ -105,9 +108,14 @@
         "src/mac-permission-preload.ts!",
         "src/preview/Annotation.css!",
       ],
-      // The injected runtime resolves Playwright by string; release tooling runs
-      // electron-builder from this workspace, outside its package scripts.
-      "ignoreDependencies": ["playwright-core", "electron-builder"],
+      // Release tooling runs electron-builder from this workspace, outside its package scripts.
+      "ignoreDependencies": ["electron-builder"],
+      // Desktop plugin bridge and link helpers kept for Wave 3 desktop plugin extraction.
+      "ignoreIssues": {
+        "src/app/DesktopWebLinks.ts": ["exports"],
+        "src/electron/ElectronProtocol.ts": ["exports"],
+        "src/plugins/DesktopPluginBridge.ts": ["exports"],
+      },
     },
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
@@ -120,36 +128,17 @@
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
-      "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
-    },
-    "apps/marketing": {
-      // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
-      "ignoreDependencies": ["@astrojs/check"],
-    },
-    "apps/mobile": {
-      // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
-      "entry": [
-        "index.ts!",
-        "fingerprint.config.js",
-        "plugins/*.cjs",
-        "scripts/generate-device-stream.mts",
-        "src/features/devices/device-stream.browser.ts!",
-        "src/features/browser/preview-stream.browser.ts!",
-      ],
-      // Fonts are configured as asset paths; Expo autolinks the native packages.
-      "ignoreDependencies": [
-        "@expo-google-fonts/dm-sans",
-        "@cobyte/mobile-review-diff-native",
-        "@cobyte/mobile-terminal-native",
-      ],
-    },
-    "apps/mobile/modules/cobyte-highlights": {
-      // Nitrogen discovers HybridObject specifications by filename.
-      "entry": ["src/*.nitro.ts!"],
-    },
-    "apps/mobile/modules/cobyte-source-text": {
-      // React Native codegen discovers component specifications by filename.
-      "entry": ["src/*NativeComponent.ts!"],
+      "ignoreIssues": {
+        "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
+        // Transitional exports retained after Wave 1 pruning until Wave 3 & Mobile Phase 1 cleanup.
+        "src/cloud/managedRelayState.ts": ["exports"],
+        "src/components/cloud/TunnelUsage.tsx": ["exports"],
+        "src/components/preview/previewMiniPlayerLayout.ts": ["exports"],
+        "src/components/settings/deviceHostsSettings.logic.ts": ["exports"],
+        "src/components/settings/easDeviceHostsSettings.logic.ts": ["exports"],
+        "src/components/settings/simlockDeviceHostsSettings.logic.ts": ["exports"],
+        "src/state/device.ts": ["exports"],
+      },
     },
     "infra/task-cache": {
       "ignore": ["vendor/**"],
@@ -172,6 +161,26 @@
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
+    // Shared packages retain exports formerly consumed by pruned apps/mobile & SCMs until Wave 3 / Mobile Phase 1.
+    "packages/client-runtime": {
+      "includeEntryExports": true,
+      "ignoreIssues": { "src/**/*.ts": ["exports"] },
+    },
+    "packages/contracts": {
+      "includeEntryExports": true,
+      "ignoreIssues": {
+        "src/device.ts": ["exports"],
+        "src/settings.ts": ["exports"],
+      },
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      "ignoreIssues": { "src/**/*.ts": ["exports"] },
+    },
+    "packages/source-control-core": {
+      "includeEntryExports": true,
+      "ignoreIssues": { "src/**/*.ts": ["exports"] },
+    },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],
@@ -183,11 +192,6 @@
       "entry": ["test/fixtures/*.ts"],
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
     },
-    "packages/issue-tracker-linear": {
-      // graphqlgen reads its config; the generated operations export every selection's class.
-      "entry": ["graphql.config.ts"],
-      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
-    },
     "packages/source-control-github": {
       // graphqlgen reads its config; the generated operations export every selection's class.
       "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
@@ -197,6 +201,7 @@
       "entry": [
         "src/index.ts",
         "src/manifest.ts",
+        "src/registry.ts",
         "src/bridge.ts",
         "src/cacheGuard.ts",
         "src/server.ts",
@@ -204,7 +209,7 @@
       "includeEntryExports": true,
     },
     "packages/plugin-ui-renderer": {
-      "entry": ["src/index.ts", "src/protocol.ts", "src/sandboxBridge.ts"],
+      "entry": ["src/index.ts", "src/protocol.ts", "src/moduleProtocol.ts", "src/sandboxBridge.ts"],
       "includeEntryExports": true,
     },
     "packages/plugin-kernel": {
@@ -220,6 +225,8 @@
         "src/hooks.ts",
         "src/egressGuard.ts",
         "src/hotReload.ts",
+        "src/installer.ts",
+        "src/tarExtract.ts",
         "src/mcpBridge.ts",
         "src/webhookGuard.ts",
         "src/layer.ts",

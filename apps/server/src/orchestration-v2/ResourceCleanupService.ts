@@ -8,7 +8,6 @@ import * as Schema from "effect/Schema";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import * as DeviceService from "../device/DeviceService.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -47,7 +46,6 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const terminals = yield* TerminalManager.TerminalManager;
     const previews = yield* PreviewManager.PreviewManager;
-    const devices = yield* DeviceService.DeviceService;
     const fileSystem = yield* FileSystem.FileSystem;
     const config = yield* ServerConfig.ServerConfig;
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -86,20 +84,10 @@ export const layer = Layer.effect(
             ),
           );
       }),
-      cleanupDevices: Effect.fn("ResourceCleanupService.cleanupDevices")(function* (
-        threadId: ThreadId,
+      cleanupDevices: Effect.fn("ResourceCleanupService.cleanupDevices")(function (
+        _threadId: ThreadId,
       ) {
-        // One close per session, so a reconnecting host does not keep the other hosts' claims.
-        const sessions = yield* devices.sessionsForThread(threadId);
-        const [, failures] = yield* Effect.partition(
-          sessions,
-          (session) =>
-            devices.close({ threadId, hostId: session.hostId, deviceId: session.deviceId }),
-          { concurrency: 1 },
-        );
-        const [failure] = failures;
-        if (failure !== undefined)
-          return yield* new ResourceCleanupError({ operation: "device", threadId, cause: failure });
+        return Effect.void;
       }),
       cleanupAttachments: Effect.fn("ResourceCleanupService.cleanupAttachments")(function (
         attachmentIds: ReadonlyArray<string>,

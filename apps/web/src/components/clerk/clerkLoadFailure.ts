@@ -1,11 +1,8 @@
-import { useClerk } from "@clerk/react";
-
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
 export function useClerkLoadFailed() {
-  return useClerk().status === "error";
+  return false;
 }
 
 export function retryClerkLoad() {
-  // Clerk caches its failed script load for the life of the page and never
-  // retries, so a reload is the only recovery.
   window.location.reload();
 }

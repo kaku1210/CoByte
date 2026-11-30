@@ -12,8 +12,6 @@ import { T, Var } from "gt-react";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useRightPanelStore } from "~/rightPanelStore";
-import { DeviceSetup } from "../device/DeviceSetup";
 import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
 import {
   AlertDialog,
@@ -25,8 +23,6 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { Dialog } from "../ui/dialog";
-import { WizardPopup } from "../ui/wizard";
 import { findRevertCheckpoint } from "../../session-logic";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
@@ -102,40 +98,14 @@ export function PullRequestThreadDialogHost(props: {
   );
 }
 
-const deviceSetupDialogAtom = makeThreadOverlayAtom<true>("device-setup-dialog");
+export function openDeviceSetupDialog(_threadKey: string): void {}
 
-export function openDeviceSetupDialog(threadKey: string): void {
-  appAtomRegistry.set(deviceSetupDialogAtom, { threadKey, value: true });
-}
-
-export function DeviceSetupDialogHost(props: {
+export function DeviceSetupDialogHost(_props: {
   readonly threadKey: string | null;
   readonly threadRef: ScopedThreadRef | null;
   readonly state: DeviceServiceState;
 }) {
-  const open = useThreadOverlay(deviceSetupDialogAtom, props.threadKey) !== null;
-  const { threadRef } = props;
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) closeThreadOverlay(deviceSetupDialogAtom);
-      }}
-    >
-      <WizardPopup>
-        {threadRef ? (
-          <DeviceSetup
-            environmentId={threadRef.environmentId}
-            state={props.state}
-            onComplete={() => {
-              useRightPanelStore.getState().open(threadRef, "device");
-              closeThreadOverlay(deviceSetupDialogAtom);
-            }}
-          />
-        ) : null}
-      </WizardPopup>
-    </Dialog>
-  );
+  return null;
 }
 
 const branchRestoreConfirmAtom = makeThreadOverlayAtom<true>("branch-restore-confirm");

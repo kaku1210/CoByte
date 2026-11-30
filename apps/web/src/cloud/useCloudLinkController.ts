@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useAuth } from "@clerk/react";
+import { useAuth } from "./managedAuth";
 import { findErrorTraceId, thrownErrorMessage } from "@cobyte/client-runtime/errors";
 import { AuthRelayReadScope, AuthRelayWriteScope, type EnvironmentId } from "@cobyte/contracts";
 import { ManagedRelay } from "@cobyte/client-runtime/relay";

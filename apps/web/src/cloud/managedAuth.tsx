@@ -1,22 +1,47 @@
-import { useClerk } from "@clerk/react";
-import {
-  createCloudAccountService,
-  ManagedRelay,
-  setManagedRelaySession,
-} from "@cobyte/client-runtime/relay";
-import {
-  reportAtomCommandResult,
-  runAtomCommand,
-  settleAsyncResult,
-  squashAtomCommandFailure,
-} from "@cobyte/client-runtime/state/runtime";
-import * as Effect from "effect/Effect";
-import { useEffect, type ReactNode } from "react";
+import { setManagedRelaySession } from "@cobyte/client-runtime/relay";
+import type { ReactNode } from "react";
 
-import { environmentCatalog } from "../connection/catalog";
-import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { resolveRelayClerkTokenOptions } from "./publicConfig";
+
+export interface LocalManagedAuthState {
+  readonly isLoaded: boolean;
+  readonly isSignedIn: boolean;
+  readonly userId: string | null;
+  readonly getToken: (options?: unknown) => Promise<string | null>;
+}
+
+export interface LocalManagedClerkClient {
+  readonly status: "ready" | "error";
+  readonly openSignIn: (props?: unknown) => void;
+  readonly openUserProfile: (props?: unknown) => void;
+  readonly signOut: (options?: unknown) => Promise<void>;
+}
+
+const SIGNED_OUT_AUTH: LocalManagedAuthState = {
+  isLoaded: true,
+  isSignedIn: false,
+  userId: null,
+  getToken: async () => null,
+};
+
+const LOCAL_CLERK_CLIENT: LocalManagedClerkClient = {
+  status: "ready",
+  openSignIn: () => {},
+  openUserProfile: () => {},
+  signOut: async () => {},
+};
+
+/** Local-first auth hook replacing commercial Clerk in CoByte desktop/web builds. */
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
+export function useAuth(_options?: unknown): LocalManagedAuthState {
+  return SIGNED_OUT_AUTH;
+}
+
+/** Local-first client hook replacing commercial Clerk in CoByte desktop/web builds. */
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
+export function useClerk(): LocalManagedClerkClient {
+  return LOCAL_CLERK_CLIENT;
+}
 
 export function deactivateManagedRelayAuthentication(): void {
   setManagedRelaySession(appAtomRegistry, null);
@@ -32,43 +57,6 @@ export function activateManagedRelayAuthentication(
   });
 }
 
-type ClerkInstance = ReturnType<typeof useClerk>;
-
-function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
-  return async () =>
-    clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null;
-}
-
-// A failed route removal fails the switch, so the next account never activates over the old routes.
-async function cleanUpManagedRelayAccount(): Promise<void> {
-  const [removal, tokenReset] = await Promise.all([
-    runAtomCommand(appAtomRegistry, environmentCatalog.removeRelayEnvironments, undefined, {
-      reportFailure: false,
-      reportDefect: false,
-    }),
-    settleAsyncResult(() =>
-      runtime.runPromiseExit(
-        ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
-      ),
-    ),
-  ]);
-  reportAtomCommandResult(tokenReset, { label: "cloud account cleanup" });
-  if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
-}
-
-const managedRelayAccountService = createCloudAccountService<ClerkInstance>({
-  deactivate: deactivateManagedRelayAuthentication,
-  detach: deactivateManagedRelayAuthentication,
-  cleanUp: cleanUpManagedRelayAccount,
-  activate: ({ source, accountId }) =>
-    activateManagedRelayAuthentication(accountId, clerkTokenReader(source)),
-});
-
 export function ManagedRelayAuthProvider({ children }: { readonly children: ReactNode }) {
-  // ClerkProvider creates the Clerk instance and owns its lifetime, so the
-  // account service observes it for as long as this provider is mounted.
-  const clerk = useClerk();
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- attaches the Clerk instance to the managed relay account service for the provider's lifetime
-  useEffect(() => managedRelayAccountService.attach(clerk), [clerk]);
   return children;
 }

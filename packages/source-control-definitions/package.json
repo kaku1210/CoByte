@@ -12,14 +12,8 @@
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
-    "@cobyte/source-control-azure-devops": "workspace:*",
-    "@cobyte/source-control-bitbucket": "workspace:*",
     "@cobyte/source-control-core": "workspace:*",
-    "@cobyte/source-control-cursor-origin": "workspace:*",
-    "@cobyte/source-control-forgejo": "workspace:*",
-    "@cobyte/source-control-gitcafe": "workspace:*",
     "@cobyte/source-control-github": "workspace:*",
-    "@cobyte/source-control-gitlab": "workspace:*",
-    "@cobyte/source-control-tanstack-source": "workspace:*"
+    "@cobyte/source-control-gitlab": "workspace:*"
   }
 }

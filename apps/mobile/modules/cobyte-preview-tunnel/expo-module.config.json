@@ -1,5 +1,0 @@
-{
-  "platforms": ["apple", "android"],
-  "apple": { "modules": ["CoBytePreviewTunnelModule"] },
-  "android": { "modules": ["expo.modules.cobytepreviewtunnel.CoBytePreviewTunnelModule"] }
-}

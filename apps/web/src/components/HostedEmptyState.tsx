@@ -1,4 +1,4 @@
-import { useAuth } from "@clerk/react";
+import { useAuth } from "~/cloud/managedAuth";
 import type { EnvironmentId } from "@cobyte/contracts";
 import { Link } from "@tanstack/react-router";
 import { T } from "gt-react";

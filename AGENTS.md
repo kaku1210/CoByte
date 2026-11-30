@@ -20,10 +20,10 @@
 
 ## 3. Core Seams & Zero-Telemetry Gates (Required Before Push)
 
-- **14 Core Plugin Seams**: Prefer extending existing host seams registered in [seam-ledger.json](seam-ledger.json) (`// cobyte-seam:<id>` / `// end-cobyte-seam:<id>` or `// cobyte-seam-import:<id>`). Keep differentiated product capabilities inside `plugins/`.
+- **14 Core Plugin Seams & Reverse-Dependency Rules**: Prefer extending existing host seams registered in [seam-ledger.json](seam-ledger.json) (`// cobyte-seam:<id>` / `// end-cobyte-seam:<id>` or `// cobyte-seam-import:<id>`). Keep differentiated product capabilities inside `plugins/`. `scripts/check-seams.ts` also enforces R4 reverse-dependency rules (blocks pruned workspace/Clerk imports, direct `../plugins/*` core imports, and any `effect` import inside `packages/plugin-ui-renderer`).
 - **Seam verification**:
   ```bash
-  node scripts/check-seams.ts
+  node scripts/check-seams.ts --base develop
   ```
 - **Zero-telemetry gate** (blocks commercial analytics/crash SDKs, telemetry domains, and direct external CLI credential reads):
   ```bash
@@ -70,12 +70,17 @@
   - Internal monorepo workspace packages remain private under `@cobyte/*` (`"private": true`).
 - **Releases**: Cutting tags, uploading GitHub Releases, and publishing npm packages require explicit maintainer confirmation (never publish silently on merge).
 
-## 8. Windows Desktop Packaging Runbook
+## 8. Desktop Packaging Runbook (Windows & macOS Per-Arch)
 
-- Build official/acceptance installers from verified `main` (or cleanly synced `develop` for pre-release checks):
+- **Windows x64 NSIS**:
   ```powershell
   node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 --build-version <ver> --output-dir release
   ```
+- **macOS Per-Architecture Independent Packaging (No `universal` Fat DMG)**:
+  - Primary Apple Silicon package: `vp run dist:desktop:dmg:arm64` (`darwin-arm64`)
+  - Optional legacy Intel package: `vp run dist:desktop:dmg:x64` (`darwin-x64`)
+  - Standard releases reject `--arch universal`; `scripts/lib/packaged-artifact-hygiene.ts` enforces zero `.patch`/`.pdb`/`.glb`/`@clerk/*` leakage, single deduplicated `playwright-core`, single-architecture Mach-O binaries, and 4 default-bundled plugins in `resources/bundled-plugins/` (`official.scm-github`, `official.scm-gitlab`, `official.preview`, `official.snapshot`).
+  - `scripts/merge-release-update-manifests.ts` supports `--allow-mac-arm64-only` for future Intel sunset while enforcing strict pairing by default.
 - **Windows local build tips**:
   - Reuse a precompiled `native/resource-monitor/target/x86_64-pc-windows-msvc/release/cobyte-resource-monitor.exe` with `$env:COBYTE_DESKTOP_REUSE_RESOURCE_MONITOR = "true"` when MSVC Spectre libs are unavailable;
   - Point `TEMP` and `TMP` to a short dot-free path outside any `node_modules` tree (e.g. `D:\cobyte-build-tmp`) to avoid Windows 260-char limits and `@electron/asar` extraction mismatches on dot-prefixed folders;
@@ -156,12 +161,12 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, and
 
 ## Where Code Lives
 
-- `apps/server` — WebSocket server, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers, checkpointing, plugins & MCP control plane. Read [02_effect-services.md](docs/internals/02_effect-services.md).
-- `apps/web` — React/Vite UI. `apps/desktop` wraps it in Electron; `apps/mobile` is React Native; `apps/marketing` is the Astro website.
+- `apps/server` — WebSocket server, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers (`ProviderDriverRegistry`: 4 core built-ins `claudeAgent`/`codex`/`antigravity`/`acpRegistry` + transitional drivers), checkpointing, storage retention (`StorageRetentionService`), plugins & MCP control plane. Read [02_effect-services.md](docs/internals/02_effect-services.md).
+- `apps/web` — React/Vite UI wrapped by `apps/desktop` (Electron). Legacy React Native `apps/mobile` and `apps/marketing` were pruned in Wave 1; lightweight Remote Web/PWA planning lives in `docs/cobyte/10-*` and `12-*`.
 - `packages/contracts` — Effect/Schema wire contracts and lightweight derived helpers.
 - `packages/shared` — Shared runtime utilities (subpath exports, no barrel).
-- `packages/client-runtime` — Client connection and domain state shared by web and mobile.
-- `packages/plugin-kernel`, `packages/plugin-sdk`, `packages/plugin-ui-renderer`, `plugins/` — CoByte plugin microkernel, SDK, declarative UI renderer, and first-party plugins.
+- `packages/client-runtime` — Client connection and domain state shared across web and future remote surfaces.
+- `packages/plugin-kernel`, `packages/plugin-sdk`, `packages/plugin-ui-renderer` (strictly zero-`effect`), `plugins/` — CoByte plugin microkernel, signed registry/installer, dual-mode hot-reload, cross-surface UI module protocol, and first-party plugins.
 
 ### Internal Docs by Area
 
