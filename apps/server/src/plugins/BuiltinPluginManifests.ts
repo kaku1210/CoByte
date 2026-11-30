@@ -3,6 +3,20 @@ import type { CoBytePluginManifest } from "@cobyte/plugin-kernel";
 
 export const BUILTIN_PLUGIN_MANIFESTS: ReadonlyArray<CoBytePluginManifest> = [
   {
+    id: "builtin.remote-gateway",
+    name: "CoByte Remote Gateway",
+    version: "0.1.0",
+    apiVersion: "0.1",
+    execution: "trusted-worker",
+    trust: "builtin",
+    permissions: {
+      rpcScopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      storage: "none",
+      hooks: [],
+    },
+    contributes: {},
+  },
+  {
     id: "builtin.egress-guard",
     name: "CoByte Egress Guard",
     version: "0.1.0",

@@ -3259,10 +3259,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "en el ordenador que abrió esta página"
-      ]
+      "c": [" ", "en el ordenador que abrió esta página"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3274,10 +3271,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quien lo ejecute obtiene este acceso"
-      ]
+      "c": [" ", "· quien lo ejecute obtiene este acceso"]
     }
   ],
   "c54cc9c75db9dc58": "Aprueba solo un inicio de sesión que acabes de iniciar.",
@@ -6615,6 +6609,21 @@
   "adde67815887c451": "Importar datos a CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "Importación de CoByte",
+  "01a394b897c45b5a": "Acceso remoto",
+  "e86a64edae808fd9": "Vincular dispositivo",
+  "771d5f124de5697a": "Pausar el acceso remoto",
+  "021de99bcdff76f4": "Activar el acceso remoto",
+  "6f08248f4b471fe4": "Falló la solicitud de acceso remoto.",
+  "c0f3b4b39eaa4d36": "Configura una URL de cliente de confianza en el host antes de vincular.",
+  "d917c9de1e1a00ad": "Enlace de emparejamiento",
+  "bccdf13da0357729": "No hay dispositivos remotos",
+  "50adccad61efa842": "Compara ambos códigos",
+  "e011053544d361ff": "Acceso del dispositivo",
+  "b3c1b66cfe60ba59": "Los códigos coinciden",
+  "0c0f9f9e43da4044": "Live stream",
+  "0fe9d4496771d4e1": "Recently active",
+  "b8b4c804ef5e607a": "Última actividad",
+  "74a9647a6bff53a1": "Desconectar dispositivo",
   "72837593238692f1": "Herramienta en ejecución sin salida nueva ({tool})",
   "2b4177141bc3792e": "La ejecución de la herramienta no ha producido salida nueva",
   "72fc1d509a6fec11": "Flujo pausado a mitad de respuesta",
@@ -8008,7 +8017,6 @@
   "b463498eb60d012a": "No se pudo copiar el código de emparejamiento",
   "aae314b2280acb6a": "No se puede copiar al portapapeles",
   "bd9006753fdddbd9": "Se muestra el valor completo.",
-  "d917c9de1e1a00ad": "Enlace de emparejamiento",
   "c6c1dd8adab73cf5": "Enlace creado a las {time}",
   "94acd731773b99c7": "Ámbitos del enlace de emparejamiento",
   "e5b2f1800e17c1d2": "Mostrar enlace",

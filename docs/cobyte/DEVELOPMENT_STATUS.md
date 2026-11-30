@@ -4,6 +4,8 @@
 
 ## 1. Current Snapshot (2026-11-30)
 
+The `feat/cobyte-remote-mvp` review branch adds an opt-in host gateway, a Go relay and a paired Web/PWA client. The [pairing guide](./remote-client.md) covers direct and relayed access. The [OpenSpec verification record](../../openspec/changes/cobyte-remote-mvp-phase1/tasks.md) tracks local checks and outstanding device acceptance.
+
 | Dimension                  | Current State                                                                                                                                                                                                                                                                                       |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Repository & Branches      | [`kaku1210/CoByte`](https://github.com/kaku1210/CoByte) — clean root history on `main` + `develop` (branch-first workflow active from `v0.1.0`)                                                                                                                                                     |

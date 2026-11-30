@@ -262,6 +262,7 @@ import {
 import * as ServerActivation from "./serverActivation.ts";
 import * as PluginKernel from "@cobyte/plugin-kernel"; // cobyte-seam-import:kernel-mount
 import * as PluginControlPlane from "./plugins/PluginControlPlane.ts"; // cobyte-seam-import:kernel-mount
+import * as RemoteGatewayHttp from "./plugins/RemoteGatewayHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginClientAssetsHttp from "./plugins/PluginClientAssetsHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginWebhookHttp from "./plugins/PluginWebhookHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as ScmPluginBridge from "./plugins/ScmPluginBridge.ts"; // cobyte-seam-import:kernel-mount
@@ -957,6 +958,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer,
     // cobyte-seam:kernel-mount
     PluginWebhookHttp.routeLayer,
+    RemoteGatewayHttp.routeLayer,
     PluginClientAssetsHttp.routeLayer,
     ScmPluginBridge.layer,
     // end-cobyte-seam:kernel-mount

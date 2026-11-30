@@ -417,7 +417,7 @@ function isJsonEqual(a: unknown, b: unknown): boolean {
 }
 
 function getDefaultPluginEnabled(pluginId: string): boolean {
-  if (PluginKernel.isBotChannelPluginId(pluginId)) {
+  if (pluginId === "builtin.remote-gateway" || PluginKernel.isBotChannelPluginId(pluginId)) {
     return false;
   }
   return BUILTIN_BY_ID.has(pluginId);
