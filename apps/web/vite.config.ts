@@ -334,6 +334,8 @@ export default defineConfig(({ command }) => {
             configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
             packageManifests: [
               { bundle: "web", path: new URL("./package.json", import.meta.url) },
+              { bundle: "web", path: new URL("../remote/package.json", import.meta.url) },
+              { bundle: "desktop", path: new URL("../remote/package.json", import.meta.url) },
               { bundle: "server", path: new URL("../server/package.json", import.meta.url) },
               { bundle: "desktop", path: new URL("../desktop/package.json", import.meta.url) },
             ],

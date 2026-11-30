@@ -3,6 +3,8 @@
 const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   // Cursor ships computed Webpack imports and platform helper packages.
   "@cursor/sdk",
+  // Sharp resolves the target platform addon and libvips from the installed package tree.
+  "@img/",
   // Playwright reads package.json and browsers.json beside its runtime modules.
   "playwright-core",
   "node-pty",
@@ -40,6 +42,7 @@ const CURSOR_RUNTIME_DEPENDENCIES = [
 
 export function isRuntimeExternalCliDependency(id: string): boolean {
   return (
+    ["sharp", "detect-libc", "semver"].some((name) => id === name || id.startsWith(name + "/")) ||
     CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix)) ||
     CURSOR_RUNTIME_DEPENDENCIES.some((name) => id === name || id.startsWith(`${name}/`))
   );

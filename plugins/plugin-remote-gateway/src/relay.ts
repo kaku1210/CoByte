@@ -1,0 +1,235 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- WS and yamux expose Node duplex streams with bounded handshake timeouts.
+import * as NodeCrypto from "node:crypto";
+import * as NodeEvents from "node:events";
+import * as NodeStream from "node:stream";
+import * as NodeTimersPromises from "node:timers/promises";
+import WebSocket, { createWebSocketStream } from "ws";
+import { Server, type Stream } from "yamux-js";
+import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
+import { RemoteError, type RemoteGateway } from "./index.ts";
+
+export interface RelayOptions {
+  url: string;
+  hostToken: string;
+  routeToken: string;
+  authorizeEgress: (url: string) => Promise<void>;
+}
+const maxBody = 512 * 1024;
+const maxHeaders = 8192;
+
+/** yamux-js requires complete frames, while a WebSocket byte stream can split any header or payload. */
+class YamuxFrames extends NodeStream.Transform {
+  private pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  override _transform(
+    chunk: Buffer,
+    _encoding: BufferEncoding,
+    done: NodeStream.TransformCallback,
+  ) {
+    const buf = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
+    let offset = 0;
+    while (buf.length - offset >= 12) {
+      const type = buf[offset + 1]!;
+      const size = type === 0 ? buf.readUInt32BE(offset + 8) : 0;
+      if (buf[offset] !== 0 || type > 3 || size > maxBody)
+        return done(new Error("Invalid relay frame"));
+      const end = offset + 12 + size;
+      if (end > buf.length) break;
+      this.push(buf.subarray(offset, end));
+      offset = end;
+    }
+    this.pending = buf.subarray(offset);
+    done();
+  }
+}
+async function readEnvelope(stream: NodeStream.Duplex) {
+  let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  let headerEnd = -1;
+  let length = 0;
+  let path = "";
+  for await (const chunk of stream.iterator({ destroyOnReturn: false })) {
+    buffer = Buffer.concat([buffer, chunk]);
+    if (headerEnd === -1) {
+      headerEnd = buffer.indexOf("\r\n\r\n");
+      if ((headerEnd === -1 ? buffer.length : headerEnd) > maxHeaders)
+        throw new RemoteError(413, "Headers too large");
+      if (headerEnd === -1) continue;
+      const [line, ...headers] = buffer.toString("ascii", 0, headerEnd).split("\r\n");
+      const match = /^POST (\/v1\/remote\/(?:exchange|events)) HTTP\/1\.1$/u.exec(line ?? "");
+      if (!match) throw new RemoteError(404, "Unknown route");
+      path = match[1]!;
+      const sizes = headers.filter((h) => /^content-length:/iu.test(h));
+      if (
+        sizes.length !== 1 ||
+        !/^Content-Length: *[0-9]+$/iu.test(sizes[0]!) ||
+        headers.some((h) => /^transfer-encoding:/iu.test(h))
+      )
+        throw new RemoteError(400, "Invalid request length");
+      length = Number(sizes[0]!.split(":")[1]);
+      if (!Number.isSafeInteger(length) || length < 1 || length > maxBody)
+        throw new RemoteError(413, "Invalid request length");
+    }
+    const start = headerEnd + 4;
+    if (buffer.length === start + length)
+      return { path, ...decodeRemoteBody(buffer.subarray(start)) };
+    if (buffer.length > start + length) throw new RemoteError(400, "Unexpected request data");
+  }
+  throw new RemoteError(400, "Incomplete request");
+}
+async function write(stream: Stream, bytes: string | Buffer) {
+  if (stream.destroyed) throw new Error("Relay stream closed");
+  await new Promise<void>((resolve, reject) =>
+    stream.write(bytes, (error?: Error | null) => (error ? reject(error) : resolve())),
+  );
+}
+async function handleStream(stream: Stream, gateway: RemoteGateway, signal: AbortSignal) {
+  const disconnected = new AbortController();
+  const close = () => {
+    disconnected.abort();
+  };
+  stream.once("close", close).once("end", close).on("error", close);
+  const abort = () => stream.destroy();
+  signal.addEventListener("abort", abort, { once: true });
+  let headersSent = false;
+  const timer = setTimeout(() => stream.destroy(), 10_000);
+  try {
+    const { path, wire, compact } = await readEnvelope(stream);
+    clearTimeout(timer);
+    stream.resume();
+    if (path === "/v1/remote/exchange") {
+      const reply = await gateway.handle(wire);
+      const data = compact
+        ? Buffer.from(encodeRemoteReply(reply))
+        : Buffer.from(JSON.stringify(reply));
+      await write(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
+          data.length +
+          "\r\n\r\n",
+      );
+      headersSent = true;
+      await write(stream, data);
+    } else {
+      const iterable = await gateway.openEvents(wire, disconnected.signal);
+      await write(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\n\r\n",
+      );
+      headersSent = true;
+      for await (const event of iterable) {
+        const frame = Buffer.from("data: " + JSON.stringify(event) + "\n\n");
+        await write(
+          stream,
+          Buffer.concat([
+            Buffer.from(frame.length.toString(16) + "\r\n"),
+            frame,
+            Buffer.from("\r\n"),
+          ]),
+        );
+      }
+      await write(stream, "0\r\n\r\n");
+    }
+  } catch (e) {
+    if (!headersSent && !stream.destroyed && !disconnected.signal.aborted) {
+      const status = e instanceof RemoteError ? e.status : 400;
+      await write(stream, "HTTP/1.1 " + status + " Request rejected\r\nContent-Length: 0\r\n\r\n");
+    }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+    disconnected.abort();
+    stream.close();
+  }
+}
+
+async function dial(options: RelayOptions, gateway: RemoteGateway, signal: AbortSignal) {
+  const url = new URL(options.url);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (
+    (url.protocol !== "wss:" && !(loopback && url.protocol === "ws:")) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !["/", "/v1/host/connect"].includes(url.pathname)
+  )
+    throw new Error("Invalid secure relay URL");
+  url.pathname = "/v1/host/connect";
+  if (!options.hostToken || !/^[A-Za-z0-9_-]{32,128}$/u.test(options.routeToken))
+    throw new Error("Invalid relay credentials");
+  await options.authorizeEgress(url.href);
+  signal.throwIfAborted();
+  const socket = new WebSocket(url, {
+    perMessageDeflate: false,
+    followRedirects: false,
+    handshakeTimeout: 8_000,
+    maxPayload: maxBody + 12,
+    headers: {
+      Authorization: "Bearer " + options.hostToken,
+      "X-CoByte-Route": NodeCrypto.createHash("sha256")
+        .update(options.routeToken)
+        .digest("base64url"),
+    },
+  });
+  const stop = () => socket.terminate();
+  const closed = NodeEvents.EventEmitter.once(socket, "close").then(
+    () => undefined,
+    () => undefined,
+  );
+  socket.on("error", stop);
+  signal.addEventListener("abort", stop, { once: true });
+  void closed.then(() => signal.removeEventListener("abort", stop));
+  await NodeEvents.EventEmitter.once(socket, "open", { signal });
+  const transport = createWebSocketStream(socket);
+  const frames = new YamuxFrames();
+  const live = new AbortController();
+  const mux = new Server(
+    (stream) => {
+      void handleStream(stream as Stream, gateway, live.signal).catch(() => stream.destroy());
+    },
+    {
+      acceptBacklog: 64,
+      enableKeepAlive: false,
+      logger: () => {},
+    },
+  );
+  mux.on("error", stop);
+  frames.on("error", stop);
+  transport.on("error", stop);
+  transport.pipe(frames);
+  frames.pipe(mux);
+  mux.pipe(transport);
+  void closed.then(() => {
+    live.abort();
+    mux.close();
+    frames.destroy();
+    transport.destroy();
+  });
+  return { closed };
+}
+
+/** The first dial is observable by the local operator; reconnects repeat the host egress check. */
+export async function connectRelay(
+  options: RelayOptions,
+  gateway: RemoteGateway,
+  signal: AbortSignal,
+) {
+  const first = await dial(options, gateway, signal);
+  void (async () => {
+    let connection = first;
+    while (!signal.aborted) {
+      await connection.closed;
+      let backoff = 1000;
+      while (!signal.aborted) {
+        await NodeTimersPromises.setTimeout(backoff, undefined, { signal });
+        try {
+          connection = await dial(options, gateway, signal);
+          break;
+        } catch {
+          backoff = Math.min(30_000, backoff * 2);
+        }
+      }
+    }
+  })().catch((error: unknown) => {
+    if (!signal.aborted) throw error;
+  });
+}
