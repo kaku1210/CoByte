@@ -34,7 +34,7 @@ if (!executable)
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-launch-check");
 
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launch-"));
-const cobyteHome = NodePath.join(home, "t3");
+const cobyteHome = NodePath.join(home, "cobyte");
 NodeFS.mkdirSync(NodePath.join(cobyteHome, "userdata"), { recursive: true });
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(cobyteHome, "userdata/statev2.sqlite"));
 
