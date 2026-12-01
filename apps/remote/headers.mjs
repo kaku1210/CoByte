@@ -1,12 +1,42 @@
-export const documentPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 export const framePolicy =
   "default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
-/** @param {string} path @param {import("node:http").ServerResponse} response */
-export function setHeaders(path, response) {
+
+/** @param {string} [apiOrigin] */
+export function buildDocumentPolicy(apiOrigin = "") {
+  const connectSrc = apiOrigin ? `'self' ${apiOrigin}` : "'self'";
+  return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; connect-src ${connectSrc}; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'`;
+}
+
+export const documentPolicy = buildDocumentPolicy();
+
+/** @param {string} [apiOrigin] */
+export function buildPagesHeaders(apiOrigin = "") {
+  const appCsp = buildDocumentPolicy(apiOrigin);
+  return [
+    "/*",
+    `  Content-Security-Policy: ${appCsp}`,
+    "  Referrer-Policy: no-referrer",
+    "  X-Content-Type-Options: nosniff",
+    "  Cache-Control: no-store",
+    "",
+    "/module.html",
+    "  ! Content-Security-Policy",
+    `  Content-Security-Policy: ${framePolicy}`,
+    "",
+    "/remote/module.html",
+    "  ! Content-Security-Policy",
+    `  Content-Security-Policy: ${framePolicy}`,
+    "",
+  ].join("\n");
+}
+
+/** @param {string} path @param {import("node:http").ServerResponse} response @param {string} [apiOrigin] */
+export function setHeaders(path, response, apiOrigin = "") {
   response.setHeader(
     "Content-Security-Policy",
-    path === "/module.html" || path === "/remote/module.html" ? framePolicy : documentPolicy,
+    path === "/module.html" || path === "/remote/module.html"
+      ? framePolicy
+      : buildDocumentPolicy(apiOrigin),
   );
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("X-Content-Type-Options", "nosniff");

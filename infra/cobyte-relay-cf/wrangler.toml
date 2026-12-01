@@ -1,0 +1,37 @@
+name = "cobyte-relay-cf"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+workers_dev = true
+
+# Zero-telemetry: keep Cloudflare Workers Logs and trace pipelines disabled.
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "RELAY_HUB"
+class_name = "RelayHub"
+
+# Cloudflare Workers Free plan requires SQLite-backed Durable Objects.
+# RelayHub never writes routes, tokens, keys, or payloads to Durable Object storage.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayHub"]
+
+# Optional: co-host the built apps/remote PWA on the exact same origin.
+# Copy apps/remote/dist/* into ./public, then uncomment the block below.
+# run_worker_first keeps query rejection, dotfile blocking, and CSP headers enforced.
+# [assets]
+# directory = "./public"
+# binding = "ASSETS"
+# run_worker_first = true
+
+# Optional non-secret runtime variables:
+# [vars]
+# Comma-separated HTTPS origins allowed for split-origin static hosting
+# (for example GitHub Pages or standalone *.pages.dev). Leave unset for
+# strict same-origin mode with zero CORS headers (matching infra/cobyte-relay).
+# ALLOWED_ORIGINS = ""
+#
+# Required secret (never commit here; set via Cloudflare Dashboard or CLI):
+#   npx wrangler secret put COBYTE_RELAY_HOST_TOKEN
+# Must be a private random operator token of 32 to 256 bytes matching the host.
