@@ -41,9 +41,11 @@ export { useOpenThreadFamily };
 export function ThreadRouteView({
   target,
   background = false,
+  embeddedInDockShell = false,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  embeddedInDockShell?: boolean;
 }) {
   const navigate = useNavigate();
   const draftId = target.kind === "draft" ? target.draftId : null;
@@ -217,15 +219,32 @@ export function ThreadRouteView({
     );
   }
 
+  const content = (
+    <>
+      <BackgroundThreadContext value={background}>
+        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+      </BackgroundThreadContext>
+      {background ? null : redirect}
+    </>
+  );
+
+  if (embeddedInDockShell) {
+    return (
+      <div
+        className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-y-none"
+        inert={background}
+      >
+        {content}
+      </div>
+    );
+  }
+
   return (
     <SidebarInset
       className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
       inert={background}
     >
-      <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
-      </BackgroundThreadContext>
-      {background ? null : redirect}
+      {content}
     </SidebarInset>
   );
 }
