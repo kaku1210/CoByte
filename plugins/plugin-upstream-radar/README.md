@@ -53,3 +53,39 @@ node plugins/plugin-upstream-radar/src/patrolCli.ts --stage2-status
 ```
 
 Optional GitHub API authentication is read transiently from `GITHUB_TOKEN` or `GH_TOKEN` (or via `githubTokenSecretRef` in plugin configuration). Plaintext tokens in config files are rejected.
+
+## Merge & Reviewer Handoff
+
+### Scope & Conflict Isolation
+
+- All branch changes are strictly confined to `plugins/plugin-upstream-radar/` (no modifications to root `package.json`, `pnpm-lock.yaml`, `knip.jsonc`, `seam-ledger.json`, `docs/cobyte/DEVELOPMENT_STATUS.md`, `docs/cobyte/upstream-ledger.jsonl`, `apps/`, `packages/`, or `infra/`).
+- Workspace dependencies in `plugins/plugin-upstream-radar/package.json` are unchanged (`@cobyte/plugin-sdk`, `effect`), so `pnpm install --frozen-lockfile` and parallel branch merges remain conflict-free.
+- All original exports in `src/radar.ts` (`loadDeniedTelemetryPolicy`, `detectClassDHits`, `classifyUpstreamChange`, `recordUpstreamLedgerEntry`, `readUpstreamLedger`) remain backward-compatible.
+
+### Verification Checklist for Merge Review
+
+```bash
+vp run --filter @cobyte/plugin-upstream-radar test
+vp run --filter @cobyte/plugin-upstream-radar typecheck
+vp lint plugins/plugin-upstream-radar
+vp fmt --check plugins/plugin-upstream-radar
+node scripts/check-zero-telemetry.ts
+node scripts/check-seams.ts --base develop
+vp run knip:check
+```
+
+### Key Safety Invariants to Audit
+
+1. **Stage 1 Read-Only Default**: `createDefaultStageGateState` always initializes `activeStage: "stage-1-readonly"` with `unlocked: false`; neither `runUpstreamPatrol` nor `evaluateStage2Eligibility` mutates main-repo source files.
+2. **D-Class Pre-Filter Priority**: `detectClassDViolations` executes before A/B/C rules, stays aligned with `scripts/egress-denied-domains.json` + `EgressGuard` host matching + external CLI credential reads, and permanently bars Class D from Stage 2.
+3. **Network & Secret Hygiene**: `createGitHubUpstreamSource` only issues HTTP `GET` requests after `validateRadarNetworkUrl` confirms the host matches `allowedNetworkHosts` (`api.github.com`) and is not in `deniedDomains`; `validateUpstreamRadarConfig` rejects inline plaintext credentials.
+4. **Heterogeneous Ledger Safety**: `readUpstreamLedgerDocument` preserves `baseline` and `local-divergence` records in `docs/cobyte/upstream-ledger.jsonl`, deduplicates by normalized `prSha` and baseline commit prefix, and uses `local-divergence` files to force `idea-sync` + manual review.
+
+### Post-Merge Follow-Up (Outside Track 7 Write Boundary)
+
+Once `feat/upstream-radar-automation` merges into `develop`, integrators wiring this plugin into the live host runtime and UI should complete these isolated follow-ups in a separate integration commit:
+
+1. **Status Ledger**: Check off the `plugin-upstream-radar` automation item in `docs/cobyte/DEVELOPMENT_STATUS.md`.
+2. **Host Plugin Registration**: Register `UPSTREAM_RADAR_MANIFEST` and RPC methods (`status`, `runPatrol`, `recordCalibrationRound`, `unlockStage2`, `lockStage2`, `listClassCCards`, `resolveClassCCard`) in `apps/server/src/plugins/BuiltinPluginManifests.ts` and `BuiltinPluginRuntime.ts`, and mount `upstreamRadarServerPlugin` via the existing `schedule-bridge` seam.
+3. **Config Schema & UI Copy**: Add `UpstreamRadarConfigSchema` to `packages/plugin-kernel/src/pluginConfigSchemas.ts` (reusing `validateUpstreamRadarConfig`) and add i18n keys (`radar.panel.*`, `radar.kpi.*`, `radar.card.*`, `radar.stage.*`, `radar.action.*`, `radar.command.*`, `radar.gate.*`) across `apps/web/src/i18n/translations` verified with `node scripts/i18n-check.ts`.
+4. **Live Rollout**: Start with `--dry-run` against `pingdotgg/t3code`, store runtime gate state outside git under `~/.cobyte/userdata/upstream-radar/stage-gate.json`, and complete 3 consecutive 100% human-verified calibration rounds before explicitly calling `unlockStage2`.
