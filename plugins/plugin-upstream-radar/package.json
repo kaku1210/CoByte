@@ -1,6 +1,6 @@
 {
   "name": "@cobyte/plugin-upstream-radar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -8,9 +8,14 @@
     ".": {
       "types": "./src/radar.ts",
       "import": "./src/radar.ts"
+    },
+    "./cli": {
+      "types": "./src/patrolCli.ts",
+      "import": "./src/patrolCli.ts"
     }
   },
   "scripts": {
+    "patrol": "node src/patrolCli.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },

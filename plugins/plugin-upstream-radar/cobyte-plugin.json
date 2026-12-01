@@ -1,7 +1,8 @@
 {
   "id": "builtin.upstream-radar",
   "name": "Upstream Radar",
-  "version": "0.1.0",
+  "description": "Stage 1 read-only upstream patrol, D-class zero-telemetry pre-filter, A/B/C/D triage, Class C pluginization cards, and explicit Stage 1 to Stage 2 gating.",
+  "version": "0.2.0",
   "apiVersion": "0.1.0",
   "execution": "declarative",
   "trust": "builtin",
@@ -11,6 +12,7 @@
   "permissions": {
     "rpcScopes": ["orchestration:read"],
     "networkHosts": ["api.github.com"],
+    "secretNamespaces": ["cobyte.upstream_radar"],
     "storage": "kv"
   },
   "contributes": {
@@ -21,6 +23,22 @@
         "icon": "radar",
         "mode": "declarative",
         "defaultArea": "right"
+      }
+    ],
+    "commands": [
+      {
+        "id": "upstream-radar.runPatrol",
+        "titleI18n": "radar.command.runPatrol"
+      },
+      {
+        "id": "upstream-radar.stage2Status",
+        "titleI18n": "radar.command.stage2Status"
+      }
+    ],
+    "timelineRenderers": [
+      {
+        "id": "upstream-class-c-eval-card",
+        "matchType": "plugin-card"
       }
     ]
   }
