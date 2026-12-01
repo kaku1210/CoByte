@@ -86,7 +86,7 @@ export default mergeConfig(
       tasks: {
         build: {
           command: "node scripts/cli.ts build",
-          dependsOn: ["@cobyte/web#build"],
+          dependsOn: ["@cobyte/web#build", "@cobyte/remote#build"],
           cache: false,
         },
         // A local tsbuildinfo is leftover build state, not a typecheck input.

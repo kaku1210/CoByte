@@ -30,6 +30,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { BotsNapCatPanel } from "./BotsNapCatPanel";
 import { LegacyMigrationPanel } from "./LegacyMigrationPanel";
+import { RemoteControlPanel } from "./RemoteControlPanel";
 import {
   PluginManagementSections,
   type ControlPlanePluginListItem,
@@ -954,6 +955,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
                 }
                 onRestartApp={handleRestartApp}
               />
+              {isVisible && window.desktopBridge ? <RemoteControlPanel /> : null}
 
               <section className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">

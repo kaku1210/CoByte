@@ -1,0 +1,342 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Read only message-owned attachments for paired devices.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import {
+  CommandId,
+  MessageId,
+  RuntimeRequestId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ThreadProjection,
+} from "@cobyte/contracts";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import type { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
+import { canResumeShellFrom } from "../orchestration-v2/ShellStream.ts";
+import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
+import type { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
+import {
+  buildBoundedThreadProjection,
+  THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+} from "../orchestration-v2/threadHistoryPaging.ts";
+
+function record(input: unknown): Record<string, unknown> {
+  if (typeof input !== "object" || input === null || Array.isArray(input))
+    throw new Error("Invalid parameters.");
+  return input as Record<string, unknown>;
+}
+
+function field(input: unknown, max = 256): string {
+  if (typeof input !== "string" || !input.trim() || input.length > max)
+    throw new Error("Invalid field.");
+  return input;
+}
+
+function sequence(input: unknown): number | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0)
+    throw new Error("Invalid sequence.");
+  return input;
+}
+
+function shellRow(t: OrchestrationV2ThreadShell) {
+  return { id: t.id, projectId: t.projectId, title: t.title, running: t.activeRunId !== null };
+}
+
+function remoteMessage(message: OrchestrationV2ConversationMessage) {
+  return {
+    id: message.id,
+    role: message.role,
+    text: message.text,
+    attachments: message.attachments.map((a) => ({
+      id: JSON.stringify([message.threadId, message.id, a.id]),
+      name: a.name,
+      mimeType: a.mimeType,
+    })),
+  };
+}
+
+function pendingCards(projection: OrchestrationV2ThreadProjection) {
+  const pending = new Set(
+    projection.runtimeRequests.filter((r) => r.status === "pending").map((r) => r.id),
+  );
+  return projection.turnItems.flatMap<{
+    id: string;
+    kind: "question" | "approval";
+    text: string;
+    questions?: { id: string; text: string; options: string[] }[];
+  }>((item) => {
+    if (item.type === "user_input_request" && pending.has(item.requestId)) {
+      return [
+        {
+          id: item.requestId,
+          kind: "question",
+          text: item.questions[0]?.header ?? "Question",
+          questions: item.questions.map((q) => ({
+            id: q.id,
+            text: q.question,
+            options: q.options.map((o) => o.value ?? o.label),
+          })),
+        },
+      ];
+    }
+    if (
+      item.type === "approval_request" &&
+      item.requestKind === "file-read" &&
+      pending.has(item.requestId)
+    ) {
+      return [
+        {
+          id: item.requestId,
+          kind: "approval",
+          text: item.prompt ?? item.reason ?? "Allow this file read?",
+        },
+      ];
+    }
+    return [];
+  });
+}
+
+/** The paired surface only sees conversation data and cannot supply a native command or runtime mode. */
+export function makeRemoteOrchestration(
+  orchestrator: OrchestratorV2Shape,
+  events: OrchestrationEventStore["Service"],
+  projects: ProjectStoreV2["Service"],
+  attachmentsDir: string,
+) {
+  const dispatch = async (op: string, input: unknown, context: { signal: AbortSignal }) => {
+    const params = record(input);
+    const after = sequence(params.afterSequence);
+    const run = <A, E>(task: Effect.Effect<A, E>) =>
+      Effect.runPromise(task, { signal: context.signal });
+    const replay = async (seq: number) => {
+      if (
+        after === undefined ||
+        after <= 0 ||
+        seq - after > 64 ||
+        !(await run(canResumeShellFrom(events, after, seq)))
+      )
+        return undefined;
+      return run(
+        Stream.runCollect(
+          events.readApplicationEvents({ afterSequence: after, throughSequence: seq }),
+        ),
+      );
+    };
+    if (op === "hb") return { seq: await run(events.latestApplicationSequence) };
+    if (op === "sync.shell") {
+      const seq = await run(events.latestApplicationSequence);
+      if (seq === after) return { seq, unchanged: true };
+      const [changed, rows] = await Promise.all([replay(seq), run(projects.listShells())]);
+      const catalog = rows.map((p) => ({ id: p.id, title: p.title }));
+      if (changed) {
+        const ids = [...new Set(changed.flatMap((e) => ("event" in e ? [e.event.threadId] : [])))];
+        const snapshot = ids.length
+          ? await run(orchestrator.getShellSnapshot({ threadIds: ids }))
+          : undefined;
+        const threads = (snapshot?.threads ?? []).map(shellRow);
+        const present = new Set(threads.map((t) => t.id));
+        return {
+          seq,
+          delta: true,
+          projects: catalog,
+          threads,
+          removedThreadIds: ids.filter((id) => !present.has(id)),
+        };
+      }
+      const snapshot = await run(orchestrator.getShellSnapshot());
+      return { seq, projects: catalog, threads: snapshot.threads.map(shellRow) };
+    }
+
+    const threadId = ThreadId.make(field(params.threadId));
+    if (op === "sync.thread") {
+      if (params.historyCursor) {
+        const page = await run(
+          orchestrator.getThreadHistoryPage(
+            threadId,
+            field(params.historyCursor, 2048),
+            undefined,
+            true,
+          ),
+        );
+        const ids = page.items.flatMap(({ item }) =>
+          item.type === "user_message" || item.type === "assistant_message" ? [item.messageId] : [],
+        );
+        const byId = await run(orchestrator.getMessagesById(threadId, ids));
+        return {
+          seq: page.snapshotSequence,
+          messages: ids.flatMap((id) => {
+            const m = byId.get(id);
+            return m ? [remoteMessage(m)] : [];
+          }),
+          historyCursor: page.nextCursor,
+        };
+      }
+      const seq = await run(orchestrator.getThreadEventSequence(threadId));
+      if (after === seq) return { seq, unchanged: true };
+      const changed = await replay(seq);
+      if (changed) {
+        const relevant = changed.flatMap((entry) =>
+          "event" in entry && entry.event.threadId === threadId ? [entry.event] : [],
+        );
+        // Rebuild pending cards and presentation order when the timeline itself changes.
+        const reset = relevant.some(
+          (e) =>
+            e.type === "runtime-request.updated" ||
+            e.type.startsWith("checkpoint.") ||
+            e.type.startsWith("thread.") ||
+            (e.type === "turn-item.updated" &&
+              ["approval_request", "user_input_request"].includes(e.payload.type)),
+        );
+        if (!reset) {
+          const ids = [
+            ...new Set(
+              relevant.flatMap((e) => (e.type === "message.updated" ? [e.payload.id] : [])),
+            ),
+          ];
+          const [messages, shell] = await Promise.all([
+            ids.length
+              ? run(orchestrator.getMessagesById(threadId, ids))
+              : new Map<MessageId, OrchestrationV2ConversationMessage>(),
+            run(orchestrator.getThreadShell(threadId)),
+          ]);
+          return {
+            seq,
+            delta: true,
+            running: shell?.activeRunId != null,
+            messages: [...messages.values()].map(remoteMessage),
+          };
+        }
+      }
+      const snapshot = await run(
+        orchestrator.getThreadSnapshotWindow(threadId, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+        }),
+      );
+      const bounded = buildBoundedThreadProjection(snapshot);
+      const shell = await run(orchestrator.getThreadShell(threadId));
+      return {
+        seq,
+        running: shell?.activeRunId != null,
+        historyCursor: bounded.historyCursor,
+        messages: bounded.projection.messages.map(remoteMessage),
+        cards: pendingCards(bounded.projection),
+      };
+    }
+
+    const rawId = field(params.commandId);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId))
+      throw new Error("Invalid command ID.");
+    const commandId = CommandId.make(rawId);
+    const send = (command: Parameters<OrchestratorV2Shape["dispatch"]>[0]) =>
+      run(
+        orchestrator.dispatch(command).pipe(
+          Effect.provideService(DispatchModeLimit, {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+          }),
+          Effect.map((result) => ({ seq: result.sequence })),
+        ),
+      );
+    if (op === "message.send")
+      return send({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "mobile",
+        commandId,
+        threadId,
+        messageId: MessageId.make(rawId),
+        text: field(params.text, 32768),
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+    if (op !== "approval.respond" && op !== "question.respond")
+      throw new Error("Forbidden operation.");
+    const requestId = RuntimeRequestId.make(field(params.requestId));
+    const { runtimeRequests } = await run(
+      orchestrator.getThreadRecords(threadId, ["runtimeRequests"]),
+    );
+    const request = runtimeRequests.find((r) => r.id === requestId);
+    if (
+      op === "approval.respond" &&
+      request?.kind === "file-read" &&
+      (params.decision === "allow" || params.decision === "deny")
+    ) {
+      return send({
+        type: "runtime-request.respond",
+        commandId,
+        threadId,
+        requestId,
+        decision: params.decision === "allow" ? "accept" : "decline",
+      });
+    }
+    if (op === "question.respond" && request?.kind === "user_input") {
+      const pairs = Object.entries(record(params.answers));
+      if (!pairs.length || pairs.length > 32) throw new Error("Invalid answers.");
+      const answers = Object.fromEntries(
+        pairs.map(([id, value]) => [field(id), field(value, 4096)]),
+      );
+      return send({ type: "runtime-request.respond", commandId, threadId, requestId, answers });
+    }
+    throw new Error("Host approval required.");
+  };
+
+  async function* stream(input: unknown, context: { signal: AbortSignal }) {
+    const params = record(input);
+    const threadId = ThreadId.make(field(params.threadId));
+    const afterSequence = sequence(params.afterSequence) ?? 0;
+    const shell = await Effect.runPromise(orchestrator.getThreadShell(threadId), {
+      signal: context.signal,
+    });
+    if (!shell?.activeRunId) return;
+    const source = orchestrator
+      .streamStoredEventsFrom({ threadId, afterSequence })
+      .pipe(Stream.map((e) => ({ seq: e.sequence })));
+    // A cancelled subscription must wake a pending read even if this thread is quiet.
+    const reader = Stream.toReadableStream(source).getReader();
+    const cancel = () => {
+      void reader.cancel().catch(() => {});
+    };
+    context.signal.addEventListener("abort", cancel, { once: true });
+    try {
+      while (!context.signal.aborted) {
+        const next = await reader.read();
+        if (next.done) break;
+        yield next.value;
+      }
+    } finally {
+      context.signal.removeEventListener("abort", cancel);
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  async function readMedia(locator: string, context: { signal: AbortSignal }) {
+    const parts: unknown = JSON.parse(locator);
+    if (!Array.isArray(parts) || parts.length !== 3) throw new Error("Invalid media locator.");
+    const threadId = ThreadId.make(field(parts[0]));
+    const messageId = MessageId.make(field(parts[1]));
+    const attachmentId = field(parts[2]);
+    const messages = await Effect.runPromise(orchestrator.getMessagesById(threadId, [messageId]), {
+      signal: context.signal,
+    });
+    const attachment = messages.get(messageId)?.attachments.find((a) => a.id === attachmentId);
+    if (!attachment) throw new Error("Unknown attachment.");
+    const path = resolveAttachmentPath({ attachment, attachmentsDir });
+    if (!path) throw new Error("Invalid attachment path.");
+    const stat = await NodeFSP.stat(path);
+    if (stat.size > 32 * 1024 * 1024 || !stat.isFile())
+      throw new Error("Attachment exceeds the remote size limit.");
+    return {
+      bytes: await NodeFS.openAsBlob(path),
+      mimeType: attachment.mimeType,
+      revision: JSON.stringify([attachmentId, stat.size, stat.mtimeMs, stat.ctimeMs]),
+    };
+  }
+  return { dispatch, stream, readMedia };
+}

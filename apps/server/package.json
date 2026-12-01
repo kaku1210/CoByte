@@ -35,6 +35,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.321",
     "@cobyte/plugin-kernel": "workspace:*",
+    "@cobyte/plugin-remote-gateway": "workspace:*",
     "@cobyte/provider-acp": "workspace:*",
     "@cobyte/provider-acp-registry": "workspace:*",
     "@cobyte/provider-core": "workspace:*",
@@ -55,6 +56,7 @@
     "playwright-core": "1.64.1",
     "proper-lockfile": "4.1.2",
     "saxes": "6.0.0",
+    "sharp": "0.35.5",
     "stream-chain": "^4.2.5",
     "stream-json": "3.7.0",
     "undici": "catalog:",
@@ -78,6 +80,7 @@
     "@cobyte/secret-provider-onepassword": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/source-control-testing": "workspace:*",
+    "@cobyte/surface-bridge": "workspace:*",
     "@cobyte/tailscale": "workspace:*",
     "@cobyte/web": "workspace:*",
     "@cursor/sdk": "1.5.0",

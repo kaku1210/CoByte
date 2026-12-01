@@ -28,6 +28,19 @@ const BOTS_MANIFEST_PATH = NodePath.resolve(
 );
 const NAPCAT_MANIFEST_PATH = NodePath.resolve(import.meta.dirname, "../cobyte-plugin.json");
 
+function removeTempDirBestEffort(dir: string): void {
+  try {
+    NodeFS.rmSync(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    });
+  } catch {
+    // Windows Defender may briefly hold a temp directory handle right after WAL close.
+  }
+}
+
 /**
  * Matrix 4 (Webhook Security Battery) & Matrix 6 (10-Extension-Point NapCatQQ Bot E2E Smoke).
  */
@@ -306,16 +319,7 @@ describe("W7-2 Matrix 4 & Matrix 6: NapCatQQ Webhook Security + 10-Extension-Poi
             assert.strictEqual((yield* kernel.listDescriptors()).length, 0);
             assert.isTrue(rev.rev >= 1);
           } finally {
-            try {
-              NodeFS.rmSync(tmpDir, {
-                recursive: true,
-                force: true,
-                maxRetries: 5,
-                retryDelay: 50,
-              });
-            } catch {
-              // Windows Defender may briefly hold a temp directory handle right after WAL close.
-            }
+            removeTempDirBestEffort(tmpDir);
           }
         }),
       ),

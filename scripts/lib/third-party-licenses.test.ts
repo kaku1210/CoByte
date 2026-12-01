@@ -295,6 +295,45 @@ describe("third-party license generation", () => {
     expect(manifest.entries[0]?.noticeText).toBe("Override text");
   });
 
+  it("requires the configured platform README notice and retains the shipped license and supplements", async () => {
+    const fixture = await createFixture();
+    await writeJson(fixture.configFile, {
+      packageOverrides: [
+        {
+          repositoryUrl: "example/demo-dependency",
+          version: "1.2.3",
+          readmeNoticeHeading: "Licensing",
+          generatedNotices: [{ licenseId: "LGPL-3.0-or-later" }],
+        },
+      ],
+    });
+    await writeJson(
+      NodePath.join(fixture.root, "third-party-licenses/spdx/v3.28.0/LGPL-3.0-or-later.json"),
+      {
+        licenseId: "LGPL-3.0-or-later",
+        licenseText: "Supplemental license terms",
+      },
+    );
+    const readme = NodePath.join(fixture.dependencyRoot, "README.md");
+    const generate = () =>
+      generateThirdPartyLicenseManifest({
+        configFile: fixture.configFile,
+        packageManifests: [{ bundle: "web", path: fixture.appManifest }],
+      });
+    await NodeFSP.writeFile(
+      readme,
+      "## Licensing\r\nPlatform-specific notice\r\n\r\n## Install\r\nInstall instructions",
+    );
+    const manifest = await generate();
+    expect(manifest.entries[0]?.noticeText).toBe(
+      "Demo MIT license text\n\n---\n\nPlatform-specific notice\n\n---\n\nSupplemental license terms",
+    );
+    await NodeFSP.writeFile(readme, "## Licensing\n\n## Install\nInstall instructions");
+    await expect(generate()).rejects.toThrow("Missing README notice section");
+    await NodeFSP.writeFile(readme, "## Install\nInstall instructions");
+    await expect(generate()).rejects.toThrow("Missing README notice section");
+  });
+
   it("keeps all licenses and attributions in a package with multiple generated notices", async () => {
     const fixture = await createFixture();
     await NodeFSP.rm(NodePath.join(fixture.dependencyRoot, "LICENSE"));

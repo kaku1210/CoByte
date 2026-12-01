@@ -123,7 +123,7 @@ function isLoopbackHostHeader(rawHostHeader: string | undefined): boolean {
   return hostPart === "localhost" || isLoopbackRemoteAddress(hostPart);
 }
 
-function checkLoopbackOriginAndProxy(
+export function checkLoopbackOriginAndProxy(
   request: HttpServerRequest.HttpServerRequest,
   headers: Readonly<Record<string, string | undefined>>,
   overrideRemoteAddress?: string | undefined,

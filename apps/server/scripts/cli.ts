@@ -94,6 +94,7 @@ const buildCmd = Command.make(
 
       if (yield* fs.exists(webDist)) {
         yield* fs.copy(webDist, clientTarget);
+        yield* fs.copy(path.join(repoRoot, "apps/remote/dist"), path.join(clientTarget, "remote"));
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         yield* Effect.log("[cli] Bundled web app into dist/client");
       } else {

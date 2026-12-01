@@ -704,6 +704,7 @@ describe("CoByte AI Control Plane (OpenSpec cobyte-ai-control-plane)", () => {
             | undefined;
           expect(readContent?.plugins.map((plugin) => plugin.id).toSorted()).toEqual(
             [
+              "builtin.remote-gateway",
               "builtin.egress-guard",
               "builtin.token-optimizer",
               "builtin.bots-core",

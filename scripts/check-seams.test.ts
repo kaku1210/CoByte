@@ -195,6 +195,11 @@ diff --git a/apps/server/src/example.ts b/apps/server/src/example.ts
 @@ -1,0 +1,2 @@
 +import { something } from "@clerk/electron";
 +import { helper } from "../../../plugins/plugin-bots-core/src/index.ts";
+diff --git a/apps/server/src/provider/ProviderPluginDrivers.ts b/apps/server/src/provider/ProviderPluginDrivers.ts
+--- a/apps/server/src/provider/ProviderPluginDrivers.ts
++++ b/apps/server/src/provider/ProviderPluginDrivers.ts
+@@ -1,0 +1,1 @@
++import { PluginControlPlane } from "../plugins/PluginControlPlane.ts";
 diff --git a/packages/plugin-ui-renderer/src/protocol.ts b/packages/plugin-ui-renderer/src/protocol.ts
 --- a/packages/plugin-ui-renderer/src/protocol.ts
 +++ b/packages/plugin-ui-renderer/src/protocol.ts

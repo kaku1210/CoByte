@@ -1,0 +1,23 @@
+{
+  "name": "@cobyte/remote",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "vp build && node scripts/check-size.mjs",
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "smoke": "node scripts/browser-smoke.mjs"
+  },
+  "dependencies": {
+    "@cobyte/plugin-ui-renderer": "workspace:*",
+    "@cobyte/surface-bridge": "workspace:*",
+    "@preact/signals": "^2.3.2",
+    "preact": "^10.27.2"
+  },
+  "devDependencies": {
+    "playwright-core": "1.64.1",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

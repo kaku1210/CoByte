@@ -18,6 +18,10 @@
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
     },
+    "apps/remote": {
+      // Loaded by the sandbox HTML and by the offline shell build plugin, respectively.
+      "entry": ["public/module-frame.js", "offline-worker.js"],
+    },
     "evals": {
       // The grader loads these answers by path, as the server loads a definitions file.
       "entry": ["workflow-authoring/fixtures/*.ts"],
@@ -98,6 +102,7 @@
         "@napi-rs/keyring",
         "esbuild",
         "ffi-rs",
+        "sharp",
       ],
     },
     "apps/desktop": {

@@ -1,0 +1,27 @@
+{
+  "name": "@cobyte/plugin-remote-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test:relay": "node scripts/test-relay.mjs",
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@cobyte/plugin-ui-renderer": "workspace:*",
+    "@cobyte/surface-bridge": "workspace:*",
+    "sharp": "0.35.5",
+    "ws": "catalog:",
+    "yamux-js": "0.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

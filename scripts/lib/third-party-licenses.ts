@@ -78,6 +78,7 @@ interface CustomNoticeConfigEntry {
 
 interface PackageNoticeOverrideConfigEntry {
   readonly generatedNotices?: ReadonlyArray<GeneratedNoticeConfigEntry>;
+  readonly readmeNoticeHeading?: string;
   readonly license?: string;
   readonly name?: string;
   readonly noticeFile?: string;
@@ -264,6 +265,7 @@ function decodePackageOverrides(value: unknown): ReadonlyArray<PackageNoticeOver
     }
     const version = readOptionalString(entry, "version", context);
     const license = readOptionalString(entry, "license", context);
+    const readmeNoticeHeading = readOptionalString(entry, "readmeNoticeHeading", context);
     const noticeFile = readOptionalString(entry, "noticeFile", context);
     const generatedNotice =
       entry.generatedNotice === undefined
@@ -283,6 +285,7 @@ function decodePackageOverrides(value: unknown): ReadonlyArray<PackageNoticeOver
     const sourceUrl = readOptionalString(entry, "sourceUrl", context);
     return {
       ...(name !== undefined ? { name } : {}),
+      ...(readmeNoticeHeading !== undefined ? { readmeNoticeHeading } : {}),
       ...(repositoryUrl !== undefined ? { repositoryUrl } : {}),
       ...(version !== undefined ? { version } : {}),
       ...(license !== undefined ? { license } : {}),
@@ -780,7 +783,11 @@ async function readPackageNoticeText(packageRoot: string): Promise<string | null
   for (const fileName of noticeFiles) {
     const contents = (await NodeFSP.readFile(NodePath.join(packageRoot, fileName), "utf8")).trim();
     if (contents.length === 0) continue;
-    sections.push(noticeFiles.length === 1 ? contents : `${fileName}\n\n${contents}`);
+    sections.push(
+      noticeFiles.length === 1
+        ? contents
+        : `${fileName.split(NodePath.sep).join("/")}\n\n${contents}`,
+    );
   }
   return sections.length > 0 ? sections.join("\n\n---\n\n") : null;
 }
@@ -788,6 +795,20 @@ async function readPackageNoticeText(packageRoot: string): Promise<string | null
 function repositoryNoticeKey(packageJson: PackageJson, license: string): string | null {
   const repositoryUrl = normalizeRepositoryUrl(packageJson.repository);
   return repositoryUrl ? `${repositoryUrl.toLowerCase()}\n${license.toLowerCase()}` : null;
+}
+
+// Some native packages publish platform-specific third-party notices in their README.
+// Require the configured section so a renamed or empty upstream notice fails the build.
+async function readPackageNoticeSection(packageRoot: string, heading: string): Promise<string> {
+  const lines = (await NodeFSP.readFile(NodePath.join(packageRoot, "README.md"), "utf8")).split(
+    /\r?\n/,
+  );
+  const start = lines.findIndex((line) => line.trimEnd() === `## ${heading}`);
+  const body = start < 0 ? [] : lines.slice(start + 1);
+  const end = body.findIndex((line) => /^#{1,2}\s/.test(line));
+  const notice = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
+  if (!notice) throw new Error(`Missing README notice section "${heading}" in ${packageRoot}.`);
+  return notice;
 }
 
 async function collectRepositoryNotices(
@@ -868,7 +889,7 @@ async function packageEntry(
   }
 
   const repositoryKey = repositoryNoticeKey(collected.packageJson, license);
-  const noticeText = override?.generatedNotices
+  let noticeText = override?.generatedNotices
     ? await generatedNoticeText(override.generatedNotices, configDirectory)
     : override?.noticeFile
       ? (
@@ -876,6 +897,14 @@ async function packageEntry(
         ).trim()
       : ((await packageNoticeText(collected.packageRoot, packageNotices)) ??
         (repositoryKey ? repositoryNotices.get(repositoryKey) : undefined));
+  if (override?.readmeNoticeHeading) {
+    const supplied = await packageNoticeText(collected.packageRoot, packageNotices);
+    const section = await readPackageNoticeSection(
+      collected.packageRoot,
+      override.readmeNoticeHeading,
+    );
+    noticeText = [...new Set([supplied, section, noticeText].filter(Boolean))].join("\n\n---\n\n");
+  }
   if (!noticeText) {
     throw new Error(
       `${name}@${version} does not include a license or notice file. Add a package override with "noticeFile" or "generatedNotice" in the third-party license config.`,

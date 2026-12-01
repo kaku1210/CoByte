@@ -52,7 +52,8 @@ export interface SeamViolation {
 export interface CoreBoundaryRule {
   readonly id: string;
   readonly scopePrefix: ReadonlyArray<string>;
-  readonly forbiddenImportPattern: RegExp;
+  readonly forbiddenImportPattern?: RegExp | undefined;
+  readonly matchLine?: ((filePath: string, lineText: string) => boolean) | undefined;
   readonly reason: string;
 }
 
@@ -68,7 +69,14 @@ export const CORE_BOUNDARY_RULES: ReadonlyArray<CoreBoundaryRule> = [
   {
     id: "no-core-direct-plugin-source-import",
     scopePrefix: ["apps/server/src/", "apps/web/src/", "apps/desktop/src/", "packages/"],
-    forbiddenImportPattern: /\b(?:from|import)\s+["'](?:\.\.\/)+plugins\/[^"']+["']/,
+    matchLine: (filePath, lineText) => {
+      const match = /\b(?:from|import)\s+["']((?:\.\.\/)+plugins\/[^"']+)["']/.exec(lineText);
+      if (!match?.[1]) return false;
+      const resolved = NodePath.posix.normalize(
+        NodePath.posix.join(NodePath.posix.dirname(filePath), match[1]),
+      );
+      return resolved.startsWith("plugins/");
+    },
     reason:
       "Core workspaces must communicate with plugins through @cobyte/plugin-kernel registries rather than importing plugins/* source directly.",
   },
@@ -95,7 +103,10 @@ export function checkCoreBoundaryImports(
     for (const change of diff.changes) {
       if (change.kind !== "add") continue;
       for (const rule of matchingRules) {
-        if (rule.forbiddenImportPattern.test(change.text)) {
+        const matched =
+          (rule.forbiddenImportPattern?.test(change.text) ?? false) ||
+          (rule.matchLine?.(diff.path, change.text) ?? false);
+        if (matched) {
           violations.push({
             file: diff.path,
             line: change.newLine,

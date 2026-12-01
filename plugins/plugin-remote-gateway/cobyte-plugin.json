@@ -1,0 +1,20 @@
+{
+  "id": "builtin.remote-gateway",
+  "name": "Remote Gateway",
+  "version": "0.1.0",
+  "apiVersion": "0.1.0",
+  "execution": "trusted-worker",
+  "trust": "builtin",
+  "defaultEnabled": false,
+  "entry": {
+    "server": "src/index.ts"
+  },
+  "permissions": {
+    "rpcScopes": ["orchestration:read", "orchestration:operate"],
+    "networkHosts": [],
+    "secretNamespaces": [],
+    "storage": "none",
+    "hooks": []
+  },
+  "contributes": {}
+}
