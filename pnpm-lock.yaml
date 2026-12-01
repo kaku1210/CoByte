@@ -396,6 +396,9 @@ importers:
       '@cobyte/ssh':
         specifier: workspace:*
         version: link:../../packages/ssh
+      '@cobyte/surface-bridge':
+        specifier: workspace:*
+        version: link:../../packages/surface-bridge
       '@cobyte/tailscale':
         specifier: workspace:*
         version: link:../../packages/tailscale

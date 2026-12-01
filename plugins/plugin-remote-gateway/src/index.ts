@@ -16,12 +16,16 @@ import {
 } from "@cobyte/surface-bridge/remote";
 import { computeSha256HexWeb } from "@cobyte/plugin-ui-renderer/moduleProtocol";
 import { readRemoteMedia, type MediaSource, type ThumbnailCache } from "./media.ts";
-import { connectRelay, type RelayOptions } from "./relay.ts";
+import { connectRelay, type RelayOptions, type RelayTunnelState } from "./relay.ts";
+
+export type { RelayTunnelState } from "./relay.ts";
 
 const operations = [
   "hb",
+  "host.info",
   "sync.shell",
   "sync.thread",
+  "thread.create",
   "message.send",
   "approval.respond",
   "question.respond",
@@ -35,12 +39,18 @@ export interface RemoteContext {
   deviceId: string;
   signal: AbortSignal;
 }
+export interface GatewayHostInfo {
+  readonly environmentId: string;
+  readonly label: string;
+  readonly serverVersion?: string;
+}
 export interface GatewayOptions {
   thumbnails?: ThumbnailCache;
   audit: (event: string, deviceId?: string) => Promise<void>;
   dispatch: (op: RemoteOperation, params: unknown, context: RemoteContext) => Promise<unknown>;
   stream?: (params: unknown, context: RemoteContext) => AsyncIterable<unknown>;
   readMedia?: (attachmentId: string, context: RemoteContext) => Promise<MediaSource>;
+  hostInfo?: () => Promise<GatewayHostInfo>;
 }
 interface Device {
   session: RemoteSession;
@@ -125,6 +135,7 @@ export class RemoteGateway {
   private offer: { invite: RemoteInvite; privateKey: RemoteCryptoKey } | undefined;
   private readonly devices = new Map<string, Device>();
   private tunnel: AbortController | undefined;
+  private relayState: RelayTunnelState | undefined;
   constructor(options: GatewayOptions) {
     this.options = options;
   }
@@ -141,9 +152,15 @@ export class RemoteGateway {
     this.offer = undefined;
     this.tunnel?.abort();
     this.tunnel = undefined;
+    this.relayState = undefined;
     for (const device of this.devices.values()) device.abort.abort();
     this.devices.clear();
     await this.options.audit("remote.paused");
+  }
+  stopRelay() {
+    this.tunnel?.abort();
+    this.tunnel = undefined;
+    this.relayState = undefined;
   }
   private active() {
     if (!this.lifecycle || !this.signing) throw new RemoteError(403, "Remote access paused");
@@ -154,7 +171,19 @@ export class RemoteGateway {
     this.tunnel?.abort();
     const controller = new AbortController();
     this.tunnel = controller;
-    await connectRelay(options, this, AbortSignal.any([signal, controller.signal]));
+    await connectRelay(
+      {
+        ...options,
+        onStateChange: (state) => {
+          if (this.tunnel === controller) {
+            this.relayState = state;
+          }
+          options.onStateChange?.(state);
+        },
+      },
+      this,
+      AbortSignal.any([signal, controller.signal]),
+    );
   }
   async invite(): Promise<RemoteInvite> {
     const { signal, signing } = this.active();
@@ -182,6 +211,7 @@ export class RemoteGateway {
     this.expire();
     return {
       enabled: !!this.lifecycle,
+      ...(this.relayState ? { relayState: this.relayState } : {}),
       devices: [...this.devices.values()].map((d) => ({
         deviceId: d.session.deviceId,
         state: d.state,
@@ -299,7 +329,7 @@ export class RemoteGateway {
     }
     if (
       device.access === "read" &&
-      ["message.send", "approval.respond", "question.respond"].includes(req.op)
+      ["thread.create", "message.send", "approval.respond", "question.respond"].includes(req.op)
     ) {
       return this.deny(403, "Read-only device", "remote.operation.denied", wire.deviceId);
     }
@@ -324,6 +354,11 @@ export class RemoteGateway {
         device.state = "paired";
       }
       result = { ok: true };
+    } else if (op === "host.info") {
+      const info = this.options.hostInfo
+        ? await this.options.hostInfo()
+        : { environmentId: "local", label: "CoByte Host" };
+      result = { ...info, access: device.access };
     } else if (op === "module.load") {
       if (!record(params) || params.pluginId !== "builtin.remote-gateway")
         throw new RemoteError(404, "Module unavailable");

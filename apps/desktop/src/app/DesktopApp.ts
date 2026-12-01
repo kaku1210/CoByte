@@ -42,6 +42,7 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopUpdateCenter from "../updates/DesktopUpdateCenter.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
+import * as DesktopRelayConnector from "../relay/DesktopRelayConnector.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import { msg } from "gt-i18n";
@@ -445,6 +446,7 @@ const startup = Effect.gen(function* () {
   }
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);
+  yield* (yield* DesktopRelayConnector.DesktopRelayConnector).start.pipe(Effect.forkScoped);
   yield* bootstrap(backendStarted).pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
@@ -458,10 +460,12 @@ const scopedProgram = Effect.scoped(
 
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
+    const relayConnector = yield* DesktopRelayConnector.DesktopRelayConnector;
 
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
       stopAllPoolInstances().pipe(
+        Effect.ensuring(relayConnector.shutdown),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),
@@ -473,4 +477,7 @@ const scopedProgram = Effect.scoped(
   }),
 );
 
-export const program = scopedProgram.pipe(Effect.withSpan("desktop.app"));
+export const program = scopedProgram.pipe(
+  Effect.provide(DesktopRelayConnector.layer),
+  Effect.withSpan("desktop.app"),
+);

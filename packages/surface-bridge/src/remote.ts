@@ -6,6 +6,7 @@ import {
 } from "@cobyte/plugin-ui-renderer/moduleProtocol";
 
 export type RemoteCryptoKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
+export type RemoteJsonWebKey = JsonWebKey;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const curve = { namedCurve: "P-256" };
@@ -29,17 +30,25 @@ export function fromBase64url(text: string): Uint8Array<ArrayBuffer> {
 export async function publicKey(key: RemoteCryptoKey): Promise<string> {
   return base64url(await crypto.subtle.exportKey("spki", key));
 }
-export function identityKeys() {
-  return crypto.subtle.generateKey({ name: "ECDSA", ...curve }, false, ["sign", "verify"]);
+export function identityKeys(extractable = false) {
+  return crypto.subtle.generateKey({ name: "ECDSA", ...curve }, extractable, ["sign", "verify"]);
 }
 export function exchangeKeys() {
   return crypto.subtle.generateKey({ name: "ECDH", ...curve }, false, ["deriveBits"]);
 }
+export type RemoteAccessLevel = "read" | "chat";
 export interface RemoteInvite {
   code: string;
   hostKey: string;
   signingKey: string;
   expiresAt: number;
+}
+export interface ParsedRemoteInvitation {
+  endpointOrigin: string;
+  invite: RemoteInvite;
+  routeToken: string;
+  hostLabel?: string;
+  environmentId?: string;
 }
 export interface RemoteSession {
   deviceId: string;
@@ -47,6 +56,82 @@ export interface RemoteSession {
   writeKey: RemoteCryptoKey;
   readKey: RemoteCryptoKey;
   identity: RemoteCryptoKey;
+}
+export interface SerializedRemoteSession {
+  deviceId: string;
+  signingKey: string;
+  writeKeyJwk: RemoteJsonWebKey;
+  readKeyJwk: RemoteJsonWebKey;
+  identityJwk: RemoteJsonWebKey;
+}
+export interface RelayHostInfo {
+  environmentId: string;
+  label: string;
+  serverVersion?: string;
+  access?: RemoteAccessLevel;
+}
+export interface RelayProjectRow {
+  id: string;
+  title: string;
+}
+export interface RelayThreadRow {
+  id: string;
+  projectId: string;
+  title: string;
+  running: boolean;
+}
+export interface RelayShellSnapshot {
+  seq: number;
+  unchanged?: boolean;
+  delta?: boolean;
+  projects: RelayProjectRow[];
+  threads: RelayThreadRow[];
+  removedThreadIds?: string[];
+}
+export interface RelayMessageAttachment {
+  id: string;
+  name?: string;
+  mimeType: string;
+}
+export interface RelayThreadMessage {
+  id: string;
+  role: string;
+  text: string;
+  attachments?: RelayMessageAttachment[];
+}
+export interface RelayThreadCard {
+  id: string;
+  kind: "approval" | "question";
+  text: string;
+  questions?: { id: string; text: string; options: string[] }[];
+}
+export interface RelayThreadSnapshot {
+  seq: number;
+  unchanged?: boolean;
+  delta?: boolean;
+  running?: boolean;
+  historyCursor?: string | null;
+  messages: RelayThreadMessage[];
+  cards?: RelayThreadCard[];
+}
+export interface RelayHeartbeatReply {
+  seq: number;
+}
+export interface RelayCommandReply {
+  seq: number;
+}
+export interface RelayThreadCreateReply {
+  threadId: string;
+  seq: number;
+}
+export interface RelayMediaChunk {
+  data: string;
+  index: number;
+  total: number;
+  mimeType: string;
+}
+export interface RelayStreamEvent {
+  seq: number;
 }
 export interface PairHello {
   kind: "hello";
@@ -73,11 +158,90 @@ export interface SignedModule {
   asset: string;
 }
 
+const ROUTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/u;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function isAllowedRemoteOrigin(url: URL): boolean {
+  if (url.username || url.password) return false;
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/** Parse and validate a pairing URL or fragment without retaining the one-time secret in logs. */
+export function parseRemoteInvitation(
+  rawInput: string,
+  fallbackOrigin?: string,
+): ParsedRemoteInvitation {
+  const trimmed = rawInput.trim();
+  if (!trimmed) throw new Error("Pairing link is required.");
+
+  let endpointOrigin: string;
+  let fragmentText: string;
+
+  if (trimmed.startsWith("#") || (!trimmed.includes("://") && trimmed.includes("code="))) {
+    if (!fallbackOrigin)
+      throw new Error("Pairing link must include an https:// or loopback origin.");
+    const parsedOrigin = new URL(fallbackOrigin);
+    if (!isAllowedRemoteOrigin(parsedOrigin)) {
+      throw new Error("Remote relay origin must use HTTPS or loopback HTTP.");
+    }
+    endpointOrigin = parsedOrigin.origin;
+    fragmentText = trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
+  } else {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(trimmed);
+    } catch {
+      throw new Error("Invalid pairing link URL.");
+    }
+    if (!isAllowedRemoteOrigin(parsedUrl)) {
+      throw new Error("Pairing link must use HTTPS or loopback HTTP without embedded credentials.");
+    }
+    endpointOrigin = parsedUrl.origin;
+    fragmentText = parsedUrl.hash.startsWith("#") ? parsedUrl.hash.slice(1) : parsedUrl.hash;
+  }
+
+  if (!fragmentText) throw new Error("Pairing link is missing its security fragment.");
+  const params = new URLSearchParams(fragmentText);
+  const code = params.get("code")?.trim() ?? "";
+  const hostKey = params.get("hostKey")?.trim() ?? "";
+  const signingKey = params.get("signingKey")?.trim() ?? "";
+  const expiresAt = Number(params.get("expiresAt"));
+  const routeToken = params.get("routeToken")?.trim() ?? "";
+  const hostLabel = params.get("hostLabel")?.trim();
+  const environmentId = params.get("environmentId")?.trim();
+
+  if (
+    !code ||
+    code.length > 256 ||
+    !hostKey ||
+    hostKey.length > 256 ||
+    !signingKey ||
+    signingKey.length > 256 ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= 0
+  ) {
+    throw new Error("Pairing link is incomplete or malformed.");
+  }
+  if (routeToken && !ROUTE_TOKEN_PATTERN.test(routeToken)) {
+    throw new Error("Pairing link contains an invalid relay route token.");
+  }
+
+  return {
+    endpointOrigin,
+    invite: { code, hostKey, signingKey, expiresAt },
+    routeToken,
+    ...(hostLabel ? { hostLabel } : {}),
+    ...(environmentId ? { environmentId } : {}),
+  };
+}
+
 async function derivePair(
   invite: RemoteInvite,
   hello: Omit<PairHello, "proof">,
   localKey: RemoteCryptoKey,
   remoteKey: string,
+  extractable = false,
 ) {
   const pub = await crypto.subtle.importKey(
     "spki",
@@ -111,7 +275,7 @@ async function derivePair(
     info: encoder.encode(domain),
   });
   const key = (label: string) =>
-    crypto.subtle.deriveKey(kdf(label), material, { name: "AES-GCM", length: 256 }, false, [
+    crypto.subtle.deriveKey(kdf(label), material, { name: "AES-GCM", length: 256 }, extractable, [
       "encrypt",
       "decrypt",
     ]);
@@ -125,8 +289,12 @@ async function derivePair(
 }
 
 /** Bind both public identities, exchange keys and the undisclosed fragment secret into the SAS. */
-export async function beginPair(invite: RemoteInvite) {
-  const [exchange, identity] = await Promise.all([exchangeKeys(), identityKeys()]);
+export async function beginPair(
+  invite: RemoteInvite,
+  options?: { readonly extractable?: boolean },
+) {
+  const extractable = options?.extractable === true;
+  const [exchange, identity] = await Promise.all([exchangeKeys(), identityKeys(extractable)]);
   const hello = {
     kind: "hello" as const,
     deviceId: crypto.randomUUID(),
@@ -138,6 +306,7 @@ export async function beginPair(invite: RemoteInvite) {
     hello,
     exchange.privateKey,
     invite.hostKey,
+    extractable,
   );
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const tag = new Uint8Array(
@@ -155,6 +324,62 @@ export async function beginPair(invite: RemoteInvite) {
     identity: identity.privateKey,
   };
   return { session, hello: { ...hello, proof: base64url(new Uint8Array([...iv, ...tag])) }, sas };
+}
+
+/** Export a paired session for encryption by an OS-level secret store (e.g. Electron safeStorage). */
+export async function exportRemoteSession(
+  session: RemoteSession,
+): Promise<SerializedRemoteSession> {
+  const [writeKeyJwk, readKeyJwk, identityJwk] = await Promise.all([
+    crypto.subtle.exportKey("jwk", session.writeKey),
+    crypto.subtle.exportKey("jwk", session.readKey),
+    crypto.subtle.exportKey("jwk", session.identity),
+  ]);
+  return {
+    deviceId: session.deviceId,
+    signingKey: session.signingKey,
+    writeKeyJwk,
+    readKeyJwk,
+    identityJwk,
+  };
+}
+
+/** Re-import a persisted session as non-extractable runtime keys by default. */
+export async function importRemoteSession(
+  serialized: SerializedRemoteSession,
+  options?: { readonly extractable?: boolean },
+): Promise<RemoteSession> {
+  const extractable = options?.extractable === true;
+  const [writeKey, readKey, identity] = await Promise.all([
+    crypto.subtle.importKey(
+      "jwk",
+      serialized.writeKeyJwk,
+      { name: "AES-GCM", length: 256 },
+      extractable,
+      ["encrypt", "decrypt"],
+    ),
+    crypto.subtle.importKey(
+      "jwk",
+      serialized.readKeyJwk,
+      { name: "AES-GCM", length: 256 },
+      extractable,
+      ["encrypt", "decrypt"],
+    ),
+    crypto.subtle.importKey(
+      "jwk",
+      serialized.identityJwk,
+      { name: "ECDSA", ...curve },
+      extractable,
+      ["sign"],
+    ),
+  ]);
+  return {
+    deviceId: serialized.deviceId,
+    signingKey: serialized.signingKey,
+    writeKey,
+    readKey,
+    identity,
+  };
 }
 export async function receivePair(
   invite: RemoteInvite,

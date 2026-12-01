@@ -16,6 +16,12 @@ export function remoteControlEndpoint(primaryBase: string | URL): URL {
 
 export type RemoteControlAction =
   | { readonly action: "status" | "enable" | "pause" | "invite" }
+  | {
+      readonly action: "configure-relay";
+      readonly relayUrl: string | null;
+      readonly hostToken?: string;
+      readonly clearHostToken?: boolean;
+    }
   | { readonly action: "kick"; readonly deviceId: string }
   | {
       readonly action: "confirm";
@@ -24,8 +30,33 @@ export type RemoteControlAction =
       readonly access: "read" | "chat";
     };
 
+export const RemoteControlRelayStatus = Schema.Struct({
+  configured: Schema.Boolean,
+  hasHostToken: Schema.Boolean,
+  url: Schema.NullOr(Schema.String),
+  state: Schema.Literals([
+    "disabled",
+    "connecting",
+    "connected",
+    "reconnecting",
+    "disconnected",
+    "error",
+  ]),
+  connected: Schema.Boolean,
+  lastError: Schema.optionalKey(Schema.String),
+});
+export type RemoteControlRelayStatus = typeof RemoteControlRelayStatus.Type;
+
+export const RemoteControlHostInfo = Schema.Struct({
+  environmentId: Schema.String,
+  label: Schema.String,
+});
+export type RemoteControlHostInfo = typeof RemoteControlHostInfo.Type;
+
 export const RemoteControlStatus = Schema.Struct({
   enabled: Schema.Boolean,
+  relay: Schema.optionalKey(RemoteControlRelayStatus),
+  host: Schema.optionalKey(RemoteControlHostInfo),
   devices: Schema.Array(
     Schema.Struct({
       deviceId: Schema.String,

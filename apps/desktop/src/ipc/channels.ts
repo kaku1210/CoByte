@@ -168,3 +168,20 @@ export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 export const RELAUNCH_APP_CHANNEL = "desktop:relaunch-app";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+
+export const RELAY_CONNECTOR_LIST_CHANNEL = "desktop:relay-connector-list";
+export const RELAY_CONNECTOR_PAIR_BEGIN_CHANNEL = "desktop:relay-connector-pair-begin";
+export const RELAY_CONNECTOR_PAIR_CONFIRM_CHANNEL = "desktop:relay-connector-pair-confirm";
+export const RELAY_CONNECTOR_PAIR_CANCEL_CHANNEL = "desktop:relay-connector-pair-cancel";
+export const RELAY_CONNECTOR_RECONNECT_CHANNEL = "desktop:relay-connector-reconnect";
+export const RELAY_CONNECTOR_DISCONNECT_CHANNEL = "desktop:relay-connector-disconnect";
+export const RELAY_CONNECTOR_REMOVE_CHANNEL = "desktop:relay-connector-remove";
+export const RELAY_CONNECTOR_SYNC_SHELL_CHANNEL = "desktop:relay-connector-sync-shell";
+export const RELAY_CONNECTOR_SYNC_THREAD_CHANNEL = "desktop:relay-connector-sync-thread";
+export const RELAY_CONNECTOR_STREAM_START_CHANNEL = "desktop:relay-connector-stream-start";
+export const RELAY_CONNECTOR_STREAM_STOP_CHANNEL = "desktop:relay-connector-stream-stop";
+export const RELAY_CONNECTOR_SEND_MESSAGE_CHANNEL = "desktop:relay-connector-send-message";
+export const RELAY_CONNECTOR_CREATE_THREAD_CHANNEL = "desktop:relay-connector-create-thread";
+export const RELAY_CONNECTOR_RESPOND_APPROVAL_CHANNEL = "desktop:relay-connector-respond-approval";
+export const RELAY_CONNECTOR_RESPOND_QUESTION_CHANNEL = "desktop:relay-connector-respond-question";
+export const RELAY_CONNECTOR_EVENT_CHANNEL = "desktop:relay-connector-event";

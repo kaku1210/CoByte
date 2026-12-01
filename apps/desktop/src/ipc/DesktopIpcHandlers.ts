@@ -100,6 +100,7 @@ import {
   applyWindowsDefenderExclusions,
   dismissWindowsDefenderExclusionsPrompt,
 } from "./methods/windowsDefenderExclusions.ts";
+import * as RelayConnectorIpc from "./methods/relayConnector.ts";
 
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
@@ -200,6 +201,21 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(getWindowsDefenderExclusionsState);
   yield* ipc.handle(applyWindowsDefenderExclusions);
   yield* ipc.handle(dismissWindowsDefenderExclusionsPrompt);
+  yield* ipc.handle(RelayConnectorIpc.listConnections);
+  yield* ipc.handle(RelayConnectorIpc.beginPairing);
+  yield* ipc.handle(RelayConnectorIpc.confirmPairing);
+  yield* ipc.handle(RelayConnectorIpc.cancelPairing);
+  yield* ipc.handle(RelayConnectorIpc.reconnect);
+  yield* ipc.handle(RelayConnectorIpc.disconnect);
+  yield* ipc.handle(RelayConnectorIpc.removeConnection);
+  yield* ipc.handle(RelayConnectorIpc.syncShell);
+  yield* ipc.handle(RelayConnectorIpc.syncThread);
+  yield* ipc.handle(RelayConnectorIpc.startThreadStream);
+  yield* ipc.handle(RelayConnectorIpc.stopThreadStream);
+  yield* ipc.handle(RelayConnectorIpc.sendMessage);
+  yield* ipc.handle(RelayConnectorIpc.createThread);
+  yield* ipc.handle(RelayConnectorIpc.respondApproval);
+  yield* ipc.handle(RelayConnectorIpc.respondQuestion);
   for (const previewMethod of PreviewIpc.methods) {
     // Explicit types preserve the error/service union of these heterogeneous preview methods.
     yield* ipc.handle<
