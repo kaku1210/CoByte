@@ -94,11 +94,15 @@ function draftFromCommand(
 
 function QuickCommandForm({
   initialDraft,
+  hasBuiltinKey = false,
+  submitError = null,
   submitLabel,
   onSubmit,
   onCancel,
 }: {
   readonly initialDraft: PinnedQuickCommandDraft;
+  readonly hasBuiltinKey?: boolean;
+  readonly submitError?: string | null;
   readonly submitLabel: string;
   readonly onSubmit: (draft: PinnedQuickCommandDraft) => void;
   readonly onCancel: () => void;
@@ -106,6 +110,7 @@ function QuickCommandForm({
   const gt = useGT();
   const messages = useMessages();
   const [draft, setDraft] = useState<PinnedQuickCommandDraft>(initialDraft);
+  const [labelTouched, setLabelTouched] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
   const validationError = validatePinnedQuickCommandDraft(draft, messages);
@@ -114,7 +119,10 @@ function QuickCommandForm({
     event.preventDefault();
     setSubmitted(true);
     if (validationError !== null) return;
-    onSubmit(draft);
+    onSubmit({
+      ...draft,
+      ...(hasBuiltinKey && !labelTouched ? { preserveBuiltinKey: true } : {}),
+    });
   };
 
   return (
@@ -128,7 +136,10 @@ function QuickCommandForm({
           value={draft.label}
           maxLength={PINNED_QUICK_COMMAND_LABEL_MAX_LENGTH}
           placeholder={gt("e.g. Review PR, Run tests, Open Plugin Dock")}
-          onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))}
+          onChange={(event) => {
+            setLabelTouched(true);
+            setDraft((prev) => ({ ...prev, label: event.target.value }));
+          }}
           autoFocus
         />
       </div>
@@ -306,9 +317,9 @@ function QuickCommandForm({
         />
       </div>
 
-      {submitted && validationError !== null ? (
+      {submitted && (validationError !== null || submitError !== null) ? (
         <p role="alert" className="text-xs text-destructive">
-          {validationError}
+          {validationError ?? submitError}
         </p>
       ) : null}
 
@@ -351,6 +362,16 @@ export function PinnedQuickCommandDialog({
     mode.kind === "edit" ? (commands.find((entry) => entry.id === mode.commandId) ?? null) : null;
 
   const canAddMore = commands.length < PINNED_QUICK_COMMANDS_MAX_COUNT;
+  const [createRejected, setCreateRejected] = useState(false);
+  if (mode.kind !== "create" && createRejected) {
+    setCreateRejected(false);
+  }
+  const createLimitError =
+    createRejected || !canAddMore
+      ? gt("{count, plural, one {{count} command saved} other {{count} commands saved}}", {
+          count: PINNED_QUICK_COMMANDS_MAX_COUNT,
+        })
+      : null;
 
   const handleResetDefaults = () => {
     resetDefaults();
@@ -391,16 +412,22 @@ export function PinnedQuickCommandDialog({
             <QuickCommandForm
               key="create"
               initialDraft={emptyDraft()}
+              submitError={createLimitError}
               submitLabel={gt("Add command")}
               onCancel={() => onModeChange({ kind: "manage" })}
               onSubmit={(draft) => {
-                addCommand(draft);
+                if (!addCommand(draft)) {
+                  setCreateRejected(true);
+                  return;
+                }
+                setCreateRejected(false);
                 onModeChange({ kind: "manage" });
               }}
             />
           ) : mode.kind === "edit" && editingCommand ? (
             <QuickCommandForm
               key={editingCommand.id}
+              hasBuiltinKey={editingCommand.builtinKey !== undefined}
               initialDraft={draftFromCommand(
                 editingCommand,
                 resolveQuickCommandLabel(editingCommand, messages),

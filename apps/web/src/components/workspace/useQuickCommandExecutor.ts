@@ -11,12 +11,15 @@ import { openCommandPalette } from "~/commandPaletteBus";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
-import { useRightPanelStore } from "~/rightPanelStore";
 import { readThreadShell } from "~/state/entities";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "~/terminalUiStateStore";
 import type { ThreadRouteTarget } from "~/threadRoutes";
+import { readActiveQueuedRunEditDraftId } from "../chat/useQueuedRunEdit";
 import { openCoByteModal } from "../plugin/PluginSlotStore";
 import { toastManager } from "../ui/toast";
+import {
+  invokeActiveChatPanelAction,
+  invokeActiveChatTerminalToggle,
+} from "./activeChatActionsBridge";
 import { useWorkspaceLayoutStore } from "./workspaceLayoutStore";
 
 function resolveActiveThreadRef(target: ThreadRouteTarget | null): ScopedThreadRef | null {
@@ -58,7 +61,11 @@ export function insertTextIntoComposerTarget(
 ): boolean {
   const trimmed = text.trim();
   if (!target || trimmed.length === 0) return false;
-  const draftTarget = target.kind === "draft" ? target.draftId : target.threadRef;
+  // Respect an active queued-run edit so prompt insertion never clobbers the parked ordinary draft.
+  const queuedEditDraftId =
+    target.kind === "server" ? readActiveQueuedRunEditDraftId(target.threadRef) : null;
+  const draftTarget =
+    queuedEditDraftId ?? (target.kind === "draft" ? target.draftId : target.threadRef);
   const store = useComposerDraftStore.getState();
   const existing = store.getComposerDraft(draftTarget)?.prompt ?? "";
   const nextPrompt =
@@ -117,49 +124,36 @@ export function useQuickCommandExecutor(target: ThreadRouteTarget | null) {
         openCommandPalette();
         return;
       case "toggle-terminal": {
-        if (!threadRef) {
+        if (!threadRef || !invokeActiveChatTerminalToggle(threadRef)) {
           toastManager.add({
             type: "info",
             title: gt("Open a thread to toggle the terminal drawer"),
           });
-          return;
         }
-        const terminalStore = useTerminalUiStateStore.getState();
-        const isOpen = selectThreadTerminalUiState(
-          terminalStore.terminalUiStateByThreadKey,
-          threadRef,
-        ).terminalOpen;
-        terminalStore.setTerminalOpen(threadRef, !isOpen);
         return;
       }
       case "open-diff": {
-        if (!threadRef) {
+        if (!threadRef || !invokeActiveChatPanelAction(threadRef, "diff")) {
           toastManager.add({
             type: "info",
             title: gt("Open a thread to view changes"),
           });
-          return;
         }
-        useRightPanelStore.getState().toggle(threadRef, "diff");
         return;
       }
       case "open-files": {
-        if (!threadRef) {
+        if (!threadRef || !invokeActiveChatPanelAction(threadRef, "files")) {
           toastManager.add({
             type: "info",
             title: gt("Open a thread to browse files"),
           });
-          return;
         }
-        useRightPanelStore.getState().toggle(threadRef, "files");
         return;
       }
       case "open-pull-requests": {
-        if (!threadRef) {
+        if (!threadRef || !invokeActiveChatPanelAction(threadRef, "pull-requests")) {
           void navigate({ to: "/pull-requests", search: { involvement: "all", state: "open" } });
-          return;
         }
-        useRightPanelStore.getState().toggle(threadRef, "pull-requests");
         return;
       }
       case "open-plugin-dock":

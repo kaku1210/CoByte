@@ -10,6 +10,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { SidebarInset } from "~/components/ui/sidebar";
 import { toastManager } from "~/components/ui/toast";
+import { observeResize } from "~/lib/observeResize";
 import type { ThreadRouteTarget } from "~/threadRoutes";
 import {
   clearActivePluginDockPanel,
@@ -17,6 +18,7 @@ import {
   usePluginSlotState,
 } from "../plugin/PluginSlotStore";
 import { PluginDockPanelHost } from "../plugin/PluginUiSlots";
+import { DockMainPaneWidthContext } from "./activeChatActionsBridge";
 import {
   DockviewAdapter,
   type DockviewAdapterApi,
@@ -65,6 +67,31 @@ function PluginDockPaneContent({ visible }: { readonly visible: boolean }) {
   );
 }
 
+function MeasuredMainPane({ children }: { readonly children: ReactNode }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [paneWidth, setPaneWidth] = useState<number | null>(null);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks the docked main chat pane width via ResizeObserver so narrow splits automatically use sheet presentation for right panels
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    const update = () => {
+      const width = Math.round(element.getBoundingClientRect().width);
+      if (width > 0) {
+        setPaneWidth((prev) => (prev === width ? prev : width));
+      }
+    };
+    update();
+    return observeResize(element, update);
+  }, []);
+
+  return (
+    <div ref={containerRef} className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <DockMainPaneWidthContext value={paneWidth}>{children}</DockMainPaneWidthContext>
+    </div>
+  );
+}
+
 /**
  * Track-3 compiled workspace shell combining the Dockview multi-pane adapter,
  * the reused `dockPanel` plugin container, and the Pinned Quick Commands strip.
@@ -72,11 +99,13 @@ function PluginDockPaneContent({ visible }: { readonly visible: boolean }) {
 export function WorkspaceDockShell({
   target,
   background = false,
+  renderMain,
   children,
 }: {
   readonly target: ThreadRouteTarget;
   readonly background?: boolean;
-  readonly children: ReactNode;
+  readonly renderMain?: (context: { readonly isActive: boolean }) => ReactNode;
+  readonly children?: ReactNode;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -174,7 +203,11 @@ export function WorkspaceDockShell({
   const renderPanel = (context: DockviewPanelRenderContext): ReactNode => {
     switch (context.panel.kind) {
       case "workspace-main":
-        return children;
+        return (
+          <MeasuredMainPane>
+            {renderMain ? renderMain({ isActive: context.isActive }) : children}
+          </MeasuredMainPane>
+        );
       case "plugin-dock":
         return <PluginDockPaneContent visible={context.isActive && !background} />;
       case "workspace-scratchpad":

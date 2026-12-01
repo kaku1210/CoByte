@@ -156,14 +156,17 @@ export function PluginDockPanelHost({
 }) {
   const gt = useGT();
   const { activeDockPluginId, activeDockTree } = usePluginSlotState();
-  if (!visible || !activeDockPluginId || !activeDockTree) return null;
+  if (!activeDockPluginId || !activeDockTree) return null;
+  if (!visible && variant !== "dockview") return null;
 
   return (
     <div
       data-cobyte-slot="dockPanel"
       data-cobyte-dock-host={variant}
       data-cobyte-plugin-id={activeDockPluginId}
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3"
+      inert={!visible}
+      aria-hidden={!visible || undefined}
+      className={cn("flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3", !visible && "hidden")}
     >
       <div className="flex items-center justify-between border-b border-border pb-2">
         <span className="truncate text-xs font-semibold text-foreground">{activeDockPluginId}</span>

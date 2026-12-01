@@ -19,7 +19,7 @@ import { resolveStorage } from "~/lib/storage";
 
 interface PinnedQuickCommandsStoreState {
   state: PinnedQuickCommandsState;
-  addCommand: (draft: PinnedQuickCommandDraft) => void;
+  addCommand: (draft: PinnedQuickCommandDraft) => boolean;
   updateCommand: (id: string, draft: PinnedQuickCommandDraft) => void;
   removeCommand: (id: string) => void;
   togglePin: (id: string) => void;
@@ -34,13 +34,15 @@ function resolveBrowserStorage() {
 
 export const usePinnedQuickCommandsStore = create<PinnedQuickCommandsStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       state: createDefaultPinnedQuickCommandsState(),
-      addCommand: (draft) =>
-        set((current) => {
-          const next = addPinnedQuickCommand(current.state, draft);
-          return next === current.state ? current : { state: next };
-        }),
+      addCommand: (draft) => {
+        const current = get().state;
+        const next = addPinnedQuickCommand(current, draft);
+        if (next === current) return false;
+        set({ state: next });
+        return true;
+      },
       updateCommand: (id, draft) =>
         set((current) => {
           const next = updatePinnedQuickCommand(current.state, id, draft);

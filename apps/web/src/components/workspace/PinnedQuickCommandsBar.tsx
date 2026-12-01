@@ -1,4 +1,5 @@
 import {
+  PINNED_QUICK_COMMANDS_MAX_COUNT,
   resolveQuickCommandLabel,
   workspaceQuickActionLabel,
   type PinnedQuickCommand,
@@ -16,19 +17,26 @@ import {
 import {
   closestCenter,
   DndContext,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dnd-kit/modifiers";
-import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
+import {
+  horizontalListSortingStrategy,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
   Columns2Icon,
+  GripVerticalIcon,
   LayoutGridIcon,
   PinIcon,
   PlusIcon,
@@ -58,13 +66,24 @@ const QUICK_DOCK_KINDS: readonly Exclude<DockPanelKind, "workspace-main">[] = [
 
 function SortablePinnedCommandChip({
   command,
+  position,
   onRun,
 }: {
   readonly command: PinnedQuickCommand;
+  readonly position: number;
   readonly onRun: (command: PinnedQuickCommand) => void;
 }) {
+  const gt = useGT();
   const messages = useMessages();
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
     id: command.id,
   });
 
@@ -82,10 +101,18 @@ function SortablePinnedCommandChip({
         transform: CSS.Transform.toString(transform),
         transition,
       }}
-      className={cn("shrink-0", isDragging && "z-20 opacity-75")}
-      {...attributes}
-      {...listeners}
+      className={cn("group/chip flex shrink-0 items-center", isDragging && "z-20 opacity-75")}
     >
+      <button
+        ref={setActivatorNodeRef}
+        type="button"
+        aria-label={gt("Reorder {route}, position {position}", { route: label, position })}
+        className="inline-flex h-6 w-3.5 shrink-0 cursor-grab items-center justify-center rounded-xs text-muted-foreground/45 opacity-60 transition-opacity hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+        {...attributes}
+        {...listeners}
+      >
+        <GripVerticalIcon aria-hidden className="size-3" />
+      </button>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -140,8 +167,12 @@ export function PinnedQuickCommandsBar({
     useSensor(PointerSensor, {
       activationConstraint: { distance: 6 },
     }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
   );
 
+  const canAddMore = commands.length < PINNED_QUICK_COMMANDS_MAX_COUNT;
   const pinnedCommands = commands.filter((entry) => entry.pinned);
   const groupCount = countDockGroups(layout.root);
   const panelCount = countDockPanels(layout);
@@ -203,10 +234,11 @@ export function PinnedQuickCommandsBar({
               strategy={horizontalListSortingStrategy}
             >
               <div className="flex items-center gap-1">
-                {pinnedCommands.map((command) => (
+                {pinnedCommands.map((command, index) => (
                   <SortablePinnedCommandChip
                     key={command.id}
                     command={command}
+                    position={index + 1}
                     onRun={onRunCommand}
                   />
                 ))}
@@ -223,6 +255,7 @@ export function PinnedQuickCommandsBar({
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
+                disabled={!canAddMore}
                 aria-label={gt("Add quick command")}
                 onClick={onOpenCreateDialog}
               />

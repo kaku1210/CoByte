@@ -92,6 +92,11 @@ const queuedRunEdits = makeQueuedRunEditStore<EditingQueuedRun>({
   label: "web-queued-run-edits",
 });
 
+export function readActiveQueuedRunEditDraftId(threadRef: ScopedThreadRef) {
+  const editing = appAtomRegistry.get(queuedRunEdits.atom)[scopedThreadKey(threadRef)] ?? null;
+  return editing ? queuedRunEditDraftId(threadRef, editing.runId) : null;
+}
+
 interface QueuedRunEditContent {
   readonly modelSelection: ModelSelection;
   readonly prompt: string;

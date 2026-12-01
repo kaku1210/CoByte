@@ -837,12 +837,13 @@ function decodeLayoutNode(
   raw: unknown,
   validPanelIds: ReadonlySet<string>,
   seenPanelIds: Set<string>,
+  seenNodeIds: Set<string>,
   depth = 0,
 ): DockLayoutNode | null {
   if (depth > 16 || !isRecord(raw)) return null;
   if (raw.type === "group") {
     const id = typeof raw.id === "string" && raw.id.trim().length > 0 ? raw.id.trim() : "";
-    if (!id || !Array.isArray(raw.panelIds)) return null;
+    if (!id || seenNodeIds.has(id) || !Array.isArray(raw.panelIds)) return null;
     const panelIds: string[] = [];
     for (const entry of raw.panelIds) {
       if (typeof entry !== "string" || !validPanelIds.has(entry) || seenPanelIds.has(entry)) {
@@ -852,6 +853,7 @@ function decodeLayoutNode(
       panelIds.push(entry);
     }
     if (panelIds.length === 0) return null;
+    seenNodeIds.add(id);
     const activePanelId =
       typeof raw.activePanelId === "string" && panelIds.includes(raw.activePanelId)
         ? raw.activePanelId
@@ -862,7 +864,8 @@ function decodeLayoutNode(
   if (raw.type === "split") {
     const id = typeof raw.id === "string" && raw.id.trim().length > 0 ? raw.id.trim() : "";
     const direction: DockSplitDirection = raw.direction === "vertical" ? "vertical" : "horizontal";
-    if (!id || !Array.isArray(raw.children)) return null;
+    if (!id || seenNodeIds.has(id) || !Array.isArray(raw.children)) return null;
+    seenNodeIds.add(id);
     const children: DockLayoutNode[] = [];
     const rawSizes = Array.isArray(raw.sizes) ? raw.sizes : [];
     const sizes: number[] = [];
@@ -871,6 +874,7 @@ function decodeLayoutNode(
         raw.children[index],
         validPanelIds,
         seenPanelIds,
+        seenNodeIds,
         depth + 1,
       );
       if (!decodedChild) continue;
@@ -903,23 +907,39 @@ export function decodePersistedWorkspaceLayout(raw: unknown): WorkspaceDockLayou
 
   if (isRecord(raw.panels)) {
     for (const [id, entry] of Object.entries(raw.panels)) {
-      if (!id || id === WORKSPACE_MAIN_PANEL_ID || !isRecord(entry)) continue;
+      if (
+        !id ||
+        id === WORKSPACE_MAIN_PANEL_ID ||
+        id === "__proto__" ||
+        id === "constructor" ||
+        id === "prototype" ||
+        !isRecord(entry)
+      ) {
+        continue;
+      }
       const rawKind = entry.kind;
-      if (typeof rawKind !== "string" || !VALID_PANEL_KIND_SET.has(rawKind)) continue;
-      const kind = rawKind as DockPanelKind;
+      if (
+        typeof rawKind !== "string" ||
+        rawKind === "workspace-main" ||
+        !VALID_PANEL_KIND_SET.has(rawKind)
+      ) {
+        continue;
+      }
+      const kind = rawKind as Exclude<DockPanelKind, "workspace-main">;
       panels[id] = createDockPanelDescriptor({
         id,
         kind,
         pluginId: typeof entry.pluginId === "string" ? entry.pluginId : undefined,
         title: typeof entry.title === "string" ? entry.title : undefined,
-        closable: kind !== "workspace-main",
+        closable: true,
       });
     }
   }
 
   const validPanelIds = new Set(Object.keys(panels));
   const seenPanelIds = new Set<string>();
-  const decodedRoot = decodeLayoutNode(raw.root, validPanelIds, seenPanelIds);
+  const seenNodeIds = new Set<string>();
+  const decodedRoot = decodeLayoutNode(raw.root, validPanelIds, seenPanelIds, seenNodeIds);
   if (!decodedRoot) {
     return createDefaultWorkspaceLayout({
       quickCommandsBarVisible:

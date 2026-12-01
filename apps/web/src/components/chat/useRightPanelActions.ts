@@ -39,6 +39,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { openDeviceSetupDialog } from "./ChatOverlayHosts";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { registerActiveChatPanelHandlers } from "../workspace/activeChatActionsBridge";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
@@ -325,6 +326,22 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   });
+  const toggleDiffQuickAction = useStableCallback(() => {
+    if (!activeThreadRef || !isServerThread || !diffAvailable) return false;
+    onToggleDiff();
+    return true;
+  });
+  const toggleFilesQuickAction = useStableCallback(() => {
+    if (!activeThreadRef || !activeProject) return false;
+    useRightPanelStore.getState().toggle(activeThreadRef, "files");
+    return true;
+  });
+  const togglePullRequestsQuickAction = useStableCallback(() => {
+    if (!activeThreadRef || !pullRequestsSurfaceAvailable) return false;
+    useRightPanelStore.getState().toggle(activeThreadRef, "pull-requests");
+    return true;
+  });
+
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- subscribes to the preview action bus to toggle the preview panel
   useEffect(
     () =>
@@ -335,6 +352,22 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
           }),
     [embedded, togglePreviewPanelStable],
   );
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- registers the active chat's right-panel surface toggles so pinned quick commands respect surface availability checks
+  useEffect(() => {
+    if (embedded || !activeThreadRef) return undefined;
+    return registerActiveChatPanelHandlers(activeThreadRef, {
+      toggleDiff: toggleDiffQuickAction,
+      toggleFiles: toggleFilesQuickAction,
+      togglePullRequests: togglePullRequestsQuickAction,
+    });
+  }, [
+    activeThreadRef,
+    embedded,
+    toggleDiffQuickAction,
+    toggleFilesQuickAction,
+    togglePullRequestsQuickAction,
+  ]);
 
   const shortcuts = {
     "rightPanel.toggle": () => toggleRightPanel(),

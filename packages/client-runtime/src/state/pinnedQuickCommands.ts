@@ -82,6 +82,7 @@ export interface PinnedQuickCommandsState {
 
 export interface PinnedQuickCommandDraft {
   readonly label: string;
+  readonly preserveBuiltinKey?: boolean | undefined;
   readonly kind: QuickCommandKind;
   readonly actionId?: WorkspaceQuickActionId | undefined;
   readonly payload?: string | undefined;
@@ -301,14 +302,18 @@ export function updatePinnedQuickCommand(
   const existing = state.commands.find((entry) => entry.id === id);
   if (!existing) return state;
 
-  // Clear builtinKey once the user customizes the label so their custom label stays verbatim.
+  // Keep builtinKey and empty stored label when the user edited non-label fields (e.g. icon/pin).
   const keepBuiltinKey =
-    existing.builtinKey && draft.label.trim() === existing.label ? existing.builtinKey : undefined;
+    existing.builtinKey &&
+    (draft.preserveBuiltinKey === true || draft.label.trim() === existing.label)
+      ? existing.builtinKey
+      : undefined;
+  const normalizedDraft = keepBuiltinKey ? { ...draft, label: "" } : draft;
 
   return {
     ...state,
     commands: state.commands.map((entry) =>
-      entry.id === id ? normalizeDraftToCommand(id, draft, keepBuiltinKey) : entry,
+      entry.id === id ? normalizeDraftToCommand(id, normalizedDraft, keepBuiltinKey) : entry,
     ),
   };
 }

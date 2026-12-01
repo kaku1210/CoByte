@@ -185,6 +185,13 @@ export const useWorkspaceScratchpadStore = create<WorkspaceScratchpadStoreState>
       version: 1,
       storage: createJSONStorage(resolveBrowserStorage),
       partialize: (state) => ({ content: state.content }),
+      merge: (persisted, current) => {
+        const rawContent = (persisted as { readonly content?: unknown } | undefined)?.content;
+        return {
+          ...current,
+          content: typeof rawContent === "string" ? rawContent : current.content,
+        };
+      },
     },
   ),
 );

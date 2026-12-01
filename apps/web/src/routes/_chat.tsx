@@ -21,9 +21,17 @@ function ChatRouteLayout() {
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
       {shownTarget ? (
-        <WorkspaceDockShell target={shownTarget} background={modalOpen}>
-          <ThreadRouteView target={shownTarget} background={modalOpen} embeddedInDockShell />
-        </WorkspaceDockShell>
+        <WorkspaceDockShell
+          target={shownTarget}
+          background={modalOpen}
+          renderMain={({ isActive }) => (
+            <ThreadRouteView
+              target={shownTarget}
+              background={modalOpen || !isActive}
+              embeddedInDockShell
+            />
+          )}
+        />
       ) : modalOpen ? (
         <SidebarInset className="h-dvh" />
       ) : (

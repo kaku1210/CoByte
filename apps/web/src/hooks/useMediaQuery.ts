@@ -1,4 +1,7 @@
-import { useSyncExternalStore } from "react";
+import { useContext, useSyncExternalStore } from "react";
+
+import { DockMainPaneWidthContext } from "../components/workspace/activeChatActionsBridge";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 
 const BREAKPOINTS = {
   "2xl": 1536,
@@ -60,8 +63,11 @@ export type MediaQueryInput = {
   pointer?: "coarse" | "fine";
 };
 
+const RIGHT_PANEL_INLINE_THRESHOLD_PX = 980;
+
 export function useMediaQuery(query: BreakpointQuery | MediaQueryInput | (string & {})): boolean {
   const mediaQuery = parseQuery(query);
+  const dockMainPaneWidth = useContext(DockMainPaneWidthContext);
 
   const subscribe = (callback: () => void) => {
     if (typeof window === "undefined") return () => {};
@@ -75,5 +81,13 @@ export function useMediaQuery(query: BreakpointQuery | MediaQueryInput | (string
     return window.matchMedia(mediaQuery).matches;
   };
 
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const matchesWindow = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  if (
+    dockMainPaneWidth !== null &&
+    mediaQuery === RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY &&
+    dockMainPaneWidth <= RIGHT_PANEL_INLINE_THRESHOLD_PX
+  ) {
+    return true;
+  }
+  return matchesWindow;
 }

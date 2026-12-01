@@ -5,7 +5,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@cobyte/client-runtime/state/shell";
-import type { Dispatch } from "react";
+import { type Dispatch, type SetStateAction, useEffect } from "react";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { selectThreadTerminalUiState } from "../../terminalUiStateStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -20,7 +20,6 @@ import {
   type ThreadId,
 } from "@cobyte/contracts";
 import { projectScriptTerminalInput } from "@cobyte/shared/projectScripts";
-import { type SetStateAction } from "react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -55,6 +54,7 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { previewEnvironment } from "../../state/preview";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { registerActiveChatTerminalToggle } from "../workspace/activeChatActionsBridge";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
@@ -176,6 +176,26 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     setTerminalOpen(nextOpen);
   };
   const toggleTerminalVisibilityStable = useStableCallback(toggleTerminalVisibility);
+  const toggleTerminalVisibilityQuickAction = useStableCallback(() => {
+    if (!activeThreadRef) return false;
+    const nextOpen = !terminalUiState.terminalOpen;
+    if (
+      nextOpen &&
+      !readEnvironmentScope(environmentId, AuthTerminalReadScope) &&
+      !hasTerminalWriteAccess()
+    ) {
+      return false;
+    }
+    toggleTerminalVisibility();
+    return true;
+  });
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- registers the active chat's terminal toggle so pinned quick commands reuse server setup terminals, permissions, and focus handoff
+  useEffect(() => {
+    if (!activeThreadRef) return undefined;
+    return registerActiveChatTerminalToggle(activeThreadRef, toggleTerminalVisibilityQuickAction);
+  }, [activeThreadRef, toggleTerminalVisibilityQuickAction]);
+
   const splitTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {
     if (!activeThreadRef || hasReachedSplitLimit) return;
     const launched = terminalActions.launchTerminal({

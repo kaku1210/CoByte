@@ -1,4 +1,5 @@
 import {
+  PINNED_QUICK_COMMANDS_MAX_COUNT,
   quickCommandKindLabel,
   resolveQuickCommandLabel,
   workspaceQuickActionLabel,
@@ -41,6 +42,7 @@ export function QuickCommandsDockPane({
   const moveCommand = usePinnedQuickCommandsStore((store) => store.moveCommand);
   const removeCommand = usePinnedQuickCommandsStore((store) => store.removeCommand);
 
+  const canAddMore = commands.length < PINNED_QUICK_COMMANDS_MAX_COUNT;
   const normalizedQuery = query.trim().toLowerCase();
   const filteredCommands =
     normalizedQuery.length === 0
@@ -71,7 +73,7 @@ export function QuickCommandsDockPane({
             aria-label={gt("Filter quick commands")}
           />
         </div>
-        <Button size="xs" variant="default" onClick={onCreateCommand}>
+        <Button size="xs" variant="default" disabled={!canAddMore} onClick={onCreateCommand}>
           <PlusIcon />
           <T>New</T>
         </Button>

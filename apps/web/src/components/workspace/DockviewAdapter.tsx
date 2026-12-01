@@ -30,6 +30,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -149,28 +150,33 @@ function nodeContainsGroup(node: DockLayoutNode, groupId: string): boolean {
 function DockPanelHostSlot({
   panelId,
   isActive,
-  onAttachHost,
-  onDetachHost,
+  portalContainer,
 }: {
   readonly panelId: string;
   readonly isActive: boolean;
-  readonly onAttachHost: (panelId: string, element: HTMLDivElement | null) => void;
-  readonly onDetachHost: (panelId: string, element: HTMLDivElement | null) => void;
+  readonly portalContainer: HTMLDivElement | null;
 }) {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const slotRef = useRef<HTMLDivElement | null>(null);
 
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- registers this pane's DOM mount container for portal rendering so moving panes preserves subtree state
+  // Move the panel's persistent portal container into this group's DOM slot without recreating the portal target,
+  // so splits, cross-group drags, presets, and resets keep ChatView and pane subtrees mounted intact.
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- attaches the panel's stable portal DOM container to the active layout slot during commit
   useLayoutEffect(() => {
-    const element = ref.current;
-    onAttachHost(panelId, element);
+    const slot = slotRef.current;
+    if (!slot || !portalContainer) return;
+    if (portalContainer.parentElement !== slot) {
+      slot.appendChild(portalContainer);
+    }
     return () => {
-      onDetachHost(panelId, element);
+      if (portalContainer.parentElement === slot) {
+        slot.removeChild(portalContainer);
+      }
     };
-  }, [onAttachHost, onDetachHost, panelId]);
+  }, [portalContainer]);
 
   return (
     <div
-      ref={ref}
+      ref={slotRef}
       data-dock-panel-host={panelId}
       data-dock-panel-active={isActive ? "true" : "false"}
       className={
@@ -320,9 +326,9 @@ function DockGroupView({
   groupCount,
   isTopRightCorner,
   draggedPanelId,
+  getDraggedPanelId,
   resolvePanelTitle,
-  onAttachHost,
-  onDetachHost,
+  portalContainers,
   onDragStartPanel,
   onDragEndPanel,
 }: {
@@ -332,14 +338,15 @@ function DockGroupView({
   readonly groupCount: number;
   readonly isTopRightCorner: boolean;
   readonly draggedPanelId: string | null;
+  readonly getDraggedPanelId: () => string | null;
   readonly resolvePanelTitle: (panel: DockPanelDescriptor) => string;
-  readonly onAttachHost: (panelId: string, element: HTMLDivElement | null) => void;
-  readonly onDetachHost: (panelId: string, element: HTMLDivElement | null) => void;
+  readonly portalContainers: ReadonlyMap<string, HTMLDivElement>;
   readonly onDragStartPanel: (panelId: string) => void;
   readonly onDragEndPanel: () => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const sectionRef = useRef<HTMLElement | null>(null);
   const [hoverZone, setHoverZone] = useState<DockDropPosition | null>(null);
   const [hoverTabIndex, setHoverTabIndex] = useState<number | null>(null);
   if (draggedPanelId === null && (hoverZone !== null || hoverTabIndex !== null)) {
@@ -373,46 +380,87 @@ function DockGroupView({
     }
   };
 
-  const handleGroupDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!canDropIntoGroup) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    const zone = computeDropZone(
-      event.clientX,
-      event.clientY,
-      event.currentTarget.getBoundingClientRect(),
-    );
-    if (zone !== hoverZone) {
-      setHoverZone(zone);
-    }
-  };
+  const handleNativePointerDownCapture = useStableCallback(() => {
+    api.focusGroup(group.id);
+  });
 
-  const handleGroupDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+  const handleNativeDragOver = useStableCallback((event: DragEvent) => {
+    const activeDraggedPanelId = draggedPanelId ?? getDraggedPanelId();
+    if (
+      activeDraggedPanelId === null ||
+      (group.panelIds.length === 1 && group.panelIds[0] === activeDraggedPanelId)
+    ) {
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest("[data-dock-tab]")) return;
+    const section = sectionRef.current;
+    if (!section) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "move";
+    }
+    const zone = computeDropZone(event.clientX, event.clientY, section.getBoundingClientRect());
+    setHoverZone((prev) => (prev === zone ? prev : zone));
+  });
+
+  const handleNativeDragLeave = useStableCallback((event: DragEvent) => {
+    const activeDraggedPanelId = draggedPanelId ?? getDraggedPanelId();
+    if (activeDraggedPanelId === null) return;
+    const section = sectionRef.current;
     const nextTarget = event.relatedTarget;
-    if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) {
+    if (section && nextTarget instanceof Node && section.contains(nextTarget)) {
       return;
     }
     setHoverZone(null);
-  };
+  });
 
-  const handleGroupDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+  const handleNativeDrop = useStableCallback((event: DragEvent) => {
+    const activeDraggedPanelId = draggedPanelId ?? getDraggedPanelId();
+    if (activeDraggedPanelId === null) return;
+    if (event.target instanceof Element && event.target.closest("[data-dock-tab]")) return;
+    const section = sectionRef.current;
+    if (!section) return;
     event.preventDefault();
-    const sourcePanelId = draggedPanelId ?? event.dataTransfer.getData(DOCK_PANEL_DRAG_MIME).trim();
+    const sourcePanelId =
+      activeDraggedPanelId || (event.dataTransfer?.getData(DOCK_PANEL_DRAG_MIME).trim() ?? "");
     const zone =
-      hoverZone ??
-      computeDropZone(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
+      hoverZone ?? computeDropZone(event.clientX, event.clientY, section.getBoundingClientRect());
     setHoverZone(null);
     setHoverTabIndex(null);
     onDragEndPanel();
     if (!sourcePanelId) return;
     if (group.panelIds.length === 1 && group.panelIds[0] === sourcePanelId) return;
     api.movePanel(sourcePanelId, group.id, zone);
-  };
+  });
+
+  // Bind group focus and dock-tab drop listeners to the physical <section> DOM node so events originating
+  // inside portaled pane bodies still reach this group, while only claiming active dock-tab drags.
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- subscribes native DOM listeners on the physical group element for portaled pane focus and 5-zone drops
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    section.addEventListener("pointerdown", handleNativePointerDownCapture, { capture: true });
+    section.addEventListener("dragover", handleNativeDragOver);
+    section.addEventListener("dragleave", handleNativeDragLeave);
+    section.addEventListener("drop", handleNativeDrop);
+    return () => {
+      section.removeEventListener("pointerdown", handleNativePointerDownCapture, { capture: true });
+      section.removeEventListener("dragover", handleNativeDragOver);
+      section.removeEventListener("dragleave", handleNativeDragLeave);
+      section.removeEventListener("drop", handleNativeDrop);
+    };
+  }, [
+    handleNativeDragLeave,
+    handleNativeDragOver,
+    handleNativeDrop,
+    handleNativePointerDownCapture,
+  ]);
 
   const handleTabDrop = (event: ReactDragEvent<HTMLDivElement>, targetIndex: number) => {
+    if (draggedPanelId === null) return;
     event.preventDefault();
     event.stopPropagation();
-    const sourcePanelId = draggedPanelId ?? event.dataTransfer.getData(DOCK_PANEL_DRAG_MIME).trim();
+    const sourcePanelId = draggedPanelId || event.dataTransfer.getData(DOCK_PANEL_DRAG_MIME).trim();
     setHoverZone(null);
     setHoverTabIndex(null);
     onDragEndPanel();
@@ -424,14 +472,11 @@ function DockGroupView({
 
   return (
     <section
+      ref={sectionRef}
       data-dock-group={group.id}
       data-dock-group-active={isGroupActive ? "true" : "false"}
-      onPointerDownCapture={() => api.focusGroup(group.id)}
-      onDragOver={handleGroupDragOver}
-      onDragLeave={handleGroupDragLeave}
-      onDrop={handleGroupDrop}
       className={cn(
-        "relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background",
+        "@container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background",
         groupCount > 1 && isGroupActive && "ring-1 ring-inset ring-primary/25",
       )}
     >
@@ -440,9 +485,7 @@ function DockGroupView({
           data-dock-group-header={group.id}
           className={cn(
             "flex h-9 shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-1.5 [-webkit-app-region:no-drag]",
-            isTopRightCorner &&
-              groupCount > 1 &&
-              "pr-36 wco:pr-(--workspace-native-controls-inset)",
+            isTopRightCorner && "wco:pr-(--workspace-native-controls-inset)",
           )}
         >
           <div
@@ -451,7 +494,7 @@ function DockGroupView({
             className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
           >
             {group.panelIds.map((panelId, index) => {
-              const panel = layout.panels[panelId];
+              const panel = Object.hasOwn(layout.panels, panelId) ? layout.panels[panelId] : null;
               if (!panel) return null;
               const active = group.activePanelId === panelId;
               const title = resolvePanelTitle(panel);
@@ -539,6 +582,15 @@ function DockGroupView({
                   </MenuItem>
                 ))}
                 <MenuSeparator />
+                <MenuItem onClick={() => api.splitGroup(group.id, "horizontal", nextSplitKind)}>
+                  <Columns2Icon />
+                  <T>Split pane right</T>
+                </MenuItem>
+                <MenuItem onClick={() => api.splitGroup(group.id, "vertical", nextSplitKind)}>
+                  <Rows2Icon />
+                  <T>Split pane down</T>
+                </MenuItem>
+                <MenuSeparator />
                 {WORKSPACE_LAYOUT_PRESET_IDS.map((presetId) => (
                   <MenuItem key={presetId} onClick={() => api.applyPreset(presetId)}>
                     {workspaceLayoutPresetLabel(presetId, messages)}
@@ -558,6 +610,7 @@ function DockGroupView({
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
+                    className="hidden @[20rem]:inline-flex"
                     aria-label={gt("Split pane right")}
                     onClick={() => api.splitGroup(group.id, "horizontal", nextSplitKind)}
                   />
@@ -576,6 +629,7 @@ function DockGroupView({
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
+                    className="hidden @[24rem]:inline-flex"
                     aria-label={gt("Split pane down")}
                     onClick={() => api.splitGroup(group.id, "vertical", nextSplitKind)}
                   />
@@ -608,6 +662,7 @@ function DockGroupView({
               </Tooltip>
             ) : null}
           </div>
+          {isTopRightCorner ? <span aria-hidden className="w-36 shrink-0" /> : null}
         </div>
       ) : null}
 
@@ -617,8 +672,7 @@ function DockGroupView({
             key={panelId}
             panelId={panelId}
             isActive={group.activePanelId === panelId}
-            onAttachHost={onAttachHost}
-            onDetachHost={onDetachHost}
+            portalContainer={portalContainers.get(panelId) ?? null}
           />
         ))}
       </div>
@@ -648,9 +702,9 @@ function DockSplitView({
   isTopEdge,
   isRightEdge,
   draggedPanelId,
+  getDraggedPanelId,
   resolvePanelTitle,
-  onAttachHost,
-  onDetachHost,
+  portalContainers,
   onDragStartPanel,
   onDragEndPanel,
 }: {
@@ -661,9 +715,9 @@ function DockSplitView({
   readonly isTopEdge: boolean;
   readonly isRightEdge: boolean;
   readonly draggedPanelId: string | null;
+  readonly getDraggedPanelId: () => string | null;
   readonly resolvePanelTitle: (panel: DockPanelDescriptor) => string;
-  readonly onAttachHost: (panelId: string, element: HTMLDivElement | null) => void;
-  readonly onDetachHost: (panelId: string, element: HTMLDivElement | null) => void;
+  readonly portalContainers: ReadonlyMap<string, HTMLDivElement>;
   readonly onDragStartPanel: (panelId: string) => void;
   readonly onDragEndPanel: () => void;
 }) {
@@ -718,9 +772,9 @@ function DockSplitView({
                 isTopEdge={childTopEdge}
                 isRightEdge={childRightEdge}
                 draggedPanelId={draggedPanelId}
+                getDraggedPanelId={getDraggedPanelId}
                 resolvePanelTitle={resolvePanelTitle}
-                onAttachHost={onAttachHost}
-                onDetachHost={onDetachHost}
+                portalContainers={portalContainers}
                 onDragStartPanel={onDragStartPanel}
                 onDragEndPanel={onDragEndPanel}
               />
@@ -750,9 +804,9 @@ function DockLayoutBranch({
   isTopEdge,
   isRightEdge,
   draggedPanelId,
+  getDraggedPanelId,
   resolvePanelTitle,
-  onAttachHost,
-  onDetachHost,
+  portalContainers,
   onDragStartPanel,
   onDragEndPanel,
 }: {
@@ -763,9 +817,9 @@ function DockLayoutBranch({
   readonly isTopEdge: boolean;
   readonly isRightEdge: boolean;
   readonly draggedPanelId: string | null;
+  readonly getDraggedPanelId: () => string | null;
   readonly resolvePanelTitle: (panel: DockPanelDescriptor) => string;
-  readonly onAttachHost: (panelId: string, element: HTMLDivElement | null) => void;
-  readonly onDetachHost: (panelId: string, element: HTMLDivElement | null) => void;
+  readonly portalContainers: ReadonlyMap<string, HTMLDivElement>;
   readonly onDragStartPanel: (panelId: string) => void;
   readonly onDragEndPanel: () => void;
 }) {
@@ -778,9 +832,9 @@ function DockLayoutBranch({
         groupCount={groupCount}
         isTopRightCorner={isTopEdge && isRightEdge}
         draggedPanelId={draggedPanelId}
+        getDraggedPanelId={getDraggedPanelId}
         resolvePanelTitle={resolvePanelTitle}
-        onAttachHost={onAttachHost}
-        onDetachHost={onDetachHost}
+        portalContainers={portalContainers}
         onDragStartPanel={onDragStartPanel}
         onDragEndPanel={onDragEndPanel}
       />
@@ -795,22 +849,20 @@ function DockLayoutBranch({
       isTopEdge={isTopEdge}
       isRightEdge={isRightEdge}
       draggedPanelId={draggedPanelId}
+      getDraggedPanelId={getDraggedPanelId}
       resolvePanelTitle={resolvePanelTitle}
-      onAttachHost={onAttachHost}
-      onDetachHost={onDetachHost}
+      portalContainers={portalContainers}
       onDragStartPanel={onDragStartPanel}
       onDragEndPanel={onDragEndPanel}
     />
   );
 }
 
-function withoutHostEntry(
-  record: Readonly<Record<string, HTMLDivElement | null>>,
-  panelId: string,
-): Readonly<Record<string, HTMLDivElement | null>> {
-  const next: Record<string, HTMLDivElement | null> = { ...record };
-  delete next[panelId];
-  return next;
+function createPanelPortalContainer(panelId: string): HTMLDivElement {
+  const container = document.createElement("div");
+  container.dataset.dockPortalContainer = panelId;
+  container.className = "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden";
+  return container;
 }
 
 function collectPanelGroupMap(node: DockLayoutNode, map: Map<string, DockGroupNode>): void {
@@ -827,8 +879,8 @@ function collectPanelGroupMap(node: DockLayoutNode, map: Map<string, DockGroupNo
 
 /**
  * Track-3 first-party compiled React Dockview adapter layer.
- * Portals panel trees into layout host slots so dragging, splitting, maximizing,
- * or resetting layout keeps mounted workspaces and plugin panes alive without remounting.
+ * Portals panel trees into stable per-panel DOM containers moved across layout host slots so
+ * dragging, splitting, maximizing, or resetting layout keeps workspaces alive without remounting.
  */
 export function DockviewAdapter({
   layout,
@@ -839,25 +891,52 @@ export function DockviewAdapter({
 }: DockviewAdapterProps) {
   const messages = useMessages();
   const [draggedPanelId, setDraggedPanelId] = useState<string | null>(null);
-  const [hostElements, setHostElements] = useState<Readonly<Record<string, HTMLDivElement | null>>>(
-    {},
-  );
+  const draggedPanelIdRef = useRef<string | null>(null);
+  const handleDragStartPanel = (panelId: string) => {
+    draggedPanelIdRef.current = panelId;
+    setDraggedPanelId(panelId);
+  };
+  const handleDragEndPanel = () => {
+    draggedPanelIdRef.current = null;
+    setDraggedPanelId(null);
+  };
+  const getDraggedPanelId = () => draggedPanelIdRef.current;
 
-  const attachHost = useStableCallback((panelId: string, element: HTMLDivElement | null) => {
-    setHostElements((prev) => {
-      if (prev[panelId] === element) return prev;
-      return { ...prev, [panelId]: element };
-    });
-  });
-
-  const detachHost = useStableCallback(
-    (panelId: string, expectedElement: HTMLDivElement | null) => {
-      setHostElements((prev) => {
-        if (prev[panelId] !== expectedElement) return prev;
-        return withoutHostEntry(prev, panelId);
-      });
+  const [portalContainers, setPortalContainers] = useState<ReadonlyMap<string, HTMLDivElement>>(
+    () => {
+      const initial = new Map<string, HTMLDivElement>();
+      if (typeof document !== "undefined") {
+        for (const panelId of Object.keys(layout.panels)) {
+          initial.set(panelId, createPanelPortalContainer(panelId));
+        }
+      }
+      return initial;
     },
   );
+
+  // Reconcile persistent portal container instances during render when panel IDs are added or removed
+  // so createPortal targets remain stable across structural layout transitions without an effect cascade.
+  if (typeof document !== "undefined") {
+    const panelIds = Object.keys(layout.panels);
+    const hasMissing = panelIds.some((panelId) => !portalContainers.has(panelId));
+    const hasStale = Array.from(portalContainers.keys()).some(
+      (panelId) => !Object.hasOwn(layout.panels, panelId),
+    );
+    if (hasMissing || hasStale) {
+      const next = new Map(portalContainers);
+      for (const panelId of panelIds) {
+        if (!next.has(panelId)) {
+          next.set(panelId, createPanelPortalContainer(panelId));
+        }
+      }
+      for (const panelId of portalContainers.keys()) {
+        if (!Object.hasOwn(layout.panels, panelId)) {
+          next.delete(panelId);
+        }
+      }
+      setPortalContainers(next);
+    }
+  }
 
   const titleResolver = (panel: DockPanelDescriptor) =>
     resolvePanelTitle
@@ -883,15 +962,15 @@ export function DockviewAdapter({
         isTopEdge
         isRightEdge
         draggedPanelId={draggedPanelId}
+        getDraggedPanelId={getDraggedPanelId}
         resolvePanelTitle={titleResolver}
-        onAttachHost={attachHost}
-        onDetachHost={detachHost}
-        onDragStartPanel={setDraggedPanelId}
-        onDragEndPanel={() => setDraggedPanelId(null)}
+        portalContainers={portalContainers}
+        onDragStartPanel={handleDragStartPanel}
+        onDragEndPanel={handleDragEndPanel}
       />
 
       {panelEntries.map((panel) => {
-        const host = hostElements[panel.id];
+        const host = portalContainers.get(panel.id);
         if (!host) return null;
         const group = panelGroupMap.get(panel.id);
         if (!group) return null;
