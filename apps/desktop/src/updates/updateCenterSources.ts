@@ -81,10 +81,10 @@ export function compareLocalPackage(
       message: "Local installer repository, platform, or architecture does not match this client.",
     };
   }
-  const plusVersion = /^\d+\.\d+\.\d+-plus\.\d{8}\.\d+$/;
+  const localBuildVersion = /^\d+\.\d+\.\d+-(?:plus\.\d{8}\.\d+|preview\.\d+)$/;
   if (
-    !plusVersion.test(build.artifactVersion) ||
-    !plusVersion.test(local.version) ||
+    !localBuildVersion.test(build.artifactVersion) ||
+    !localBuildVersion.test(local.version) ||
     target.artifactVersion !== local.version
   ) {
     return {

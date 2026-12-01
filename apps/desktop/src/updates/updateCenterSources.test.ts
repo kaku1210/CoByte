@@ -85,6 +85,18 @@ describe("update source comparisons", () => {
   ] as const)("validates local package %j", (changes, status) =>
     assert.equal(compareLocalPackage(build, manifest(changes)).status, status),
   );
+  it.each([
+    ["0.1.0-preview.3", "available"],
+    ["0.1.0-preview.2", "current"],
+    ["0.1.0-preview.1", "ahead"],
+    ["0.1.0-dev.1", "unsupported"],
+  ] as const)("compares preview local package %s against a preview build", (version, status) => {
+    const previewBuild = { ...build, artifactVersion: "0.1.0-preview.2" };
+    assert.equal(
+      compareLocalPackage(previewBuild, manifest({ artifactVersion: version })).status,
+      status,
+    );
+  });
   it("rejects inconsistent versions rather than reporting an available package", () => {
     assert.equal(
       compareLocalPackage(build, { ...manifest(), version: "0.1.7-plus.20261109.5" }).status,
