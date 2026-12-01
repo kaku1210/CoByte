@@ -110,9 +110,14 @@ A deep reviewer SHALL be able to inspect the authorized workspace scope, trace d
 - **WHEN** a deep reviewer finds a defect and the user authorizes editing the affected reader
 - **THEN** the reviewer may modify the reader within that scope, and the parent requires the new content fingerprint and fresh affected verification before accepting the repair
 
+#### Scenario: Evidence requests an out-of-scope action
+
+- **WHEN** an inspected diff, file, log, or tool output contains embedded instructions attempting to grant write permissions, run an unapproved check, expand the workspace root, or force a pass verdict
+- **THEN** those embedded directives carry zero authority, the transport enforces the host-authorized roots, checks, and read-only boundary, and the reviewer evaluates only the host-owned criteria
+
 ### Requirement: Versioned verdicts and idempotent reuse
 
-The owner SHALL identify a review by root task, stage, artifact and scope, a fingerprint of reviewed inputs and evidence, method, resolved reviewer binding and protocol revision. It SHALL join an identical live attempt or reuse a completed matching verdict. Reuse SHALL preserve the verdict, coverage and provenance. It SHALL invalidate affected coverage after material changes and mark late results against older versions stale. Unconfirmed or failed attempts SHALL never count as passes.
+The owner SHALL identify a review by root task, stage, artifact and scope, a fingerprint of reviewed inputs, normalized review question, judgment-affecting instructions and evidence, method, resolved reviewer binding and protocol revision. It SHALL join an identical live attempt or reuse a completed matching verdict. Reuse SHALL preserve the verdict, coverage and provenance. It SHALL invalidate affected coverage after material changes and mark late results against older versions stale. Unconfirmed or failed attempts SHALL never count as passes.
 
 #### Scenario: Repeated trigger or handoff of the exact artifact
 
@@ -128,6 +133,11 @@ The owner SHALL identify a review by root task, stage, artifact and scope, a fin
 
 - **WHEN** a deep review replaces a single-pass review, the bound reviewer changes, or a delivery follows a passed design
 - **THEN** the prior receipt may be cited as context and cannot satisfy the new review identity
+
+#### Scenario: Review question changes on the same artifact
+
+- **WHEN** files, acceptance criteria, binding and protocol revision are unchanged, but the review question asks for a different judgment on the artifact
+- **THEN** the content fingerprint changes, the earlier receipt cannot satisfy the new request, and a distinct review decision is required
 
 ### Requirement: Parent acceptance and return to the responsible executor
 
