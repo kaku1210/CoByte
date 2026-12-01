@@ -344,9 +344,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   const [pluginConfigPath, setPluginConfigPath] = useState<string>("");
   const [pluginsDir, setPluginsDir] = useState<string>("");
   const [plugins, setPlugins] = useState<ReadonlyArray<PluginListItem>>([]);
-  const [registryCatalog, setRegistryCatalog] = useState<ControlPlaneRegistryCatalogView | null>(
-    null,
-  );
+  const [registryCatalog, setRegistryCatalog] = useState<ControlPlaneRegistryCatalogView | null>();
   const [restartRequiredPlugins, setRestartRequiredPlugins] = useState<ReadonlyArray<string>>([]);
   const [pendingCleanupCount, setPendingCleanupCount] = useState<number>(0);
   const [approvals, setApprovals] = useState<ReadonlyArray<ControlPlaneApprovalItem>>([]);
@@ -364,6 +362,14 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   const xrayPlugin = plugins.find((item) => item.id === "official.context-xray");
   const disabledXray =
     xrayPlugin?.trust === "builtin" && xrayPlugin.status === "disabled" ? xrayPlugin : undefined;
+  const xrayRelease = registryCatalog?.entries.find(
+    (entry) => entry.id === "official.context-xray",
+  );
+  const canInstallXray =
+    registryCatalog?.signatureVerified &&
+    xrayRelease?.signatureVerified &&
+    xrayRelease.compatible &&
+    ((!xrayPlugin && !xrayRelease.installed) || xrayRelease.updateAvailable);
   const isVisible = slotState.modalOpen && slotState.modalHost === host;
 
   const requireEnvId = (): EnvironmentId | null => {
@@ -414,6 +420,8 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
       Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
     ) {
       setRegistryCatalog(catalogRes.value.result as ControlPlaneRegistryCatalogView);
+    } else {
+      setRegistryCatalog(null);
     }
 
     const egressRes = await runInvoke({
@@ -478,6 +486,8 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
         Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
       ) {
         setRegistryCatalog(catalogRes.value.result as ControlPlaneRegistryCatalogView);
+      } else if (!cancelled) {
+        setRegistryCatalog(null);
       }
       const egressRes = await runInvoke({
         environmentId,
@@ -937,7 +947,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
 
               <PluginManagementSections
                 plugins={plugins}
-                registryCatalog={registryCatalog}
+                registryCatalog={registryCatalog ?? null}
                 restartRequiredPlugins={restartRequiredPlugins}
                 pendingCleanupCount={pendingCleanupCount}
                 busy={busy}
@@ -1001,7 +1011,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
                   }
                 }}
               />
-            ) : (
+            ) : disabledXray || canInstallXray ? (
               <Button
                 variant="outline"
                 disabled={busy || !environmentId}
@@ -1015,6 +1025,16 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
                   ? gt("Enable {name}", { name: "Context X-Ray" })
                   : gt("Install {name}", { name: "Context X-Ray" })}
               </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {registryCatalog === undefined && !xrayPlugin && environmentId
+                  ? gt("Loading…")
+                  : xrayPlugin
+                    ? gt(
+                        "Context X-Ray is installed but unavailable. Check its status in Plugins & Egress Guard.",
+                      )
+                    : gt("No verified compatible release of Context X-Ray is available.")}
+              </p>
             )
           ) : slotState.modalTab === "bots" ? (
             <BotsNapCatPanel

@@ -6633,6 +6633,9 @@
   "960de866851d1986": "natif",
   "3aa2438bb1b1f536": "opaque",
   "9c21694ebc31b22e": "Ouvrir le détail des performances Context X-Ray",
+  "5919251e37f4269a": "Context X-Ray est installé mais indisponible. Consultez son état dans « Plugins et Egress Guard ».",
+  "d70420ef1b5ec668": "Aucune version compatible et vérifiée de Context X-Ray n’est disponible.",
+  "55415b0a9cf77da6": "En attente du décompte des jetons",
   "40ca2e7c0047091c": [
     "Watchdog : silencieux depuis ",
     {

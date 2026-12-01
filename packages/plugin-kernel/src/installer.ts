@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import { decodePluginManifest, type CoBytePluginManifest } from "@cobyte/plugin-sdk/manifest";
 import {
   decodePluginRegistryDocument,
+  decodeSignedPluginRegistryEnvelope,
   isApiVersionCompatible,
   selectRegistryAssetForPlatform,
   type PluginHostPlatform,
@@ -234,6 +235,26 @@ export const verifySignedPluginRegistry = Effect.fn("pluginKernel.verifySignedPl
     return document;
   },
 );
+
+/** The immutable desktop resources supply the catalog and its pinned public key together. */
+export const readOfficialCatalog = Effect.fn("pluginKernel.readOfficialCatalog")(function* (
+  directory: string,
+) {
+  const readResource = (name: string) =>
+    Effect.try({
+      try: () => NodeFS.readFileSync(NodePath.join(directory, name), "utf8"),
+      catch: (cause) =>
+        new PluginInstallerError({
+          code: "io_error",
+          message: "Cannot read registry resource " + name,
+          cause,
+        }),
+    });
+  const raw = yield* readResource("registry.json");
+  const signed = yield* decodeSignedPluginRegistryEnvelope(yield* decodeJsonUnknown(raw));
+  const publicKey = yield* readResource("registry-public.pem");
+  return yield* verifySignedPluginRegistry(signed, { [signed.keyId]: publicKey });
+});
 
 export function filterRegistryEntriesForHost(
   document: PluginRegistryDocument,

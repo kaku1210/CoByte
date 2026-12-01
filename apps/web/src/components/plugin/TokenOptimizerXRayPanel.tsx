@@ -1,13 +1,14 @@
 import { createEnvironmentRpcCommand } from "@cobyte/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId, type ThreadId } from "@cobyte/contracts";
+import { WS_METHODS, type EnvironmentId, type ScopedThreadRef } from "@cobyte/contracts";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import { ActivityIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { useEnvironmentThread } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -23,6 +24,7 @@ import {
   formatCompactDurationMs,
   formatCompactTokens,
   hasActiveThreadRun,
+  isAwaitingTurnUsage,
   type ThreadObservabilitySummary,
 } from "./tokenOptimizerMetrics";
 
@@ -48,12 +50,12 @@ interface TokenOptimizerHostSummaryPayload {
 interface TokenOptimizerThreadSummaryResult {
   readonly threadId?: string;
   readonly config?: Omit<TokenOptimizerRuntimeConfig, "enabled">;
-  readonly summary?: TokenOptimizerHostSummaryPayload;
+  readonly summary?: TokenOptimizerHostSummaryPayload | null;
 }
 
 function buildXRayOverviewCard(
   summary: ThreadObservabilitySummary,
-  hostSummary: TokenOptimizerHostSummaryPayload | null,
+  hostSummary: TokenOptimizerHostSummaryPayload | null | undefined,
   gt: ReturnType<typeof useGT>,
 ): JsonNode {
   const cacheValue =
@@ -74,15 +76,19 @@ function buildXRayOverviewCard(
   const tpsValue =
     headline?.tpsStatus === "measured" && headline.effectiveTps !== null
       ? `${headline.effectiveTps.toFixed(1)} tok/s`
-      : headline?.tpsStatus === "streaming"
-        ? gt("streaming…")
-        : "-";
+      : isAwaitingTurnUsage(headline)
+        ? gt("Awaiting token usage")
+        : headline?.tpsStatus === "streaming"
+          ? gt("streaming…")
+          : "-";
 
   const hostInvariantValue = hostSummary?.tracked
     ? hostSummary.prefixHashStable && hostSummary.mcpSnapshotStable
       ? gt("Stable")
       : gt("Drift")
-    : gt("Idle");
+    : hostSummary === null
+      ? gt("Unavailable")
+      : gt("Idle");
   const hostInvariantTone = hostSummary?.tracked
     ? hostSummary.prefixHashStable && hostSummary.mcpSnapshotStable
       ? "success"
@@ -135,7 +141,9 @@ function buildXRayOverviewCard(
                 turns: hostSummary.observedTurns,
                 compacts: hostSummary.compactCount,
               })
-            : gt("Waiting for hook"),
+            : hostSummary === null
+              ? undefined
+              : gt("Waiting for hook"),
         },
       ],
     },
@@ -153,19 +161,20 @@ export function TokenOptimizerXRayPanel({
 }) {
   const gt = useGT();
   const slotState = usePluginSlotState();
-  const activeThreadId = slotState.activeThreadId;
+  const activeThread = slotState.activeThread;
   const runInvoke = useAtomCommand(xrayInvokeCommand);
 
   const threadState = useEnvironmentThread(
-    environmentId,
-    activeThreadId ? (activeThreadId as ThreadId) : null,
+    activeThread?.environmentId ?? null,
+    activeThread?.threadId ?? null,
   );
   const projection = Option.getOrNull(threadState.data);
 
   const [hostSummaryState, setHostSummaryState] = useState<{
-    readonly threadId: string;
-    readonly summary: TokenOptimizerHostSummaryPayload;
+    readonly thread: ScopedThreadRef;
+    readonly summary: TokenOptimizerHostSummaryPayload | null;
   } | null>(null);
+  const summaryRequest = useRef(0);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -199,66 +208,42 @@ export function TokenOptimizerXRayPanel({
     };
   }, [isLiveRunning]);
 
-  const fetchHostSummary = async (envId: EnvironmentId, threadId: string, revision: number) => {
-    const res = await runInvoke({
-      environmentId: envId,
-      input: {
-        pluginId: "builtin.token-optimizer",
-        method: "threadSummary",
-        payload: { threadId, configRevision: revision },
-      },
-    });
-    if (AsyncResult.isSuccess(res) && res.value.result && typeof res.value.result === "object") {
-      const data = res.value.result as TokenOptimizerThreadSummaryResult;
-      if (data.summary) {
-        setHostSummaryState({ threadId, summary: data.summary });
-      }
-      if (data.config) {
-        setTokenOptimizerRuntimeConfig({
-          enabled: true,
-          ...data.config,
-        });
-      }
-    }
-  };
-
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- fetches host CacheGuard invariants for the active thread when X-Ray opens or config reloads
-  useEffect(() => {
-    if (!environmentId || !activeThreadId) return;
-    let cancelled = false;
-    const revision = slotState.configRevision;
-    void (async () => {
+  const fetchHostSummary = useStableCallback(
+    async (thread: ScopedThreadRef, revision: number, configEnvironment: EnvironmentId | null) => {
+      const request = ++summaryRequest.current;
       const res = await runInvoke({
-        environmentId,
+        environmentId: thread.environmentId,
         input: {
           pluginId: "builtin.token-optimizer",
           method: "threadSummary",
-          payload: { threadId: activeThreadId, configRevision: revision },
+          payload: { threadId: thread.threadId, configRevision: revision },
         },
       });
-      if (cancelled) return;
-      if (AsyncResult.isSuccess(res) && res.value.result && typeof res.value.result === "object") {
-        const data = res.value.result as TokenOptimizerThreadSummaryResult;
-        if (data.summary) {
-          setHostSummaryState({ threadId: activeThreadId, summary: data.summary });
-        }
-        if (data.config) {
-          setTokenOptimizerRuntimeConfig({
-            enabled: true,
-            ...data.config,
-          });
-        }
+      if (summaryRequest.current !== request) return;
+      const data = AsyncResult.isSuccess(res)
+        ? (res.value.result as TokenOptimizerThreadSummaryResult | null)
+        : null;
+      setHostSummaryState({ thread, summary: data?.summary ?? null });
+      if (thread.environmentId === configEnvironment && data?.config) {
+        setTokenOptimizerRuntimeConfig({ enabled: true, ...data.config });
       }
-    })();
+    },
+  );
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- fetches host CacheGuard invariants on thread and config changes
+  useEffect(() => {
+    if (activeThread) void fetchHostSummary(activeThread, slotState.configRevision, environmentId);
     return () => {
-      cancelled = true;
+      summaryRequest.current++;
     };
-  }, [environmentId, activeThreadId, slotState.configRevision, runInvoke]);
+  }, [activeThread, slotState.configRevision, environmentId, fetchHostSummary]);
 
   const hostSummary =
-    activeThreadId && hostSummaryState?.threadId === activeThreadId
+    activeThread &&
+    hostSummaryState?.thread.environmentId === activeThread.environmentId &&
+    hostSummaryState.thread.threadId === activeThread.threadId
       ? hostSummaryState.summary
-      : null;
+      : undefined;
 
   const summary = computeThreadObservability({
     projection,
@@ -362,8 +347,8 @@ export function TokenOptimizerXRayPanel({
             <T>Thread Performance &amp; Context X-Ray</T>
           </div>
           <span className="font-mono text-2xs">
-            {activeThreadId
-              ? gt("Thread: {threadId}", { threadId: activeThreadId })
+            {activeThread
+              ? gt("Thread: {threadId}", { threadId: activeThread.threadId })
               : gt("Open a chat thread to inspect per-turn latency and token usage.")}
           </span>
         </div>
@@ -371,12 +356,11 @@ export function TokenOptimizerXRayPanel({
           type="button"
           size="xs"
           variant="outline"
-          disabled={!environmentId || !activeThreadId}
+          disabled={!activeThread}
           onClick={() => {
-            if (environmentId && activeThreadId) {
-              setNowMs(Date.now());
-              void fetchHostSummary(environmentId, activeThreadId, slotState.configRevision);
-            }
+            setNowMs(Date.now());
+            if (activeThread)
+              void fetchHostSummary(activeThread, slotState.configRevision, environmentId);
           }}
         >
           <RefreshCwIcon className="size-3.5" />
@@ -528,9 +512,11 @@ export function TokenOptimizerXRayPanel({
                     <td className="px-2 py-1.5 text-foreground">
                       {turn.tpsStatus === "measured" && turn.effectiveTps !== null
                         ? `${turn.effectiveTps.toFixed(1)}`
-                        : turn.tpsStatus === "streaming"
-                          ? gt("live")
-                          : "-"}
+                        : isAwaitingTurnUsage(turn)
+                          ? gt("Pending")
+                          : turn.tpsStatus === "streaming"
+                            ? gt("live")
+                            : "-"}
                     </td>
                     <td className="px-2 py-1.5 text-muted-foreground">
                       {`${formatCompactTokens(turn.inputTokens)} / ${formatCompactTokens(turn.outputTokens)}`}
@@ -548,7 +534,9 @@ export function TokenOptimizerXRayPanel({
                       >
                         {turn.cacheStatus === "measured" && turn.cacheHitPct !== null
                           ? `${turn.cacheHitPct}%`
-                          : turn.cacheStatus}
+                          : isAwaitingTurnUsage(turn)
+                            ? gt("Pending")
+                            : turn.cacheStatus}
                       </span>
                     </td>
                   </tr>

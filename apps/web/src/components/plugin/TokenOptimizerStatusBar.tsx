@@ -1,11 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createEnvironmentRpcCommand } from "@cobyte/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  WS_METHODS,
-  type EnvironmentId,
-  type ThreadId,
-} from "@cobyte/contracts";
+import { AuthOrchestrationOperateScope, WS_METHODS, type ScopedThreadRef } from "@cobyte/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
@@ -22,7 +17,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
   DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,
   openCoByteModal,
-  setActiveObservabilityThreadId,
+  setActiveObservabilityThread,
   setTokenOptimizerRuntimeConfig,
   usePluginSlotState,
   type TokenOptimizerRuntimeConfig,
@@ -31,6 +26,7 @@ import {
   computeThreadObservability,
   formatCompactDurationMs,
   hasActiveThreadRun,
+  isAwaitingTurnUsage,
   type ThreadObservabilitySummary,
 } from "./tokenOptimizerMetrics";
 
@@ -68,21 +64,20 @@ function parseTokenOptimizerConfig(
 }
 
 /** Syncs builtin.token-optimizer hot-reloaded settings from the connected server environment. */
-export function useTokenOptimizerObservability(threadId: string): {
-  readonly environmentId: EnvironmentId | null;
+export function useTokenOptimizerObservability(threadRef: ScopedThreadRef): {
   readonly summary: ThreadObservabilitySummary;
   readonly config: TokenOptimizerRuntimeConfig;
 } {
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
   const slotState = usePluginSlotState();
   const runInvoke = useAtomCommand(tokenOptimizerStatusCommand);
-  const threadState = useEnvironmentThread(environmentId, threadId as ThreadId);
+  const threadState = useEnvironmentThread(threadRef.environmentId, threadRef.threadId);
   const projection = Option.getOrNull(threadState.data);
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks active chat thread so Control Center X-Ray targets the live thread
   useEffect(() => {
-    setActiveObservabilityThreadId(threadId);
-  }, [threadId]);
+    setActiveObservabilityThread(threadRef);
+  }, [threadRef]);
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- fetches builtin.token-optimizer config on connect and control-plane hot reload
   useEffect(() => {
@@ -136,7 +131,6 @@ export function useTokenOptimizerObservability(threadId: string): {
   });
 
   return {
-    environmentId,
     summary,
     config: slotState.tokenOptimizerConfig,
   };
@@ -144,12 +138,10 @@ export function useTokenOptimizerObservability(threadId: string): {
 
 /** Gentle anti-stall Watchdog banner rendered only when a live run has gone silent past threshold. */
 export function TokenOptimizerWatchdogBanner({
-  threadId,
-  environmentId,
+  threadRef,
   summary,
 }: {
-  readonly threadId: string;
-  readonly environmentId: EnvironmentId | null;
+  readonly threadRef: ScopedThreadRef;
   readonly summary: ThreadObservabilitySummary;
 }) {
   const gt = useGT();
@@ -167,17 +159,16 @@ export function TokenOptimizerWatchdogBanner({
 
   if (!shouldShow) return null;
 
-  const canStop =
-    environmentId !== null && readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canStop = readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const durationLabel = formatCompactDurationMs(watchdog.silenceMs);
 
   const handleStopTurn = async () => {
-    if (!environmentId || !canStop || stopping) return;
+    if (!canStop || stopping) return;
     setStopping(true);
     try {
       await interruptThreadTurn({
-        environmentId,
-        input: { threadId: threadId as ThreadId },
+        environmentId: threadRef.environmentId,
+        input: { threadId: threadRef.threadId },
       });
     } finally {
       setStopping(false);
@@ -216,7 +207,7 @@ export function TokenOptimizerWatchdogBanner({
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          onClick={() => openCoByteModal("xray", "chat", threadId)}
+          onClick={() => openCoByteModal("xray", "chat", threadRef)}
           className="rounded border border-current/25 px-1.5 py-0.5 font-medium hover:bg-background/60"
         >
           <T>X-Ray</T>
@@ -247,11 +238,11 @@ export function TokenOptimizerWatchdogBanner({
 
 /** Compact single-line bottom status metrics pill (TTFT / Total / Effective TPS / Honest Cache Hit). */
 export function TokenOptimizerMetricsPill({
-  threadId,
+  threadRef,
   summary,
   config,
 }: {
-  readonly threadId: string;
+  readonly threadRef: ScopedThreadRef;
   readonly summary: ThreadObservabilitySummary;
   readonly config: TokenOptimizerRuntimeConfig;
 }) {
@@ -291,7 +282,7 @@ export function TokenOptimizerMetricsPill({
       type="button"
       data-cobyte-token-metrics="true"
       data-cobyte-cache-status={cacheStatus}
-      onClick={() => openCoByteModal("xray", "chat", threadId)}
+      onClick={() => openCoByteModal("xray", "chat", threadRef)}
       aria-label={gt("Open Context X-Ray performance breakdown")}
       className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
     >
@@ -327,15 +318,21 @@ export function TokenOptimizerMetricsPill({
           <span aria-hidden="true" className="opacity-40">
             ·
           </span>
-          <span>{tpsLabel}</span>
-          <span aria-hidden="true" className="opacity-40">
-            ·
-          </span>
-          <span className={cn("font-medium", cacheToneClass)}>
-            <T>
-              Cache <Var>{cacheLabel}</Var>
-            </T>
-          </span>
+          {isAwaitingTurnUsage(turn) ? (
+            <span>{gt("Awaiting token usage")}</span>
+          ) : (
+            <>
+              <span>{tpsLabel}</span>
+              <span aria-hidden="true" className="opacity-40">
+                ·
+              </span>
+              <span className={cn("font-medium", cacheToneClass)}>
+                <T>
+                  Cache <Var>{cacheLabel}</Var>
+                </T>
+              </span>
+            </>
+          )}
         </>
       ) : null}
     </button>

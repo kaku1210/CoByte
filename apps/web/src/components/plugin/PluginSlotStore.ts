@@ -1,3 +1,4 @@
+import type { ScopedThreadRef } from "@cobyte/contracts";
 import { useSyncExternalStore } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
@@ -61,7 +62,7 @@ export interface PluginSlotState {
   readonly modalOpen: boolean;
   readonly modalTab: CoByteModalTab;
   readonly modalHost: CoByteModalHost;
-  readonly activeThreadId: string | null;
+  readonly activeThread: ScopedThreadRef | null;
   readonly activeDockPluginId: string | null;
   readonly activeDockTree: JsonNode | null;
   readonly timelineCards: Readonly<Record<string, PluginTimelineCardEntry>>;
@@ -78,7 +79,7 @@ let state: PluginSlotState = {
   modalOpen: false,
   modalTab: "plugins",
   modalHost: "chat",
-  activeThreadId: null,
+  activeThread: null,
   activeDockPluginId: null,
   activeDockTree: null,
   timelineCards: {},
@@ -169,7 +170,7 @@ export function registerCoByteModalHost(host: CoByteModalHost): () => void {
 export function openCoByteModal(
   tab: CoByteModalTab = "plugins",
   host?: CoByteModalHost,
-  threadId?: string | null,
+  threadRef?: ScopedThreadRef | null,
 ) {
   const targetHost = host ?? resolvePreferredModalHost();
   state = {
@@ -177,14 +178,18 @@ export function openCoByteModal(
     modalOpen: true,
     modalTab: tab,
     modalHost: targetHost,
-    ...(threadId !== undefined ? { activeThreadId: threadId } : {}),
+    ...(threadRef !== undefined ? { activeThread: threadRef } : {}),
   };
   emit();
 }
 
-export function setActiveObservabilityThreadId(threadId: string | null) {
-  if (state.activeThreadId === threadId) return;
-  state = { ...state, activeThreadId: threadId };
+export function setActiveObservabilityThread(threadRef: ScopedThreadRef) {
+  if (
+    state.activeThread?.environmentId === threadRef.environmentId &&
+    state.activeThread.threadId === threadRef.threadId
+  )
+    return;
+  state = { ...state, activeThread: threadRef };
   emit();
 }
 
@@ -429,7 +434,7 @@ export function resetPluginSlotStoreForTest() {
     modalOpen: false,
     modalTab: "plugins",
     modalHost: "chat",
-    activeThreadId: null,
+    activeThread: null,
     activeDockPluginId: null,
     activeDockTree: null,
     timelineCards: {},

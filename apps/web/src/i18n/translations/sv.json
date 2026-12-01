@@ -6634,6 +6634,9 @@
   "960de866851d1986": "inbyggd",
   "3aa2438bb1b1f536": "opak",
   "9c21694ebc31b22e": "Öppna Context X-Ray prestandadetaljer",
+  "5919251e37f4269a": "Context X-Ray är installerat men inte tillgängligt. Kontrollera statusen under Tillägg och Egress Guard.",
+  "d70420ef1b5ec668": "Det finns ingen verifierad och kompatibel version av Context X-Ray.",
+  "55415b0a9cf77da6": "Väntar på tokenförbrukning",
   "40ca2e7c0047091c": [
     "Watchdog: tyst i ",
     {

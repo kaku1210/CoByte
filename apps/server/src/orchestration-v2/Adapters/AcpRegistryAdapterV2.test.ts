@@ -2935,11 +2935,50 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
-  it.effect("counts per-turn usage for a local glm command", () =>
+  it.effect.each([
+    {
+      name: "local GLM",
+      agent: { source: "local", commandPath: "/opt/glm/bin/glm" },
+      result: { usage: { totalTokens: 3_000, inputTokens: 2_500, outputTokens: 500 } },
+      expected: { inputTokens: 2_500, outputTokens: 500 },
+    },
+    {
+      name: "Gemini CLI",
+      agent: "gemini",
+      result: {
+        usage: {
+          totalTokens: 3_000,
+          inputTokens: 2_500,
+          outputTokens: 500,
+          cachedReadTokens: 2_000,
+          thoughtTokens: 40,
+        },
+      },
+      expected: {
+        inputTokens: 2_500,
+        outputTokens: 540,
+        cachedInputTokens: 2_000,
+        reasoningTokens: 40,
+      },
+    },
+    {
+      name: "local Gemini CLI with legacy quota",
+      agent: { source: "local", commandPath: "/opt/bin/gemini.cmd" },
+      result: { _meta: { quota: { token_count: { input_tokens: 2_500, output_tokens: 500 } } } },
+      expected: { inputTokens: 2_500, outputTokens: 500 },
+    },
+    {
+      name: "local Antigravity",
+      agent: { source: "local", commandPath: "/opt/bin/agy" },
+      result: {
+        usage: { totalTokens: 3_000, inputTokens: 500, outputTokens: 500, cachedReadTokens: 2_000 },
+      },
+      expected: { inputTokens: 2_500, outputTokens: 500, cachedInputTokens: 2_000 },
+    },
+  ])("projects reported $name usage while running and after completion", (sample) =>
     Effect.gen(function* () {
       const session = yield* openClaudeReplaySession(
         [
-          // GLM reports per-turn usage on the v1 prompt response.
           ...claudeFrames.open.map((entry) =>
             entry.frame.method === "initialize" && entry.type === "emit_inbound"
               ? {
@@ -2962,7 +3001,7 @@ describe("AcpRegistryAdapterV2", () => {
               method: "session/prompt",
               result: {
                 stopReason: "end_turn",
-                usage: { totalTokens: 3_000, inputTokens: 2_500, outputTokens: 500 },
+                ...sample.result,
               },
             },
           },
@@ -2971,24 +3010,24 @@ describe("AcpRegistryAdapterV2", () => {
         ],
         undefined,
         false,
-        { source: "local", commandPath: "/opt/glm/bin/glm" },
+        sample.agent,
       );
       yield* session.runtime.startTurn(session.turnInput(1)).pipe(Effect.forkScoped);
       const events = yield* session.until((event) => event.type === "turn.terminal");
-      const completed = events.findLast(
-        (event) =>
-          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
-      );
-      assert.deepEqual(
-        completed?.type === "provider_turn.updated" ? completed.providerTurn.turnTokenUsage : null,
-        {
-          usageScope: "main_agent",
-          usageStatus: "complete",
-          hasSubagents: false,
-          inputTokens: 2_500,
-          outputTokens: 500,
-        },
-      );
+      for (const status of ["running", "completed"] as const) {
+        const event = events.findLast(
+          (e) => e.type === "provider_turn.updated" && e.providerTurn.status === status,
+        );
+        assert.deepEqual(
+          event?.type === "provider_turn.updated" ? event.providerTurn.turnTokenUsage : null,
+          {
+            usageScope: "main_agent",
+            usageStatus: status === "running" ? "partial" : "complete",
+            hasSubagents: false,
+            ...sample.expected,
+          },
+        );
+      }
       const terminal = events.at(-1)!;
       if (terminal.type !== "turn.terminal") throw new Error("Missing terminal");
       assert.equal(terminal.status, "completed");

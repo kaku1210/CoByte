@@ -131,7 +131,7 @@ CoByte 的所有架构、打包与功能决策必须严格服从以下层级（�
 
 在目标平台安装仓库依赖后，执行 `vp run dist:plugins:build`。文档查看器、本地转写、七个 Provider、六个 Bot 渠道、旧数据迁移器和 Context X-Ray 会分别输出至 `release/plugins/`。本地转写和 Cursor 的归档按平台区分。每个发行版本使用独立的干净目录，签名前核对归档。
 
-执行 `node scripts/sign-plugin-catalog.ts release/plugins <HTTPS 下载地址前缀> <Ed25519 私钥文件>` 后，在发布时将归档上传到该前缀。目录签名覆盖归档和解包文件树的摘要。桌面构建从 `release/plugins/` 或 `COBYTE_PLUGIN_REGISTRY_DIR` 指定目录读取已签名目录与公钥，将这两个文件随包分发。私钥应保存在源码与分发目录之外。
+执行 `node scripts/sign-plugin-catalog.ts release/plugins <HTTPS 下载地址前缀> <Ed25519 私钥文件>` 后，在发布时将归档上传到该前缀。目录签名覆盖归档和解包文件树的摘要。桌面构建默认使用 `apps/desktop/bundled-plugins/` 中取自已发布 `v0.1.0-preview.2` 安装包的签名目录和公钥。从干净检出构建的更新也能离线识别已安装的插件。`release/plugins/` 中的目录或 `COBYTE_PLUGIN_REGISTRY_DIR` 显式指定的目录可覆盖这两个文件。打包时会验证成品中的签名。私钥应保存在源码与分发目录之外。
 
 隔离验收使用 `--local-test` 替代私钥路径，生成一次性测试密钥。运行测试服务器时可用 `COBYTE_PLUGIN_ARCHIVE_MIRROR` 指向本地归档，签名和摘要校验仍然有效。正式分发使用发行私钥和已上传的 HTTPS 归档。
 

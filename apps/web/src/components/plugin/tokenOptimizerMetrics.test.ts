@@ -7,6 +7,7 @@ import {
   computeThreadObservability,
   formatCompactDurationMs,
   formatCompactTokens,
+  isAwaitingTurnUsage,
 } from "./tokenOptimizerMetrics";
 
 const BASE_MS = Date.parse("2026-11-28T12:00:00.000Z");
@@ -17,6 +18,7 @@ function utc(offsetMs: number): DateTime.Utc {
 
 function makeProjection(overrides: {
   readonly runs?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  readonly providerThreads?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   readonly providerTurns?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   readonly turnItems?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   readonly runtimeRequests?: ReadonlyArray<{ readonly status: string }>;
@@ -48,7 +50,7 @@ function makeProjection(overrides: {
     nodes: [],
     subagents: [],
     providerSessions: [],
-    providerThreads: [],
+    providerThreads: overrides.providerThreads ?? [],
     providerTurns: (overrides.providerTurns ?? []).map((turn, idx) => ({
       id: `turn-${idx + 1}`,
       providerThreadId: "pthread-1",
@@ -75,6 +77,48 @@ function makeProjection(overrides: {
 }
 
 describe("tokenOptimizerMetrics", () => {
+  it("waits for turn counters when ACP reports only context occupancy, then uses partial and final usage", () => {
+    const projection = makeProjection({
+      runs: [{ status: "running", completedAt: null }],
+      providerTurns: [{ status: "running", completedAt: null }],
+      providerThreads: [
+        { id: "pthread-1", contextUsage: { usedTokens: 2_000, maxTokens: 10_000 } },
+      ],
+    });
+    const observed = (turn: (typeof projection.providerTurns)[number]) =>
+      computeThreadObservability({
+        projection: { ...projection, providerTurns: [turn] },
+        nowMs: BASE_MS + 5_000,
+        config: DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,
+      });
+    const turn = projection.providerTurns[0]!;
+    const pending = observed(turn);
+    expect(pending.contextUsedPct).toBe(20);
+    expect(isAwaitingTurnUsage(pending.headlineTurn)).toBe(true);
+    expect(pending.headlineTurn?.cacheHitPct).toBeNull();
+    const counters = {
+      usageScope: "main_agent",
+      hasSubagents: false,
+      inputTokens: 1_000,
+      cachedInputTokens: 700,
+      outputTokens: 100,
+    } as const;
+    for (const row of [
+      { ...turn, turnTokenUsage: { ...counters, usageStatus: "partial" as const } },
+      {
+        ...turn,
+        status: "completed" as const,
+        completedAt: utc(5_000),
+        turnTokenUsage: { ...counters, usageStatus: "complete" as const },
+      },
+    ]) {
+      const headline = observed(row).headlineTurn;
+      expect(isAwaitingTurnUsage(headline)).toBe(false);
+      expect(headline?.effectiveTps).toBe(20);
+      expect(headline?.cacheHitPct).toBe(70);
+    }
+  });
+
   it("computes measured TTFT, total duration, effective streaming TPS, and honest cache hit ratio", () => {
     const projection = makeProjection({
       runs: [{ id: "run-1", status: "completed", startedAt: utc(0), completedAt: utc(6_000) }],

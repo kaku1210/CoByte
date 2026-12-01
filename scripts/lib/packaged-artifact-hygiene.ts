@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { getRawHeader, type DirectoryRecord } from "@electron/asar";
+import { readOfficialCatalog } from "@cobyte/plugin-kernel";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -27,6 +28,7 @@ export const PackagedArtifactViolationKind = Schema.Literals([
   "forbidden-content",
   "duplicate-playwright-core",
   "missing-bundled-plugin",
+  "invalid-plugin-catalog",
   "macho-arch-mismatch",
 ]);
 export type PackagedArtifactViolationKind = typeof PackagedArtifactViolationKind.Type;
@@ -521,6 +523,20 @@ export const assertCleanPackagedArtifacts = Effect.fn(
       } satisfies CleanPackagedArtifactsSummary,
     };
   });
+
+  if (input.expectBundledPlugins !== false) {
+    yield* readOfficialCatalog(NodePath.join(input.resourcesDir, "bundled-plugins")).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          result.violations.push({
+            kind: "invalid-plugin-catalog",
+            location: "resources/bundled-plugins/registry.json",
+            detail: error.message,
+          });
+        }),
+      ),
+    );
+  }
 
   if (result.violations.length > 0) {
     return yield* new PackagedArtifactHygieneError({

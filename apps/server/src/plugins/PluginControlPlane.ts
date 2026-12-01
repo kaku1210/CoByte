@@ -38,7 +38,7 @@ import {
   type PluginRuntimeDescriptor,
 } from "@cobyte/plugin-kernel";
 
-import { readOfficialCatalog, isAuthenticInstallation } from "./OfficialPluginCatalog.ts";
+import { isAuthenticInstallation } from "./OfficialPluginCatalog.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -784,7 +784,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   const catalogDir = options.registryDir ?? options.bundledPluginsDir;
   const releaseCatalog =
     catalogDir && NodeFS.existsSync(NodePath.join(catalogDir, "registry.json"))
-      ? yield* readOfficialCatalog(catalogDir).pipe(
+      ? yield* PluginKernel.readOfficialCatalog(catalogDir).pipe(
           Effect.tapError((err) => Effect.logError("Plugin catalog rejected", err)),
           Effect.option,
         )

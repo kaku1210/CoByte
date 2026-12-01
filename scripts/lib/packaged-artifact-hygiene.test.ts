@@ -51,14 +51,22 @@ function makeFatMachO(cpuTypes: ReadonlyArray<number>): Uint8Array {
   return buf;
 }
 
-function seedBundledPlugins(resourcesDir: string) {
-  return Effect.forEach(BUNDLED_DEFAULT_OFFICIAL_PLUGINS, (pluginId) =>
+const seedBundledPlugins = Effect.fnUntraced(function* (resourcesDir: string) {
+  yield* Effect.forEach(BUNDLED_DEFAULT_OFFICIAL_PLUGINS, (pluginId) =>
     writeFile(
       NodePath.join(resourcesDir, "bundled-plugins", pluginId, "cobyte-plugin.json"),
       JSON.stringify({ id: pluginId, version: "1.0.0" }),
     ),
   );
-}
+  for (const file of ["registry.json", "registry-public.pem"]) {
+    yield* Effect.promise(() =>
+      NodeFSP.copyFile(
+        NodePath.resolve(import.meta.dirname, "../../apps/desktop/bundled-plugins", file),
+        NodePath.join(resourcesDir, "bundled-plugins", file),
+      ),
+    );
+  }
+});
 
 afterEach(async () => {
   await Promise.all(
@@ -272,6 +280,7 @@ describe("packaged-artifact-hygiene", () => {
         );
         expect(kinds.has("duplicate-playwright-core")).toBe(true);
         expect(kinds.has("missing-bundled-plugin")).toBe(true);
+        expect(kinds.has("invalid-plugin-catalog")).toBe(true);
       }),
   );
 
