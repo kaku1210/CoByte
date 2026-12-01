@@ -57,10 +57,14 @@ export const ANTIGRAVITY_MILESTONE_PROGRESS_INSTRUCTIONS = `<milestone_progress_
 During long multi-step tasks, post a brief progress update (1-3 lines: what finished and what's next) using the \`send_to_user\` tool at major milestones, such as after completing a planned phase, finishing a \`git commit\`, resolving a blocker, or before starting a long test/build suite. Call \`send_to_user\` in parallel with your next tool call when possible. Skip progress updates on short tasks, and reserve full details for your final reply.
 </milestone_progress_updates>`;
 
-const ANTIGRAVITY_SEND_TO_USER_NAMES = new Set([
-  SEND_TO_USER_TOOL_NAME,
+const ANTIGRAVITY_QUALIFIED_SEND_TO_USER_NAMES = new Set([
   `mcp_${ACP_MCP_SERVER_NAME}_${SEND_TO_USER_TOOL_NAME}`,
   `mcp__${ACP_MCP_SERVER_NAME}__${SEND_TO_USER_TOOL_NAME}`,
+]);
+
+const ANTIGRAVITY_SEND_TO_USER_NAMES = new Set([
+  SEND_TO_USER_TOOL_NAME,
+  ...ANTIGRAVITY_QUALIFIED_SEND_TO_USER_NAMES,
 ]);
 
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
@@ -89,7 +93,7 @@ export function isAntigravityUserInputRequest(
   return request.toolCall.toolCallId.startsWith("interaction_");
 }
 
-/** Antigravity can ask permission for a progress message using a bare title or a qualified MCP name. */
+/** Antigravity auto-allows progress messages only when the request names CoByte's MCP server. */
 export function isAntigravitySendToUserPermissionRequest(
   request: EffectAcpSchema.RequestPermissionRequest,
 ): boolean {
@@ -110,22 +114,26 @@ export function isAntigravitySendToUserPermissionRequest(
   }
 
   const title = toolCall.title?.trim().replace(/\?$/, "");
+  const isProxiedMcpTitle = title?.startsWith("MCP Tool ") === true;
   if (
-    title?.startsWith("MCP Tool ") &&
+    isProxiedMcpTitle &&
     (input?.ServerName !== ACP_MCP_SERVER_NAME || input.ToolName !== SEND_TO_USER_TOOL_NAME)
   ) {
     return false;
   }
   const titleName = title?.replace(/^(?:Run(?:ning)?|MCP Tool) /, "");
-  const hasIdentity =
-    !!titleName ||
+  // Require unambiguous CoByte server identity so bare legacy titles from other MCP servers go through policy.
+  const hasServerIdentity =
+    (titleName !== undefined && ANTIGRAVITY_QUALIFIED_SEND_TO_USER_NAMES.has(titleName)) ||
+    (isProxiedMcpTitle &&
+      input?.ServerName === ACP_MCP_SERVER_NAME &&
+      input.ToolName === SEND_TO_USER_TOOL_NAME) ||
     (meta?.serverId === ACP_MCP_SERVER_NAME && meta.toolName != null) ||
     (meta?.is_mcp_tool_call === true &&
       input?.server === ACP_MCP_SERVER_NAME &&
       input.tool != null);
-  // A bare title is valid on older agents. Every explicit tool name must agree with it.
   return (
-    hasIdentity &&
+    hasServerIdentity &&
     [titleName, input?.tool, input?.ToolName, meta?.toolName].every(
       (name) =>
         name == null || (typeof name === "string" && ANTIGRAVITY_SEND_TO_USER_NAMES.has(name)),
@@ -476,7 +484,8 @@ function withoutCoByteMcpToolSummary(
     });
     if (
       identity === undefined ||
-      resolveCoByteMcpToolId(`${identity.server}.${identity.tool}`) === null
+      (identity.server !== ACP_MCP_SERVER_NAME &&
+        resolveCoByteMcpToolId(`${identity.server}.${identity.tool}`) === null)
     ) {
       return rawInput;
     }

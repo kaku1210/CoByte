@@ -3397,6 +3397,8 @@ export const validateWindowsPackagedPayload = Effect.fn(
   readonly appVersion: string;
   readonly expectWslRuntime?: boolean;
   readonly expectBundledPlugins?: boolean;
+  readonly allowLocalTestCatalog?: boolean;
+  readonly trustedCatalogPublicKeys?: Readonly<Record<string, string>>;
   readonly fileLimit?: number;
   readonly verbose?: boolean;
 }) {
@@ -3604,6 +3606,12 @@ export const validateWindowsPackagedPayload = Effect.fn(
     platform: "win",
     arch: input.targetArch === "universal" ? "x64" : input.targetArch,
     expectBundledPlugins: input.expectBundledPlugins ?? false,
+    ...(input.allowLocalTestCatalog !== undefined
+      ? { allowLocalTestCatalog: input.allowLocalTestCatalog }
+      : {}),
+    ...(input.trustedCatalogPublicKeys !== undefined
+      ? { trustedCatalogPublicKeys: input.trustedCatalogPublicKeys }
+      : {}),
   });
 
   yield* verifyWindowsPackagedRuntime({
@@ -3633,6 +3641,8 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
     readonly stageDistDir: string;
     readonly targetArch?: "arm64" | "x64";
     readonly expectBundledPlugins?: boolean;
+    readonly allowLocalTestCatalog?: boolean;
+    readonly trustedCatalogPublicKeys?: Readonly<Record<string, string>>;
     readonly runSelfContainedProbe?: boolean;
     readonly verbose?: boolean;
   }) {
@@ -3658,6 +3668,12 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
         platform: "mac",
         arch: input.targetArch ?? "arm64",
         expectBundledPlugins: input.expectBundledPlugins ?? false,
+        ...(input.allowLocalTestCatalog !== undefined
+          ? { allowLocalTestCatalog: input.allowLocalTestCatalog }
+          : {}),
+        ...(input.trustedCatalogPublicKeys !== undefined
+          ? { trustedCatalogPublicKeys: input.trustedCatalogPublicKeys }
+          : {}),
       });
       if (input.runSelfContainedProbe !== false) {
         yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
@@ -3684,6 +3700,8 @@ export const validateLinuxPackagedPayload = Effect.fn(
   readonly stageDistDir: string;
   readonly targetArch?: "arm64" | "x64";
   readonly expectBundledPlugins?: boolean;
+  readonly allowLocalTestCatalog?: boolean;
+  readonly trustedCatalogPublicKeys?: Readonly<Record<string, string>>;
   readonly verbose?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -3700,6 +3718,12 @@ export const validateLinuxPackagedPayload = Effect.fn(
       platform: "linux",
       arch: input.targetArch ?? "x64",
       expectBundledPlugins: input.expectBundledPlugins ?? false,
+      ...(input.allowLocalTestCatalog !== undefined
+        ? { allowLocalTestCatalog: input.allowLocalTestCatalog }
+        : {}),
+      ...(input.trustedCatalogPublicKeys !== undefined
+        ? { trustedCatalogPublicKeys: input.trustedCatalogPublicKeys }
+        : {}),
     });
     yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
   }
@@ -4247,6 +4271,25 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
+  const allowLocalTestCatalogEnv = yield* Config.String("COBYTE_ALLOW_LOCAL_TEST_CATALOG").pipe(
+    Config.withDefault(""),
+  );
+  const pinnedCatalogPublicKeyPath = yield* Config.String("COBYTE_PLUGIN_REGISTRY_PUBLIC_KEY").pipe(
+    Config.withDefault(""),
+  );
+  // Signed production builds require a release-signed catalog; unsigned preview/local builds may opt in.
+  const allowLocalTestCatalog =
+    !options.signed &&
+    (allowLocalTestCatalogEnv === "true" ||
+      appVersion.includes("-preview.") ||
+      appVersion.includes("-plus."));
+  const trustedCatalogPublicKeys =
+    pinnedCatalogPublicKeyPath.length > 0
+      ? {
+          "official-release": yield* fs.readFileString(path.resolve(pinnedCatalogPublicKeyPath)),
+        }
+      : undefined;
+
   if (options.platform === "win") {
     yield* validateWindowsPackagedPayload({
       stageDistDir,
@@ -4258,6 +4301,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         runtimeArchivePath: options.wslRuntime,
       }),
       expectBundledPlugins: true,
+      allowLocalTestCatalog,
+      ...(trustedCatalogPublicKeys ? { trustedCatalogPublicKeys } : {}),
       verbose: options.verbose,
     });
   }
@@ -4272,6 +4317,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       stageDistDir,
       targetArch: linuxArch,
       expectBundledPlugins: true,
+      allowLocalTestCatalog,
+      ...(trustedCatalogPublicKeys ? { trustedCatalogPublicKeys } : {}),
       verbose: options.verbose,
     });
   }
@@ -4283,6 +4330,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       stageDistDir,
       targetArch: macArch,
       expectBundledPlugins: true,
+      allowLocalTestCatalog,
+      ...(trustedCatalogPublicKeys ? { trustedCatalogPublicKeys } : {}),
       runSelfContainedProbe: macArch === "arm64",
       verbose: options.verbose,
     });

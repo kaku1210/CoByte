@@ -402,6 +402,8 @@ export const assertCleanPackagedArtifacts = Effect.fn(
   readonly platform: HygienePlatform;
   readonly arch: HygieneArch;
   readonly expectBundledPlugins?: boolean;
+  readonly allowLocalTestCatalog?: boolean;
+  readonly trustedCatalogPublicKeys?: Readonly<Record<string, string>>;
 }) {
   const result = yield* Effect.promise(async () => {
     const violations: PackagedArtifactViolation[] = [];
@@ -525,7 +527,12 @@ export const assertCleanPackagedArtifacts = Effect.fn(
   });
 
   if (input.expectBundledPlugins !== false) {
-    yield* readOfficialCatalog(NodePath.join(input.resourcesDir, "bundled-plugins")).pipe(
+    yield* readOfficialCatalog(NodePath.join(input.resourcesDir, "bundled-plugins"), {
+      allowLocalTestKey: input.allowLocalTestCatalog === true,
+      ...(input.trustedCatalogPublicKeys
+        ? { trustedPublicKeys: input.trustedCatalogPublicKeys }
+        : {}),
+    }).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
           result.violations.push({

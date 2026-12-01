@@ -1723,13 +1723,43 @@ describe("extractMcpToolCallIdentity", () => {
     });
   });
 
-  it("does not brand path-like or unknown-tool titles", () => {
-    for (const title of [
-      "cobyte/README.md",
-      "cobyte_not_a_real_tool",
-      "Run mcp_cobyte_not_a_real_tool",
-      "Run manage_task",
-    ]) {
+  it("preserves server and tool identity for explicitly CoByte-qualified calls outside the display map", () => {
+    for (const [title, expectedTool] of [
+      ["Run mcp_cobyte_cobyte_config_read", "cobyte_config_read"],
+      ["Run mcp_cobyte_tool_search", "tool_search"],
+      ["mcp__cobyte__cobyte_config_read", "cobyte_config_read"],
+      ['mcp__cobyte__tool_search: {"query":"plugins"}', "tool_search"],
+      ["cobyte_config_read (CoByte MCP Server)", "cobyte_config_read"],
+    ] as const) {
+      const toolCall = toolCallFromUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: `qualified-${expectedTool}`,
+        kind: "other",
+        title,
+        status: "pending",
+      });
+      expect(extractMcpToolCallIdentity(toolCall), title).toEqual({
+        server: "cobyte",
+        tool: expectedTool,
+      });
+    }
+
+    const metaCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "qualified-meta-1",
+      kind: "other",
+      title: "cobyte_config_read",
+      status: "pending",
+      _meta: { serverId: "cobyte", toolName: "mcp__cobyte__cobyte_config_read" },
+    });
+    expect(extractMcpToolCallIdentity(metaCall)).toEqual({
+      server: "cobyte",
+      tool: "cobyte_config_read",
+    });
+  });
+
+  it("does not brand path-like or unqualified unknown-tool titles", () => {
+    for (const title of ["cobyte/README.md", "cobyte_not_a_real_tool", "Run manage_task"]) {
       const toolCall = toolCallFromUpdate({
         sessionUpdate: "tool_call",
         toolCallId: "path-1",

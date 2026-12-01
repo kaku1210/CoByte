@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests create isolated fixture ASARs on disk.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -194,15 +195,77 @@ describe("packaged-artifact-hygiene", () => {
           'const LEGACY_IMPORT_DENYLIST = new Set(["clerk", "anonymous-id"]); module.exports = { LEGACY_IMPORT_DENYLIST };',
         );
 
-        const summary = yield* assertCleanPackagedArtifacts({
+        const defaultError = yield* Effect.flip(
+          assertCleanPackagedArtifacts({
+            resourcesDir,
+            platform: "win",
+            arch: "x64",
+          }),
+        );
+        expect(defaultError.violations.some((v) => v.kind === "invalid-plugin-catalog")).toBe(true);
+
+        const previewSummary = yield* assertCleanPackagedArtifacts({
           resourcesDir,
           platform: "win",
           arch: "x64",
+          allowLocalTestCatalog: true,
         });
 
-        expect(summary.scannedAsars).toEqual(["app.asar", "server.asar"]);
-        expect(summary.playwrightLocations).toEqual(["server.asar"]);
-        expect(summary.bundledPluginsFound).toEqual([...BUNDLED_DEFAULT_OFFICIAL_PLUGINS]);
+        expect(previewSummary.scannedAsars).toEqual(["app.asar", "server.asar"]);
+        expect(previewSummary.playwrightLocations).toEqual(["server.asar"]);
+        expect(previewSummary.bundledPluginsFound).toEqual([...BUNDLED_DEFAULT_OFFICIAL_PLUGINS]);
+
+        // Re-sign the catalog payload as an official release key and verify against an independently pinned public key.
+        const releasePair = NodeCrypto.generateKeyPairSync("ed25519");
+        const otherPair = NodeCrypto.generateKeyPairSync("ed25519");
+        const releasePubPem = releasePair.publicKey
+          .export({ type: "spki", format: "pem" })
+          .toString();
+        const otherPubPem = otherPair.publicKey.export({ type: "spki", format: "pem" }).toString();
+        const existingEnvelope = JSON.parse(
+          yield* Effect.promise(() =>
+            NodeFSP.readFile(NodePath.join(resourcesDir, "bundled-plugins/registry.json"), "utf8"),
+          ),
+        ) as { registryRaw: string };
+        const doc = JSON.parse(existingEnvelope.registryRaw) as Record<string, unknown>;
+        const releaseRaw = JSON.stringify({ ...doc, keyId: "official-release" });
+        const signatureBase64 = NodeCrypto.sign(
+          null,
+          Buffer.from(releaseRaw),
+          releasePair.privateKey,
+        ).toString("base64");
+        yield* writeFile(
+          NodePath.join(resourcesDir, "bundled-plugins/registry.json"),
+          JSON.stringify({
+            keyId: "official-release",
+            registryRaw: releaseRaw,
+            signatureBase64,
+          }),
+        );
+        yield* writeFile(
+          NodePath.join(resourcesDir, "bundled-plugins/registry-public.pem"),
+          releasePubPem,
+        );
+
+        const releaseSummary = yield* assertCleanPackagedArtifacts({
+          resourcesDir,
+          platform: "win",
+          arch: "x64",
+          trustedCatalogPublicKeys: { "official-release": releasePubPem },
+        });
+        expect(releaseSummary.bundledPluginsFound).toEqual([...BUNDLED_DEFAULT_OFFICIAL_PLUGINS]);
+
+        const wrongKeyError = yield* Effect.flip(
+          assertCleanPackagedArtifacts({
+            resourcesDir,
+            platform: "win",
+            arch: "x64",
+            trustedCatalogPublicKeys: { "official-release": otherPubPem },
+          }),
+        );
+        expect(wrongKeyError.violations.some((v) => v.kind === "invalid-plugin-catalog")).toBe(
+          true,
+        );
       }),
   );
 

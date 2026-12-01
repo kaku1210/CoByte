@@ -18,10 +18,11 @@ import {
   ShieldAlertIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
 import { useNowSecond } from "~/hooks/useNowSecond";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -329,6 +330,22 @@ function ResolvedApprovalCard({ item }: { readonly item: ControlPlaneApprovalIte
   );
 }
 
+interface ControlPlaneSnapshot {
+  readonly environmentId: EnvironmentId;
+  readonly activeRevision: number | null;
+  readonly configMtimeMs: number | undefined;
+  readonly pluginConfigPath: string;
+  readonly pluginsDir: string;
+  readonly plugins: ReadonlyArray<PluginListItem>;
+  readonly registryCatalog: ControlPlaneRegistryCatalogView | null;
+  readonly restartRequiredPlugins: ReadonlyArray<string>;
+  readonly pendingCleanupCount: number;
+  readonly approvals: ReadonlyArray<ControlPlaneApprovalItem>;
+  readonly configDiagnostic: ControlPlaneStatePayload["lastConfigDiagnostic"];
+  readonly reloadDiagnostic: ControlPlaneStatePayload["lastReloadDiagnostic"];
+  readonly egressStatus: EgressStatusPayload | null;
+}
+
 export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalHost }) {
   const gt = useGT();
   const slotState = usePluginSlotState();
@@ -337,27 +354,31 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   const runReload = useAtomCommand(pluginsReloadCommand);
   const runInvoke = useAtomCommand(pluginsInvokeCommand);
 
+  const refreshRequestRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const [activeRevision, setActiveRevision] = useState<number | null>(null);
-  const [configMtimeMs, setConfigMtimeMs] = useState<number | undefined>(undefined);
-  const [pluginConfigPath, setPluginConfigPath] = useState<string>("");
-  const [pluginsDir, setPluginsDir] = useState<string>("");
-  const [plugins, setPlugins] = useState<ReadonlyArray<PluginListItem>>([]);
-  const [registryCatalog, setRegistryCatalog] = useState<ControlPlaneRegistryCatalogView | null>();
-  const [restartRequiredPlugins, setRestartRequiredPlugins] = useState<ReadonlyArray<string>>([]);
-  const [pendingCleanupCount, setPendingCleanupCount] = useState<number>(0);
-  const [approvals, setApprovals] = useState<ReadonlyArray<ControlPlaneApprovalItem>>([]);
-  const [configDiagnostic, setConfigDiagnostic] =
-    useState<ControlPlaneStatePayload["lastConfigDiagnostic"]>(undefined);
-  const [reloadDiagnostic, setReloadDiagnostic] =
-    useState<ControlPlaneStatePayload["lastReloadDiagnostic"]>(undefined);
+  const [snapshot, setSnapshot] = useState<ControlPlaneSnapshot | null>(null);
   const [editingPluginId, setEditingPluginId] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState<string>("{}");
-  const [egressStatus, setEgressStatus] = useState<EgressStatusPayload | null>(null);
   const [egressProof, setEgressProof] = useState<EgressProofSummary | null>(null);
   const [showSandboxDemo, setShowSandboxDemo] = useState(false);
   const [sandboxReady, setSandboxReady] = useState(false);
+
+  // Pair inventory and catalog atomically per environment so switching primary environments never mixes state.
+  const activeSnapshot =
+    environmentId !== null && snapshot?.environmentId === environmentId ? snapshot : null;
+  const activeRevision = activeSnapshot?.activeRevision ?? null;
+  const configMtimeMs = activeSnapshot?.configMtimeMs;
+  const pluginConfigPath = activeSnapshot?.pluginConfigPath ?? "";
+  const pluginsDir = activeSnapshot?.pluginsDir ?? "";
+  const plugins = activeSnapshot?.plugins ?? [];
+  const registryCatalog = activeSnapshot ? activeSnapshot.registryCatalog : undefined;
+  const restartRequiredPlugins = activeSnapshot?.restartRequiredPlugins ?? [];
+  const pendingCleanupCount = activeSnapshot?.pendingCleanupCount ?? 0;
+  const approvals = activeSnapshot?.approvals ?? [];
+  const configDiagnostic = activeSnapshot?.configDiagnostic;
+  const reloadDiagnostic = activeSnapshot?.reloadDiagnostic;
+  const egressStatus = activeSnapshot?.egressStatus ?? null;
 
   const xrayPlugin = plugins.find((item) => item.id === "official.context-xray");
   const disabledXray =
@@ -366,6 +387,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     (entry) => entry.id === "official.context-xray",
   );
   const canInstallXray =
+    activeSnapshot !== null &&
     registryCatalog?.signatureVerified &&
     xrayRelease?.signatureVerified &&
     xrayRelease.compatible &&
@@ -380,58 +402,93 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     return environmentId;
   };
 
-  const refreshControlPlane = async (envId: EnvironmentId) => {
-    const cpRes = await runInvoke({
-      environmentId: envId,
-      input: { pluginId: "builtin.control-plane", method: "getState", payload: {} },
-    });
-    if (AsyncResult.isSuccess(cpRes) && cpRes.value.result) {
-      const payload = cpRes.value.result as ControlPlaneStatePayload;
-      setActiveRevision(payload.activeRevision ?? cpRes.value.revision);
-      setConfigMtimeMs(payload.mtimeMs);
-      setPluginConfigPath(payload.pluginConfigPath ?? "");
-      setPluginsDir(payload.pluginsDir ?? "");
-      setPlugins(payload.plugins ?? []);
-      setRestartRequiredPlugins(payload.restartRequiredPlugins ?? []);
-      setPendingCleanupCount(payload.pendingCleanupCount ?? 0);
-      setConfigDiagnostic(payload.lastConfigDiagnostic);
-      setReloadDiagnostic(payload.lastReloadDiagnostic);
-      const nextApprovals = payload.approvals ?? [];
-      setApprovals(nextApprovals);
-      setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length);
-    } else {
-      const listRes = await runList({ environmentId: envId, input: {} });
-      if (AsyncResult.isSuccess(listRes)) {
-        setActiveRevision(listRes.value.activeRevision);
-        setPlugins(listRes.value.plugins as ReadonlyArray<PluginListItem>);
+  const refreshControlPlane = useStableCallback(
+    async (
+      envId: EnvironmentId,
+      statePayload: Record<string, unknown> = {},
+      reportError = true,
+    ) => {
+      const requestId = ++refreshRequestRef.current;
+      let nextActiveRevision: number | null = null;
+      let nextConfigMtimeMs: number | undefined = undefined;
+      let nextPluginConfigPath = "";
+      let nextPluginsDir = "";
+      let nextPlugins: ReadonlyArray<PluginListItem> = [];
+      let nextRestartRequiredPlugins: ReadonlyArray<string> = [];
+      let nextPendingCleanupCount = 0;
+      let nextConfigDiagnostic: ControlPlaneStatePayload["lastConfigDiagnostic"] = undefined;
+      let nextReloadDiagnostic: ControlPlaneStatePayload["lastReloadDiagnostic"] = undefined;
+      let nextApprovals: ReadonlyArray<ControlPlaneApprovalItem> = [];
+
+      const cpRes = await runInvoke({
+        environmentId: envId,
+        input: { pluginId: "builtin.control-plane", method: "getState", payload: statePayload },
+      });
+      if (refreshRequestRef.current !== requestId) return;
+      if (AsyncResult.isSuccess(cpRes) && cpRes.value.result) {
+        const payload = cpRes.value.result as ControlPlaneStatePayload;
+        nextActiveRevision = payload.activeRevision ?? cpRes.value.revision;
+        nextConfigMtimeMs = payload.mtimeMs;
+        nextPluginConfigPath = payload.pluginConfigPath ?? "";
+        nextPluginsDir = payload.pluginsDir ?? "";
+        nextPlugins = payload.plugins ?? [];
+        nextRestartRequiredPlugins = payload.restartRequiredPlugins ?? [];
+        nextPendingCleanupCount = payload.pendingCleanupCount ?? 0;
+        nextConfigDiagnostic = payload.lastConfigDiagnostic;
+        nextReloadDiagnostic = payload.lastReloadDiagnostic;
+        nextApprovals = payload.approvals ?? [];
       } else {
-        setErrorText(gt("Failed to load CoByte plugin registry."));
+        const listRes = await runList({ environmentId: envId, input: {} });
+        if (refreshRequestRef.current !== requestId) return;
+        if (AsyncResult.isSuccess(listRes)) {
+          nextActiveRevision = listRes.value.activeRevision;
+          nextPlugins = listRes.value.plugins as ReadonlyArray<PluginListItem>;
+        } else if (reportError) {
+          setErrorText(gt("Failed to load CoByte plugin registry."));
+        }
       }
-    }
 
-    const catalogRes = await runInvoke({
-      environmentId: envId,
-      input: { pluginId: "builtin.control-plane", method: "getRegistryCatalog", payload: {} },
-    });
-    if (
-      AsyncResult.isSuccess(catalogRes) &&
-      catalogRes.value.result &&
-      typeof catalogRes.value.result === "object" &&
-      Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
-    ) {
-      setRegistryCatalog(catalogRes.value.result as ControlPlaneRegistryCatalogView);
-    } else {
-      setRegistryCatalog(null);
-    }
+      const catalogRes = await runInvoke({
+        environmentId: envId,
+        input: { pluginId: "builtin.control-plane", method: "getRegistryCatalog", payload: {} },
+      });
+      if (refreshRequestRef.current !== requestId) return;
+      const nextRegistryCatalog =
+        AsyncResult.isSuccess(catalogRes) &&
+        catalogRes.value.result &&
+        typeof catalogRes.value.result === "object" &&
+        Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
+          ? (catalogRes.value.result as ControlPlaneRegistryCatalogView)
+          : null;
 
-    const egressRes = await runInvoke({
-      environmentId: envId,
-      input: { pluginId: "builtin.egress-guard", method: "status", payload: {} },
-    });
-    if (AsyncResult.isSuccess(egressRes) && egressRes.value.result) {
-      setEgressStatus(egressRes.value.result as EgressStatusPayload);
-    }
-  };
+      const egressRes = await runInvoke({
+        environmentId: envId,
+        input: { pluginId: "builtin.egress-guard", method: "status", payload: {} },
+      });
+      if (refreshRequestRef.current !== requestId) return;
+      const nextEgressStatus =
+        AsyncResult.isSuccess(egressRes) && egressRes.value.result
+          ? (egressRes.value.result as EgressStatusPayload)
+          : null;
+
+      setSnapshot({
+        environmentId: envId,
+        activeRevision: nextActiveRevision,
+        configMtimeMs: nextConfigMtimeMs,
+        pluginConfigPath: nextPluginConfigPath,
+        pluginsDir: nextPluginsDir,
+        plugins: nextPlugins,
+        registryCatalog: nextRegistryCatalog,
+        restartRequiredPlugins: nextRestartRequiredPlugins,
+        pendingCleanupCount: nextPendingCleanupCount,
+        approvals: nextApprovals,
+        configDiagnostic: nextConfigDiagnostic,
+        reloadDiagnostic: nextReloadDiagnostic,
+        egressStatus: nextEgressStatus,
+      });
+      setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length);
+    },
+  );
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks mounted modal hosts so AI commands target a live host and unmount clears stale open state
   useEffect(() => registerCoByteModalHost(host), [host]);
@@ -439,72 +496,16 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- fetches live CoByte control-plane state from the server when the modal opens or config/approval revisions advance
   useEffect(() => {
     if (!isVisible || !environmentId) return;
-    let cancelled = false;
     const rev = slotState.configRevision;
     const approvalsRev = slotState.approvalsRevision;
-    void (async () => {
-      const cpRes = await runInvoke({
-        environmentId,
-        input: {
-          pluginId: "builtin.control-plane",
-          method: "getState",
-          payload: { rev, approvalsRev },
-        },
-      });
-      if (cancelled) return;
-      if (AsyncResult.isSuccess(cpRes) && cpRes.value.result) {
-        const payload = cpRes.value.result as ControlPlaneStatePayload;
-        setActiveRevision(payload.activeRevision ?? cpRes.value.revision);
-        setConfigMtimeMs(payload.mtimeMs);
-        setPluginConfigPath(payload.pluginConfigPath ?? "");
-        setPluginsDir(payload.pluginsDir ?? "");
-        setPlugins(payload.plugins ?? []);
-        setRestartRequiredPlugins(payload.restartRequiredPlugins ?? []);
-        setPendingCleanupCount(payload.pendingCleanupCount ?? 0);
-        setConfigDiagnostic(payload.lastConfigDiagnostic);
-        setReloadDiagnostic(payload.lastReloadDiagnostic);
-        const nextApprovals = payload.approvals ?? [];
-        setApprovals(nextApprovals);
-        setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length);
-      } else {
-        const listRes = await runList({ environmentId, input: {} });
-        if (cancelled) return;
-        if (AsyncResult.isSuccess(listRes)) {
-          setActiveRevision(listRes.value.activeRevision);
-          setPlugins(listRes.value.plugins as ReadonlyArray<PluginListItem>);
-        }
-      }
-      const catalogRes = await runInvoke({
-        environmentId,
-        input: { pluginId: "builtin.control-plane", method: "getRegistryCatalog", payload: {} },
-      });
-      if (
-        !cancelled &&
-        AsyncResult.isSuccess(catalogRes) &&
-        catalogRes.value.result &&
-        typeof catalogRes.value.result === "object" &&
-        Array.isArray((catalogRes.value.result as { entries?: unknown }).entries)
-      ) {
-        setRegistryCatalog(catalogRes.value.result as ControlPlaneRegistryCatalogView);
-      } else if (!cancelled) {
-        setRegistryCatalog(null);
-      }
-      const egressRes = await runInvoke({
-        environmentId,
-        input: { pluginId: "builtin.egress-guard", method: "status", payload: {} },
-      });
-      if (!cancelled && AsyncResult.isSuccess(egressRes) && egressRes.value.result) {
-        setEgressStatus(egressRes.value.result as EgressStatusPayload);
-      }
-    })();
+    void refreshControlPlane(environmentId, { rev, approvalsRev }, false);
     return () => {
-      cancelled = true;
+      refreshRequestRef.current += 1;
     };
   }, [
     isVisible,
     environmentId,
-    runInvoke,
-    runList,
+    refreshControlPlane,
     slotState.configRevision,
     slotState.approvalsRevision,
   ]);
@@ -584,10 +585,9 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
       );
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : String(error));
-    } finally {
-      await refreshControlPlane(environmentId);
-      setBusy(false);
     }
+    await refreshControlPlane(environmentId);
+    setBusy(false);
   };
 
   const handleOpenConfigEditor = (plugin: PluginListItem) => {

@@ -193,6 +193,16 @@ export function setActiveObservabilityThread(threadRef: ScopedThreadRef) {
   emit();
 }
 
+export function clearActiveObservabilityThread(threadRef: ScopedThreadRef) {
+  if (
+    state.activeThread?.environmentId !== threadRef.environmentId ||
+    state.activeThread.threadId !== threadRef.threadId
+  )
+    return;
+  state = { ...state, activeThread: null };
+  emit();
+}
+
 export function setTokenOptimizerRuntimeConfig(config: TokenOptimizerRuntimeConfig) {
   const prev = state.tokenOptimizerConfig;
   if (

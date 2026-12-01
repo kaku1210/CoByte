@@ -769,4 +769,173 @@ describe("CoByteControlCenterModal", () => {
       payload: { pluginId: "official.context-xray" },
     });
   });
+
+  it("clears the active remote thread ref on chat unmount so standalone Settings X-Ray does not query the departed environment", async () => {
+    using _scope = pluginSlotStoreScope();
+    const local = EnvironmentId.make("local");
+    const remote = EnvironmentId.make("remote");
+    const remoteRef = { environmentId: remote, threadId: ThreadId.make("departed-remote") };
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, local);
+
+    const summaryRequests: Array<EnvironmentId> = [];
+    testState.runCommand.mockImplementation(({ environmentId, input }) => {
+      if (input.method === "threadSummary") {
+        summaryRequests.push(environmentId);
+      }
+      const result =
+        input.method === "getState" && environmentId === local
+          ? { plugins: [{ id: "official.context-xray", trust: "builtin", status: "active" }] }
+          : {};
+      return Promise.resolve(AsyncResult.success({ revision: 1, result }));
+    });
+
+    function ChatStatusProbe({ thread }: { readonly thread: ScopedThreadRef }) {
+      const { config, summary } = useTokenOptimizerObservability(thread);
+      return <TokenOptimizerMetricsPill threadRef={thread} config={config} summary={summary} />;
+    }
+
+    function Harness({ showChat }: { readonly showChat: boolean }) {
+      return (
+        <AppAtomRegistryProvider>
+          {showChat ? <ChatStatusProbe thread={remoteRef} /> : null}
+          <CoByteControlCenterModal host="settings" />
+        </AppAtomRegistryProvider>
+      );
+    }
+
+    await using screen = await render(<Harness showChat />);
+    expect(getPluginSlotSnapshot().activeThread).toEqual(remoteRef);
+
+    // Leaving the remote chat unmounts its status bar and must release the global activeThread ref.
+    await screen.rerender(<Harness showChat={false} />);
+    expect(getPluginSlotSnapshot().activeThread).toBeNull();
+
+    await act(() => {
+      openCoByteModal("xray", "settings");
+    });
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal).toBeVisible();
+    await expect
+      .element(modal.getByText("Open a chat thread to inspect per-turn latency and token usage."))
+      .toBeVisible();
+    expect(summaryRequests).toEqual([]);
+  });
+
+  it("keys control-plane inventory and catalog by environment and discards stale refreshes across environment switches", async () => {
+    using _scope = pluginSlotStoreScope();
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, envA);
+
+    let resolveEnvACatalog!: (value: unknown) => void;
+    let resolveEnvBState!: (value: unknown) => void;
+    let resolveEnvBCatalog!: (value: unknown) => void;
+    let envACatalogCalls = 0;
+
+    testState.runCommand.mockImplementation(({ environmentId, input }) => {
+      if (environmentId === envA && input.method === "getState") {
+        return Promise.resolve(AsyncResult.success({ revision: 1, result: { plugins: [] } }));
+      }
+      if (environmentId === envA && input.method === "getRegistryCatalog") {
+        envACatalogCalls += 1;
+        if (envACatalogCalls === 1) {
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 1,
+              result: {
+                signatureVerified: true,
+                entries: [
+                  {
+                    id: "official.context-xray",
+                    name: "Context X-Ray",
+                    version: "1.0.0",
+                    signatureVerified: true,
+                    compatible: true,
+                    installed: false,
+                    updateAvailable: false,
+                  },
+                ],
+              },
+            }),
+          );
+        }
+        return new Promise((resolve) => {
+          resolveEnvACatalog = resolve;
+        });
+      }
+      if (environmentId === envB && input.method === "getState") {
+        return new Promise((resolve) => {
+          resolveEnvBState = resolve;
+        });
+      }
+      if (environmentId === envB && input.method === "getRegistryCatalog") {
+        return new Promise((resolve) => {
+          resolveEnvBCatalog = resolve;
+        });
+      }
+      return Promise.resolve(AsyncResult.success({ revision: 1, result: {} }));
+    });
+
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <CoByteControlCenterModal host="chat" />
+      </AppAtomRegistryProvider>,
+    );
+
+    await act(() => {
+      openCoByteModal("xray", "chat");
+    });
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect
+      .element(modal.getByRole("button", { name: "Install Context X-Ray" }))
+      .toBeVisible();
+
+    // Start an action-triggered refresh on envA (Refresh button), then switch primary env to envB before envA resolves.
+    await userEvent.click(modal.getByRole("button", { name: "Plugins & Egress Guard" }));
+    await userEvent.click(modal.getByRole("button", { name: "Refresh Registry" }));
+    await expect.poll(() => envACatalogCalls).toBe(2);
+
+    await act(() => {
+      appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, envB);
+    });
+    await userEvent.click(modal.getByRole("button", { name: "Context X-Ray", exact: true }));
+
+    // While envB is still loading, envA's install button must NOT appear.
+    await expect.element(modal.getByText("Loading…")).toBeVisible();
+    await expect
+      .element(modal.getByRole("button", { name: "Install Context X-Ray" }))
+      .not.toBeInTheDocument();
+
+    // Late envA catalog response must be discarded and must not resurrect envA's install button on envB.
+    resolveEnvACatalog(
+      AsyncResult.success({
+        revision: 2,
+        result: {
+          signatureVerified: true,
+          entries: [
+            {
+              id: "official.context-xray",
+              name: "Context X-Ray",
+              version: "1.0.0",
+              signatureVerified: true,
+              compatible: true,
+              installed: false,
+              updateAvailable: false,
+            },
+          ],
+        },
+      }),
+    );
+    await expect.element(modal.getByText("Loading…")).toBeVisible();
+
+    // Resolve envB with no compatible release; UI must settle on envB's actual empty state.
+    resolveEnvBState(AsyncResult.success({ revision: 5, result: { plugins: [] } }));
+    await expect.poll(() => typeof resolveEnvBCatalog).toBe("function");
+    resolveEnvBCatalog(
+      AsyncResult.success({ revision: 5, result: { signatureVerified: false, entries: [] } }),
+    );
+    await expect
+      .element(modal.getByText("No verified compatible release of Context X-Ray is available."))
+      .toBeVisible();
+  });
 });

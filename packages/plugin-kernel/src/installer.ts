@@ -239,6 +239,10 @@ export const verifySignedPluginRegistry = Effect.fn("pluginKernel.verifySignedPl
 /** The immutable desktop resources supply the catalog and its pinned public key together. */
 export const readOfficialCatalog = Effect.fn("pluginKernel.readOfficialCatalog")(function* (
   directory: string,
+  options?: {
+    readonly trustedPublicKeys?: Readonly<Record<string, string>>;
+    readonly allowLocalTestKey?: boolean;
+  },
 ) {
   const readResource = (name: string) =>
     Effect.try({
@@ -252,8 +256,16 @@ export const readOfficialCatalog = Effect.fn("pluginKernel.readOfficialCatalog")
     });
   const raw = yield* readResource("registry.json");
   const signed = yield* decodeSignedPluginRegistryEnvelope(yield* decodeJsonUnknown(raw));
-  const publicKey = yield* readResource("registry-public.pem");
-  return yield* verifySignedPluginRegistry(signed, { [signed.keyId]: publicKey });
+  if (options?.allowLocalTestKey === false && signed.keyId === "local-test") {
+    return yield* new PluginInstallerError({
+      code: "invalid_signature",
+      message: "Disposable local-test plugin catalog is not permitted for production packages.",
+    });
+  }
+  const trustedKeys = options?.trustedPublicKeys ?? {
+    [signed.keyId]: yield* readResource("registry-public.pem"),
+  };
+  return yield* verifySignedPluginRegistry(signed, trustedKeys);
 });
 
 export function filterRegistryEntriesForHost(

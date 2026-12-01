@@ -1110,7 +1110,14 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
   return undefined;
 }
 
-// Only known tools match these provider-specific title formats.
+// Unambiguously CoByte-qualified MCP call names preserve server+tool identity even for tools outside the display map.
+const COBYTE_EXPLICIT_QUALIFIED_MCP_CALL =
+  /^(?:mcp__cobyte__|mcp_cobyte_|mcp-cobyte-)(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
+
+const COBYTE_EXPLICIT_SERVER_SUFFIX_CALL =
+  /^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?) \(cobyte MCP Server\)(?::|$)/i;
+
+// Only known tools match looser provider-specific title formats.
 const COBYTE_MCP_TITLE_CALL =
   /^(?:@|mcp[-_]{1,2})?cobyte[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
 
@@ -1182,6 +1189,13 @@ export function extractMcpToolCallIdentity(
         return { server: ACP_MCP_SERVER_NAME, tool: knownTool };
       }
     }
+    const stripped = metaToolName.replace(
+      /^(?:mcp__cobyte__|mcp::cobyte::|mcp_cobyte_|mcp-cobyte-)/i,
+      "",
+    );
+    if (stripped.length > 0) {
+      return { server: ACP_MCP_SERVER_NAME, tool: stripped };
+    }
   }
   const gooseExtension =
     typeof gooseToolCall?.extensionName === "string" ? gooseToolCall.extensionName.trim() : "";
@@ -1221,17 +1235,19 @@ export function extractMcpToolCallIdentity(
     const trimmed = candidate.trim();
     const qualified = /^mcp__(.+?)__(.+)$/i.exec(trimmed);
     // Hermes renames client MCP servers to editor_<sanitized name>_<8 hex of a per-session hash>.
-    if (
-      qualified?.[1] &&
-      qualified[2] &&
-      /^editor_cobyte_[0-9a-f]{8}$/.test(qualified[1]) &&
-      COBYTE_MCP_TOOL_NAMES.has(qualified[2])
-    ) {
-      return { server: ACP_MCP_SERVER_NAME, tool: qualified[2] };
+    if (qualified?.[1] && qualified[2] && /^editor_cobyte_[0-9a-f]{8}$/.test(qualified[1])) {
+      const toolName = qualified[2].replace(/:.*$/, "");
+      if (toolName.length > 0) return { server: ACP_MCP_SERVER_NAME, tool: toolName };
     }
     if (qualified?.[1] && qualified[2] && qualified[1].toLowerCase() !== ACP_MCP_SERVER_NAME)
       return { server: qualified[1], tool: qualified[2] };
     const name = ANTIGRAVITY_TOOL_TITLE.exec(trimmed)?.groups?.name ?? trimmed;
+    const explicitQualified =
+      COBYTE_EXPLICIT_QUALIFIED_MCP_CALL.exec(name) ??
+      COBYTE_EXPLICIT_SERVER_SUFFIX_CALL.exec(name);
+    if (explicitQualified?.groups?.tool !== undefined) {
+      return { server: ACP_MCP_SERVER_NAME, tool: explicitQualified.groups.tool };
+    }
     const match =
       COBYTE_MCP_TITLE_CALL.exec(name) ??
       COBYTE_MCP_TITLE_SUFFIX_CALL.exec(name) ??

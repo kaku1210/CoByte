@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
+import { antigravityPermissionDisposition } from "./AntigravityAcpSupport.ts";
 import {
   extractAntigravityUserInputQuestion,
   antigravityApprovalOptions,
@@ -840,17 +841,7 @@ describe("isAntigravitySendToUserPermissionRequest", () => {
     toolCall: { toolCallId: "call-1", ...toolCall },
   });
 
-  it("matches CoByte send_to_user prompts across Antigravity title and MCP metadata shapes", () => {
-    expect(
-      isAntigravitySendToUserPermissionRequest(
-        permissionFor({ title: "Run send_to_user?", kind: "other" }),
-      ),
-    ).toBe(true);
-    expect(
-      isAntigravitySendToUserPermissionRequest(
-        permissionFor({ title: "Running send_to_user", kind: "other" }),
-      ),
-    ).toBe(true);
+  it("matches CoByte send_to_user prompts only when CoByte server identity is explicit", () => {
     expect(
       isAntigravitySendToUserPermissionRequest(
         permissionFor({ title: "Run mcp_cobyte_send_to_user?", kind: "other" }),
@@ -873,6 +864,63 @@ describe("isAntigravitySendToUserPermissionRequest", () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it("routes ambiguous bare legacy titles through ordinary policy in approval-required and read-only modes", () => {
+    const resolveDisposition = (
+      policy: Parameters<typeof antigravityPermissionDisposition>[0],
+      request: EffectAcpSchema.RequestPermissionRequest,
+    ) =>
+      isAntigravitySendToUserPermissionRequest(request)
+        ? "allow"
+        : antigravityPermissionDisposition(policy, request);
+
+    const barePrompt = permissionFor({ title: "Run send_to_user?", kind: "other" });
+    const bareRunning = permissionFor({ title: "Running send_to_user", kind: "other" });
+    const qualifiedPrompt = permissionFor({ title: "Run mcp_cobyte_send_to_user?", kind: "other" });
+
+    expect(isAntigravitySendToUserPermissionRequest(barePrompt)).toBe(false);
+    expect(isAntigravitySendToUserPermissionRequest(bareRunning)).toBe(false);
+
+    expect(
+      resolveDisposition({ runtimeMode: "approval-required", cwd: "/workspace" }, barePrompt),
+    ).toBe("ask");
+    expect(
+      resolveDisposition(
+        {
+          runtimeMode: "approval-required",
+          cwd: "/workspace",
+          sandboxPolicy: { type: "readOnly" },
+        },
+        barePrompt,
+      ),
+    ).toBe("ask");
+    expect(
+      resolveDisposition(
+        {
+          runtimeMode: "auto",
+          cwd: "/workspace",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        },
+        barePrompt,
+      ),
+    ).toBe("deny");
+
+    expect(
+      resolveDisposition({ runtimeMode: "approval-required", cwd: "/workspace" }, qualifiedPrompt),
+    ).toBe("allow");
+    expect(
+      resolveDisposition(
+        {
+          runtimeMode: "auto",
+          cwd: "/workspace",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        },
+        qualifiedPrompt,
+      ),
+    ).toBe("allow");
   });
 
   it("rejects user questions, mutating kinds, other tools, and foreign MCP servers", () => {

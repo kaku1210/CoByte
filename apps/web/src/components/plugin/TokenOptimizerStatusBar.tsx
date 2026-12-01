@@ -15,6 +15,7 @@ import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
+  clearActiveObservabilityThread,
   DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,
   openCoByteModal,
   setActiveObservabilityThread,
@@ -74,10 +75,16 @@ export function useTokenOptimizerObservability(threadRef: ScopedThreadRef): {
   const threadState = useEnvironmentThread(threadRef.environmentId, threadRef.threadId);
   const projection = Option.getOrNull(threadState.data);
 
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks active chat thread so Control Center X-Ray targets the live thread
+  const { environmentId: threadEnvironmentId, threadId } = threadRef;
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks active chat thread so Control Center X-Ray targets the live thread and releases it on unmount
   useEffect(() => {
-    setActiveObservabilityThread(threadRef);
-  }, [threadRef]);
+    const scopedRef: ScopedThreadRef = { environmentId: threadEnvironmentId, threadId };
+    setActiveObservabilityThread(scopedRef);
+    return () => {
+      clearActiveObservabilityThread(scopedRef);
+    };
+  }, [threadEnvironmentId, threadId]);
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- fetches builtin.token-optimizer config on connect and control-plane hot reload
   useEffect(() => {
@@ -170,9 +177,11 @@ export function TokenOptimizerWatchdogBanner({
         environmentId: threadRef.environmentId,
         input: { threadId: threadRef.threadId },
       });
-    } finally {
+    } catch (error) {
       setStopping(false);
+      throw error;
     }
+    setStopping(false);
   };
 
   const phaseText =
