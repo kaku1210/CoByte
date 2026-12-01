@@ -142,7 +142,13 @@ function PluginControlBusBridge() {
  * Seam 11a (`dockPanel` slot in RightPanelSurfaceContent):
  * Stable v0.1 right-dock container interface so v0.2 Dockview swaps without rewriting plugins.
  */
-export function PluginDockPanelHost({ visible }: { readonly visible: boolean }) {
+export function PluginDockPanelHost({
+  visible,
+  variant = "right-panel",
+}: {
+  readonly visible: boolean;
+  readonly variant?: "right-panel" | "dockview";
+}) {
   const gt = useGT();
   const { activeDockPluginId, activeDockTree } = usePluginSlotState();
   if (!visible || !activeDockPluginId || !activeDockTree) return null;
@@ -150,11 +156,12 @@ export function PluginDockPanelHost({ visible }: { readonly visible: boolean }) 
   return (
     <div
       data-cobyte-slot="dockPanel"
+      data-cobyte-dock-host={variant}
       data-cobyte-plugin-id={activeDockPluginId}
       className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3"
     >
       <div className="flex items-center justify-between border-b border-border pb-2">
-        <span className="text-xs font-semibold text-foreground">{activeDockPluginId}</span>
+        <span className="truncate text-xs font-semibold text-foreground">{activeDockPluginId}</span>
         <Button
           type="button"
           size="icon-xs"

@@ -491,6 +491,14 @@
       "types": "./src/state/vcs.ts",
       "default": "./src/state/vcs.ts"
     },
+    "./state/workspace-layout": {
+      "types": "./src/state/workspaceLayout.ts",
+      "default": "./src/state/workspaceLayout.ts"
+    },
+    "./state/pinned-quick-commands": {
+      "types": "./src/state/pinnedQuickCommands.ts",
+      "default": "./src/state/pinnedQuickCommands.ts"
+    },
     "./work-log/user-input": {
       "types": "./src/work-log/userInput.ts",
       "default": "./src/work-log/userInput.ts"
