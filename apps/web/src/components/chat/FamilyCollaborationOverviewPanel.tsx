@@ -17,6 +17,11 @@ import type {
   ThreadId,
 } from "@cobyte/contracts";
 import type { CoordinatorResolutionSettingsSlice } from "@cobyte/shared/coordinator";
+import {
+  coordinatorRouteLabel,
+  modelObservationSourceLabel,
+  modelTargetOriginLabel,
+} from "@cobyte/shared/coordinatorCopy";
 import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangleIcon,
@@ -42,7 +47,7 @@ import {
   SquareIcon,
   UserIcon,
 } from "lucide-react";
-import { msg, useMessages } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -256,6 +261,7 @@ function FamilyCollaborationOverviewView({
   onSetSerializationMode,
 }: FamilyCollaborationOverviewViewProps) {
   const { text: uiText } = useUiLanguage();
+  const gt = useGT();
   const m = useMessages();
   const [expandedNodeIds, setExpandedNodeIds] = useState<ReadonlySet<ThreadId>>(() => new Set());
   const [showMarkdownDigest, setShowMarkdownDigest] = useState(false);
@@ -595,6 +601,11 @@ function FamilyCollaborationOverviewView({
               const canToggleSubCoordinator =
                 onToggleSubCoordinator !== undefined && canToggleNodeSubCoordinator(node);
               const isSubCoordinatorEnabled = node.coordinatorMode?.enabled === true;
+              const attemptEvidence = node.attemptEvidence ?? [];
+              const latestEvidence = attemptEvidence.at(-1) ?? null;
+              const mismatchEvidenceCount = attemptEvidence.filter(
+                (entry) => entry.mismatchDetected,
+              ).length;
 
               return (
                 <div
@@ -662,6 +673,14 @@ function FamilyCollaborationOverviewView({
                                 {coordinatorView.overrideSummary}
                               </span>
                             ) : null}
+                            {node.activeRoute !== undefined && node.activeRoute !== null ? (
+                              <span
+                                data-testid={`collaboration-node-route-${node.threadId}`}
+                                className="inline-flex items-center rounded border border-border bg-muted/70 px-1.5 py-0.5 text-3xs font-medium text-foreground"
+                              >
+                                {coordinatorRouteLabel(node.activeRoute, m)}
+                              </span>
+                            ) : null}
                             {node.createdBy === "agent" ? (
                               <BotIcon
                                 className="size-3.5 shrink-0 text-muted-foreground"
@@ -722,6 +741,23 @@ function FamilyCollaborationOverviewView({
                               >
                                 <AlertTriangleIcon className="size-3" aria-hidden />
                                 {uiText("Path overlap")}
+                              </span>
+                            ) : null}
+                            {latestEvidence?.observedModel ? (
+                              <span
+                                data-testid={`collaboration-node-observed-${node.threadId}`}
+                                className="font-mono text-foreground/80"
+                              >
+                                {gt("Observed: {model}", { model: latestEvidence.observedModel })}
+                              </span>
+                            ) : null}
+                            {mismatchEvidenceCount > 0 ? (
+                              <span
+                                data-testid={`collaboration-node-model-mismatch-${node.threadId}`}
+                                className="inline-flex items-center gap-1 font-medium text-warning-foreground"
+                              >
+                                <AlertTriangleIcon className="size-3" aria-hidden />
+                                {gt("Model mismatch ({count})", { count: mismatchEvidenceCount })}
                               </span>
                             ) : null}
                           </div>
@@ -867,6 +903,59 @@ function FamilyCollaborationOverviewView({
                                   </>
                                 ) : null}
                               </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {/* Model execution evidence across attempts */}
+                      {attemptEvidence.length > 0 ? (
+                        <div
+                          data-testid={`collaboration-node-evidence-${node.threadId}`}
+                          className="space-y-1.5 rounded-md border border-border/70 bg-background/70 px-2.5 py-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-2xs font-medium text-foreground">
+                            <span>
+                              {gt("Model execution evidence ({count})", {
+                                count: attemptEvidence.length,
+                              })}
+                            </span>
+                            {mismatchEvidenceCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-warning-foreground">
+                                <AlertTriangleIcon className="size-3" aria-hidden />
+                                {gt("Mismatch detected")}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="space-y-1">
+                            {attemptEvidence.map((entry) => (
+                              <div
+                                key={entry.attemptId}
+                                className={`rounded border px-2 py-1 text-3xs ${
+                                  entry.mismatchDetected
+                                    ? "border-warning/40 bg-warning/10"
+                                    : "border-border/60 bg-card/60"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1 font-mono">
+                                  <span>
+                                    #{entry.attemptOrdinal} · {entry.status}
+                                  </span>
+                                  <span className="font-sans text-muted-foreground">
+                                    {modelTargetOriginLabel(entry.expectedSource, m)} ·{" "}
+                                    {modelObservationSourceLabel(entry.observationSource, m)}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 break-all font-mono text-muted-foreground">
+                                  {gt("Dispatched: {model}", {
+                                    model: `${entry.dispatchedTarget.instanceId}/${entry.dispatchedTarget.model}`,
+                                  })}{" "}
+                                  ·{" "}
+                                  {gt("Observed: {model}", {
+                                    model: entry.observedModel ?? gt("Unknown"),
+                                  })}
+                                </div>
+                              </div>
                             ))}
                           </div>
                         </div>

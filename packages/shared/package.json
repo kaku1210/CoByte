@@ -84,6 +84,26 @@
       "types": "./src/coordinator.ts",
       "import": "./src/coordinator.ts"
     },
+    "./coordinatorEvidence": {
+      "types": "./src/coordinatorEvidence.ts",
+      "import": "./src/coordinatorEvidence.ts"
+    },
+    "./coordinatorAccounting": {
+      "types": "./src/coordinatorAccounting.ts",
+      "import": "./src/coordinatorAccounting.ts"
+    },
+    "./coordinatorComparison": {
+      "types": "./src/coordinatorComparison.ts",
+      "import": "./src/coordinatorComparison.ts"
+    },
+    "./coordinatorSwitchInstructions": {
+      "types": "./src/coordinatorSwitchInstructions.ts",
+      "import": "./src/coordinatorSwitchInstructions.ts"
+    },
+    "./coordinatorCopy": {
+      "types": "./src/coordinatorCopy.ts",
+      "import": "./src/coordinatorCopy.ts"
+    },
     "./advertisedEndpoint": {
       "types": "./src/advertisedEndpoint.ts",
       "import": "./src/advertisedEndpoint.ts"

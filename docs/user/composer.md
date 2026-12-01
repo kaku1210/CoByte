@@ -167,6 +167,30 @@ returns to the remembered selection.
 
 Leaving reasoning level or service tier unset uses the provider's own configuration.
 
+## Collaboration and auto-routing
+
+On web and desktop, use the **Collaboration** button in the composer to choose how a top-level
+thread routes work across models and subtasks:
+
+- **Normal chat** — Handle messages directly in the current thread without auto-routing or delegation.
+- **Auto** — Let the main session pick among direct completion, stage-boundary model relay,
+  parallel background split, or split + relay based on acceptance criteria and current quota headroom.
+  Small or tightly coupled tasks finish directly without spawning extra routing calls or subtasks.
+- **Model relay** — Keep planning and final verification in the main chat while handing off
+  sequential implementation stages to your pinned execution model.
+- **Background split** — Delegate independently verifiable subtasks in parallel and verify their
+  outputs in the main chat.
+- **Split + relay** — Combine parallel background branches with model relay inside long routine stages.
+
+Expand **Advanced (Template & tier models)** inside the Collaboration menu to select a coordinator
+template, inspect or pin per-tier models (`L0`, `L1`, `L2`), and configure optional plan or
+delivery review settings. When **Stage relay** is active, the menu clearly distinguishes the
+resident main-chat model from the current stage executor.
+
+Switching strategy while a run is active never cancels running tools or spawns extra turns after a
+turn completes. The menu shows a live switch receipt (**Pending**, **Delivered**, **Adopted**, or
+**Saved for next task**) indicating when the new strategy takes effect.
+
 ## Quote an assistant response
 
 On web and desktop, select text within one assistant response and choose

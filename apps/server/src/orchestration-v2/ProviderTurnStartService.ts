@@ -1,4 +1,4 @@
-import { resolveCoordinatorModels } from "@cobyte/shared/coordinator";
+import { resolveCoordinatorModels, resolveReviewOnlyInstanceIds } from "@cobyte/shared/coordinator";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@cobyte/shared/model";
 import { projectComposerContextForProvider } from "@cobyte/shared/composerContextReferences";
@@ -2269,20 +2269,33 @@ export const layer: Layer.Layer<
               const orchestrationCapableInstanceIds = Option.isSome(providerAdaptersOption)
                 ? new Set(yield* providerAdaptersOption.value.list())
                 : undefined;
+              const coordinatorMode = projection.thread.coordinatorMode!;
+              const extraReviewOnly = new Set(
+                coordinatorMode.reviewSettings?.reviewOnlyInstanceIds ?? [],
+              );
+              const reviewOnlyIds = [...resolveReviewOnlyInstanceIds(settings, extraReviewOnly)];
               return buildCoordinatorInstructions(
                 resolveCoordinatorModels({
                   settings,
                   providers,
                   projectId: projection.thread.projectId,
-                  templateId: projection.thread.coordinatorMode!.templateId,
-                  tierModelOverrides: projection.thread.coordinatorMode!.tierModelOverrides,
-                  rootModelSelection: run.modelSelection,
+                  templateId: coordinatorMode.templateId,
+                  tierModelOverrides: coordinatorMode.tierModelOverrides,
+                  rootModelSelection:
+                    coordinatorMode.residentMainModelSelection ?? run.modelSelection,
                   callerTier: coordinatorTierView,
+                  allowReviewOnly: false,
+                  extraReviewOnlyInstanceIds: extraReviewOnly,
                   ...(orchestrationCapableInstanceIds === undefined
                     ? {}
                     : { orchestrationCapableInstanceIds }),
                 }),
-                { tierView: coordinatorTierView },
+                {
+                  tierView: coordinatorTierView,
+                  coordinatorMode,
+                  interactionMode: projection.thread.interactionMode,
+                  reviewOnlyInstanceIds: reviewOnlyIds,
+                },
               );
             }).pipe(
               Effect.catchCause((cause) =>

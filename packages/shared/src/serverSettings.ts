@@ -410,6 +410,8 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     coordinatorRoleTemplates: coordinatorRoleTemplatesPatch,
+    coordinatorModelProfiles: coordinatorModelProfilesPatch,
+    usageBillingPlans: usageBillingPlansPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -650,6 +652,22 @@ export function applyServerSettingsPatch(
           coordinatorRoleTemplates: mergeSettingsEntries(
             current.coordinatorRoleTemplates,
             coordinatorRoleTemplatesPatch,
+          ),
+        }
+      : {}),
+    ...(coordinatorModelProfilesPatch !== undefined
+      ? {
+          coordinatorModelProfiles: mergeSettingsEntries(
+            current.coordinatorModelProfiles,
+            coordinatorModelProfilesPatch,
+          ),
+        }
+      : {}),
+    ...(usageBillingPlansPatch !== undefined
+      ? {
+          usageBillingPlans: mergeSettingsEntries(
+            current.usageBillingPlans,
+            usageBillingPlansPatch,
           ),
         }
       : {}),

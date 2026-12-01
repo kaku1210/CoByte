@@ -1,7 +1,14 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  TrimmedNonEmptyString,
+  TrimmedString,
+} from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 
 const COORDINATOR_ROLE_TEMPLATE_ID_MAX_LENGTH = 64;
 const COORDINATOR_ROLE_TEMPLATE_NAME_MAX_LENGTH = 80;
@@ -149,8 +156,216 @@ export const CoordinatorTierModelOverrides = Schema.Struct({
 export type CoordinatorTierModelOverrides = typeof CoordinatorTierModelOverrides.Type;
 
 /**
+ * User-selected collaboration strategy in the composer menu.
+ * New threads default to `"off"` (normal chat); enabling collaboration defaults to `"auto"`.
+ */
+export const CoordinatorStrategy = Schema.Literals([
+  "off",
+  "auto",
+  "model_relay",
+  "background_split",
+  "split_and_relay",
+]);
+export type CoordinatorStrategy = typeof CoordinatorStrategy.Type;
+
+/**
+ * Concrete execution route adopted for the current step/stage of a task.
+ * Kept separate from `CoordinatorStrategy` so UI and projections distinguish user policy from runtime route.
+ */
+export const CoordinatorExecutionRoute = Schema.Literals([
+  "direct",
+  "model_relay",
+  "background_split",
+  "split_and_relay",
+]);
+export type CoordinatorExecutionRoute = typeof CoordinatorExecutionRoute.Type;
+
+export const CoordinatorPolicyScope = Schema.Literals(["thread", "task", "stage"]);
+export type CoordinatorPolicyScope = typeof CoordinatorPolicyScope.Type;
+
+export const CoordinatorPolicySource = Schema.Literals([
+  "default",
+  "user_menu",
+  "user_instruction",
+  "legacy_template",
+  "model_auto",
+]);
+export type CoordinatorPolicySource = typeof CoordinatorPolicySource.Type;
+
+export const CoordinatorStepKind = Schema.Literals([
+  "plan",
+  "direct",
+  "relay",
+  "delegate",
+  "verify",
+  "review_plan",
+  "review_delivery",
+  "rework",
+]);
+export type CoordinatorStepKind = typeof CoordinatorStepKind.Type;
+
+export const CoordinatorSwitchReceiptStatus = Schema.Literals([
+  "pending",
+  "delivered",
+  "adopted",
+  "saved_for_next_task",
+]);
+export type CoordinatorSwitchReceiptStatus = typeof CoordinatorSwitchReceiptStatus.Type;
+
+export const CoordinatorSwitchDeliveryKind = Schema.Literals([
+  "immediate",
+  "safe_steer",
+  "queued_next_stage",
+  "tool_in_progress_defer",
+  "post_completion_preference",
+]);
+export type CoordinatorSwitchDeliveryKind = typeof CoordinatorSwitchDeliveryKind.Type;
+
+/**
+ * Server-owned receipt tracking when a mid-run collaboration mode change is persisted,
+ * delivered as a short instruction, or adopted by a concrete execution action.
+ */
+export const CoordinatorSwitchReceipt = Schema.Struct({
+  policyVersion: NonNegativeInt,
+  requestedStrategy: CoordinatorStrategy,
+  status: CoordinatorSwitchReceiptStatus,
+  deliveryKind: CoordinatorSwitchDeliveryKind,
+  boundTaskId: Schema.NullOr(TrimmedNonEmptyString),
+  boundRunId: Schema.NullOr(TrimmedNonEmptyString),
+  boundStageId: Schema.NullOr(TrimmedNonEmptyString),
+  commandId: Schema.optional(TrimmedNonEmptyString),
+  clientLocale: Schema.optional(TrimmedNonEmptyString),
+  presetInstruction: Schema.optional(Schema.NullOr(Schema.String)),
+  reason: Schema.optional(Schema.NullOr(Schema.String)),
+  updatedAt: IsoDateTime,
+});
+export type CoordinatorSwitchReceipt = typeof CoordinatorSwitchReceipt.Type;
+
+/**
+ * Review execution policy for independent plan and delivery review checkpoints.
+ */
+export const CoordinatorReviewMode = Schema.Literals(["auto", "off", "single_turn", "deep"]);
+export type CoordinatorReviewMode = typeof CoordinatorReviewMode.Type;
+
+export const CoordinatorReviewSettings = Schema.Struct({
+  planReview: CoordinatorReviewMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto" as const)),
+  ),
+  deliveryReview: CoordinatorReviewMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto" as const)),
+  ),
+  scope: Schema.optional(Schema.Literals(["task", "thread"])),
+  singleTurnModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  deepReviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewOnlyInstanceIds: Schema.optional(Schema.Array(ProviderInstanceId)),
+});
+export type CoordinatorReviewSettings = typeof CoordinatorReviewSettings.Type;
+
+export const DEFAULT_COORDINATOR_REVIEW_SETTINGS: CoordinatorReviewSettings = {
+  planReview: "auto",
+  deliveryReview: "auto",
+};
+
+export const CoordinatorReviewStatus = Schema.Literals([
+  "pending",
+  "passed",
+  "changes_requested",
+  "blocked",
+]);
+export type CoordinatorReviewStatus = typeof CoordinatorReviewStatus.Type;
+
+export const CoordinatorReviewRecord = Schema.Struct({
+  reviewId: TrimmedNonEmptyString,
+  taskId: Schema.optional(TrimmedNonEmptyString),
+  kind: Schema.Literals(["plan", "delivery"]),
+  mode: Schema.Literals(["single_turn", "deep"]),
+  artifactVersion: TrimmedNonEmptyString,
+  status: CoordinatorReviewStatus,
+  verdictSummary: Schema.optional(Schema.NullOr(Schema.String)),
+  blockingFindings: Schema.optional(Schema.Array(Schema.String)),
+  missingEvidence: Schema.optional(Schema.Array(Schema.String)),
+  providerInstanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
+  model: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  reviewRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  reusedFromReviewId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  createdAt: IsoDateTime,
+  completedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type CoordinatorReviewRecord = typeof CoordinatorReviewRecord.Type;
+
+export const CoordinatorRouteDecision = Schema.Struct({
+  taskId: TrimmedNonEmptyString,
+  stageId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  route: CoordinatorExecutionRoute,
+  rationale: Schema.String,
+  policyVersion: NonNegativeInt,
+  source: CoordinatorPolicySource,
+  targetTier: Schema.optional(CoordinatorTier),
+  handoffModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  budgetConstraint: Schema.optional(Schema.NullOr(Schema.String)),
+  deadlineConstraint: Schema.optional(Schema.NullOr(Schema.String)),
+  planAuthorizedOnly: Schema.optional(Schema.Boolean),
+  decidedAt: IsoDateTime,
+});
+export type CoordinatorRouteDecision = typeof CoordinatorRouteDecision.Type;
+
+/** Origin of the intended model target before dispatch resolution. */
+export const ModelTargetOrigin = Schema.Literals([
+  "user_explicit",
+  "thread_override",
+  "template_configured",
+  "follow_current",
+  "model_proposed",
+  "stage_relay",
+  "review_only",
+  "legacy_inherit",
+]);
+export type ModelTargetOrigin = typeof ModelTargetOrigin.Type;
+
+/**
+ * Provenance of the observed model identity for an execution attempt.
+ * Request-echo adapters supply dispatch evidence rather than independent provider verification.
+ */
+export const ModelObservationSource = Schema.Literals([
+  "provider_turn_receipt",
+  "provider_usage_record",
+  "provider_request_echo",
+  "late_usage_backfill",
+  "unknown",
+]);
+export type ModelObservationSource = typeof ModelObservationSource.Type;
+
+/**
+ * Per-attempt execution target evidence separating expected target, concrete dispatched target,
+ * and provider-verifiable observed model identity. Retained across retries and failures.
+ */
+export const AttemptModelEvidence = Schema.Struct({
+  attemptId: TrimmedNonEmptyString,
+  attemptOrdinal: PositiveInt,
+  runId: Schema.optional(TrimmedNonEmptyString),
+  stageId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  taskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  expectedTarget: Schema.NullOr(ModelSelection),
+  expectedSource: ModelTargetOrigin,
+  dispatchedTarget: ModelSelection,
+  dispatchedAt: IsoDateTime,
+  observedModel: Schema.NullOr(TrimmedNonEmptyString),
+  observedRawModel: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  observedCanonicalModel: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  observationSource: ModelObservationSource,
+  observedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  mismatchDetected: Schema.Boolean,
+  mismatchDetail: Schema.optional(Schema.NullOr(Schema.String)),
+  backfilled: Schema.optional(Schema.Boolean),
+  status: Schema.optional(TrimmedNonEmptyString),
+});
+export type AttemptModelEvidence = typeof AttemptModelEvidence.Type;
+
+/**
  * Per-thread coordinator mode configuration persisted on `OrchestrationV2AppThread`
  * (for L0 root coordinators and L1 opt-in sub-coordinators).
+ * Legacy records omitting `strategy` preserve existing template & override behavior until explicitly switched.
  */
 export const ThreadCoordinatorMode = Schema.Struct({
   enabled: Schema.Boolean,
@@ -158,8 +373,46 @@ export const ThreadCoordinatorMode = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID)),
   ),
   tierModelOverrides: Schema.optional(CoordinatorTierModelOverrides),
+  strategy: Schema.optional(CoordinatorStrategy),
+  scope: Schema.optional(CoordinatorPolicyScope),
+  source: Schema.optional(CoordinatorPolicySource),
+  policyVersion: Schema.optional(NonNegativeInt),
+  activeTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  activeRoute: Schema.optional(Schema.NullOr(CoordinatorExecutionRoute)),
+  activeRouteRationale: Schema.optional(Schema.NullOr(Schema.String)),
+  activeStageId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  /** User's resident main-chat model preserved across sequential stage relays. */
+  residentMainModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /** Active stage executor model during a sequential model relay. */
+  stageModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /** Initiating client locale for running-switch status and short steering instructions. */
+  preferredLocale: Schema.optional(TrimmedNonEmptyString),
+  switchReceipt: Schema.optional(Schema.NullOr(CoordinatorSwitchReceipt)),
+  reviewSettings: Schema.optional(CoordinatorReviewSettings),
+  latestReview: Schema.optional(Schema.NullOr(CoordinatorReviewRecord)),
+  routeHistory: Schema.optional(Schema.Array(CoordinatorRouteDecision)),
 });
 export type ThreadCoordinatorMode = typeof ThreadCoordinatorMode.Type;
+
+/** True for pre-auto-routing threads that saved `enabled: true` without an explicit `strategy`. */
+export function isLegacyThreadCoordinatorMode(
+  mode: ThreadCoordinatorMode | null | undefined,
+): boolean {
+  return mode?.enabled === true && mode.strategy === undefined;
+}
+
+/**
+ * Resolves the effective collaboration strategy for a thread while keeping legacy enabled records
+ * distinct from an explicit `"auto"` opt-in.
+ */
+export function resolveThreadCoordinatorStrategy(
+  mode: ThreadCoordinatorMode | null | undefined,
+): CoordinatorStrategy | "legacy" {
+  if (!mode || !mode.enabled) {
+    return "off";
+  }
+  return mode.strategy ?? "legacy";
+}
 
 export const CoordinatorTierResolutionSource = Schema.Literals([
   "thread_override",

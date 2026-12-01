@@ -1,7 +1,10 @@
-import type {
-  ProviderInteractionMode,
-  ResolvedCoordinatorConfiguration,
-  ResolvedCoordinatorTierModel,
+import {
+  isLegacyThreadCoordinatorMode,
+  resolveThreadCoordinatorStrategy,
+  type ProviderInteractionMode,
+  type ResolvedCoordinatorConfiguration,
+  type ResolvedCoordinatorTierModel,
+  type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
@@ -80,6 +83,9 @@ function formatCoordinatorTierLine(label: string, tier: ResolvedCoordinatorTierM
 
 export interface BuildCoordinatorInstructionsOptions {
   readonly tierView?: "L0" | "L1" | undefined;
+  readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
+  readonly interactionMode?: ProviderInteractionMode | undefined;
+  readonly reviewOnlyInstanceIds?: ReadonlyArray<string> | undefined;
 }
 
 /**
@@ -92,6 +98,9 @@ export function buildCoordinatorInstructions(
 ): string {
   const { template, tiers } = config;
   const tierView = options?.tierView ?? "L0";
+  const coordinatorMode = options?.coordinatorMode ?? null;
+  const isLegacy = coordinatorMode === null || isLegacyThreadCoordinatorMode(coordinatorMode);
+  const strategy = resolveThreadCoordinatorStrategy(coordinatorMode);
   const sceneMode = template.mode;
   const templateName = sanitizeInlineLine(template.name, 120) || "Coordinator";
   const description = sanitizeInlineLine(template.description, 240);
@@ -99,7 +108,9 @@ export function buildCoordinatorInstructions(
   const heading =
     tierView === "L1"
       ? `## CoByte L1 Sub-Coordinator Mode (${templateName})`
-      : `## CoByte L0 Coordinator Mode (${templateName})`;
+      : isLegacy
+        ? `## CoByte L0 Coordinator Mode (${templateName})`
+        : `## CoByte Collaboration (${strategy} · ${templateName})`;
 
   const roleLines: ReadonlyArray<string> =
     tierView === "L1"
@@ -110,7 +121,7 @@ export function buildCoordinatorInstructions(
               ? "- Prefer delegating specialist design, drafting, or production steps to L2 via `delegate_task`, then review and assemble the final deliverable in this L1 thread."
               : "- Delegate to L2 via `delegate_task` when specialist models or parallel steps help; handle straightforward parts directly.",
             "- Call `orchestrator_capabilities` once to verify live availability and read `coordinator.tiers.L2`. If L2 is `unavailable`, inform the user instead of silently substituting another model.",
-            "- Use `cobyte_thread_list` (children) and `cobyte_thread_read` to inspect L2 deliverables before summarizing back to L0.",
+            "- Verify each L2 deliverable directly before reporting to L0; send targeted rework back to the original L2 owner when defective, or escalate cross-workstream changes to L0.",
           ]
         : [
             "- You are an L1 sub-coordinator for this subtask (max depth 2: you may delegate to L2 workers, and L2 cannot spawn further children). Break this subtask down, delegate focused work to L2 via `delegate_task`, review their results, and report a concise synthesis back to L0.",
@@ -118,25 +129,60 @@ export function buildCoordinatorInstructions(
               ? "- Prefer delegating focused edits, checks, or specialist analysis to L2 workers via `delegate_task` while keeping design decisions and verification in this L1 thread."
               : "- Delegate to L2 workers via `delegate_task` when specialization or parallelization helps; execute straightforward parts directly.",
             '- Call `orchestrator_capabilities` once to verify live availability and read `coordinator.tiers.L2`; pass `plannedPaths` when delegating in the shared checkout and use `cobyte_worktree_coordinate` for overlapping edits (`isolation: "worktree"` requires human approval).',
-            "- Use `cobyte_thread_list` (children) and `cobyte_thread_read` to inspect L2 progress and results before summarizing back to L0.",
+            "- Verify each L2 result directly before reporting to L0; send localized rework back to the original L2 owner, and escalate cross-module conflicts to L0.",
           ]
-      : sceneMode === "general"
+      : !isLegacy
         ? [
-            "- You are the L0 root coordinator for this batch/general workflow. Focus on scoping items, dispatching parallel L1 subtasks (`L0 -> L1 -> L2`, max depth 2), reviewing deliverables, and synthesizing the final output.",
-            template.preferDelegation
-              ? "- Prefer delegating individual items, research, design, and production work to L1/L2 subtasks via `delegate_task` instead of producing every item directly in this root context."
-              : "- Delegate subtasks via `delegate_task` when parallel production or specialist models help; direct work is acceptable for small focused tasks.",
-            "- Call `orchestrator_capabilities` once per thread to verify live availability and read `coordinator.tiers`. If a target tier is `unavailable`, inform the user instead of silently substituting another model.",
-            "- Use `cobyte_thread_list` (children) and `cobyte_thread_read` to review subtask deliverables and fulfill L1 escalations via `delegate_task` with `escalationRequestId`.",
+            `- Active strategy: \`${strategy}\`${coordinatorMode.activeRoute ? ` (current route: \`${coordinatorMode.activeRoute}\`)` : ""}. Decide the execution route directly within this turn with zero extra routing calls:`,
+            "  1. `direct`: Complete in this main session (0 subagents, 0 model switches) for single-step, strongly coupled, or small tasks where handoff cost exceeds benefit.",
+            "  2. `model_relay`: Hand off bounded sequential stages (plan -> execute -> verify/summarize) across tiers via `cobyte_coordinator_route` (`handoff_stage` / `return_to_main`) while keeping the resident main-chat model unchanged.",
+            "  3. `background_split`: Delegate independent parallel subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
+            "  4. `split_and_relay`: Combine parallel `delegate_task` workers with stage-boundary relays for large multi-stage tasks.",
+            ...(strategy === "auto"
+              ? [
+                  "- Auto rule: pick the lightest route meeting acceptance criteria, write-conflict safety, and budget/quota (ample quota + short task -> `direct`; tight quota + clear stage -> `model_relay`; independent branches -> `background_split`). Direct completion is valid. Re-evaluate only on new branch, invalidated assumption/failed check, stage end, or user switch.",
+                ]
+              : strategy === "model_relay"
+                ? [
+                    "- Strategy preference: prefer stage-boundary `model_relay` over spawning background subagents unless user explicitly requests parallel workers; small follow-ups may still complete directly.",
+                  ]
+                : strategy === "background_split"
+                  ? [
+                      "- Strategy preference: prefer `background_split` via `delegate_task` for delegable work while keeping this main session as coordinator; verify every child result directly before final delivery.",
+                    ]
+                  : [
+                      "- Strategy preference: use `split_and_relay` (stage relays + parallel `delegate_task` workers) when multiple stages and independent branches exist; avoid unnecessary splits for tiny steps.",
+                    ]),
+            "- Verify referenced files/cwd before `handoff_stage`. Return early with failure evidence + open decisions if an assumption breaks instead of burning rework loops. Direct parents request missing easy evidence from the original owner before invoking independent review, and escalate cross-module conflicts to the common parent.",
+            "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; omit `target` to follow pinned tier defaults or pass an explicit target. Never use review-only connections for routine execution, and never silently substitute if a pinned tier is unavailable.",
+            ...(coordinatorMode.reviewSettings
+              ? [
+                  `- Independent review hooks: plan=\`${coordinatorMode.reviewSettings.planReview}\`, delivery=\`${coordinatorMode.reviewSettings.deliveryReview}\` (record via \`cobyte_coordinator_route\` \`record_review\`; reuse passed verdict on unchanged artifactVersion; single-turn reviews stay read-only without subagents).`,
+                ]
+              : []),
+            ...(options?.interactionMode === "plan"
+              ? [
+                  "- Interaction mode is `plan` (plan-only authorization): deliver and optionally review the plan, then stop without editing files or starting implementation.",
+                ]
+              : []),
           ]
-        : [
-            "- You are the L0 root coordinator for this task tree. Focus on requirement breakdown, task decomposition, delegation (`L0 -> L1 -> L2`, max depth 2), progress verification, integration, and final closure.",
-            template.preferDelegation
-              ? "- Prefer delegating research, implementation, tests, and bulk edits to L1/L2 subtasks via `delegate_task` instead of executing low-level work directly in this root context."
-              : "- Delegate subtasks via `delegate_task` when parallelization or specialization helps; direct execution is acceptable for small focused tasks.",
-            '- Call `orchestrator_capabilities` once per thread to verify live availability and read `coordinator.tiers`; pass `plannedPaths` when delegating in the shared checkout and use `cobyte_worktree_coordinate` for overlapping edits (`isolation: "worktree"` requires human approval).',
-            "- Use `cobyte_thread_list` (children) and `cobyte_thread_read` to inspect subtask progress/results, and fulfill L1 horizontal escalations via `delegate_task` with `escalationRequestId`.",
-          ];
+        : sceneMode === "general"
+          ? [
+              "- You are the L0 root coordinator for this batch/general workflow. Focus on scoping items, dispatching parallel L1 subtasks (`L0 -> L1 -> L2`, max depth 2), reviewing deliverables, and synthesizing the final output.",
+              template.preferDelegation
+                ? "- Prefer delegating individual items, research, design, and production work to L1/L2 subtasks via `delegate_task` instead of producing every item directly in this root context."
+                : "- Delegate subtasks via `delegate_task` when parallel production or specialist models help; direct work is acceptable for small focused tasks.",
+              "- Call `orchestrator_capabilities` once per thread to verify live availability and read `coordinator.tiers`. If a target tier is `unavailable`, inform the user instead of silently substituting another model.",
+              "- Use `cobyte_thread_list` (children) and `cobyte_thread_read` to review subtask deliverables and fulfill L1 escalations via `delegate_task` with `escalationRequestId`.",
+            ]
+          : [
+              "- You are the L0 root coordinator for this task tree. Focus on requirement breakdown, task decomposition, delegation (`L0 -> L1 -> L2`, max depth 2), progress verification, integration, and final closure.",
+              template.preferDelegation
+                ? "- Prefer delegating research, implementation, tests, and bulk edits to L1/L2 subtasks via `delegate_task` instead of executing low-level work directly in this root context."
+                : "- Delegate subtasks via `delegate_task` when parallelization or specialization helps; direct execution is acceptable for small focused tasks.",
+              '- Call `orchestrator_capabilities` once per thread to verify live availability and read `coordinator.tiers`; pass `plannedPaths` when delegating in the shared checkout and use `cobyte_worktree_coordinate` for overlapping edits (`isolation: "worktree"` requires human approval).',
+              "- Use `cobyte_thread_list` (children) and `cobyte_thread_read` to inspect subtask progress/results, and fulfill L1 horizontal escalations via `delegate_task` with `escalationRequestId`.",
+            ];
 
   const l2Label = sceneMode === "general" ? "specialist" : "worker";
   const tierLines: ReadonlyArray<string> =
@@ -146,10 +192,17 @@ export function buildCoordinatorInstructions(
           formatCoordinatorTierLine(l2Label, tiers.L2),
         ]
       : [
-          formatCoordinatorTierLine("root coordinator", tiers.L0),
-          formatCoordinatorTierLine("task lead", tiers.L1),
+          formatCoordinatorTierLine("root / resident main", tiers.L0),
+          formatCoordinatorTierLine("task lead / stage relay", tiers.L1),
           formatCoordinatorTierLine(l2Label, tiers.L2),
         ];
+
+  const reviewOnlyLine =
+    options?.reviewOnlyInstanceIds && options.reviewOnlyInstanceIds.length > 0
+      ? [
+          `- Review-only instances (excluded from routine execution): ${options.reviewOnlyInstanceIds.map((id) => `\`${sanitizeInlineLine(id, 60)}\``).join(", ")}`,
+        ]
+      : [];
 
   const baseLines = [
     heading,
@@ -162,6 +215,7 @@ export function buildCoordinatorInstructions(
       : []),
     "Resolved tier targets (from live environment):",
     ...tierLines,
+    ...reviewOnlyLine,
   ];
 
   const baseText = baseLines.join("\n");

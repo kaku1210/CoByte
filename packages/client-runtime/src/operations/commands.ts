@@ -178,6 +178,7 @@ export interface SetThreadInteractionModeInput extends ThreadCommandInput {
 
 export interface SetThreadCoordinatorModeInput extends ThreadCommandInput {
   readonly coordinatorMode: ThreadCoordinatorMode | null;
+  readonly clientLocale?: string | undefined;
 }
 
 interface StartThreadBootstrap {
@@ -824,11 +825,13 @@ export const setThreadInteractionMode = Effect.fn("EnvironmentCommands.setThread
 
 export const setThreadCoordinatorMode = Effect.fn("EnvironmentCommands.setThreadCoordinatorMode")(
   function* (input: SetThreadCoordinatorModeInput) {
+    const clientLocale = input.clientLocale ?? input.coordinatorMode?.preferredLocale;
     return yield* dispatch({
       type: "thread.coordinator-mode.set",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       coordinatorMode: input.coordinatorMode,
+      ...(clientLocale === undefined ? {} : { clientLocale }),
     });
   },
 );

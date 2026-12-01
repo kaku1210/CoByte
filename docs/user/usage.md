@@ -67,9 +67,39 @@ update model pricing.
 ## Usage for one thread
 
 On web and desktop, open the thread details panel and find **Thread usage**. Switch between
-**Entire thread** and **This turn** to see recorded tokens, active running time, estimated thinking
-time, and API-equivalent cost by model. Running time excludes gaps between turns and waits for
-input or approval. Thinking time is available only when the provider records reasoning intervals.
+**Entire thread**, **By task**, and **This turn** to see recorded tokens, active running time,
+estimated thinking time, and API-equivalent cost by model. Running time excludes gaps between turns
+and waits for input or approval. Thinking time is available only when the provider records reasoning
+intervals.
+
+### Top-level task accounting
+
+Select **By task** in **Thread usage** to inspect accounting grouped by top-level task (including
+the main thread and any delegated subtasks or stage relays belonging to that task). Pre-existing
+threads created before task tracking appear under **Thread-level coverage** rather than attributing
+earlier history to the newest task.
+
+Each task ledger separates:
+
+- **Mutually exclusive token channels** (`Uncached input`, `Cache read`, `Cache write`, and
+  `Output`, with `Reasoning` reported as a detail subset already included in `Output`) grouped by
+  frozen model tier (**Premium**, **Standard**, **Economy**, or **Unverified**).
+- **Two-ledger cost accounting**:
+  - **Task resource cost** and **Incremental cash** (pay-as-you-go API/overage charges plus any
+    verifiable same-cycle subscription share), displayed per currency without combining mixed
+    currencies unless an explicit exchange-rate snapshot is configured. Short-window or shared-pool
+    quotas (such as 5-hour or weekly windows) are tracked separately and never multiplied by monthly
+    subscription fees.
+  - **Public API equivalent (reference)** kept strictly separate from real billing spend.
+- **End-to-end delivery duration** counting wall-clock time once across parallel branches alongside
+  **Active model time**, **Human wait**, **Critical path**, and subtask/rework counts.
+- **Attempt model evidence** retaining every attempt, retry, and failure with expected target,
+  dispatched target, provider-observed model (plus raw alias and backfill indicator), and mismatch
+  warnings.
+
+On the **Usage** page, **Billing-period actual spend** tracks each configured subscription plan
+once per billing cycle plus pay-as-you-go API and overage spend, separate from the public
+API-equivalent estimates shown elsewhere on the page.
 
 Recorded turn tokens and transcript tokens have different coverage: native logs may include
 provider-managed subagents. Cost uses attributable native records and preserves the first available

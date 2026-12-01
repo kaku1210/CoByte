@@ -2767,6 +2767,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               inheritedRootTemplateId={props.inheritedCoordinatorTemplateId}
               size={composerControlsCollapsed ? "xs" : "sm"}
               compact={composerControlsCollapsed}
+              isRunning={phase === "running" || phase === "connecting"}
               disabled={!canOperateThread || isSendBusy}
               onChange={props.onCoordinatorModeChange}
             />

@@ -4,6 +4,8 @@ import type { PricedUsage } from "./usagePricing.ts";
 import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
+  type RunId,
+  type ThreadId,
   USAGE_CONTRACT_VERSION,
   type ServerSettings as ServerSettingsValue,
   type UsageProviderKind,
@@ -92,6 +94,12 @@ import {
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
+import {
+  buildEnvironmentBillingPeriodActuals,
+  buildFamilyTaskAccounting,
+  collectFamilySessionInfo,
+  type FamilyThreadAccountingRecords,
+} from "./taskAccounting.ts";
 
 const LITELLM_RATES_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -1067,10 +1075,20 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     return [...scanned.values()];
   });
 
+  interface TaskAccountingScanContext {
+    readonly rootThreadId: ThreadId;
+    readonly familyThreads: ReadonlyArray<FamilyThreadAccountingRecords>;
+    readonly familySessionKeys: ReadonlySet<string>;
+    readonly familyProviders: ReadonlySet<string>;
+    readonly filterTaskId?: string | undefined;
+    readonly filterRunId?: RunId | null | undefined;
+  }
+
   const scanSummary = Effect.fn("UsageService.scanSummary")(function* (
     input: UsageSummaryInput,
     settings: ServerSettingsValue,
     provisional: boolean,
+    taskAccountingContext?: TaskAccountingScanContext,
   ) {
     const {
       transcriptReaders,
@@ -1111,9 +1129,36 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     }
 
     const startedAtMs = yield* Clock.currentTimeMillis;
-    if (input.sessionScopes !== undefined && input.sessionScopes.length === 0) {
+    if (
+      input.sessionScopes !== undefined &&
+      input.sessionScopes.length === 0 &&
+      (taskAccountingContext === undefined || taskAccountingContext.familySessionKeys.size === 0)
+    ) {
       const readAt = yield* DateTime.now;
       const finishedAtMs = yield* Clock.currentTimeMillis;
+      const providersForEmpty =
+        taskAccountingContext !== undefined ? yield* providerRegistry.getProviders : [];
+      const taskAccounting =
+        taskAccountingContext !== undefined
+          ? buildFamilyTaskAccounting({
+              rootThreadId: taskAccountingContext.rootThreadId,
+              familyThreads: taskAccountingContext.familyThreads,
+              transcriptRecords: [],
+              settings,
+              providers: providersForEmpty,
+              rateTable: rates,
+              priceOverrides: createOverrideRateTable(settings.usagePriceOverrides),
+              modelAliases: resolveModelAliases(settings.usageModelAliases),
+              providerRateModel: (provider, model) => providerRateModels.get(provider)?.(model),
+              nowMs: finishedAtMs,
+              ...(taskAccountingContext.filterTaskId === undefined
+                ? {}
+                : { filterTaskId: taskAccountingContext.filterTaskId }),
+              ...(taskAccountingContext.filterRunId === undefined
+                ? {}
+                : { filterRunId: taskAccountingContext.filterRunId }),
+            })
+          : undefined;
       return {
         summary: {
           contractVersion: USAGE_CONTRACT_VERSION,
@@ -1129,6 +1174,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
           sessionScopes: input.sessionScopes,
           ...(input.apiEquivalent === undefined ? {} : { apiEquivalent: input.apiEquivalent }),
+          ...(taskAccounting === undefined ? {} : { taskAccounting }),
         } satisfies UsageSummary,
         fromMemory: false,
       };
@@ -1136,7 +1182,10 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     const scopedProviders =
       input.sessionScopes === undefined
         ? undefined
-        : new Set(input.sessionScopes.map((scope) => scope.provider));
+        : new Set([
+            ...input.sessionScopes.map((scope) => scope.provider),
+            ...(taskAccountingContext?.familyProviders ?? []),
+          ]);
     const providers = yield* providerRegistry.getProviders;
     yield* ensureScanCacheLoaded;
 
@@ -1424,6 +1473,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     }
     const crossFileSessions = sharedSessions(sharedSessionProviders, filesByDir.flat());
     const subscriptionSources: SubscriptionUsageSource[] = [];
+    const familyTranscriptRecords: UsageRecord[] = [];
 
     for (const [
       index,
@@ -1478,6 +1528,15 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           if (aggregator.add(usageRecord, dir)) {
             counted = true;
             if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
+          }
+          if (
+            taskAccountingContext !== undefined &&
+            usageRecord.sessionId.length > 0 &&
+            taskAccountingContext.familySessionKeys.has(
+              `${usageRecord.provider}\0${usageRecord.sessionId}`,
+            )
+          ) {
+            familyTranscriptRecords.push(usageRecord);
           }
           if (includeSubscriptionEstimates) {
             estimateRecords.push(usageRecord);
@@ -1614,6 +1673,35 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     const readAt = yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
 
+    const taskAccounting =
+      taskAccountingContext !== undefined
+        ? buildFamilyTaskAccounting({
+            rootThreadId: taskAccountingContext.rootThreadId,
+            familyThreads: taskAccountingContext.familyThreads,
+            transcriptRecords: familyTranscriptRecords,
+            settings,
+            providers,
+            rateTable: summaryRates,
+            priceOverrides,
+            modelAliases,
+            providerRateModel: (provider, model) => providerRateModels.get(provider)?.(model),
+            nowMs: finishedAtMs,
+            ...(taskAccountingContext.filterTaskId === undefined
+              ? {}
+              : { filterTaskId: taskAccountingContext.filterTaskId }),
+            ...(taskAccountingContext.filterRunId === undefined
+              ? {}
+              : { filterRunId: taskAccountingContext.filterRunId }),
+          })
+        : input.threadId === undefined &&
+            (Object.keys(settings.usageBillingPlans).length > 0 ||
+              input.includeTaskAccounting === true)
+          ? buildEnvironmentBillingPeriodActuals({
+              billingPlans: Object.values(settings.usageBillingPlans),
+              buckets: aggregated.buckets,
+            })
+          : undefined;
+
     const summary = {
       contractVersion: USAGE_CONTRACT_VERSION,
       readAt: DateTime.formatIso(readAt),
@@ -1628,6 +1716,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       ...(input.sessionScopes === undefined ? {} : { sessionScopes: input.sessionScopes }),
       ...(input.apiEquivalent === undefined ? {} : { apiEquivalent: input.apiEquivalent }),
+      ...(taskAccounting === undefined ? {} : { taskAccounting }),
     } satisfies UsageSummary;
     return { summary, fromMemory };
   });
@@ -1636,11 +1725,17 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     input: UsageSummaryInput,
     settings: ServerSettingsValue,
     provisional: boolean,
+    taskAccountingContext?: TaskAccountingScanContext,
   ) {
-    const { summary, fromMemory } = yield* scanSummary(input, settings, provisional);
+    const { summary, fromMemory } = yield* scanSummary(
+      input,
+      settings,
+      provisional,
+      taskAccountingContext,
+    );
     // With nothing marked refreshing the client would keep a saved answer as final.
     return fromMemory && !summary.sources.some((source) => source.refreshing === true)
-      ? (yield* scanSummary(input, settings, false)).summary
+      ? (yield* scanSummary(input, settings, false, taskAccountingContext)).summary
       : summary;
   });
 
@@ -1664,11 +1759,16 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       input.modelFilter ?? null,
       input.sessionScopes ?? null,
       input.apiEquivalent ?? false,
+      input.threadId ?? null,
+      input.runId ?? null,
+      input.coordinatorTaskId ?? null,
+      input.includeTaskAccounting ?? null,
     ]);
 
   const readSummary = Effect.fn("UsageService.readSummary")(function* (request: UsageSummaryInput) {
     let requested = request;
     let threadUsage: UsageSummary["threadUsage"];
+    let taskAccountingContext: TaskAccountingScanContext | undefined;
     if (request.threadId !== undefined) {
       const threadId = request.threadId;
       const records = yield* projections
@@ -1677,8 +1777,10 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           "attempts",
           "providerThreads",
           "providerTurns",
+          "subagents",
           "nodes",
           "runtimeRequests",
+          "messages",
         ])
         .pipe(
           Effect.mapError(
@@ -1704,9 +1806,63 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
         waitingMs: stats.waitingMs,
         reasoningMs: stats.reasoningMs,
       };
+
+      let earliestCreatedAtMs = DateTime.toEpochMillis(thread.createdAt);
+      if (request.includeTaskAccounting !== false) {
+        const familyThreads: Array<FamilyThreadAccountingRecords> = [records];
+        const shellSnapshot = yield* projections
+          .getShellSnapshot({ familyOf: threadId })
+          .pipe(Effect.orElseSucceed(() => null));
+        const otherShells =
+          shellSnapshot?.threads.filter(
+            (shell) => shell.id !== threadId && shell.lineage.sideChat !== true,
+          ) ?? [];
+        if (otherShells.length > 0) {
+          const siblingEntries = yield* Effect.forEach(
+            otherShells,
+            (shell) =>
+              projections
+                .getThreadRecords(shell.id, [
+                  "runs",
+                  "attempts",
+                  "providerThreads",
+                  "providerTurns",
+                  "subagents",
+                  "nodes",
+                  "runtimeRequests",
+                  "messages",
+                ])
+                .pipe(Effect.orElseSucceed(() => null)),
+            { concurrency: 8 },
+          );
+          for (const sibling of siblingEntries) {
+            if (sibling !== null) {
+              familyThreads.push(sibling);
+            }
+          }
+        }
+        const familyInfo = collectFamilySessionInfo(familyThreads);
+        if (
+          familyInfo.earliestThreadCreatedAtMs !== null &&
+          familyInfo.earliestThreadCreatedAtMs < earliestCreatedAtMs
+        ) {
+          earliestCreatedAtMs = familyInfo.earliestThreadCreatedAtMs;
+        }
+        taskAccountingContext = {
+          rootThreadId: thread.lineage.rootThreadId,
+          familyThreads,
+          familySessionKeys: familyInfo.sessionKeys,
+          familyProviders: familyInfo.providers,
+          ...(request.coordinatorTaskId === undefined
+            ? {}
+            : { filterTaskId: request.coordinatorTaskId }),
+          ...(request.runId === undefined ? {} : { filterRunId: request.runId }),
+        };
+      }
+
       requested = {
         ...request,
-        sinceDay: DateTime.formatIso(thread.createdAt).slice(
+        sinceDay: DateTime.formatIso(DateTime.makeUnsafe(earliestCreatedAtMs)).slice(
           0,
           10,
         ) as UsageSummaryInput["sinceDay"],
@@ -1743,7 +1899,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
         inflightScans.set(key, created);
         // Detach so caller departure cannot cancel shared scans; finished scans warm the cache.
         // Register writes before releasing waiters, but start writing after delivering their summary.
-        yield* readWindow(input, settings, provisional).pipe(
+        yield* readWindow(input, settings, provisional, taskAccountingContext).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => inflightScans.delete(key)).pipe(
               Effect.andThen(Exit.isSuccess(exit) ? schedulePersist : Effect.void),
