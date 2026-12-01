@@ -99,6 +99,14 @@ Built on consolidated `develop`/`main` (`343868c`) combining Wave 3 (18 signed o
 - Artifact: `release/phase2-combined-x64/CoByte-0.1.0-plus.20261201.1-x64.exe` (SHA-256 `A36A173E8E425D457CB85144477E10D4D2AAD962C0F20E37D898EBE47E5DEF0C`, built alongside `release/plugins/` containing 18 signed `.tgz` archives + `registry.json` + `registry-public.pem`).
 - Built-in payload validator passed (`83 files, 12 sidecar natives`), `resources/` scan across all 66 files (including both ASARs, ASCII + UTF-16LE) reported **0 Statsig / 0 Clerk** hits, and `node scripts/verify-offline-bundled.mjs` passed against the extracted installer (4 prebuilt bundled plugins active offline, 18 signed catalog entries verified, `official.doc-pdf` signed install/verify/disable/enable/restart/uninstall round-trip passed).
 
+### `v0.1.0-preview.2` Migration & Combined Phase 2 Pre-release · Windows x64 · 2026-12-01
+
+Built on `develop`/`main` (`2605096`) adding 3 migration/packaging fixes (`builtin.legacy-importer` re-bundled by default, complete Antigravity auth/metadata preservation with cross-source missing-account token supplementation, and WAL-safe `antigravitySessions` migration) while preserving both legacy remote channels and Phase 2 `builtin.remote-gateway` / `apps/remote` PWA:
+
+- Artifact: `release/v0.1.0-preview.2-x64/CoByte-0.1.0-preview.2-x64.exe` (`154,661,979 B` / `147.50 MiB`; extracted application `513,434,034 B` / `489.65 MiB`; SHA-256 `F3D4B0743C23060E5803096B1E234E9895DB023DFE7C069AD722EAF7EEB4DC13`).
+- Built-in payload validator passed (`86 files, 12 sidecar natives`), and `node scripts/verify-offline-bundled.mjs` passed against the extracted installer (**5 prebuilt bundled plugins active offline** including `builtin.legacy-importer`, 18 signed catalog entries targeting `v0.1.0-preview.2`, and `official.doc-pdf` signed install/verify/disable/enable/restart/uninstall round-trip passed).
+- Real read-only migration probe from `~/.bytedock` + `~/.t3-plus` into an isolated temp CoByte home verified `statev2.sqlite` (`274` projects / `1,309` threads), `377` attachments, all provider instances & `378` secrets, both Antigravity accounts (including cross-source token supplementation without stale `acp_token.json` leakage), `53/53` WAL-snapshotted `conversations/*.db`, and live isolated `agy.exe` (`Antigravity ACP Server v1.5.17`) `initialize` + `session/list` (`27` sessions) + `session/load` (`ok: true`, models/modes restored).
+
 ## 5. Open Items & Roadmap
 
 ### P0 · First Public `v0.1.0` Release Readiness
