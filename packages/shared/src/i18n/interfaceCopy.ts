@@ -3360,4 +3360,15 @@ export const interfaceCopy: Readonly<Record<string, string>> = {
   "Coordinator routing": "分层模型路由",
   "Per-thread tier model overrides": "当前会话的分层模型覆盖",
   "Could not update Sub-Coordinator mode": "无法更新子总控模式",
+  "AI requested an isolated worktree": "AI 请求创建独立工作树",
+  "Branch:": "分支：",
+  "Request:": "请求：",
+  Expires: "过期时间",
+  "Worktree path:": "工作树路径：",
+  "Approve worktree": "批准创建工作树",
+  Dismiss: "关闭",
+  "Previous approval request": "上一个审批请求",
+  "Next approval request": "下一个审批请求",
+  "Covers CoByte-managed worktree creation (delegate_task, thread launch, retries). Direct shell git worktree add relies on provider runtime tool approval.":
+    "适用于 CoByte 托管的工作树创建（delegate_task、会话启动与重试）。直接通过 shell 执行 git worktree add 仍遵循模型运行时工具审批。",
 };
