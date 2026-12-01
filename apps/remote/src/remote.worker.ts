@@ -27,6 +27,10 @@ import {
   type Thread,
 } from "./model";
 
+declare const __COBYTE_REMOTE_API_ORIGIN__: string;
+
+const apiOrigin =
+  typeof __COBYTE_REMOTE_API_ORIGIN__ === "string" ? __COBYTE_REMOTE_API_ORIGIN__ : "";
 const worker = self as unknown as DedicatedWorkerGlobalScope;
 const post = (notice: Notice) => worker.postMessage(notice);
 let connection: Connection | undefined;
@@ -66,7 +70,7 @@ function abortStream() {
 function request(path: string, body: BodyInit, signal: AbortSignal) {
   const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
   if (connection?.routeToken) headers.Authorization = "Bearer " + connection.routeToken;
-  return fetch("/v1/remote/" + path, {
+  return fetch(apiOrigin + "/v1/remote/" + path, {
     method: "POST",
     body,
     headers,
