@@ -16,6 +16,6 @@
 
 ## Merge reviewer handoff
 
-The [integration table](design.md#track-3b-integration-and-merge-handoff) identifies the owner and observable result for each boundary. Review the [capability delta](specs/ai-review-workflow/spec.md) alongside the [operator Skill](../../../.agents/skills/ai-review/SKILL.md). The Track 3b boxes stay open for the branch that implements the runtime. Product tests, live model calls and Composer acceptance are **NOT_RUN** for Track 3a.
+Start with the [merge reviewer handoff](handoff.md) for source locations and the product acceptance walkthrough. The [integration table](design.md#track-3b-integration-and-merge-handoff) identifies the owner and observable result for each boundary. Review the [capability delta](specs/ai-review-workflow/spec.md) alongside the [operator Skill](../../../.agents/skills/ai-review/SKILL.md). The Track 3b boxes stay open for the branch that implements the runtime. Product tests, live model calls and Composer acceptance are **NOT_RUN** for Track 3a.
 
-Track 3a passed `openspec validate add-ai-review-workflow --type change --strict --no-interactive`, Skill metadata validation, local link and anchor checks, `vp fmt --check` for the eight files, and the staged scope and whitespace checks.
+The original eight-file delivery at `de01fd9` passed strict OpenSpec validation, Skill metadata validation, local link and anchor checks, `vp fmt --check`, and the staged scope and whitespace checks.

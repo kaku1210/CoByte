@@ -48,7 +48,7 @@ An explicitly delegated review at a sub-scope follows the same protocol. Its rec
 
 ## Track 3b integration and merge handoff
 
-Merge reviewers can assess Track 3a from the delta, the two Skill references and the [checklist](tasks.md). It adds no runtime dependencies. Leave the Composer, coordinator, usage views and shared development status to their owning tracks. After Track 2 merges, the Track 3b implementer should map the following logical data to the merged contracts. These names describe information crossing the boundary and do not reserve new TypeScript types or storage.
+The [merge reviewer handoff](handoff.md) maps these responsibilities to source locations and a user-facing acceptance walkthrough. Track 3a adds no runtime dependencies. Leave the Composer, coordinator, usage views and shared development status to their owning tracks. After Track 2 merges, the Track 3b implementer should map the following logical data to the merged contracts. These names describe information crossing the boundary and do not reserve new TypeScript types or storage.
 
 Use the [routing contract](../add-coordinator-auto-routing/specs/coordinator-auto-routing/spec.md) for parent ownership and target resolution, and the [task accounting contract](../add-coordinator-auto-routing/specs/coordinator-task-accounting/spec.md) for usage and fees.
 

@@ -23,4 +23,4 @@ None. The existing [coordinator proposal](../add-coordinator-auto-routing/propos
 
 ## Impact
 
-Track 3a adds files under this change and the project Skill directory. A host with an appropriate reviewer connection can use the Skill directly. A host that cannot establish isolation can still prepare the packet and report the outstanding handoff. The [design and merge handoff](design.md) identify the runtime dependencies. The [requirements](specs/ai-review-workflow/spec.md) and [task checklist](tasks.md) separate document acceptance from observable product acceptance.
+Track 3a adds files under this change and the project Skill directory. A host with an appropriate reviewer connection can use the Skill directly. A host that cannot establish isolation can still prepare the packet and report the outstanding handoff. The [merge reviewer handoff](handoff.md) maps the button, Settings and provider call to source locations and includes an end-to-end acceptance walkthrough. The [requirements](specs/ai-review-workflow/spec.md) and [task checklist](tasks.md) separate document acceptance from observable product acceptance.
