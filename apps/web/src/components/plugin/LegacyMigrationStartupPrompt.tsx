@@ -93,7 +93,10 @@ export function LegacyMigrationStartupPrompt() {
         (best.threadCount ?? 0) > 0 ||
         best.categories.some(
           (cat) =>
-            (cat.category === "acpRuntime" || cat.category === "providerAuth") && cat.available,
+            (cat.category === "acpRuntime" ||
+              cat.category === "providerAuth" ||
+              cat.category === "antigravitySessions") &&
+            cat.available,
         );
       if (!hasMigratableContent) return;
       setScanPayload(payload);

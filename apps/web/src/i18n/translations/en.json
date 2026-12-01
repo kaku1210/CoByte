@@ -6469,6 +6469,7 @@
   "466163d68887613f": "Provider Secrets",
   "ac0589ddd56ffc92": "Provider Accounts (Antigravity / Codex)",
   "36fc8ea78e6e4567": "Antigravity ACP Runtime",
+  "acdf0eb06fb1f249": "Antigravity Session Context",
   "1f9a2469310397f6": "Failed to scan local ByteDock / T3 Code Plus / T3 Code directories.",
   "604eb088d4da8100": "Import succeeded, but automatic restart failed. Please restart CoByte.",
   "cc22c9da2d5205f6": "Legacy read-only import failed.",

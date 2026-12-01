@@ -69,6 +69,7 @@ const VALID_LEGACY_CATEGORIES = new Set<LegacyImportCategory>([
   "secrets",
   "providerAuth",
   "acpRuntime",
+  "antigravitySessions",
 ]);
 
 const VALID_UI_PRIMITIVES = new Set<string>([
@@ -1491,7 +1492,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           code: "invalid_config",
           pluginId: "builtin.legacy-importer",
           message:
-            'legacy_import requires non-empty sourceBaseDir and valid categories (subset of "settings" | "keybindings" | "themes" | "stateDb" | "attachments" | "usageDb" | "secrets" | "providerAuth" | "acpRuntime").',
+            'legacy_import requires non-empty sourceBaseDir and valid categories (subset of "settings" | "keybindings" | "themes" | "stateDb" | "attachments" | "usageDb" | "secrets" | "providerAuth" | "acpRuntime" | "antigravitySessions").',
         });
       }
       const overwrite = input.overwrite ?? true;

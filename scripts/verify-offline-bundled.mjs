@@ -217,7 +217,13 @@ try {
     .sort((a, b) => a.id.localeCompare(b.id));
   NodeAssert.deepEqual(
     bundled.map((p) => p.id),
-    ["official.preview", "official.scm-github", "official.scm-gitlab", "official.snapshot"],
+    [
+      "builtin.legacy-importer",
+      "official.preview",
+      "official.scm-github",
+      "official.scm-gitlab",
+      "official.snapshot",
+    ],
   );
   for (const p of bundled) {
     NodeAssert.ok(

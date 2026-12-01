@@ -9,7 +9,8 @@ export type LegacyImportCategory =
   | "usageDb"
   | "secrets"
   | "providerAuth"
-  | "acpRuntime";
+  | "acpRuntime"
+  | "antigravitySessions";
 
 export interface LegacyCategorySummary {
   readonly category: LegacyImportCategory;
@@ -34,6 +35,7 @@ export interface LegacySourceScanResult {
 export interface LegacyImportOptions {
   readonly sourceBaseDir: string;
   readonly sourceBrand?: LegacySourceBrand | undefined;
+  readonly supplementarySourceDirs?: ReadonlyArray<string> | undefined;
   readonly targetStateDir: string;
   readonly targetBaseDir?: string | undefined;
   readonly categories: ReadonlyArray<LegacyImportCategory>;
@@ -68,6 +70,7 @@ export interface LegacyImporterRuntime {
   readonly scanLegacySourceReadOnly: (input: {
     readonly baseDir: string;
     readonly brand?: LegacySourceBrand;
+    readonly supplementarySourceDirs?: ReadonlyArray<string>;
   }) => LegacySourceScanResult;
   readonly hasLegacyImportReceipt: (targetStateDir: string) => boolean;
   readonly runLegacyReadOnlyImport: (options: LegacyImportOptions) => Promise<LegacyImportReport>;

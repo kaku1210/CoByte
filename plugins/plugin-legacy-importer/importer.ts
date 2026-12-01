@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Read-only legacy importer inspects filesystem paths and snapshots SQLite via node:sqlite.
 // @effect-diagnostics globalDate:off -- Import receipts stamp wall-clock ISO timestamps.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -44,11 +45,15 @@ const PENDING_USAGE_DB_FILENAME = "usage-estimates.sqlite.pending-import";
 const LEGACY_IMPORT_RECEIPT_FILENAME = "legacy-import-receipt.json";
 const ACP_RELEASE_ID_PATTERN = /^[a-f0-9]{64}$/u;
 const ANTIGRAVITY_TOKEN_FILENAMES = ["antigravity-oauth-token", "acp_token.json"] as const;
-const ANTIGRAVITY_PROFILE_AUTH_FILES = [
-  "antigravity-oauth-token",
-  "acp_token.json",
+const ANTIGRAVITY_PROFILE_METADATA_FILES = [
   "settings.json",
+  "installation_id",
+  "jetski_state.pbtxt",
 ] as const;
+const ANTIGRAVITY_PROFILE_ROOT_FILES = ["t3-runtime-modes.json"] as const;
+const ANTIGRAVITY_SESSION_SUBDIRS = ["conversations", "brain"] as const;
+const ANTIGRAVITY_SESSION_DB_FILENAME = "conversation_summaries.db";
+const ANTIGRAVITY_SESSION_EXTRA_FILES = ["jetbox_summaries_proto.pb"] as const;
 const CODEX_SHADOW_AUTH_FILENAME = "auth.json";
 
 function resolveUserdataDir(baseDir: string): string {
@@ -213,6 +218,132 @@ function inspectAcpRuntimeReadOnly(
   };
 }
 
+interface SupplementarySourceRef {
+  readonly brand: LegacySourceBrand;
+  readonly baseDir: string;
+  readonly userdataDir: string;
+}
+
+function legacyBrandDisplayName(brand: LegacySourceBrand): string {
+  switch (brand) {
+    case "bytedock":
+      return "ByteDock";
+    case "t3-plus":
+      return "T3 Code Plus";
+    case "t3":
+      return "T3 Code";
+    case "custom":
+      return "custom source";
+  }
+}
+
+/**
+ * Resolves sibling read-only legacy sources for supplementing Antigravity profiles whose token
+ * is absent in the primary source. Uses the parent of the primary legacy root so isolated test
+ * directories never touch the real user home.
+ */
+function resolveSupplementarySources(
+  primaryBaseDir: string,
+  explicitDirs?: ReadonlyArray<string>,
+): ReadonlyArray<SupplementarySourceRef> {
+  const primaryRoot = resolveLegacyRootDir(primaryBaseDir);
+  const primaryUserdata = NodePath.resolve(resolveUserdataDir(primaryBaseDir));
+  const candidates: Array<{ readonly baseDir: string; readonly brand: LegacySourceBrand }> = [];
+
+  if (explicitDirs !== undefined) {
+    for (const dir of explicitDirs) {
+      const trimmed = dir.trim();
+      if (!trimmed) continue;
+      candidates.push({ baseDir: trimmed, brand: inferLegacySourceBrand(trimmed) });
+    }
+  } else if (inferLegacySourceBrand(primaryBaseDir) !== "custom") {
+    const parentHome = NodePath.dirname(primaryRoot);
+    for (const candidate of resolveLegacyReadOnlyImportCandidates(parentHome, NodePath.join)) {
+      candidates.push({ baseDir: candidate.baseDir, brand: candidate.sourceBrand });
+    }
+  }
+
+  const seen = new Set<string>([primaryUserdata.toLowerCase()]);
+  const result: Array<SupplementarySourceRef> = [];
+  for (const candidate of candidates) {
+    if (!NodeFS.existsSync(candidate.baseDir) || isSymbolicLinkSafe(candidate.baseDir)) continue;
+    const userdataDir = NodePath.resolve(resolveUserdataDir(candidate.baseDir));
+    const key = userdataDir.toLowerCase();
+    if (seen.has(key) || !NodeFS.existsSync(userdataDir) || isSymbolicLinkSafe(userdataDir)) {
+      continue;
+    }
+    seen.add(key);
+    result.push({
+      brand: candidate.brand,
+      baseDir: candidate.baseDir,
+      userdataDir,
+    });
+  }
+  return result;
+}
+
+function readSafeFileStat(filePath: string): NodeFS.Stats | null {
+  if (!NodeFS.existsSync(filePath) || isSymbolicLinkSafe(filePath)) return null;
+  try {
+    const stat = NodeFS.statSync(filePath);
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSafeDirExists(dirPath: string): boolean {
+  if (!NodeFS.existsSync(dirPath) || isSymbolicLinkSafe(dirPath)) return false;
+  try {
+    return NodeFS.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function hasAntigravityTokenFile(acpDir: string): boolean {
+  return ANTIGRAVITY_TOKEN_FILENAMES.some(
+    (filename) => readSafeFileStat(NodePath.join(acpDir, filename)) !== null,
+  );
+}
+
+/** Collects Antigravity profile hashes present on disk or declared in settings.json. */
+function collectExpectedAntigravityProfileHashes(userdataDir: string): ReadonlyArray<string> {
+  const hashes = new Set<string>();
+  const antigravityRoot = NodePath.join(userdataDir, "providers", "antigravity");
+  if (readSafeDirExists(antigravityRoot)) {
+    try {
+      for (const entry of NodeFS.readdirSync(antigravityRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        hashes.add(entry.name);
+      }
+    } catch {
+      // Ignore unreadable directory during read-only scan.
+    }
+  }
+
+  const settingsPath = NodePath.join(userdataDir, "settings.json");
+  if (readSafeFileStat(settingsPath) !== null) {
+    try {
+      const parsed = JSON.parse(NodeFS.readFileSync(settingsPath, "utf8")) as {
+        readonly providerInstances?: Readonly<Record<string, { readonly driver?: unknown }>>;
+      };
+      if (parsed.providerInstances && typeof parsed.providerInstances === "object") {
+        for (const [instanceId, cfg] of Object.entries(parsed.providerInstances)) {
+          if (cfg?.driver === "antigravity" && instanceId.trim().length > 0) {
+            const hash = NodeCrypto.createHash("sha256").update(instanceId).digest("hex");
+            hashes.add(hash);
+          }
+        }
+      }
+    } catch {
+      // Malformed settings.json should not break read-only scanning.
+    }
+  }
+
+  return [...hashes].sort();
+}
+
 interface ProviderAuthFileEntry {
   readonly relSegments: ReadonlyArray<string>;
   readonly sourcePath: string;
@@ -222,6 +353,8 @@ interface ProviderAuthFileEntry {
 interface ProviderAuthScanResult {
   readonly available: boolean;
   readonly antigravityAccounts: number;
+  readonly supplementedAntigravityAccounts: number;
+  readonly supplementedFromBrands: ReadonlyArray<LegacySourceBrand>;
   readonly codexAccounts: number;
   readonly files: ReadonlyArray<ProviderAuthFileEntry>;
   readonly fileCount: number;
@@ -229,96 +362,106 @@ interface ProviderAuthScanResult {
 }
 
 /**
- * Inspects isolated provider sign-in files under `<userdata>/providers/` strictly read-only.
- * Copies only per-account auth files (Antigravity OAuth tokens + settings, Codex shadow auth)
- * and deliberately skips caches, logs, brain artifacts, and junctions.
+ * Inspects `<userdata>/providers/` read-only for auth/metadata files, and supplements any
+ * Antigravity profile missing a token from sibling legacy sources without overwriting primary tokens.
  */
-function inspectProviderAuthReadOnly(userdataDir: string): ProviderAuthScanResult {
-  const providersDir = NodePath.join(userdataDir, "providers");
+function inspectProviderAuthReadOnly(
+  userdataDir: string,
+  supplementarySources: ReadonlyArray<SupplementarySourceRef> = [],
+): ProviderAuthScanResult {
   const files: Array<ProviderAuthFileEntry> = [];
   let antigravityAccounts = 0;
+  let supplementedAntigravityAccounts = 0;
+  const supplementedBrands = new Set<LegacySourceBrand>();
   let codexAccounts = 0;
 
-  if (!NodeFS.existsSync(providersDir) || isSymbolicLinkSafe(providersDir)) {
-    return {
-      available: false,
-      antigravityAccounts: 0,
-      codexAccounts: 0,
-      files: [],
-      fileCount: 0,
-      totalBytes: 0,
-    };
-  }
+  const antigravityRoot = NodePath.join(userdataDir, "providers", "antigravity");
+  const expectedHashes = collectExpectedAntigravityProfileHashes(userdataDir);
 
-  const antigravityRoot = NodePath.join(providersDir, "antigravity");
-  if (
-    NodeFS.existsSync(antigravityRoot) &&
-    !isSymbolicLinkSafe(antigravityRoot) &&
-    NodeFS.statSync(antigravityRoot).isDirectory()
-  ) {
-    let profileEntries: ReadonlyArray<NodeFS.Dirent> = [];
-    try {
-      profileEntries = NodeFS.readdirSync(antigravityRoot, { withFileTypes: true });
-    } catch {
-      profileEntries = [];
-    }
-    for (const profileEntry of profileEntries) {
-      if (!profileEntry.isDirectory() || profileEntry.isSymbolicLink()) continue;
-      const profileDir = NodePath.join(antigravityRoot, profileEntry.name);
-      const acpDir = NodePath.join(profileDir, "antigravity-acp");
-      if (!NodeFS.existsSync(acpDir) || isSymbolicLinkSafe(acpDir)) continue;
-      try {
-        if (!NodeFS.statSync(acpDir).isDirectory()) continue;
-      } catch {
-        continue;
-      }
+  for (const profileHash of expectedHashes) {
+    const primaryProfileDir = NodePath.join(antigravityRoot, profileHash);
+    const primaryAcpDir = NodePath.join(primaryProfileDir, "antigravity-acp");
+    const primaryHasToken =
+      readSafeDirExists(primaryAcpDir) && hasAntigravityTokenFile(primaryAcpDir);
 
-      const hasToken = ANTIGRAVITY_TOKEN_FILENAMES.some((filename) => {
-        const candidate = NodePath.join(acpDir, filename);
-        if (!NodeFS.existsSync(candidate) || isSymbolicLinkSafe(candidate)) return false;
-        try {
-          return NodeFS.statSync(candidate).isFile();
-        } catch {
-          return false;
+    let tokenSource: { readonly profileDir: string; readonly acpDir: string } | null = null;
+    let supplementedBrand: LegacySourceBrand | null = null;
+
+    if (primaryHasToken) {
+      tokenSource = { profileDir: primaryProfileDir, acpDir: primaryAcpDir };
+    } else {
+      for (const sup of supplementarySources) {
+        const supProfileDir = NodePath.join(
+          sup.userdataDir,
+          "providers",
+          "antigravity",
+          profileHash,
+        );
+        const supAcpDir = NodePath.join(supProfileDir, "antigravity-acp");
+        if (readSafeDirExists(supAcpDir) && hasAntigravityTokenFile(supAcpDir)) {
+          tokenSource = { profileDir: supProfileDir, acpDir: supAcpDir };
+          supplementedBrand = sup.brand;
+          break;
         }
+      }
+    }
+
+    if (!tokenSource) continue;
+
+    let accountHasFiles = false;
+    for (const filename of ANTIGRAVITY_TOKEN_FILENAMES) {
+      const candidate = NodePath.join(tokenSource.acpDir, filename);
+      const stat = readSafeFileStat(candidate);
+      if (!stat) continue;
+      files.push({
+        relSegments: ["providers", "antigravity", profileHash, "antigravity-acp", filename],
+        sourcePath: candidate,
+        bytes: stat.size,
       });
-      if (!hasToken) continue;
+      accountHasFiles = true;
+    }
 
-      let accountHasFiles = false;
-      for (const filename of ANTIGRAVITY_PROFILE_AUTH_FILES) {
-        const candidate = NodePath.join(acpDir, filename);
-        if (!NodeFS.existsSync(candidate) || isSymbolicLinkSafe(candidate)) continue;
-        try {
-          const stat = NodeFS.statSync(candidate);
-          if (!stat.isFile()) continue;
-          files.push({
-            relSegments: [
-              "providers",
-              "antigravity",
-              profileEntry.name,
-              "antigravity-acp",
-              filename,
-            ],
-            sourcePath: candidate,
-            bytes: stat.size,
-          });
-          accountHasFiles = true;
-        } catch {
-          // Ignore unreadable transient files during read-only scan.
-        }
-      }
-      if (accountHasFiles) {
-        antigravityAccounts += 1;
+    for (const filename of ANTIGRAVITY_PROFILE_METADATA_FILES) {
+      const primaryCandidate = NodePath.join(primaryAcpDir, filename);
+      const fallbackCandidate = NodePath.join(tokenSource.acpDir, filename);
+      const primaryStat = readSafeFileStat(primaryCandidate);
+      const stat = primaryStat ?? readSafeFileStat(fallbackCandidate);
+      const chosenPath = primaryStat ? primaryCandidate : fallbackCandidate;
+      if (!stat) continue;
+      files.push({
+        relSegments: ["providers", "antigravity", profileHash, "antigravity-acp", filename],
+        sourcePath: chosenPath,
+        bytes: stat.size,
+      });
+      accountHasFiles = true;
+    }
+
+    for (const filename of ANTIGRAVITY_PROFILE_ROOT_FILES) {
+      const primaryCandidate = NodePath.join(primaryProfileDir, filename);
+      const fallbackCandidate = NodePath.join(tokenSource.profileDir, filename);
+      const primaryStat = readSafeFileStat(primaryCandidate);
+      const stat = primaryStat ?? readSafeFileStat(fallbackCandidate);
+      const chosenPath = primaryStat ? primaryCandidate : fallbackCandidate;
+      if (!stat) continue;
+      files.push({
+        relSegments: ["providers", "antigravity", profileHash, filename],
+        sourcePath: chosenPath,
+        bytes: stat.size,
+      });
+      accountHasFiles = true;
+    }
+
+    if (accountHasFiles) {
+      antigravityAccounts += 1;
+      if (supplementedBrand !== null) {
+        supplementedAntigravityAccounts += 1;
+        supplementedBrands.add(supplementedBrand);
       }
     }
   }
 
-  const codexRoot = NodePath.join(providersDir, "codex");
-  if (
-    NodeFS.existsSync(codexRoot) &&
-    !isSymbolicLinkSafe(codexRoot) &&
-    NodeFS.statSync(codexRoot).isDirectory()
-  ) {
+  const codexRoot = NodePath.join(userdataDir, "providers", "codex");
+  if (readSafeDirExists(codexRoot)) {
     let instanceEntries: ReadonlyArray<NodeFS.Dirent> = [];
     try {
       instanceEntries = NodeFS.readdirSync(codexRoot, { withFileTypes: true });
@@ -328,27 +471,22 @@ function inspectProviderAuthReadOnly(userdataDir: string): ProviderAuthScanResul
     for (const instanceEntry of instanceEntries) {
       if (!instanceEntry.isDirectory() || instanceEntry.isSymbolicLink()) continue;
       const shadowDir = NodePath.join(codexRoot, instanceEntry.name, "shadow");
-      if (!NodeFS.existsSync(shadowDir) || isSymbolicLinkSafe(shadowDir)) continue;
+      if (!readSafeDirExists(shadowDir)) continue;
       const authFile = NodePath.join(shadowDir, CODEX_SHADOW_AUTH_FILENAME);
-      if (!NodeFS.existsSync(authFile) || isSymbolicLinkSafe(authFile)) continue;
-      try {
-        const stat = NodeFS.statSync(authFile);
-        if (!stat.isFile()) continue;
-        files.push({
-          relSegments: [
-            "providers",
-            "codex",
-            instanceEntry.name,
-            "shadow",
-            CODEX_SHADOW_AUTH_FILENAME,
-          ],
-          sourcePath: authFile,
-          bytes: stat.size,
-        });
-        codexAccounts += 1;
-      } catch {
-        // Ignore unreadable transient files during read-only scan.
-      }
+      const stat = readSafeFileStat(authFile);
+      if (!stat) continue;
+      files.push({
+        relSegments: [
+          "providers",
+          "codex",
+          instanceEntry.name,
+          "shadow",
+          CODEX_SHADOW_AUTH_FILENAME,
+        ],
+        sourcePath: authFile,
+        bytes: stat.size,
+      });
+      codexAccounts += 1;
     }
   }
 
@@ -356,6 +494,8 @@ function inspectProviderAuthReadOnly(userdataDir: string): ProviderAuthScanResul
   return {
     available: files.length > 0,
     antigravityAccounts,
+    supplementedAntigravityAccounts,
+    supplementedFromBrands: [...supplementedBrands],
     codexAccounts,
     files,
     fileCount: files.length,
@@ -366,14 +506,123 @@ function inspectProviderAuthReadOnly(userdataDir: string): ProviderAuthScanResul
 function formatProviderAuthDetail(meta: ProviderAuthScanResult): string {
   const parts: Array<string> = [];
   if (meta.antigravityAccounts > 0) {
-    parts.push(
-      `${meta.antigravityAccounts} Antigravity ${meta.antigravityAccounts === 1 ? "account" : "accounts"}`,
-    );
+    const base = `${meta.antigravityAccounts} Antigravity ${meta.antigravityAccounts === 1 ? "account" : "accounts"}`;
+    if (meta.supplementedAntigravityAccounts > 0) {
+      const fromLabels = meta.supplementedFromBrands.map(legacyBrandDisplayName).join("/");
+      parts.push(
+        `${base} (${meta.supplementedAntigravityAccounts} supplemented from ${fromLabels})`,
+      );
+    } else {
+      parts.push(base);
+    }
   }
   if (meta.codexAccounts > 0) {
     parts.push(`${meta.codexAccounts} Codex ${meta.codexAccounts === 1 ? "account" : "accounts"}`);
   }
   return parts.length > 0 ? parts.join(" · ") : "Antigravity / Codex account sign-in tokens";
+}
+
+interface AntigravitySessionProfileEntry {
+  readonly profileHash: string;
+  readonly sourceAcpDir: string;
+  readonly hasConversations: boolean;
+  readonly hasBrain: boolean;
+  readonly hasSummaryDb: boolean;
+  readonly extraFiles: ReadonlyArray<string>;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+}
+
+interface AntigravitySessionsScanResult {
+  readonly available: boolean;
+  readonly profileCount: number;
+  readonly profiles: ReadonlyArray<AntigravitySessionProfileEntry>;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+}
+
+/**
+ * Inspects native Antigravity session continuation directories (`conversations/`, `brain/`,
+ * `conversation_summaries.db`, `jetbox_summaries_proto.pb`) strictly read-only.
+ */
+function inspectAntigravitySessionsReadOnly(userdataDir: string): AntigravitySessionsScanResult {
+  const antigravityRoot = NodePath.join(userdataDir, "providers", "antigravity");
+  if (!readSafeDirExists(antigravityRoot)) {
+    return { available: false, profileCount: 0, profiles: [], fileCount: 0, totalBytes: 0 };
+  }
+
+  let profileEntries: ReadonlyArray<NodeFS.Dirent> = [];
+  try {
+    profileEntries = NodeFS.readdirSync(antigravityRoot, { withFileTypes: true });
+  } catch {
+    profileEntries = [];
+  }
+
+  const profiles: Array<AntigravitySessionProfileEntry> = [];
+  let totalFiles = 0;
+  let totalBytes = 0;
+
+  for (const profileEntry of profileEntries) {
+    if (!profileEntry.isDirectory() || profileEntry.isSymbolicLink()) continue;
+    const acpDir = NodePath.join(antigravityRoot, profileEntry.name, "antigravity-acp");
+    if (!readSafeDirExists(acpDir)) continue;
+
+    let profileFiles = 0;
+    let profileBytes = 0;
+    let hasConversations = false;
+    let hasBrain = false;
+
+    for (const subDirName of ANTIGRAVITY_SESSION_SUBDIRS) {
+      const subDirPath = NodePath.join(acpDir, subDirName);
+      if (!readSafeDirExists(subDirPath)) continue;
+      const stat = measurePathStats(subDirPath);
+      if (stat.fileCount > 0) {
+        if (subDirName === "conversations") hasConversations = true;
+        if (subDirName === "brain") hasBrain = true;
+        profileFiles += stat.fileCount;
+        profileBytes += stat.totalBytes;
+      }
+    }
+
+    const summaryDbStat = readSafeFileStat(NodePath.join(acpDir, ANTIGRAVITY_SESSION_DB_FILENAME));
+    const hasSummaryDb = summaryDbStat !== null;
+    if (summaryDbStat) {
+      profileFiles += 1;
+      profileBytes += summaryDbStat.size;
+    }
+
+    const extraFiles: Array<string> = [];
+    for (const filename of ANTIGRAVITY_SESSION_EXTRA_FILES) {
+      const stat = readSafeFileStat(NodePath.join(acpDir, filename));
+      if (!stat) continue;
+      extraFiles.push(filename);
+      profileFiles += 1;
+      profileBytes += stat.size;
+    }
+
+    if (profileFiles > 0) {
+      profiles.push({
+        profileHash: profileEntry.name,
+        sourceAcpDir: acpDir,
+        hasConversations,
+        hasBrain,
+        hasSummaryDb,
+        extraFiles,
+        fileCount: profileFiles,
+        totalBytes: profileBytes,
+      });
+      totalFiles += profileFiles;
+      totalBytes += profileBytes;
+    }
+  }
+
+  return {
+    available: profiles.length > 0,
+    profileCount: profiles.length,
+    profiles,
+    fileCount: totalFiles,
+    totalBytes,
+  };
 }
 
 /** Returns true when a legacy read-only import receipt already exists in the CoByte state dir. */
@@ -404,6 +653,7 @@ function measurePathStats(targetPath: string): {
       continue;
     }
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
       if (LEGACY_IMPORT_DENYLIST.has(entry.name)) continue;
       const full = NodePath.join(current, entry.name);
       if (entry.isDirectory()) {
@@ -488,6 +738,7 @@ function inspectSqliteCountsReadOnly(dbPath: string): {
 export function scanLegacySourceReadOnly(input: {
   readonly baseDir: string;
   readonly brand?: LegacySourceBrand | undefined;
+  readonly supplementarySourceDirs?: ReadonlyArray<string> | undefined;
 }): LegacySourceScanResult {
   const brand: LegacySourceBrand = input.brand ?? inferLegacySourceBrand(input.baseDir);
 
@@ -506,6 +757,10 @@ export function scanLegacySourceReadOnly(input: {
   }
 
   const userdataDir = resolveUserdataDir(input.baseDir);
+  const supplementarySources = resolveSupplementarySources(
+    input.baseDir,
+    input.supplementarySourceDirs,
+  );
   const excludedTelemetryItems: Array<string> = [];
   for (const name of LEGACY_IMPORT_DENYLIST) {
     if (NodeFS.existsSync(NodePath.join(userdataDir, name))) {
@@ -529,8 +784,9 @@ export function scanLegacySourceReadOnly(input: {
   const attachmentsStat = measurePathStats(NodePath.join(userdataDir, "attachments"));
   const usageDbStat = measurePathStats(NodePath.join(userdataDir, "usage-estimates.sqlite"));
   const secretsStat = measurePathStats(NodePath.join(userdataDir, "secrets"));
-  const providerAuthMeta = inspectProviderAuthReadOnly(userdataDir);
+  const providerAuthMeta = inspectProviderAuthReadOnly(userdataDir, supplementarySources);
   const acpMeta = inspectAcpRuntimeReadOnly(resolveLegacyRootDir(input.baseDir));
+  const antigravitySessionsMeta = inspectAntigravitySessionsReadOnly(userdataDir);
 
   const categories: ReadonlyArray<LegacyCategorySummary> = [
     {
@@ -601,6 +857,15 @@ export function scanLegacySourceReadOnly(input: {
         ? `Antigravity ACP${acpMeta.version ? ` v${acpMeta.version}` : ""} (${acpMeta.platformArch})`
         : `Antigravity ACP (${acpMeta.platformArch})`,
     },
+    {
+      category: "antigravitySessions",
+      available: antigravitySessionsMeta.available,
+      fileCount: antigravitySessionsMeta.fileCount,
+      totalBytes: antigravitySessionsMeta.totalBytes,
+      detail: antigravitySessionsMeta.available
+        ? `${antigravitySessionsMeta.profileCount} Antigravity ${antigravitySessionsMeta.profileCount === 1 ? "profile" : "profiles"} (conversations + brain)`
+        : "Antigravity conversations/ & brain/",
+    },
   ];
 
   return {
@@ -613,7 +878,8 @@ export function scanLegacySourceReadOnly(input: {
       settingsFiles > 0 ||
       keybindingsStat.fileCount > 0 ||
       providerAuthMeta.available ||
-      acpMeta.available,
+      acpMeta.available ||
+      antigravitySessionsMeta.available,
     projectCount: sqliteMeta.projectCount,
     threadCount: sqliteMeta.threadCount,
     categories,
@@ -685,32 +951,60 @@ async function copyDirectorySafe(
 
 // VACUUM INTO is synchronous. Running it on the RPC thread drops the desktop heartbeat on large databases.
 // Like the server's V1 snapshot worker, this uses only Node built-ins so the packaged app needs no worker asset.
-const snapshotWorkerSource = `
+const snapshotBatchWorkerSource = `
 const { workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync(workerData.sourceDbPath, { readOnly: true });
-try {
-  db.prepare("VACUUM INTO ?").run(workerData.tmpPath);
-} finally {
-  db.close();
+for (const item of workerData.items) {
+  const db = new DatabaseSync(item.sourceDbPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    db.prepare("VACUUM INTO ?").run(item.tmpPath);
+  } finally {
+    db.close();
+  }
 }
 `;
 
-/** Publishes a consistent, compact snapshot of the source, including committed WAL pages. */
-async function snapshotSqliteReadOnly(
-  sourceDbPath: string,
-  destinationPath: string,
-): Promise<number> {
-  NodeFS.mkdirSync(NodePath.dirname(destinationPath), { recursive: true });
-  const tmpPath = `${destinationPath}.vacuum-tmp`;
-  if (NodeFS.existsSync(tmpPath)) {
-    NodeFS.rmSync(tmpPath, { force: true });
+const SQLITE_HEADER_MAGIC = Buffer.from("SQLite format 3\0", "ascii");
+
+function isSqliteDatabaseFile(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = NodeFS.openSync(filePath, "r");
+    const header = Buffer.alloc(16);
+    const bytesRead = NodeFS.readSync(fd, header, 0, 16, 0);
+    return bytesRead === 16 && header.equals(SQLITE_HEADER_MAGIC);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {
+        // Ignore close error on read-only descriptor.
+      }
+    }
   }
+}
+
+/** Publishes consistent, compact snapshots of one or more SQLite sources, folding WAL pages in one worker. */
+async function snapshotSqliteBatchReadOnly(
+  pairs: ReadonlyArray<{ readonly sourceDbPath: string; readonly destinationPath: string }>,
+): Promise<{ readonly filesCopied: number; readonly bytesCopied: number }> {
+  if (pairs.length === 0) return { filesCopied: 0, bytesCopied: 0 };
+  const items = pairs.map((pair) => {
+    NodeFS.mkdirSync(NodePath.dirname(pair.destinationPath), { recursive: true });
+    const tmpPath = `${pair.destinationPath}.vacuum-tmp`;
+    if (NodeFS.existsSync(tmpPath)) {
+      NodeFS.rmSync(tmpPath, { force: true });
+    }
+    return { ...pair, tmpPath };
+  });
   try {
     await new Promise<void>((resolve, reject) => {
-      const worker = new NodeWorkerThreads.Worker(snapshotWorkerSource, {
+      const worker = new NodeWorkerThreads.Worker(snapshotBatchWorkerSource, {
         eval: true,
-        workerData: { sourceDbPath, tmpPath },
+        workerData: { items },
       });
       worker.once("error", reject);
       worker.once("exit", (code) => {
@@ -718,11 +1012,26 @@ async function snapshotSqliteReadOnly(
         else reject(new Error(`Legacy SQLite snapshot worker exited with code ${code}.`));
       });
     });
-    await NodeFS.promises.rename(tmpPath, destinationPath);
+    let bytesCopied = 0;
+    for (const item of items) {
+      await NodeFS.promises.rename(item.tmpPath, item.destinationPath);
+      bytesCopied += NodeFS.statSync(item.destinationPath).size;
+    }
+    return { filesCopied: items.length, bytesCopied };
   } finally {
-    await NodeFS.promises.rm(tmpPath, { force: true });
+    for (const item of items) {
+      await NodeFS.promises.rm(item.tmpPath, { force: true });
+    }
   }
-  return NodeFS.statSync(destinationPath).size;
+}
+
+/** Publishes a consistent, compact snapshot of the source, including committed WAL pages. */
+async function snapshotSqliteReadOnly(
+  sourceDbPath: string,
+  destinationPath: string,
+): Promise<number> {
+  const res = await snapshotSqliteBatchReadOnly([{ sourceDbPath, destinationPath }]);
+  return res.bytesCopied;
 }
 
 const activeImportTargets = new Set<string>();
@@ -916,7 +1225,11 @@ async function copyLegacyCategories(options: LegacyImportOptions): Promise<Legac
       }
 
       case "providerAuth": {
-        const authMeta = inspectProviderAuthReadOnly(sourceUserdataDir);
+        const supplementarySources = resolveSupplementarySources(
+          options.sourceBaseDir,
+          options.supplementarySourceDirs,
+        );
+        const authMeta = inspectProviderAuthReadOnly(sourceUserdataDir, supplementarySources);
         if (!authMeta.available) {
           outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
           break;
@@ -947,6 +1260,135 @@ async function copyLegacyCategories(options: LegacyImportOptions): Promise<Legac
           filesCopied,
           bytesCopied,
           targetPath: targetProvidersDir,
+        });
+        break;
+      }
+
+      case "antigravitySessions": {
+        const sessionsMeta = inspectAntigravitySessionsReadOnly(sourceUserdataDir);
+        if (!sessionsMeta.available) {
+          outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
+          break;
+        }
+        const targetAntigravityDir = NodePath.join(
+          options.targetStateDir,
+          "providers",
+          "antigravity",
+        );
+        if (isSymbolicLinkSafe(targetAntigravityDir)) {
+          throw new Error("Target Antigravity directory must not be a symbolic link.");
+        }
+        let filesCopied = 0;
+        let bytesCopied = 0;
+        const sqlitePairs: Array<{
+          readonly sourceDbPath: string;
+          readonly destinationPath: string;
+        }> = [];
+
+        const prepareSqliteDestination = async (destDb: string): Promise<boolean> => {
+          if (isSymbolicLinkSafe(destDb)) return false;
+          if (NodeFS.existsSync(destDb) && !overwrite) return false;
+          if (NodeFS.existsSync(destDb)) {
+            await NodeFS.promises.copyFile(destDb, `${destDb}.pre-import.bak`);
+            for (const suffix of ["-wal", "-shm"]) {
+              const sidecar = `${destDb}${suffix}`;
+              if (NodeFS.existsSync(sidecar)) {
+                await NodeFS.promises.rm(sidecar, { force: true });
+              }
+            }
+          }
+          return true;
+        };
+
+        for (const profile of sessionsMeta.profiles) {
+          const targetAcpDir = NodePath.join(
+            targetAntigravityDir,
+            profile.profileHash,
+            "antigravity-acp",
+          );
+          if (
+            isSymbolicLinkSafe(targetAcpDir) ||
+            isSymbolicLinkSafe(NodePath.dirname(targetAcpDir))
+          ) {
+            continue;
+          }
+
+          if (profile.hasConversations) {
+            const srcConvDir = NodePath.join(profile.sourceAcpDir, "conversations");
+            const destConvDir = NodePath.join(targetAcpDir, "conversations");
+            if (!isSymbolicLinkSafe(destConvDir)) {
+              await NodeFS.promises.mkdir(destConvDir, { recursive: true });
+              for (const entry of await NodeFS.promises.readdir(srcConvDir, {
+                withFileTypes: true,
+              })) {
+                if (entry.isSymbolicLink() || LEGACY_IMPORT_DENYLIST.has(entry.name)) continue;
+                if (entry.name.endsWith("-wal") || entry.name.endsWith("-shm")) continue;
+                const srcEntry = NodePath.join(srcConvDir, entry.name);
+                const destEntry = NodePath.join(destConvDir, entry.name);
+                if (entry.isDirectory()) {
+                  const res = await copyDirectorySafe(srcEntry, destEntry, overwrite);
+                  filesCopied += res.filesCopied;
+                  bytesCopied += res.bytesCopied;
+                } else if (entry.isFile()) {
+                  if (entry.name.endsWith(".db") && isSqliteDatabaseFile(srcEntry)) {
+                    if (await prepareSqliteDestination(destEntry)) {
+                      sqlitePairs.push({ sourceDbPath: srcEntry, destinationPath: destEntry });
+                    }
+                  } else {
+                    const res = await copyFileSafe(srcEntry, destEntry, overwrite);
+                    if (res.copied) {
+                      filesCopied += 1;
+                      bytesCopied += res.bytes;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if (profile.hasBrain) {
+            const srcBrainDir = NodePath.join(profile.sourceAcpDir, "brain");
+            const destBrainDir = NodePath.join(targetAcpDir, "brain");
+            if (!isSymbolicLinkSafe(destBrainDir)) {
+              const res = await copyDirectorySafe(srcBrainDir, destBrainDir, overwrite);
+              filesCopied += res.filesCopied;
+              bytesCopied += res.bytesCopied;
+            }
+          }
+
+          if (profile.hasSummaryDb) {
+            const srcDb = NodePath.join(profile.sourceAcpDir, ANTIGRAVITY_SESSION_DB_FILENAME);
+            const destDb = NodePath.join(targetAcpDir, ANTIGRAVITY_SESSION_DB_FILENAME);
+            if (isSqliteDatabaseFile(srcDb) && (await prepareSqliteDestination(destDb))) {
+              sqlitePairs.push({ sourceDbPath: srcDb, destinationPath: destDb });
+            }
+          }
+
+          for (const filename of profile.extraFiles) {
+            const srcFile = NodePath.join(profile.sourceAcpDir, filename);
+            const destFile = NodePath.join(targetAcpDir, filename);
+            if (isSymbolicLinkSafe(destFile)) continue;
+            const res = await copyFileSafe(srcFile, destFile, overwrite);
+            if (res.copied) {
+              filesCopied += 1;
+              bytesCopied += res.bytes;
+            }
+          }
+        }
+
+        const sqliteRes = await snapshotSqliteBatchReadOnly(sqlitePairs);
+        filesCopied += sqliteRes.filesCopied;
+        bytesCopied += sqliteRes.bytesCopied;
+
+        if (filesCopied > 0 && deferLockedStateDb) {
+          restartRequired = true;
+        }
+        outcomes.push({
+          category,
+          status: filesCopied > 0 ? "imported" : "skipped-exists",
+          filesCopied,
+          bytesCopied,
+          targetPath: targetAntigravityDir,
         });
         break;
       }

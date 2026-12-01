@@ -6474,6 +6474,7 @@
   "466163d68887613f": "模型提供方密钥",
   "ac0589ddd56ffc92": "Provider 账号登录态（Antigravity / Codex）",
   "36fc8ea78e6e4567": "Antigravity ACP 运行环境",
+  "acdf0eb06fb1f249": "Antigravity 底层续聊会话",
   "1f9a2469310397f6": "扫描本地 ByteDock / T3 Code Plus / T3 Code 目录失败。",
   "604eb088d4da8100": "导入成功，但自动重启失败，请手动重启 CoByte。",
   "cc22c9da2d5205f6": "只读迁移导入失败。",

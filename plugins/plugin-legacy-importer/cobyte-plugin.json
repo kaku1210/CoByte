@@ -9,6 +9,7 @@
   "runtimeKind": "pure-js",
   "execution": "trusted-worker",
   "trust": "builtin",
+  "defaultEnabled": true,
   "entry": {
     "server": "dist/server.cjs"
   },

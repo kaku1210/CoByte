@@ -6468,6 +6468,7 @@
   "466163d68887613f": "Secrets des fournisseurs",
   "ac0589ddd56ffc92": "Comptes fournisseur (Antigravity / Codex)",
   "36fc8ea78e6e4567": "Runtime Antigravity ACP",
+  "acdf0eb06fb1f249": "Contexte de session Antigravity",
   "1f9a2469310397f6": "Échec de l'analyse des répertoires locaux ByteDock / T3 Code Plus / T3 Code.",
   "604eb088d4da8100": "Importation réussie, mais le redémarrage automatique a échoué. Veuillez redémarrer CoByte.",
   "cc22c9da2d5205f6": "Échec de l’importation héritée en lecture seule.",

@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 export const BUNDLED_DEFAULT_OFFICIAL_PLUGINS = [
+  "builtin.legacy-importer",
   "official.scm-github",
   "official.scm-gitlab",
   "official.preview",

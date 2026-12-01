@@ -44,7 +44,7 @@ afterEach(() => {
 
 describe("Two-Tier Bundled & User Plugin Discovery (Wave 2b)", () => {
   it.effect(
-    "loads the 4 default-bundled official plugins enabled by default, respects disable persistence, enforces approval for overrides, and reverts cleanly",
+    "loads the 5 default-bundled official plugins enabled by default, respects disable persistence, enforces approval for overrides, and reverts cleanly",
     () =>
       Effect.gen(function* () {
         const env = makeTempEnv();
@@ -69,11 +69,14 @@ describe("Two-Tier Bundled & User Plugin Discovery (Wave 2b)", () => {
         expect(() => encodeJsonValue(initial)).not.toThrow();
         const bundledEntries = initial.plugins.filter((p) => p.bundled === true);
         expect(bundledEntries.map((p) => p.id).sort()).toEqual([
+          "builtin.legacy-importer",
           "official.preview",
           "official.scm-github",
           "official.scm-gitlab",
           "official.snapshot",
         ]);
+        const bundledImporterRoot = yield* cp.resolveOfficialPluginRoot("builtin.legacy-importer");
+        expect(bundledImporterRoot).toBeDefined();
         for (const entry of bundledEntries) {
           expect(entry.enabled).toBe(true);
           expect(entry.status).toBe("active");

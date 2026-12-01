@@ -30,7 +30,8 @@ export type LegacyCategory =
   | "usageDb"
   | "secrets"
   | "providerAuth"
-  | "acpRuntime";
+  | "acpRuntime"
+  | "antigravitySessions";
 
 export interface LegacyScanCategory {
   readonly category: LegacyCategory;
@@ -107,7 +108,10 @@ export function pickBestLegacySource(
         (src.threadCount ?? 0) > 0 ||
         src.categories.some(
           (cat) =>
-            (cat.category === "acpRuntime" || cat.category === "providerAuth") && cat.available,
+            (cat.category === "acpRuntime" ||
+              cat.category === "providerAuth" ||
+              cat.category === "antigravitySessions") &&
+            cat.available,
         )),
   );
   if (populated) return populated;
@@ -202,6 +206,8 @@ export function LegacyMigrationPanel({
         return gt("Provider Accounts (Antigravity / Codex)");
       case "acpRuntime":
         return gt("Antigravity ACP Runtime");
+      case "antigravitySessions":
+        return gt("Antigravity Session Context");
     }
   };
 
@@ -467,6 +473,9 @@ export function LegacyMigrationPanel({
               const authCat = src.categories.find(
                 (cat) => cat.category === "providerAuth" && cat.available,
               );
+              const sessionsCat = src.categories.find(
+                (cat) => cat.category === "antigravitySessions" && cat.available,
+              );
               return (
                 <label
                   key={src.baseDir}
@@ -510,6 +519,7 @@ export function LegacyMigrationPanel({
                         </T>
                         {authCat ? ` · ${authCat.detail}` : ""}
                         {acpCat ? ` · ${acpCat.detail}` : ""}
+                        {sessionsCat ? ` · ${sessionsCat.detail}` : ""}
                       </span>
                     ) : null}
                   </div>

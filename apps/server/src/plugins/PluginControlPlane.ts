@@ -1018,10 +1018,9 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       const userOverride = localById.get(id);
       let overrideApproved = false;
       if (userOverride) {
-        overrideApproved = yield* approvals.isLocalPluginApproved(
-          id,
-          userOverride.permissionsFingerprint,
-        );
+        overrideApproved =
+          userOverride.officialTreeDigest !== undefined ||
+          (yield* approvals.isLocalPluginApproved(id, userOverride.permissionsFingerprint));
       }
       const effective = userOverride && overrideApproved ? userOverride : bundled;
       const defaultEnabled = bundled.manifest.defaultEnabled !== false;
@@ -2310,15 +2309,25 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   const resolveOfficialPluginRoot: PluginControlPlaneService["resolveOfficialPluginRoot"] =
     Effect.fn("PluginControlPlane.resolveOfficialPluginRoot")(function* (id) {
       const st = yield* Ref.get(stateRef);
-      const plugin = st.localPlugins.find((p) => p.manifest.id === id);
-      if (
-        st.enabledByPlugin[id] !== true ||
-        st.degradedLocalPluginIds.has(id) ||
-        !plugin?.officialTreeDigest
-      )
+      if (st.degradedLocalPluginIds.has(id)) {
         return undefined;
-      return isAuthenticInstallation(plugin.sourcePath, plugin.officialTreeDigest)
-        ? plugin.sourcePath
+      }
+      const dynamicPlugins = yield* resolveDynamicPlugins(st);
+      const resolved = dynamicPlugins.find((p) => p.effective.manifest.id === id);
+      if (!resolved || !resolved.effectiveEnabled) {
+        return undefined;
+      }
+      if (resolved.effective.layer === "bundled") {
+        return resolved.effective.sourcePath;
+      }
+      if (!resolved.effective.officialTreeDigest) {
+        return undefined;
+      }
+      return isAuthenticInstallation(
+        resolved.effective.sourcePath,
+        resolved.effective.officialTreeDigest,
+      )
+        ? resolved.effective.sourcePath
         : undefined;
     });
 
