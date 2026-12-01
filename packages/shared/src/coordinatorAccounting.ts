@@ -182,6 +182,7 @@ export interface SubscriptionShareObservationInput {
 export interface TimelinePhaseSpanInput {
   readonly id: string;
   readonly parentSpanId?: string | null | undefined;
+  readonly dependsOn?: ReadonlyArray<string> | undefined;
   readonly startedAtMs: number;
   readonly endedAtMs: number;
   readonly kind: "active_model" | "human_wait" | "phase";
@@ -211,6 +212,7 @@ export interface BuildTaskAccountingLedgerInput {
   readonly subtaskCount?: number | undefined;
   readonly modelSwitchCount?: number | undefined;
   readonly extraRoutingCallCount?: number | undefined;
+  readonly partialCoverageReasons?: ReadonlyArray<string> | undefined;
 }
 
 const DEFAULT_PREMIUM_MODEL_PATTERNS: ReadonlyArray<RegExp> = [
@@ -420,10 +422,17 @@ function computeCriticalPathMs(
     if (!span) return 0;
     visiting.add(id);
     const selfDuration = Math.max(0, span.endedAtMs - span.startedAtMs);
-    const parentDuration =
-      span.parentSpanId && byId.has(span.parentSpanId) ? longestTo(span.parentSpanId, visiting) : 0;
+    let predecessorDuration = 0;
+    if (span.parentSpanId && byId.has(span.parentSpanId)) {
+      predecessorDuration = Math.max(predecessorDuration, longestTo(span.parentSpanId, visiting));
+    }
+    for (const depId of span.dependsOn ?? []) {
+      if (byId.has(depId)) {
+        predecessorDuration = Math.max(predecessorDuration, longestTo(depId, visiting));
+      }
+    }
     visiting.delete(id);
-    const total = parentDuration + selfDuration;
+    const total = predecessorDuration + selfDuration;
     memo.set(id, total);
     return total;
   };
@@ -559,6 +568,9 @@ export function buildTaskAccountingLedger(
   let hasAnyPublicApiEquivalent = false;
   let hasUnpricedPayg = false;
   let hasUnclassifiedModel = false;
+  const subscriptionAccountsUsed = new Set<string>();
+  const subscriptionAttemptIndices: Array<{ readonly index: number; readonly accountKey: string }> =
+    [];
 
   const attempts: Array<TaskAccountingAttemptEntry> = [];
 
@@ -607,9 +619,14 @@ export function buildTaskAccountingLedger(
     let attemptRateVersion: string | null = connectionRate?.rateVersion ?? null;
 
     if (billingMode === "subscription") {
-      // Subscription calls never enter pay-as-you-go API actuals; allocated separately via cycle share.
-      attemptCostSource = "subscription_allocated";
-      costSources.add("subscription_allocated");
+      // Subscription calls never enter pay-as-you-go API actuals; allocated separately only when
+      // a verifiable billing-cycle share exists for this account.
+      attemptCostSource = "unpriced";
+      if (item.tokens.totalTokens > 0) {
+        const accountKey = billingAccountId ?? `subscription:${obs.providerInstanceId}`;
+        subscriptionAccountsUsed.add(accountKey);
+        subscriptionAttemptIndices.push({ index: attempts.length, accountKey });
+      }
     } else if (item.reportedCost !== null) {
       attemptCostAmount = {
         currency: item.reportedCost.currency,
@@ -631,21 +648,26 @@ export function buildTaskAccountingLedger(
         rateVersions.add(connectionRate.rateVersion);
       }
     } else if (
-      billingMode === "pay_as_you_go" &&
       item.publicApiEquivalentUsd !== null &&
       Number.isFinite(item.publicApiEquivalentUsd)
     ) {
-      attemptCostAmount = {
-        currency: "USD",
-        amount: roundCurrencyAmount(item.publicApiEquivalentUsd),
-      };
+      // Public API list-price valuations stay strictly in the reference column and NEVER enter
+      // actual cash totals or verified spend.
+      attemptCostAmount = null;
       attemptCostSource = "public_api_equivalent";
       costSources.add("public_api_equivalent");
-      addCurrencyAmount(apiAndOverageMap, attemptCostAmount);
+      if (item.tokens.totalTokens > 0) {
+        hasUnpricedPayg = true;
+        unknownReasons.add("missing_rate_or_billing_mode");
+      }
     } else if (item.tokens.totalTokens > 0) {
       attemptCostSource = "unpriced";
       costSources.add("unpriced");
-      if (billingMode === "pay_as_you_go" || billingMode === "unknown") {
+      if (
+        billingMode === "pay_as_you_go" ||
+        billingMode === "unknown" ||
+        billingMode === "hybrid"
+      ) {
         hasUnpricedPayg = true;
         unknownReasons.add("missing_rate_or_billing_mode");
       }
@@ -779,6 +801,35 @@ export function buildTaskAccountingLedger(
     }
   }
 
+  // Verify every subscription account that consumed tokens has an attributed billing-cycle share;
+  // otherwise keep subscription attempts unallocated and mark cost completeness incomplete.
+  const attributedSubscriptionAccounts = new Set(
+    subscriptionAllocations
+      .filter((entry) => entry.status === "attributed")
+      .map((entry) => entry.billingAccountId),
+  );
+  for (const accountKey of subscriptionAccountsUsed) {
+    if (!attributedSubscriptionAccounts.has(accountKey)) {
+      hasUnknownSubscriptionAllocation = true;
+      unknownReasons.add("missing_subscription_bill_or_cycle_share");
+    }
+  }
+  for (const { index, accountKey } of subscriptionAttemptIndices) {
+    const entry = attempts[index];
+    if (!entry) continue;
+    if (attributedSubscriptionAccounts.has(accountKey)) {
+      attempts[index] = { ...entry, costSource: "subscription_allocated" };
+      costSources.add("subscription_allocated");
+    } else {
+      costSources.add("unpriced");
+    }
+  }
+
+  for (const reason of input.partialCoverageReasons ?? []) {
+    unknownReasons.add(reason);
+  }
+  const hasPartialCoverage = (input.partialCoverageReasons?.length ?? 0) > 0;
+
   // Ledger 1: Task resource cost = API/overage + verifiable subscription allocation;
   // Incremental cash = API/overage only (already-paid subscription stays out of incremental cash).
   const taskResourceCostMap = new Map<CurrencyCode, number>(apiAndOverageMap);
@@ -891,6 +942,7 @@ export function buildTaskAccountingLedger(
       : hasUnclassifiedModel ||
           unreconciledOverlapTokens > 0 ||
           costCompleteness !== "complete" ||
+          hasPartialCoverage ||
           input.coverageScope === "thread_level"
         ? "partial"
         : "complete";
@@ -934,6 +986,9 @@ export function buildBillingPeriodActualLedger(input: {
     readonly billingAccountId: string;
     readonly label?: string | undefined;
     readonly amount: CurrencyAmount;
+    readonly timestampMs?: number | null | undefined;
+    readonly status?: BillingPeriodActualItem["status"] | undefined;
+    readonly reason?: string | undefined;
   }>;
 }): BillingPeriodActualLedger {
   const unknownReasons = new Set<string>();
@@ -942,35 +997,61 @@ export function buildBillingPeriodActualLedger(input: {
 
   // Deduplicate subscription bills by `(billingAccountId, periodStart, periodEnd, planRecordId)`.
   const seenPlanKeys = new Set<string>();
-  const planByAccountId = new Map<string, BillingCyclePlanRecord>();
+  const dedupedPlans: Array<{
+    readonly plan: BillingCyclePlanRecord;
+    readonly startMs: number;
+    readonly endMs: number;
+  }> = [];
   for (const plan of input.billingPlans) {
     const key = `${plan.billingAccountId}\0${plan.periodStart}\0${plan.periodEnd}\0${plan.planRecordId}`;
     if (seenPlanKeys.has(key)) continue;
     seenPlanKeys.add(key);
-    planByAccountId.set(plan.billingAccountId, plan);
+    dedupedPlans.push({
+      plan,
+      startMs: Date.parse(plan.periodStart),
+      endMs: Date.parse(plan.periodEnd),
+    });
   }
 
-  // Group additional pay-as-you-go API / overage spend by billingAccountId + currency.
-  const apiByAccountCurrency = new Map<string, Map<CurrencyCode, number>>();
-  const addApiSpend = (accountId: string, amount: CurrencyAmount) => {
-    let inner = apiByAccountCurrency.get(accountId);
-    if (!inner) {
-      inner = new Map<CurrencyCode, number>();
-      apiByAccountCurrency.set(accountId, inner);
-    }
-    addCurrencyAmount(inner, amount);
-  };
-
-  for (const extra of input.extraApiSpendByAccount ?? []) {
-    addApiSpend(extra.billingAccountId, extra.amount);
+  interface ActualChargeEntry {
+    readonly accountId: string;
+    readonly label: string;
+    readonly amount: CurrencyAmount;
+    readonly timestampMs: number | null;
+    readonly status: BillingPeriodActualItem["status"];
+    readonly reason: string | null;
   }
 
-  // Track already-counted attempt/request IDs across tasks so shared bill entries never double-count.
-  const seenAttemptKeys = new Set<string>();
+  const charges: Array<ActualChargeEntry> = [];
   let publicApiEquivalentUsd = 0;
   let hasPublicApiEquivalent = false;
   let hasEstimatedOrUnknown = false;
 
+  for (const extra of input.extraApiSpendByAccount ?? []) {
+    if (!Number.isFinite(extra.amount.amount) || extra.amount.amount <= 0) continue;
+    const status = extra.status ?? "verified";
+    if (status !== "verified") {
+      hasEstimatedOrUnknown = true;
+      if (extra.reason) unknownReasons.add(extra.reason);
+    }
+    charges.push({
+      accountId: extra.billingAccountId,
+      label: extra.label ?? extra.billingAccountId,
+      amount: {
+        currency: extra.amount.currency,
+        amount: roundCurrencyAmount(extra.amount.amount),
+      },
+      timestampMs:
+        typeof extra.timestampMs === "number" && Number.isFinite(extra.timestampMs)
+          ? extra.timestampMs
+          : null,
+      status,
+      reason: extra.reason ?? null,
+    });
+  }
+
+  // Track already-counted attempt/request IDs across tasks so shared bill entries never double-count.
+  const seenAttemptKeys = new Set<string>();
   for (const ledger of input.taskLedgers) {
     if (ledger.cost.publicApiEquivalentUsd !== null) {
       publicApiEquivalentUsd += ledger.cost.publicApiEquivalentUsd;
@@ -980,24 +1061,98 @@ export function buildBillingPeriodActualLedger(input: {
       hasEstimatedOrUnknown = true;
     }
     for (const attempt of ledger.attempts) {
-      if (attempt.costAmount === null || attempt.costSource === "subscription_allocated") {
+      if (
+        attempt.costAmount === null ||
+        attempt.costSource === "subscription_allocated" ||
+        attempt.costSource === "public_api_equivalent" ||
+        attempt.costSource === "unpriced"
+      ) {
         continue;
       }
       const key = attempt.nativeRequestId ?? `${attempt.threadId}:${attempt.attemptId}`;
       if (seenAttemptKeys.has(key)) continue;
       seenAttemptKeys.add(key);
       const accountId = attempt.billingAccountId ?? `api:${attempt.providerInstanceId}`;
-      addApiSpend(accountId, attempt.costAmount);
+      const isEstimated = attempt.costSource === "connection_rate";
+      if (isEstimated) {
+        hasEstimatedOrUnknown = true;
+        unknownReasons.add("connection_rate_estimate");
+      }
+      const rawTs = attempt.completedAt ?? attempt.startedAt;
+      const parsedTs = rawTs !== null ? Date.parse(rawTs) : Number.NaN;
+      charges.push({
+        accountId,
+        label: accountId,
+        amount: {
+          currency: attempt.costAmount.currency,
+          amount: roundCurrencyAmount(attempt.costAmount.amount),
+        },
+        timestampMs: Number.isFinite(parsedTs) ? parsedTs : null,
+        status: isEstimated ? "estimated" : "verified",
+        reason: isEstimated ? "connection_rate_estimate" : null,
+      });
     }
   }
 
-  const emittedAccounts = new Set<string>();
-  for (const plan of input.billingPlans) {
-    const dedupeKey = `${plan.billingAccountId}\0${plan.periodStart}\0${plan.periodEnd}\0${plan.planRecordId}`;
-    if (!seenPlanKeys.has(dedupeKey)) continue;
-    seenPlanKeys.delete(dedupeKey);
-    emittedAccounts.add(plan.billingAccountId);
+  // Assign each documented API/overage charge AT MOST ONCE to a single matching billing plan
+  // (matching account, currency, and billing period when timestamped) or to a standalone account bucket.
+  const planChargesByIndex = new Map<number, Array<ActualChargeEntry>>();
+  const standaloneChargesByAccount = new Map<string, Array<ActualChargeEntry>>();
 
+  for (const charge of charges) {
+    let matchedPlanIndex = -1;
+    const sameAccountPlans = dedupedPlans
+      .map((entry, idx) => ({ ...entry, idx }))
+      .filter((entry) => entry.plan.billingAccountId === charge.accountId);
+
+    if (sameAccountPlans.length > 0) {
+      if (charge.timestampMs !== null) {
+        // Prefer a plan whose [periodStart, periodEnd] covers this charge AND matches currency.
+        const exactPeriodCurrency = sameAccountPlans.find(
+          (entry) =>
+            entry.plan.currency === charge.amount.currency &&
+            Number.isFinite(entry.startMs) &&
+            Number.isFinite(entry.endMs) &&
+            charge.timestampMs! >= entry.startMs &&
+            charge.timestampMs! <= entry.endMs,
+        );
+        if (exactPeriodCurrency !== undefined) {
+          matchedPlanIndex = exactPeriodCurrency.idx;
+        } else {
+          const exactPeriodAnyCurrency = sameAccountPlans.find(
+            (entry) =>
+              Number.isFinite(entry.startMs) &&
+              Number.isFinite(entry.endMs) &&
+              charge.timestampMs! >= entry.startMs &&
+              charge.timestampMs! <= entry.endMs,
+          );
+          if (exactPeriodAnyCurrency !== undefined) {
+            matchedPlanIndex = exactPeriodAnyCurrency.idx;
+          }
+        }
+      } else {
+        // Untimestamped charge: attach ONCE to the newest same-currency plan (or newest plan on the account).
+        const sortedNewest = [...sameAccountPlans].sort((left, right) => right.endMs - left.endMs);
+        const currencyMatch = sortedNewest.find(
+          (entry) => entry.plan.currency === charge.amount.currency,
+        );
+        matchedPlanIndex = (currencyMatch ?? sortedNewest[0]!).idx;
+      }
+    }
+
+    if (matchedPlanIndex >= 0) {
+      const bucket = planChargesByIndex.get(matchedPlanIndex) ?? [];
+      bucket.push(charge);
+      planChargesByIndex.set(matchedPlanIndex, bucket);
+    } else {
+      const bucket = standaloneChargesByAccount.get(charge.accountId) ?? [];
+      bucket.push(charge);
+      standaloneChargesByAccount.set(charge.accountId, bucket);
+    }
+  }
+
+  for (let idx = 0; idx < dedupedPlans.length; idx += 1) {
+    const { plan } = dedupedPlans[idx]!;
     const itemTotals = new Map<CurrencyCode, number>();
     const subscriptionPaid: CurrencyAmount = {
       currency: plan.currency,
@@ -1006,21 +1161,31 @@ export function buildBillingPeriodActualLedger(input: {
     addCurrencyAmount(itemTotals, subscriptionPaid);
     addCurrencyAmount(totalByCurrency, subscriptionPaid);
 
-    const accountApi = apiByAccountCurrency.get(plan.billingAccountId);
-    let additionalApi: CurrencyAmount | null = null;
-    if (accountApi) {
-      for (const [currency, amount] of accountApi) {
-        addCurrencyAmount(itemTotals, { currency, amount });
-        addCurrencyAmount(totalByCurrency, { currency, amount });
-        if (currency === plan.currency) {
-          additionalApi = { currency, amount: roundCurrencyAmount(amount) };
-        }
-      }
-    }
+    const assignedCharges = planChargesByIndex.get(idx) ?? [];
+    const assignedByCurrency = new Map<CurrencyCode, number>();
+    const itemReasons = new Set<string>();
+    let itemStatus: BillingPeriodActualItem["status"] = plan.status;
     if (plan.status !== "verified") {
       hasEstimatedOrUnknown = true;
-      unknownReasons.add(`plan_status_${plan.status}:${plan.planRecordId}`);
+      const reason = `plan_status_${plan.status}`;
+      itemReasons.add(reason);
+      unknownReasons.add(`${reason}:${plan.planRecordId}`);
     }
+    for (const charge of assignedCharges) {
+      addCurrencyAmount(assignedByCurrency, charge.amount);
+      addCurrencyAmount(itemTotals, charge.amount);
+      addCurrencyAmount(totalByCurrency, charge.amount);
+      if (charge.status !== "verified") {
+        if (itemStatus === "verified") itemStatus = charge.status;
+        if (charge.reason) itemReasons.add(charge.reason);
+      }
+    }
+    const additionalSameCurrency = assignedByCurrency.get(plan.currency);
+    const additionalApi: CurrencyAmount | null =
+      additionalSameCurrency !== undefined
+        ? { currency: plan.currency, amount: roundCurrencyAmount(additionalSameCurrency) }
+        : null;
+
     items.push({
       billingAccountId: plan.billingAccountId,
       planRecordId: plan.planRecordId,
@@ -1030,13 +1195,24 @@ export function buildBillingPeriodActualLedger(input: {
       subscriptionPaid,
       additionalApiAndOverage: additionalApi,
       totalActualByCurrency: toSortedCurrencyAmounts(itemTotals),
-      status: plan.status,
-      unknownReasons: plan.status === "verified" ? [] : [`plan_status_${plan.status}`],
+      status: itemStatus,
+      unknownReasons: [...itemReasons],
     });
   }
 
-  for (const [accountId, currencyMap] of apiByAccountCurrency) {
-    if (emittedAccounts.has(accountId)) continue;
+  for (const [accountId, accountCharges] of standaloneChargesByAccount) {
+    const currencyMap = new Map<CurrencyCode, number>();
+    const itemReasons = new Set<string>();
+    let itemStatus: BillingPeriodActualItem["status"] = "verified";
+    let label = accountId;
+    for (const charge of accountCharges) {
+      label = charge.label;
+      addCurrencyAmount(currencyMap, charge.amount);
+      if (charge.status !== "verified") {
+        if (itemStatus === "verified") itemStatus = charge.status;
+        if (charge.reason) itemReasons.add(charge.reason);
+      }
+    }
     const totals = toSortedCurrencyAmounts(currencyMap);
     for (const amount of totals) {
       addCurrencyAmount(totalByCurrency, amount);
@@ -1045,14 +1221,14 @@ export function buildBillingPeriodActualLedger(input: {
     items.push({
       billingAccountId: accountId,
       planRecordId: null,
-      label: accountId,
+      label,
       periodStart: null,
       periodEnd: null,
       subscriptionPaid: null,
       additionalApiAndOverage: primary,
       totalActualByCurrency: totals,
-      status: "verified",
-      unknownReasons: [],
+      status: itemStatus,
+      unknownReasons: [...itemReasons],
     });
   }
 

@@ -1082,6 +1082,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     readonly familyProviders: ReadonlySet<string>;
     readonly filterTaskId?: string | undefined;
     readonly filterRunId?: RunId | null | undefined;
+    readonly partialCoverageReasons?: ReadonlyArray<string> | undefined;
   }
 
   const scanSummary = Effect.fn("UsageService.scanSummary")(function* (
@@ -1157,6 +1158,9 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
               ...(taskAccountingContext.filterRunId === undefined
                 ? {}
                 : { filterRunId: taskAccountingContext.filterRunId }),
+              ...(taskAccountingContext.partialCoverageReasons === undefined
+                ? {}
+                : { partialCoverageReasons: taskAccountingContext.partialCoverageReasons }),
             })
           : undefined;
       return {
@@ -1474,6 +1478,11 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     const crossFileSessions = sharedSessions(sharedSessionProviders, filesByDir.flat());
     const subscriptionSources: SubscriptionUsageSource[] = [];
     const familyTranscriptRecords: UsageRecord[] = [];
+    const environmentActualChargeRecords: UsageRecord[] = [];
+    const collectEnvironmentActuals =
+      taskAccountingContext === undefined &&
+      input.threadId === undefined &&
+      (Object.keys(settings.usageBillingPlans).length > 0 || input.includeTaskAccounting === true);
 
     for (const [
       index,
@@ -1537,6 +1546,9 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
             )
           ) {
             familyTranscriptRecords.push(usageRecord);
+          }
+          if (collectEnvironmentActuals && counted) {
+            environmentActualChargeRecords.push(usageRecord);
           }
           if (includeSubscriptionEstimates) {
             estimateRecords.push(usageRecord);
@@ -1692,6 +1704,9 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
             ...(taskAccountingContext.filterRunId === undefined
               ? {}
               : { filterRunId: taskAccountingContext.filterRunId }),
+            ...(taskAccountingContext.partialCoverageReasons === undefined
+              ? {}
+              : { partialCoverageReasons: taskAccountingContext.partialCoverageReasons }),
           })
         : input.threadId === undefined &&
             (Object.keys(settings.usageBillingPlans).length > 0 ||
@@ -1699,6 +1714,8 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           ? buildEnvironmentBillingPeriodActuals({
               billingPlans: Object.values(settings.usageBillingPlans),
               buckets: aggregated.buckets,
+              actualChargeRecords: environmentActualChargeRecords,
+              settings,
             })
           : undefined;
 
@@ -1813,6 +1830,10 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
         const shellSnapshot = yield* projections
           .getShellSnapshot({ familyOf: threadId })
           .pipe(Effect.orElseSucceed(() => null));
+        const partialCoverageReasons: Array<string> = [];
+        if (shellSnapshot === null) {
+          partialCoverageReasons.push("family_shell_snapshot_unavailable");
+        }
         const otherShells =
           shellSnapshot?.threads.filter(
             (shell) => shell.id !== threadId && shell.lineage.sideChat !== true,
@@ -1835,10 +1856,16 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
                 .pipe(Effect.orElseSucceed(() => null)),
             { concurrency: 8 },
           );
+          let failedSiblingReads = 0;
           for (const sibling of siblingEntries) {
             if (sibling !== null) {
               familyThreads.push(sibling);
+            } else {
+              failedSiblingReads += 1;
             }
+          }
+          if (failedSiblingReads > 0) {
+            partialCoverageReasons.push(`partial_family_thread_read:${failedSiblingReads}`);
           }
         }
         const familyInfo = collectFamilySessionInfo(familyThreads);
@@ -1857,6 +1884,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
             ? {}
             : { filterTaskId: request.coordinatorTaskId }),
           ...(request.runId === undefined ? {} : { filterRunId: request.runId }),
+          ...(partialCoverageReasons.length === 0 ? {} : { partialCoverageReasons }),
         };
       }
 

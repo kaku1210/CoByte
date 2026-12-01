@@ -40,10 +40,23 @@ export function ThreadUsageSummary({ threadRef }: { threadRef: ScopedThreadRef }
   const projection = thread.projection;
   const latestRun = projection.runs.at(-1)?.id ?? null;
   const runId = viewMode === "turn" ? latestRun : null;
-  const active = projection.runs.some((run) => run.startedAt !== null && run.completedAt === null);
-  const revision = JSON.stringify(
-    projection.providerTurns.map((turn) => [turn.id, turn.status, turn.turnTokenUsage]),
+  const hasActiveSubagent = projection.subagents.some(
+    (subagent) =>
+      subagent.status === "pending" ||
+      subagent.status === "running" ||
+      subagent.status === "waiting",
   );
+  const active =
+    projection.runs.some((run) => run.startedAt !== null && run.completedAt === null) ||
+    (viewMode === "task" && hasActiveSubagent);
+  const revision = JSON.stringify({
+    turns: projection.providerTurns.map((turn) => [turn.id, turn.status, turn.turnTokenUsage]),
+    runs: projection.runs.map((run) => [run.id, run.status, run.completedAt]),
+    subagents:
+      viewMode === "task"
+        ? projection.subagents.map((subagent) => [subagent.id, subagent.status, subagent.updatedAt])
+        : [],
+  });
   const input: UsageSummaryInput = {
     threadId: threadRef.threadId,
     ...(runId === null ? {} : { runId }),
@@ -52,7 +65,7 @@ export function ThreadUsageSummary({ threadRef }: { threadRef: ScopedThreadRef }
     untilDay: UsageDay.make(DateTime.formatIso(projection.thread.createdAt).slice(0, 10)),
     timeZone: "UTC",
     apiEquivalent: true,
-    includeTaskAccounting: true,
+    includeTaskAccounting: viewMode === "task",
   };
   const nextViewMode = (): ThreadUsageViewMode =>
     viewMode === "entire" ? "task" : viewMode === "task" ? "turn" : "entire";

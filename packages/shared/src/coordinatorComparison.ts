@@ -36,24 +36,31 @@ function sameStringSet(left: ReadonlyArray<string>, right: ReadonlyArray<string>
 
 function extractCurrencyAmount(
   amounts: ReadonlyArray<{ readonly currency: CurrencyCode; readonly amount: number }>,
-  preferredCurrency?: CurrencyCode | undefined,
+  options: {
+    readonly preferredCurrency?: CurrencyCode | undefined;
+    readonly allowEmptyAsZero: boolean;
+    readonly emptyReason: string;
+  },
 ): {
   readonly amount: number | null;
   readonly currency: CurrencyCode | null;
   readonly reason: string | null;
 } {
   if (amounts.length === 0) {
-    return { amount: 0, currency: preferredCurrency ?? null, reason: null };
+    if (!options.allowEmptyAsZero) {
+      return { amount: null, currency: null, reason: options.emptyReason };
+    }
+    return { amount: 0, currency: options.preferredCurrency ?? null, reason: null };
   }
-  if (preferredCurrency !== undefined) {
-    const matched = amounts.find((item) => item.currency === preferredCurrency);
+  if (options.preferredCurrency !== undefined) {
+    const matched = amounts.find((item) => item.currency === options.preferredCurrency);
     if (matched !== undefined && amounts.length === 1) {
       return { amount: matched.amount, currency: matched.currency, reason: null };
     }
     return {
       amount: null,
       currency: null,
-      reason: `Mixed or non-${preferredCurrency} currencies require explicit exchange rates.`,
+      reason: `Mixed or non-${options.preferredCurrency} currencies require explicit exchange rates.`,
     };
   }
   if (amounts.length === 1) {
@@ -64,6 +71,17 @@ function extractCurrencyAmount(
     currency: null,
     reason: "Mixed currencies cannot be summed without an explicit exchange rate snapshot.",
   };
+}
+
+function inferSingleCurrency(
+  left: ReadonlyArray<{ readonly currency: CurrencyCode }>,
+  right: ReadonlyArray<{ readonly currency: CurrencyCode }>,
+): { readonly currency: CurrencyCode | null; readonly mixed: boolean } {
+  const currencies = new Set<CurrencyCode>();
+  for (const item of left) currencies.add(item.currency);
+  for (const item of right) currencies.add(item.currency);
+  if (currencies.size > 1) return { currency: null, mixed: true };
+  return { currency: [...currencies][0] ?? null, mixed: false };
 }
 
 function evaluateDelta(input: {
@@ -140,6 +158,11 @@ export function evaluateTaskComparisonPair(
   if (baselineA.reviewPolicySignature !== candidateB.reviewPolicySignature) {
     incomparabilityReasons.push("Independent review policy differs between A and B.");
   }
+  if (baselineA.channelSignature !== candidateB.channelSignature) {
+    incomparabilityReasons.push(
+      `Provider/channel signature differs (A=${baselineA.channelSignature}, B=${candidateB.channelSignature}).`,
+    );
+  }
   if (
     baselineA.cacheCondition !== "unknown" &&
     candidateB.cacheCondition !== "unknown" &&
@@ -169,10 +192,14 @@ export function evaluateTaskComparisonPair(
         : "both_failed";
 
   // Hard budget / time cap checks on B.
-  const cashB = extractCurrencyAmount(
-    candidateB.ledger.cost.incrementalCashByCurrency,
-    input.currency,
-  );
+  const cashBZeroAllowed =
+    candidateB.ledger.cost.completeness === "complete" &&
+    candidateB.ledger.completeness === "complete";
+  const cashB = extractCurrencyAmount(candidateB.ledger.cost.incrementalCashByCurrency, {
+    preferredCurrency: input.currency,
+    allowEmptyAsZero: cashBZeroAllowed,
+    emptyReason: "Incomplete incremental cash coverage on candidate B.",
+  });
   const hardBudgetExceeded =
     input.hardCashBudgetAmount !== undefined &&
     cashB.amount !== null &&
@@ -196,14 +223,20 @@ export function evaluateTaskComparisonPair(
       : "Unclassified or unreconciled model tokens prevent reliable premium token comparison.",
   });
 
-  const costA = extractCurrencyAmount(
-    baselineA.ledger.cost.taskResourceCostByCurrency,
-    input.currency,
-  );
-  const costB = extractCurrencyAmount(
-    candidateB.ledger.cost.taskResourceCostByCurrency,
-    input.currency,
-  );
+  const costA = extractCurrencyAmount(baselineA.ledger.cost.taskResourceCostByCurrency, {
+    preferredCurrency: input.currency,
+    allowEmptyAsZero:
+      baselineA.ledger.cost.completeness === "complete" &&
+      baselineA.ledger.allTokens.totalTokens === 0,
+    emptyReason: "Incomplete task resource cost attribution on baseline A.",
+  });
+  const costB = extractCurrencyAmount(candidateB.ledger.cost.taskResourceCostByCurrency, {
+    preferredCurrency: input.currency,
+    allowEmptyAsZero:
+      candidateB.ledger.cost.completeness === "complete" &&
+      candidateB.ledger.allTokens.totalTokens === 0,
+    emptyReason: "Incomplete task resource cost attribution on candidate B.",
+  });
   const costComparable =
     comparable &&
     baselineA.ledger.cost.completeness === "complete" &&
@@ -225,20 +258,32 @@ export function evaluateTaskComparisonPair(
           : null),
   });
 
-  const cashA = extractCurrencyAmount(
-    baselineA.ledger.cost.incrementalCashByCurrency,
-    input.currency,
-  );
-  const cashSameCurrency =
-    cashA.currency === null || cashB.currency === null || cashA.currency === cashB.currency;
+  const cashAZeroAllowed =
+    baselineA.ledger.cost.completeness === "complete" &&
+    baselineA.ledger.completeness === "complete";
+  const cashA = extractCurrencyAmount(baselineA.ledger.cost.incrementalCashByCurrency, {
+    preferredCurrency: input.currency,
+    allowEmptyAsZero: cashAZeroAllowed,
+    emptyReason: "Incomplete incremental cash coverage on baseline A.",
+  });
+  const cashComparable =
+    comparable &&
+    baselineA.ledger.cost.completeness === "complete" &&
+    candidateB.ledger.cost.completeness === "complete" &&
+    (cashA.currency === null || cashB.currency === null || cashA.currency === cashB.currency);
   const incrementalCash = evaluateDelta({
-    baseline: cashSameCurrency ? cashA.amount : null,
-    candidate: cashSameCurrency ? cashB.amount : null,
+    baseline: cashComparable ? cashA.amount : null,
+    candidate: cashComparable ? cashB.amount : null,
     comparable,
     missingReason:
       cashA.reason ??
       cashB.reason ??
-      (!cashSameCurrency ? "Currency mismatch for incremental cash." : null),
+      (baselineA.ledger.cost.completeness !== "complete" ||
+      candidateB.ledger.cost.completeness !== "complete"
+        ? "Incomplete incremental cash attribution."
+        : cashA.currency !== cashB.currency
+          ? "Currency mismatch for incremental cash."
+          : null),
   });
 
   const endToEndDuration = evaluateDelta({
@@ -277,7 +322,15 @@ export function evaluateTaskComparisonPair(
 function aggregateWeightedMetric(
   eligiblePairs: ReadonlyArray<TaskComparisonPairReport>,
   selector: (pair: TaskComparisonPairReport) => TaskComparisonMetricDelta,
-  margin?: number | undefined,
+  options?: {
+    readonly margin?: number | undefined;
+    readonly currencyExtractor?:
+      | ((pair: TaskComparisonPairReport) => {
+          readonly currency: CurrencyCode | null;
+          readonly mixed: boolean;
+        })
+      | undefined;
+  },
 ): TaskComparisonMetricDelta {
   if (eligiblePairs.length === 0) {
     return {
@@ -289,6 +342,7 @@ function aggregateWeightedMetric(
       reason: "No same-quality comparable pairs available.",
     };
   }
+  let aggregateCurrency: CurrencyCode | null = null;
   let weightedA = 0;
   let weightedB = 0;
   for (const pair of eligiblePairs) {
@@ -303,28 +357,65 @@ function aggregateWeightedMetric(
         reason: `Pair "${pair.caseId}" has incomplete metric coverage.`,
       };
     }
+    if (options?.currencyExtractor !== undefined) {
+      const currencyInfo = options.currencyExtractor(pair);
+      if (currencyInfo.mixed) {
+        return {
+          baselineValue: null,
+          candidateValue: null,
+          absoluteDelta: null,
+          percentDelta: null,
+          verdict: "incomparable",
+          reason: `Pair "${pair.caseId}" contains mixed currencies without exchange-rate conversion.`,
+        };
+      }
+      if (currencyInfo.currency !== null) {
+        if (aggregateCurrency === null) {
+          aggregateCurrency = currencyInfo.currency;
+        } else if (aggregateCurrency !== currencyInfo.currency) {
+          return {
+            baselineValue: null,
+            candidateValue: null,
+            absoluteDelta: null,
+            percentDelta: null,
+            verdict: "incomparable",
+            reason: `Mixed currencies across pairs (${aggregateCurrency} vs ${currencyInfo.currency}) cannot be summed without exchange rates.`,
+          };
+        }
+      }
+    }
     weightedA += metric.baselineValue * pair.weight;
     weightedB += metric.candidateValue * pair.weight;
   }
-  return evaluateDelta({
+  const delta = evaluateDelta({
     baseline: roundCurrencyAmount(weightedA),
     candidate: roundCurrencyAmount(weightedB),
     comparable: true,
-    margin,
+    margin: options?.margin,
   });
+  return aggregateCurrency !== null && delta.reason === null
+    ? { ...delta, reason: `Currency: ${aggregateCurrency}` }
+    : delta;
 }
 
 /**
  * Aggregates paired A/B reports using frozen task weights, excluding quality regressions and
  * hard-cap failures from same-quality savings while explicitly reporting all failure/coverage counts.
- * Controlled-replay runs always report `liveEvidenceStatus: "NOT_RUN"`.
+ * Controlled-replay runs (including mixed replay + live sets) always report `liveEvidenceStatus: "NOT_RUN"`.
  */
 export function aggregateTaskComparisonReports(input: {
   readonly evidenceKind: TaskComparisonEvidenceKind;
   readonly pairs: ReadonlyArray<TaskComparisonPairReport>;
   readonly durationMarginMs?: number | undefined;
 }): TaskComparisonAggregateReport {
-  const { evidenceKind, pairs } = input;
+  const { pairs } = input;
+  // Never trust a caller's "live_paired" label if any constituent pair is a controlled replay.
+  const hasReplayPair = pairs.some((pair) => pair.evidenceKind === "controlled_replay");
+  const effectiveEvidenceKind: TaskComparisonEvidenceKind =
+    input.evidenceKind === "controlled_replay" || hasReplayPair
+      ? "controlled_replay"
+      : "live_paired";
+
   const eligible = pairs.filter((pair) => pair.includedInSavingsAggregate);
   const qualityRegressionCount = pairs.filter(
     (pair) => pair.qualityOutcome === "regression",
@@ -337,22 +428,64 @@ export function aggregateTaskComparisonReports(input: {
     (pair) =>
       pair.premiumTokens.verdict === "unknown" ||
       pair.taskResourceCost.verdict === "unknown" ||
-      pair.incrementalCash.verdict === "unknown",
+      pair.incrementalCash.verdict === "unknown" ||
+      pair.taskResourceCost.verdict === "incomparable" ||
+      pair.incrementalCash.verdict === "incomparable",
   ).length;
 
+  const weightedPremiumTokensDelta = aggregateWeightedMetric(
+    eligible,
+    (pair) => pair.premiumTokens,
+  );
+  const weightedTaskResourceCostDelta = aggregateWeightedMetric(
+    eligible,
+    (pair) => pair.taskResourceCost,
+    {
+      currencyExtractor: (pair) =>
+        inferSingleCurrency(
+          pair.baselineA.ledger.cost.taskResourceCostByCurrency,
+          pair.candidateB.ledger.cost.taskResourceCostByCurrency,
+        ),
+    },
+  );
+  const weightedIncrementalCashDelta = aggregateWeightedMetric(
+    eligible,
+    (pair) => pair.incrementalCash,
+    {
+      currencyExtractor: (pair) =>
+        inferSingleCurrency(
+          pair.baselineA.ledger.cost.incrementalCashByCurrency,
+          pair.candidateB.ledger.cost.incrementalCashByCurrency,
+        ),
+    },
+  );
+  const weightedEndToEndDurationDelta = aggregateWeightedMetric(
+    eligible,
+    (pair) => pair.endToEndDuration,
+    { margin: input.durationMarginMs },
+  );
+
+  const aggregateHasMissingOrIncomparable =
+    missingCoverageCount > 0 ||
+    weightedPremiumTokensDelta.verdict === "unknown" ||
+    weightedTaskResourceCostDelta.verdict === "unknown" ||
+    weightedTaskResourceCostDelta.verdict === "incomparable" ||
+    weightedIncrementalCashDelta.verdict === "unknown" ||
+    weightedIncrementalCashDelta.verdict === "incomparable";
+
   const liveEvidenceStatus: TaskComparisonAggregateReport["liveEvidenceStatus"] =
-    evidenceKind === "controlled_replay"
+    effectiveEvidenceKind === "controlled_replay"
       ? "NOT_RUN"
       : pairs.length === 0
         ? "NOT_RUN"
         : qualityRegressionCount > 0 || hardCapFailureCount > 0
           ? "FAIL"
-          : eligible.length > 0
+          : eligible.length > 0 && !aggregateHasMissingOrIncomparable
             ? "PASS"
             : "BLOCKED";
 
   return {
-    evidenceKind,
+    evidenceKind: effectiveEvidenceKind,
     liveEvidenceStatus,
     totalPairs: pairs.length,
     sameQualityEligiblePairs: eligible.length,
@@ -360,17 +493,10 @@ export function aggregateTaskComparisonReports(input: {
     incomparableCount,
     hardCapFailureCount,
     missingCoverageCount,
-    weightedPremiumTokensDelta: aggregateWeightedMetric(eligible, (pair) => pair.premiumTokens),
-    weightedTaskResourceCostDelta: aggregateWeightedMetric(
-      eligible,
-      (pair) => pair.taskResourceCost,
-    ),
-    weightedIncrementalCashDelta: aggregateWeightedMetric(eligible, (pair) => pair.incrementalCash),
-    weightedEndToEndDurationDelta: aggregateWeightedMetric(
-      eligible,
-      (pair) => pair.endToEndDuration,
-      input.durationMarginMs,
-    ),
+    weightedPremiumTokensDelta,
+    weightedTaskResourceCostDelta,
+    weightedIncrementalCashDelta,
+    weightedEndToEndDurationDelta,
     pairs: [...pairs],
   };
 }

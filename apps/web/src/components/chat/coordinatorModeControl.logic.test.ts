@@ -349,6 +349,7 @@ describe("resolveCoordinatorControlState", () => {
     });
     expect(withOverride).toEqual({
       enabled: true,
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: { L2: fastSelection },
     });
@@ -362,6 +363,8 @@ describe("resolveCoordinatorControlState", () => {
       }),
     ).toEqual({
       enabled: false,
+      strategy: "off",
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: { L2: fastSelection },
     });
@@ -372,7 +375,9 @@ describe("resolveCoordinatorControlState", () => {
       }),
     ).toEqual({
       enabled: true,
+      source: "user_menu",
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
     });
 
     // Setting null on an unpinned template tier drops the redundant override key.
@@ -387,7 +392,9 @@ describe("resolveCoordinatorControlState", () => {
       }),
     ).toEqual({
       enabled: true,
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
     });
 
     // Setting null on a pinned template tier records an explicit null follow-current override.
@@ -402,6 +409,7 @@ describe("resolveCoordinatorControlState", () => {
       }),
     ).toEqual({
       enabled: true,
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: { L1: null },
     });

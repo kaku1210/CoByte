@@ -126,6 +126,28 @@ export const COORDINATOR_REVIEW_MODES: ReadonlyArray<CoordinatorReviewMode> = [
   "deep",
 ];
 
+function extractEditableCoordinatorPreferences(
+  currentMode: ThreadCoordinatorMode | null | undefined,
+): Partial<ThreadCoordinatorMode> {
+  if (!currentMode) return {};
+  return {
+    ...(currentMode.scope === undefined ? {} : { scope: currentMode.scope }),
+    ...(currentMode.reviewSettings === undefined
+      ? {}
+      : { reviewSettings: currentMode.reviewSettings }),
+    ...(currentMode.residentMainModelSelection === undefined
+      ? {}
+      : { residentMainModelSelection: currentMode.residentMainModelSelection }),
+    ...(currentMode.preferredLocale === undefined
+      ? {}
+      : { preferredLocale: currentMode.preferredLocale }),
+    ...(currentMode.strategy === undefined ? {} : { strategy: currentMode.strategy }),
+    ...(currentMode.tierModelOverrides === undefined
+      ? {}
+      : { tierModelOverrides: currentMode.tierModelOverrides }),
+  };
+}
+
 export function buildCoordinatorToggleMode(input: {
   readonly enabled: boolean;
   readonly templateId: CoordinatorRoleTemplateId;
@@ -141,7 +163,7 @@ export function buildCoordinatorToggleMode(input: {
       : "auto"
     : "off";
   return {
-    ...input.currentMode,
+    ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled: input.enabled,
     strategy,
     source: "user_menu",
@@ -170,7 +192,7 @@ export function buildCoordinatorStrategyChangeMode(input: {
   const enabled = input.strategy !== "off";
   const normalizedOverrides = normalizeCoordinatorTierModelOverrides(input.tierModelOverrides);
   return {
-    ...input.currentMode,
+    ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled,
     strategy: input.strategy,
     source: "user_menu",
@@ -195,7 +217,7 @@ export function buildCoordinatorTemplateSwitchMode(input: {
   readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   return {
-    ...input.currentMode,
+    ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled: input.enabled,
     templateId: input.templateId,
     tierModelOverrides: undefined,
@@ -227,7 +249,7 @@ export function buildCoordinatorTierOverrideMode(input: {
   }
   const normalizedOverrides = normalizeCoordinatorTierModelOverrides(draft);
   return {
-    ...input.currentMode,
+    ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled: input.enabled,
     templateId: input.templateId,
     source: "user_menu",
@@ -246,7 +268,7 @@ export function buildCoordinatorReviewSettingsMode(input: {
   readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   return {
-    ...input.currentMode,
+    ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled: input.enabled,
     templateId: input.templateId,
     reviewSettings: input.reviewSettings,

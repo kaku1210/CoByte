@@ -158,6 +158,7 @@ describe("OrchestratorMcpService", () => {
         turnItems: [],
         subagents: [],
         providerThreads: [],
+        attempts: [],
         providerTurns: [],
         runtimeRequests: [],
       } as unknown as OrchestrationV2ThreadProjection;
@@ -313,6 +314,7 @@ describe("OrchestratorMcpService", () => {
         messages: [],
         subagents: [],
         providerThreads: [],
+        attempts: [],
         providerTurns: [],
         runtimeRequests: [],
         turnItems: [],
@@ -469,6 +471,7 @@ describe("OrchestratorMcpService", () => {
           messages: [],
           subagents: [],
           providerThreads: [{ status: "not_loaded", pendingBackgroundTasks: [] }],
+          attempts: [],
           providerTurns: [],
           runtimeRequests: [],
           turnItems: [],
@@ -566,6 +569,7 @@ describe("OrchestratorMcpService", () => {
           })),
           subagents: [],
           providerThreads: [],
+          attempts: [],
           providerTurns: [],
           runtimeRequests: [],
           turnItems: [],
@@ -669,6 +673,7 @@ describe("OrchestratorMcpService", () => {
           messages: [],
           subagents: [],
           providerThreads: [],
+          attempts: [],
           providerTurns: [],
           runtimeRequests:
             pendingRequest === null
@@ -794,6 +799,7 @@ describe("OrchestratorMcpService", () => {
         messages: [],
         subagents: [],
         providerThreads: [],
+        attempts: [],
         providerTurns: [],
         runtimeRequests: [],
       } as unknown as OrchestrationV2ThreadProjection;
@@ -885,6 +891,7 @@ describe("OrchestratorMcpService", () => {
           messages: [],
           subagents: [],
           providerThreads: [],
+          attempts: [],
           providerTurns: [],
           runtimeRequests: [],
           turnItems: [],
@@ -991,6 +998,7 @@ describe("OrchestratorMcpService", () => {
         messages: [],
         subagents: [],
         providerThreads: [],
+        attempts: [],
         providerTurns: [],
         runtimeRequests: [],
       } as unknown as OrchestrationV2ThreadProjection;
@@ -1093,6 +1101,7 @@ describe("OrchestratorMcpService", () => {
         messages: [],
         subagents: [],
         providerThreads: [],
+        attempts: [],
         providerTurns: [],
         runtimeRequests: [],
       } as unknown as OrchestrationV2ThreadProjection;
@@ -1188,6 +1197,7 @@ describe("OrchestratorMcpService", () => {
           messages: [],
           subagents: [],
           providerThreads: [],
+          attempts: [],
           providerTurns: [],
           runtimeRequests: [],
         } as unknown as OrchestrationV2ThreadProjection;
@@ -1279,6 +1289,7 @@ describe("OrchestratorMcpService", () => {
         messages: [],
         subagents: [],
         providerThreads: [],
+        attempts: [],
         providerTurns: [],
         runtimeRequests: [],
       } as unknown as OrchestrationV2ThreadProjection;
@@ -1407,6 +1418,7 @@ describe("OrchestratorMcpService", () => {
               appOwnedTask("node:mcp-cancel-grandchild-below", childThreadId, grandchildThreadId),
             ],
             providerThreads: [],
+            attempts: [],
             providerTurns: [],
             runtimeRequests: [],
           },
@@ -1432,6 +1444,7 @@ describe("OrchestratorMcpService", () => {
             messages: [],
             subagents: [],
             providerThreads: [],
+            attempts: [],
             providerTurns: [],
             runtimeRequests: [],
           },
@@ -1690,6 +1703,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     messages: [],
     subagents: [],
     providerThreads: [],
+    attempts: [],
     providerTurns: [],
     runtimeRequests: [],
     turnItems: [],
@@ -4841,6 +4855,17 @@ describe("OrchestratorMcpService provider resolution", () => {
                               status: "running",
                               modelSelection: runSelection,
                               activeAttemptId: "attempt:mcp-restarted-child",
+                            },
+                          ]
+                        : [],
+                      attempts: hasRun
+                        ? [
+                            {
+                              id: "attempt:mcp-restarted-child",
+                              runId: RunId.make("run:mcp-restarted-child"),
+                              attemptOrdinal: 1,
+                              status: "running",
+                              dispatchedTarget: runSelection,
                             },
                           ]
                         : [],

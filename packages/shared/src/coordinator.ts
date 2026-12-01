@@ -509,9 +509,23 @@ export function resolveCoordinatorModels(
       selection.options,
       matched.capabilities?.optionDescriptors,
     );
+    const resolvedSelection = createModelSelection(
+      provider.instanceId,
+      matched.slug,
+      sanitizedOptions,
+    );
+    if (
+      !allowReviewOnly &&
+      isReviewOnlyModelTarget(settings, resolvedSelection, reviewOnlyInstanceIds)
+    ) {
+      return {
+        ok: false,
+        reason: `Model "${resolvedSelection.instanceId}/${resolvedSelection.model}" is designated as review-only and cannot be selected for routine execution.`,
+      };
+    }
     return {
       ok: true,
-      selection: createModelSelection(provider.instanceId, matched.slug, sanitizedOptions),
+      selection: resolvedSelection,
     };
   };
 

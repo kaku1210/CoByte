@@ -10,7 +10,12 @@ import {
   type ModelTargetOrigin,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
-import { isReviewOnlyModelTarget } from "@cobyte/shared/coordinator";
+import {
+  isReviewOnlyModelTarget,
+  resolveCoordinatorDelegationTarget,
+  resolveCoordinatorModels,
+  resolveReviewOnlyInstanceIds,
+} from "@cobyte/shared/coordinator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -20,10 +25,13 @@ import {
   evaluateCoordinatorReviewAction,
   verifyStageHandoffFiles,
 } from "../../../orchestration-v2/coordinatorRouting.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as HostControlService from "../../../plugins/HostControlService.ts";
 import * as PluginControlPlane from "../../../plugins/PluginControlPlane.ts";
 import type { ControlPlaneApprovalRequest } from "../../../plugins/PluginApprovalStore.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, type Caller } from "../../threadAccess.ts";
@@ -437,7 +445,18 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       if (caller.scope.thread === undefined || caller.caller === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: "cobyte_coordinator_route requires an active thread session.",
+          message: "cobyte_coordinator_route requires an active main thread session.",
+        });
+      }
+      if (
+        caller.scope.thread.subagent === true ||
+        isTaskChildLineage(caller.caller.lineage) ||
+        caller.caller.activeRunId === null
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "cobyte_coordinator_route is restricted to the active main-session turn (subagents and inactive threads cannot mutate main-thread routing).",
         });
       }
       const threadId = caller.scope.thread.threadId;
@@ -459,17 +478,35 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             "cobyte_coordinator_route is only available in an active coordinator main thread.",
         });
       }
-      const mode: ThreadCoordinatorMode = thread.coordinatorMode;
-      const activeStrategy = resolveThreadCoordinatorStrategy(mode);
-      const now = yield* DateTime.now;
       const activeRun = ThreadManagementService.latestActiveRun(records);
-      const taskId =
-        mode.activeTaskId ??
-        activeRun?.coordinatorTaskId ??
-        (activeRun !== undefined ? `task:${activeRun.id}` : `task:${threadId}`);
-      const commandId = CommandId.make(
-        `coord-route:${threadId}:${params.action}:${DateTime.toEpochMillis(now)}`,
-      );
+      if (activeRun === undefined || activeRun.id !== caller.caller.activeRunId) {
+        return yield* new OrchestratorMcpFailure({
+          code: "parent_not_active",
+          message: "cobyte_coordinator_route requires a live active run on the main thread.",
+        });
+      }
+      const mode: ThreadCoordinatorMode = thread.coordinatorMode;
+      const currentPolicyVersion = mode.policyVersion ?? 1;
+      if (
+        params.expectedPolicyVersion !== undefined &&
+        params.expectedPolicyVersion !== currentPolicyVersion
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Coordinator policy version changed (expected ${params.expectedPolicyVersion}, current ${currentPolicyVersion}). Re-read thread policy before mutating routes.`,
+        });
+      }
+      const activeStrategy = resolveThreadCoordinatorStrategy(mode);
+      const relayPermitted =
+        activeStrategy === "auto" ||
+        activeStrategy === "model_relay" ||
+        activeStrategy === "split_and_relay";
+      const now = yield* DateTime.now;
+      const taskId = mode.activeTaskId ?? activeRun.coordinatorTaskId ?? `task:${activeRun.id}`;
+      const stableRequestKey =
+        params.clientRequestId?.trim() ||
+        `${activeRun.id}:${params.action}:${params.stageId?.trim() || params.route || params.reviewPhase || "default"}`;
+      const commandId = CommandId.make(`coord-route:${threadId}:${stableRequestKey}`);
 
       if (params.action === "select_route") {
         if (params.route === undefined) {
@@ -479,12 +516,12 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           });
         }
         if (
-          activeStrategy === "background_split" &&
+          !relayPermitted &&
           (params.route === "model_relay" || params.route === "split_and_relay")
         ) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: `Route "${params.route}" is not allowed under strategy "background_split". Keep the main session on its selected model and delegate subtasks via delegate_task.`,
+            message: `Route "${params.route}" is not allowed under strategy "${activeStrategy}". Keep the main session on its selected model and delegate subtasks via delegate_task.`,
           });
         }
         const updatedMode: ThreadCoordinatorMode = {
@@ -529,16 +566,17 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       }
 
       if (params.action === "handoff_stage" || params.action === "return_to_main") {
-        if (
-          params.action === "handoff_stage" &&
-          activeStrategy !== "auto" &&
-          activeStrategy !== "model_relay" &&
-          activeStrategy !== "split_and_relay"
-        ) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `Stage handoff is not allowed under strategy "${activeStrategy}". Keep the main session on its selected model and use delegate_task for background split, or switch to Auto, Model relay, or Split + relay.`,
-          });
+        if (!relayPermitted) {
+          const hasActiveStageToReturn =
+            params.action === "return_to_main" &&
+            mode.stageModelSelection !== null &&
+            mode.stageModelSelection !== undefined;
+          if (!hasActiveStageToReturn) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `${params.action} is not allowed under strategy "${activeStrategy}". Keep the main session on its selected model and use delegate_task for background split, or switch to Auto, Model relay, or Split + relay.`,
+            });
+          }
         }
         const prompt = params.prompt?.trim();
         if (!prompt) {
@@ -548,14 +586,26 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           });
         }
         if (params.referencedFiles && params.referencedFiles.length > 0) {
+          let effectiveWorkspaceCwd: string | null = thread.worktreePath;
+          if (!effectiveWorkspaceCwd) {
+            const projectServiceOption = yield* Effect.serviceOption(ProjectService.ProjectService);
+            if (Option.isSome(projectServiceOption)) {
+              const project = yield* projectServiceOption.value
+                .getById(thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none()));
+              if (Option.isSome(project)) {
+                effectiveWorkspaceCwd = project.value.workspaceRoot;
+              }
+            }
+          }
           const check = verifyStageHandoffFiles({
-            workspaceCwd: thread.worktreePath,
+            workspaceCwd: effectiveWorkspaceCwd,
             referencedFiles: params.referencedFiles,
           });
           if (!check.ok) {
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
-              message: `Stage handoff aborted because referenced files do not exist: ${check.missingFiles.join(", ")}`,
+              message: `Stage handoff aborted because referenced files are missing, not regular files, or outside the workspace root: ${check.missingFiles.join(", ")}`,
             });
           }
         }
@@ -565,44 +615,121 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
         if (params.action === "return_to_main") {
           targetSelection = residentMain;
           expectedTargetSource = "follow_current";
-        } else if (params.providerInstanceId && params.model) {
-          const instanceId = ProviderInstanceId.make(params.providerInstanceId);
+        } else {
+          const hasInstanceId =
+            params.providerInstanceId !== undefined && params.providerInstanceId.trim().length > 0;
+          const hasModel = params.model !== undefined && params.model.trim().length > 0;
+          if (hasInstanceId !== hasModel) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "handoff_stage requires either both providerInstanceId and model, or neither to resolve the configured coordinator tier.",
+            });
+          }
           const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-          if (Option.isSome(settingsOption)) {
-            const settings = yield* settingsOption.value.getSettings.pipe(
-              Effect.orElseSucceed(() => undefined),
-            );
-            if (
-              settings !== undefined &&
-              isReviewOnlyModelTarget(
-                settings,
-                { instanceId, model: params.model },
-                new Set(mode.reviewSettings?.reviewOnlyInstanceIds ?? []),
+          const providerRegistryOption = yield* Effect.serviceOption(
+            ProviderRegistry.ProviderRegistry,
+          );
+          if (Option.isNone(settingsOption) || Option.isNone(providerRegistryOption)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                "Unable to validate stage handoff target because server settings or provider registry is unavailable.",
+            });
+          }
+          const settings = yield* settingsOption.value.getSettings.pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to read server settings to validate stage handoff target.",
+                }),
+            ),
+          );
+          const providers = yield* providerRegistryOption.value.getProviders.pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to read provider catalog to validate stage handoff target.",
+                }),
+            ),
+          );
+          const adapterRegistryOption = yield* Effect.serviceOption(
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          );
+          const orchestrationCapableInstanceIds = Option.isSome(adapterRegistryOption)
+            ? yield* adapterRegistryOption.value.list().pipe(
+                Effect.map((ids) => new Set(ids)),
+                Effect.orElseSucceed(() => undefined),
               )
-            ) {
+            : undefined;
+          const extraReviewOnly = new Set(mode.reviewSettings?.reviewOnlyInstanceIds ?? []);
+
+          if (hasInstanceId && hasModel) {
+            const explicitSelection: ModelSelection = {
+              instanceId: ProviderInstanceId.make(params.providerInstanceId!.trim()),
+              model: params.model!.trim(),
+            };
+            const validated = resolveCoordinatorModels({
+              settings,
+              providers,
+              projectId: thread.projectId,
+              templateId: mode.templateId,
+              tierModelOverrides: { L1: explicitSelection },
+              rootModelSelection: residentMain,
+              orchestrationCapableInstanceIds,
+              allowReviewOnly: false,
+              extraReviewOnlyInstanceIds: extraReviewOnly,
+            });
+            const l1Tier = validated.tiers.L1;
+            if (l1Tier.source === "unavailable" || l1Tier.modelSelection === null) {
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
-                message: `Model "${instanceId}/${params.model}" is reserved for independent review and cannot run a routine stage handoff.`,
+                message:
+                  l1Tier.fallbackReason ??
+                  `Model "${explicitSelection.instanceId}/${explicitSelection.model}" is not eligible for routine stage handoff.`,
               });
             }
+            const reviewOnlyIds = resolveReviewOnlyInstanceIds(settings, extraReviewOnly);
+            if (isReviewOnlyModelTarget(settings, l1Tier.modelSelection, reviewOnlyIds)) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Model "${l1Tier.modelSelection.instanceId}/${l1Tier.modelSelection.model}" is reserved for independent review and cannot run a routine stage handoff.`,
+              });
+            }
+            targetSelection = l1Tier.modelSelection;
+            expectedTargetSource = "stage_relay";
+          } else {
+            const resolved = resolveCoordinatorDelegationTarget({
+              coordinatorMode: mode,
+              settings,
+              providers,
+              projectId: thread.projectId,
+              rootModelSelection: residentMain,
+              callerTier: "L0",
+              role: "execution",
+              orchestrationCapableInstanceIds,
+            });
+            if (!resolved.ok) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: resolved.reason,
+              });
+            }
+            if (resolved.mode === "coordinator_resolved") {
+              targetSelection = resolved.modelSelection;
+              expectedTargetSource = resolved.expectedSource;
+            } else {
+              targetSelection = residentMain;
+              expectedTargetSource = "follow_current";
+            }
           }
-          targetSelection = { instanceId, model: params.model };
-          expectedTargetSource = "stage_relay";
-        } else {
-          const pinnedStage =
-            mode.tierModelOverrides?.L1 ?? mode.tierModelOverrides?.L2 ?? residentMain;
-          targetSelection = pinnedStage;
-          expectedTargetSource =
-            mode.tierModelOverrides?.L1 != null || mode.tierModelOverrides?.L2 != null
-              ? "thread_override"
-              : "follow_current";
         }
 
         const stageId =
-          params.stageId ??
-          (params.action === "return_to_main"
-            ? "main-verification"
-            : `stage-${DateTime.toEpochMillis(now)}`);
+          params.stageId?.trim() ||
+          (params.action === "return_to_main" ? "main-verification" : `stage-${activeRun.id}`);
         const route =
           params.route ??
           (mode.activeRoute === "split_and_relay" ? "split_and_relay" : "model_relay");
@@ -628,22 +755,8 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           stageModelSelection: params.action === "return_to_main" ? null : targetSelection,
           source: "model_auto",
         };
-        yield* threadManagement
-          .dispatch({
-            type: "thread.coordinator-mode.set",
-            commandId: CommandId.make(`${commandId}:mode`),
-            threadId,
-            coordinatorMode: updatedMode,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: `Unable to update stage relay state: ${String(error)}`,
-                }),
-            ),
-          );
+        // Dispatch the queued stage turn FIRST using deterministic IDs so a rejected dispatch
+        // never leaves phantom stage metadata persisted on the thread.
         yield* threadManagement
           .dispatch({
             type: "message.dispatch",
@@ -651,7 +764,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             creationSource: "mcp",
             commandId: CommandId.make(`${commandId}:dispatch`),
             threadId,
-            messageId: MessageId.make(`stage:${DateTime.toEpochMillis(now)}`),
+            messageId: MessageId.make(`stage:${stableRequestKey}`),
             text: prompt,
             attachments: [],
             modelSelection: targetSelection,
@@ -669,6 +782,22 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                 new OrchestratorMcpFailure({
                   code: "orchestration_error",
                   message: `Unable to dispatch stage handoff turn: ${String(error)}`,
+                }),
+            ),
+          );
+        yield* threadManagement
+          .dispatch({
+            type: "thread.coordinator-mode.set",
+            commandId: CommandId.make(`${commandId}:mode`),
+            threadId,
+            coordinatorMode: updatedMode,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Unable to update stage relay state: ${String(error)}`,
                 }),
             ),
           );
@@ -692,10 +821,26 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       if (params.action === "record_review") {
         const phase = params.reviewPhase;
         const artifactVersion = params.artifactVersion?.trim();
-        if (!phase || !artifactVersion) {
+        const reviewStatus = params.reviewStatus;
+        if (!phase || !artifactVersion || !reviewStatus) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: "record_review requires reviewPhase and artifactVersion.",
+            message:
+              "record_review requires explicit reviewPhase, artifactVersion, and reviewStatus.",
+          });
+        }
+        const hasReviewerModel =
+          params.providerInstanceId !== undefined &&
+          params.providerInstanceId.trim().length > 0 &&
+          params.model !== undefined &&
+          params.model.trim().length > 0;
+        const hasReviewRunId =
+          params.reviewRunId !== undefined && params.reviewRunId.trim().length > 0;
+        if (reviewStatus === "passed" && !hasReviewerModel && !hasReviewRunId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Recording a passed review requires attributable reviewer evidence (providerInstanceId + model or reviewRunId).",
           });
         }
         const evaluated = evaluateCoordinatorReviewAction({
@@ -703,16 +848,16 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           taskId,
           kind: phase,
           artifactVersion,
-          status: params.reviewStatus ?? "passed",
-          verdictSummary: params.summary ?? `${phase} review completed.`,
+          status: reviewStatus,
+          verdictSummary: params.summary ?? `${phase} review (${reviewStatus}).`,
           blockingFindings: params.findings,
-          reviewerModelSelection:
-            params.providerInstanceId && params.model
-              ? {
-                  instanceId: ProviderInstanceId.make(params.providerInstanceId),
-                  model: params.model,
-                }
-              : undefined,
+          reviewerModelSelection: hasReviewerModel
+            ? {
+                instanceId: ProviderInstanceId.make(params.providerInstanceId!.trim()),
+                model: params.model!.trim(),
+              }
+            : undefined,
+          reviewRunId: hasReviewRunId ? params.reviewRunId!.trim() : undefined,
           interactionMode: thread.interactionMode,
           forceRerun: params.forceRerun,
           now,
@@ -748,7 +893,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             ? `Skipped ${phase} review (mode is off).`
             : evaluated.reused
               ? `Reused passed ${phase} review for unchanged artifact version "${artifactVersion}".`
-              : `Recorded ${phase} review (${evaluated.record?.status ?? "passed"}) for artifact "${artifactVersion}".`,
+              : `Recorded ${phase} review (${evaluated.record?.status ?? reviewStatus}) for artifact "${artifactVersion}".`,
         };
       }
 

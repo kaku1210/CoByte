@@ -22,6 +22,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
+  type ServerProvider,
   type SharedWorktreeCoordinationSnapshot,
   type SubtaskEscalationRequest,
   type ThreadId,
@@ -34,6 +35,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as SharedWorktreeCoordinationService from "./SharedWorktreeCoordinationService.ts";
 import * as SubtaskEscalationService from "./SubtaskEscalationService.ts";
@@ -791,6 +794,8 @@ export const layer: Layer.Layer<
     const sharedWorktreeServiceOption = yield* Effect.serviceOption(
       SharedWorktreeCoordinationService.SharedWorktreeCoordinationService,
     );
+    const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const providerRegistryOption = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
     const getOverview: FamilyCollaborationOverviewServiceShape["getOverview"] = Effect.fn(
       "FamilyCollaborationOverviewService.getOverview",
@@ -909,6 +914,15 @@ export const layer: Layer.Layer<
             .getSnapshot(shellById.has(rootThreadId) ? rootThreadId : input.threadId)
             .pipe(Effect.orElseSucceed(() => null))
         : null;
+
+      const evidenceSettings = Option.isSome(serverSettingsOption)
+        ? yield* serverSettingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+      const evidenceProviders: ReadonlyArray<ServerProvider> = Option.isSome(providerRegistryOption)
+        ? yield* providerRegistryOption.value.getProviders.pipe(
+            Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider>),
+          )
+        : [];
 
       const sideChatShells = shells
         .filter((shell) => shell.lineage.sideChat === true)
@@ -1088,6 +1102,8 @@ export const layer: Layer.Layer<
               run,
               attempts: records.attempts,
               providerTurns: records.providerTurns,
+              modelAliases: evidenceSettings?.usageModelAliases,
+              providers: evidenceProviders,
             }),
           );
         const coordinatorTaskId =

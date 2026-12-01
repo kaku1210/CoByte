@@ -1208,9 +1208,14 @@ function runExecutedModel(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: Pick<OrchestrationV2Run, "activeAttemptId"> | undefined,
 ): string | null {
-  return run === undefined
-    ? null
-    : (latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.model ?? null);
+  if (run === undefined) return null;
+  const turn = latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId);
+  if (turn === undefined) return null;
+  const source = turn.observationSource ?? "provider_turn_receipt";
+  if (source === "provider_request_echo" || source === "unknown") {
+    return null;
+  }
+  return turn.model ?? null;
 }
 
 function latestVerifiedObservedModel(evidence: ReadonlyArray<AttemptModelEvidence>): string | null {
@@ -2369,7 +2374,7 @@ const make = Effect.gen(function* () {
     const attemptEvidence = evidenceRuns.flatMap((run) =>
       collectRunAttemptEvidence({
         run,
-        attempts: childControls.attempts,
+        attempts: childControls.attempts ?? [],
         providerTurns: childControls.providerTurns,
         modelAliases: evidenceSettings?.usageModelAliases,
         providers: evidenceProviders,
@@ -2400,8 +2405,9 @@ const make = Effect.gen(function* () {
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
       executedModel:
-        latestVerifiedObservedModel(attemptEvidence) ??
-        runExecutedModel(childControls, executionRun),
+        attemptEvidence.length > 0
+          ? latestVerifiedObservedModel(attemptEvidence)
+          : runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       ...(coordinatorTaskId === undefined ? {} : { coordinatorTaskId }),
       ...(expectedTarget === undefined ? {} : { expectedTarget }),
@@ -3496,6 +3502,7 @@ const make = Effect.gen(function* () {
             cwd: yield* parentWorkspaceCwd(parent),
             skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
             useCoordinatorTierResolution: true,
+            role: input.role === "review" ? "review" : "execution",
           });
           const runtimeMode = yield* resolveRuntimeMode(
             parent.thread.runtimeMode,

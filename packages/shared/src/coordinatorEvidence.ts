@@ -127,7 +127,7 @@ export interface BuildAttemptEvidenceInput {
     | "coordinatorStageId"
     | "expectedTarget"
     | "expectedTargetSource"
-  >;
+  > & { readonly status?: OrchestrationV2Run["status"] | undefined };
   readonly providerTurns: ReadonlyArray<
     Pick<
       OrchestrationV2ProviderTurn,
@@ -180,29 +180,59 @@ export function buildAttemptModelEvidence(input: BuildAttemptEvidenceInput): Att
     providers,
   };
 
-  // Prefer the newest turn carrying a verified provider model; fall back to turnTokenUsage.models.
+  // Select the newest verified provider turn observation first; never allow a newer
+  // request-echo record to shadow an earlier verified provider receipt.
   let rawObserved: string | null = null;
   let observationSource: ModelObservationSource = "unknown";
   let observedAt: IsoDateTime | null = null;
   let backfilled = attempt.modelEvidence?.backfilled === true;
 
+  let bestUnverifiedRaw: string | null = null;
+  let bestUnverifiedSource: ModelObservationSource = "unknown";
+  let bestUnverifiedObservedAt: IsoDateTime | null = null;
+
   for (let i = attemptTurns.length - 1; i >= 0; i -= 1) {
     const turn = attemptTurns[i]!;
     const reported = turn.observedModelRaw ?? turn.model ?? turn.turnTokenUsage?.models?.[0];
-    if (reported !== undefined && reported.trim().length > 0) {
+    if (reported === undefined || reported.trim().length === 0) continue;
+    const candidateSource: ModelObservationSource =
+      turn.observationSource ?? "provider_turn_receipt";
+    const timestamp = turn.observedAt ?? turn.completedAt ?? turn.startedAt;
+    const candidateObservedAt = timestamp ? IsoDateTime.make(DateTime.formatIso(timestamp)) : null;
+    if (isVerifiedModelObservationSource(candidateSource)) {
       rawObserved = reported.trim();
-      observationSource = turn.observationSource ?? "provider_turn_receipt";
-      const timestamp = turn.observedAt ?? turn.completedAt ?? turn.startedAt;
-      observedAt = timestamp ? IsoDateTime.make(DateTime.formatIso(timestamp)) : null;
+      observationSource = candidateSource;
+      observedAt = candidateObservedAt;
       break;
+    }
+    if (bestUnverifiedRaw === null) {
+      bestUnverifiedRaw = reported.trim();
+      bestUnverifiedSource = candidateSource;
+      bestUnverifiedObservedAt = candidateObservedAt;
     }
   }
 
-  // If the stored attempt already had verified evidence (e.g. from prior backfill), preserve it.
+  // If no verified turn receipt was found, preserve any previously verified stored attempt evidence
+  // before falling back to an unverified request-echo observation.
   if (
     rawObserved === null &&
     attempt.modelEvidence !== undefined &&
-    attempt.modelEvidence.observedModel !== null
+    isVerifiedModelObservationSource(attempt.modelEvidence.observationSource) &&
+    (attempt.modelEvidence.observedRawModel ?? attempt.modelEvidence.observedModel) !== null
+  ) {
+    rawObserved = attempt.modelEvidence.observedRawModel ?? attempt.modelEvidence.observedModel;
+    observationSource = attempt.modelEvidence.observationSource;
+    observedAt = attempt.modelEvidence.observedAt ?? null;
+  }
+
+  if (rawObserved === null && bestUnverifiedRaw !== null) {
+    rawObserved = bestUnverifiedRaw;
+    observationSource = bestUnverifiedSource;
+    observedAt = bestUnverifiedObservedAt;
+  } else if (
+    rawObserved === null &&
+    attempt.modelEvidence !== undefined &&
+    (attempt.modelEvidence.observedRawModel ?? attempt.modelEvidence.observedModel) !== null
   ) {
     rawObserved = attempt.modelEvidence.observedRawModel ?? attempt.modelEvidence.observedModel;
     observationSource = attempt.modelEvidence.observationSource;
@@ -245,7 +275,9 @@ export function buildAttemptModelEvidence(input: BuildAttemptEvidenceInput): Att
     expectedTarget,
     expectedSource,
     dispatchedTarget,
-    dispatchedAt: IsoDateTime.make(DateTime.formatIso(dispatchedAtDate)),
+    dispatchedAt: IsoDateTime.make(
+      dispatchedAtDate ? DateTime.formatIso(dispatchedAtDate) : "1970-01-01T00:00:00.000Z",
+    ),
     observedModel,
     observedRawModel: canonicalized?.rawModel ?? null,
     observedCanonicalModel: canonicalized?.canonicalModel ?? null,
@@ -276,16 +308,26 @@ export function collectRunAttemptEvidence(input: {
     | undefined;
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
 }): ReadonlyArray<AttemptModelEvidence> {
-  const runAttempts = input.attempts
+  const runAttempts = (input.attempts ?? [])
     .filter((attempt) => attempt.runId === input.run.id)
     .sort((left, right) => left.attemptOrdinal - right.attemptOrdinal);
 
   if (runAttempts.length === 0) {
-    // Synthesize a pending dispatch entry before the first attempt row commits.
+    // Synthesize a dispatch entry before the first attempt row commits, preserving terminal run status
+    // rather than falsely reporting a finished/failed/cancelled run as "pending".
     const dispatched = input.run.modelSelection;
+    const rawRunStatus = input.run.status;
+    const syntheticStatus =
+      rawRunStatus === "completed" ||
+      rawRunStatus === "failed" ||
+      rawRunStatus === "cancelled" ||
+      rawRunStatus === "interrupted" ||
+      rawRunStatus === "running"
+        ? rawRunStatus
+        : "pending";
     return [
       {
-        attemptId: `${input.run.id}:pending`,
+        attemptId: `${input.run.id}:${syntheticStatus}`,
         attemptOrdinal: 1,
         runId: input.run.id,
         ...(input.run.coordinatorStageId === undefined
@@ -298,14 +340,16 @@ export function collectRunAttemptEvidence(input: {
         expectedSource: input.run.expectedTargetSource ?? "legacy_inherit",
         dispatchedTarget: dispatched,
         dispatchedAt: IsoDateTime.make(
-          DateTime.formatIso(input.run.startedAt ?? input.run.requestedAt),
+          (input.run.startedAt ?? input.run.requestedAt)
+            ? DateTime.formatIso((input.run.startedAt ?? input.run.requestedAt)!)
+            : "1970-01-01T00:00:00.000Z",
         ),
         observedModel: null,
         observedRawModel: null,
         observedCanonicalModel: null,
         observationSource: "unknown",
         mismatchDetected: false,
-        status: "pending",
+        status: syntheticStatus,
       },
     ];
   }

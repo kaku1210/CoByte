@@ -44,6 +44,7 @@ const ACTIVE_TOOL_ITEM_TYPES = new Set<string>([
   "file_change",
   "mcp_tool_call",
   "tool_call",
+  "dynamic_tool",
   "dynamic_tool_call",
 ]);
 
@@ -336,6 +337,35 @@ export function evaluateCoordinatorModeSwitch(
     thread.modelSelection;
 
   const baseEnabled = nextMode?.enabled === true;
+  const strategyChanged = previousStrategy !== nextStrategy;
+  const relayPermitted =
+    nextStrategy === "auto" || nextStrategy === "model_relay" || nextStrategy === "split_and_relay";
+  const nextHasTierOverrides =
+    nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "tierModelOverrides");
+  const nextTierModelOverrides = nextHasTierOverrides
+    ? nextMode.tierModelOverrides
+    : previousMode?.tierModelOverrides;
+
+  const isRouteCompatibleWithStrategy = (
+    route: CoordinatorExecutionRoute | null | undefined,
+    strategy: CoordinatorStrategy,
+  ): route is CoordinatorExecutionRoute => {
+    if (route === undefined || route === null) return false;
+    if (strategy === "off") return false;
+    if (strategy === "background_split") {
+      return route === "direct" || route === "background_split";
+    }
+    return true;
+  };
+
+  const resolvedActiveRoute: CoordinatorExecutionRoute | undefined = !baseEnabled
+    ? undefined
+    : isRouteCompatibleWithStrategy(nextMode?.activeRoute, nextStrategy)
+      ? nextMode.activeRoute
+      : !strategyChanged && isRouteCompatibleWithStrategy(previousMode?.activeRoute, nextStrategy)
+        ? previousMode.activeRoute
+        : defaultRouteForStrategy(nextStrategy);
+
   const resolvedMode: ThreadCoordinatorMode = {
     ...previousMode,
     ...nextMode,
@@ -349,15 +379,18 @@ export function evaluateCoordinatorModeSwitch(
     residentMainModelSelection,
     preferredLocale: effectiveLocale,
     switchReceipt,
-    ...(baseEnabled
+    ...(nextTierModelOverrides === undefined
+      ? { tierModelOverrides: undefined }
+      : { tierModelOverrides: nextTierModelOverrides }),
+    ...(!baseEnabled || !relayPermitted
       ? {
-          activeRoute:
-            nextMode?.activeRoute ??
-            (nextStrategy === "auto"
-              ? (previousMode?.activeRoute ?? "direct")
-              : defaultRouteForStrategy(nextStrategy)),
+          activeStageId: null,
+          stageModelSelection: null,
         }
       : {}),
+    ...(resolvedActiveRoute === undefined
+      ? { activeRoute: undefined }
+      : { activeRoute: resolvedActiveRoute }),
   };
 
   return {
@@ -452,9 +485,22 @@ export interface StageHandoffFileCheckResult {
   readonly missingFiles: ReadonlyArray<string>;
 }
 
+function isPathInsideCanonicalRoot(canonicalRoot: string, canonicalTarget: string): boolean {
+  const caseInsensitive = NodePath.sep === "\\";
+  const normalizedRoot = caseInsensitive ? canonicalRoot.toLowerCase() : canonicalRoot;
+  const normalizedTarget = caseInsensitive ? canonicalTarget.toLowerCase() : canonicalTarget;
+  const rel = NodePath.relative(normalizedRoot, normalizedTarget);
+  if (rel === "") return false;
+  if (rel === ".." || rel.startsWith(`..${NodePath.sep}`) || NodePath.isAbsolute(rel)) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Verifies referenced workspace files exist on disk before executing a stage-boundary handoff
- * so a relay never passes stale or fabricated file paths across models.
+ * Verifies referenced workspace files exist as regular files strictly inside the canonical
+ * workspace/project root before executing a stage-boundary handoff so a relay never passes
+ * stale, fabricated, directory, or escaping symlink paths across models.
  */
 export function verifyStageHandoffFiles(input: {
   readonly workspaceCwd: string | null | undefined;
@@ -462,22 +508,33 @@ export function verifyStageHandoffFiles(input: {
 }): StageHandoffFileCheckResult {
   const verifiedFiles: Array<string> = [];
   const missingFiles: Array<string> = [];
-  const baseDir = input.workspaceCwd ? NodePath.resolve(input.workspaceCwd) : null;
+
+  let canonicalRoot: string | null = null;
+  if (input.workspaceCwd && input.workspaceCwd.trim().length > 0) {
+    try {
+      const resolved = NodeFS.realpathSync(NodePath.resolve(input.workspaceCwd));
+      if (NodeFS.statSync(resolved).isDirectory()) {
+        canonicalRoot = resolved;
+      }
+    } catch {
+      canonicalRoot = null;
+    }
+  }
 
   for (const rawPath of input.referencedFiles) {
     const trimmed = rawPath.trim();
     if (trimmed.length === 0) continue;
-    const candidatePath = NodePath.isAbsolute(trimmed)
-      ? NodePath.resolve(trimmed)
-      : baseDir !== null
-        ? NodePath.resolve(baseDir, trimmed)
-        : null;
-    if (candidatePath === null) {
+    if (canonicalRoot === null) {
       missingFiles.push(trimmed);
       continue;
     }
+    const candidatePath = NodePath.isAbsolute(trimmed)
+      ? NodePath.resolve(trimmed)
+      : NodePath.resolve(canonicalRoot, trimmed);
     try {
-      if (NodeFS.existsSync(candidatePath)) {
+      const canonicalTarget = NodeFS.realpathSync(candidatePath);
+      const stat = NodeFS.statSync(canonicalTarget);
+      if (stat.isFile() && isPathInsideCanonicalRoot(canonicalRoot, canonicalTarget)) {
         verifiedFiles.push(trimmed);
       } else {
         missingFiles.push(trimmed);
@@ -503,6 +560,7 @@ export interface EvaluateCoordinatorReviewActionInput {
   readonly verdictSummary: string;
   readonly blockingFindings?: ReadonlyArray<string> | undefined;
   readonly reviewerModelSelection?: ModelSelection | null | undefined;
+  readonly reviewRunId?: string | undefined;
   readonly interactionMode: ProviderInteractionMode;
   readonly forceRerun?: boolean | undefined;
   readonly now: DateTime.Utc;
@@ -519,7 +577,7 @@ export interface EvaluatedCoordinatorReviewAction {
 
 /**
  * Records or reuses an independent plan/delivery review outcome while honoring review mode,
- * artifact-version deduplication, and plan-only authorization boundaries.
+ * task + artifact + policy deduplication, failure preservation, and plan-only boundaries.
  */
 export function evaluateCoordinatorReviewAction(
   input: EvaluateCoordinatorReviewActionInput,
@@ -543,14 +601,33 @@ export function evaluateCoordinatorReviewAction(
     };
   }
 
+  const concreteMode: "single_turn" | "deep" = effectiveMode === "deep" ? "deep" : "single_turn";
   const existing = mode.latestReview;
-  if (
-    input.forceRerun !== true &&
+  const existingHasAttributableEvidence =
     existing !== undefined &&
     existing !== null &&
+    ((existing.providerInstanceId !== undefined &&
+      existing.providerInstanceId !== null &&
+      existing.model !== undefined &&
+      existing.model !== null &&
+      existing.model.trim().length > 0) ||
+      (existing.reviewRunId !== undefined &&
+        existing.reviewRunId !== null &&
+        existing.reviewRunId.trim().length > 0));
+
+  // Only reuse a prior pass when task, phase, artifact identity/version, and review policy all match,
+  // attributable reviewer evidence exists, AND the incoming review is not reporting a failure/block.
+  if (
+    input.forceRerun !== true &&
+    input.status === "passed" &&
+    existing !== undefined &&
+    existing !== null &&
+    existing.taskId === taskId &&
     existing.kind === kind &&
     existing.artifactVersion === artifactVersion &&
-    existing.status === "passed"
+    existing.mode === concreteMode &&
+    existing.status === "passed" &&
+    existingHasAttributableEvidence
   ) {
     const reusedRecord: CoordinatorReviewRecord = {
       ...existing,
@@ -567,7 +644,6 @@ export function evaluateCoordinatorReviewAction(
     };
   }
 
-  const concreteMode: "single_turn" | "deep" = effectiveMode === "deep" ? "deep" : "single_turn";
   const record: CoordinatorReviewRecord = {
     reviewId: `review:${taskId}:${kind}:${DateTime.toEpochMillis(now)}`,
     taskId,
@@ -584,6 +660,9 @@ export function evaluateCoordinatorReviewAction(
           providerInstanceId: input.reviewerModelSelection.instanceId,
           model: input.reviewerModelSelection.model,
         }
+      : {}),
+    ...(input.reviewRunId !== undefined && input.reviewRunId.trim().length > 0
+      ? { reviewRunId: input.reviewRunId.trim() }
       : {}),
     createdAt: nowIso,
     completedAt: nowIso,

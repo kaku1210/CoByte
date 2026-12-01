@@ -10,13 +10,37 @@ import {
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import { createModelSelection } from "@cobyte/shared/model";
-import { StrictMode } from "react";
+import { GTProvider } from "gt-react";
+import { StrictMode, type ComponentProps, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "../../index.css";
 import { render } from "../../../test/render";
+import zh from "../../i18n/translations/zh.json";
 import { UiLanguageContext } from "../../i18n/useUiLanguage";
+
+const ZH_TRANSLATIONS = { en: {}, zh } as unknown as ComponentProps<
+  typeof GTProvider
+>["translations"];
+
+function ZhWrapper({ children }: { readonly children: ReactNode }) {
+  return (
+    <GTProvider locale="zh" translations={ZH_TRANSLATIONS}>
+      <UiLanguageContext.Provider value="zh-CN">{children}</UiLanguageContext.Provider>
+    </GTProvider>
+  );
+}
+
+function EnWrapper({ children }: { readonly children: ReactNode }) {
+  return (
+    <StrictMode>
+      <GTProvider locale="en" translations={{ en: {} }}>
+        <UiLanguageContext.Provider value="en">{children}</UiLanguageContext.Provider>
+      </GTProvider>
+    </StrictMode>
+  );
+}
 
 const routerMocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -111,25 +135,47 @@ describe("CoordinatorModeControl", () => {
 
     const trigger = page.getByTestId("coordinator-mode-trigger");
     await expect.element(trigger).toHaveAttribute("data-coordinator-enabled", "false");
-    await expect.element(trigger).toHaveTextContent("Coordinator");
+    await expect.element(trigger).toHaveTextContent("Collaborate");
     await userEvent.click(trigger);
 
     await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
+    await expect.element(page.getByTestId("coordinator-strategy-list")).toBeVisible();
     await expect.element(page.getByTestId("coordinator-mode-disabled-summary")).toBeVisible();
     expect(document.querySelector('[data-testid="coordinator-preview-tiers"]')).toBeNull();
 
-    // Toggle Task Coordinator Mode on
+    // Toggle Collaboration on -> enables Auto strategy with resident main model recorded.
     await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: true,
+      strategy: "auto",
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
+      residentMainModelSelection: rootModelSelection,
+      preferredLocale: "en",
     });
 
-    // Re-render as enabled -> shows compact 3-row follow-current tier table + Scene footer
+    // Switch strategy to Model relay via the 1-click strategy radio list.
+    await userEvent.click(page.getByTestId("coordinator-strategy-option-model_relay"));
+    expect(onChange).toHaveBeenLastCalledWith({
+      enabled: true,
+      strategy: "model_relay",
+      source: "user_menu",
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
+      residentMainModelSelection: rootModelSelection,
+      preferredLocale: "en",
+    });
+
+    // Re-render as enabled -> shows strategy label, Advanced section, and compact 3-row tier table
     await screen.rerender(
       <StrictMode>
         <CoordinatorModeControl
-          coordinatorMode={{ enabled: true, templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }}
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
           providers={PROVIDERS}
           projectId={null}
@@ -139,7 +185,8 @@ describe("CoordinatorModeControl", () => {
       </StrictMode>,
     );
 
-    await expect.element(trigger).toHaveTextContent("Coordinator");
+    await expect.element(trigger).toHaveTextContent("Auto");
+    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
     await expect
       .element(page.getByTestId("coordinator-preview-model-L0"))
       .toHaveTextContent("Vendor Flagship Pro");
@@ -156,22 +203,24 @@ describe("CoordinatorModeControl", () => {
       .element(page.getByTestId("coordinator-preview-model-L2"))
       .toHaveTextContent("Vendor Flagship Pro");
     await expect.element(page.getByTestId("coordinator-l2-follow-hint")).toBeVisible();
-    expect(page.getByTestId("coordinator-mode-popover").element().textContent).toContain(
-      "Scene: Code",
-    );
+    expect(page.getByTestId("coordinator-mode-popover").element().textContent).toContain("Code");
 
     await userEvent.click(page.getByTestId("coordinator-template-select"));
     await userEvent.click(page.getByTestId(`coordinator-template-option-${CUSTOM_TEMPLATE_ID}`));
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: true,
+      strategy: "auto",
+      source: "user_menu",
       templateId: CUSTOM_TEMPLATE_ID,
+      tierModelOverrides: undefined,
+      preferredLocale: "en",
     });
 
     // Re-render with custom template -> L1 Pinned, L2 Unavailable with warning reason
     await screen.rerender(
       <StrictMode>
         <CoordinatorModeControl
-          coordinatorMode={{ enabled: true, templateId: CUSTOM_TEMPLATE_ID }}
+          coordinatorMode={{ enabled: true, strategy: "auto", templateId: CUSTOM_TEMPLATE_ID }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
           providers={PROVIDERS}
           projectId={null}
@@ -199,7 +248,7 @@ describe("CoordinatorModeControl", () => {
     const bModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard");
 
     await using screen = await render(
-      <UiLanguageContext.Provider value="zh-CN">
+      <ZhWrapper>
         <CoordinatorModeControl
           coordinatorMode={null}
           callerTier="L1"
@@ -210,7 +259,7 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={bModelSelection}
           onChange={onChange}
         />
-      </UiLanguageContext.Provider>,
+      </ZhWrapper>,
     );
 
     const trigger = page.getByTestId("coordinator-mode-trigger");
@@ -219,19 +268,25 @@ describe("CoordinatorModeControl", () => {
 
     const popover = page.getByTestId("coordinator-mode-popover");
     await expect.element(popover).toBeVisible();
-    expect(popover.element().textContent).toContain("子总控模式（L1）");
+    expect(popover.element().textContent).toContain("子总控 (L1)");
 
     await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: true,
+      strategy: "auto",
+      source: "user_menu",
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
+      residentMainModelSelection: bModelSelection,
+      preferredLocale: "zh",
     });
 
     await screen.rerender(
-      <UiLanguageContext.Provider value="zh-CN">
+      <ZhWrapper>
         <CoordinatorModeControl
           coordinatorMode={{
             enabled: true,
+            strategy: "auto",
             templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
           }}
           callerTier="L1"
@@ -242,7 +297,7 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={bModelSelection}
           onChange={onChange}
         />
-      </UiLanguageContext.Provider>,
+      </ZhWrapper>,
     );
 
     expect(document.querySelector('[data-testid="coordinator-preview-tier-L0"]')).toBeNull();
@@ -254,15 +309,14 @@ describe("CoordinatorModeControl", () => {
       .element(page.getByTestId("coordinator-preview-source-L2"))
       .toHaveTextContent("跟随当前");
     const enabledText = popover.element().textContent ?? "";
-    expect(enabledText).toContain("通用批量协作");
-    expect(enabledText).toContain("场景：通用");
+    expect(enabledText).toContain("通用");
   });
 
   it("renders natural Chinese copy in zh-CN mode for both disabled and enabled L0 states", async () => {
     const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
 
     await using screen = await render(
-      <UiLanguageContext.Provider value="zh-CN">
+      <ZhWrapper>
         <CoordinatorModeControl
           coordinatorMode={{ enabled: false, templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
@@ -271,33 +325,41 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={rootModelSelection}
           onChange={vi.fn()}
         />
-      </UiLanguageContext.Provider>,
+      </ZhWrapper>,
     );
 
     const trigger = page.getByTestId("coordinator-mode-trigger");
-    await expect.element(trigger).toHaveTextContent("总控协作");
+    await expect.element(trigger).toHaveTextContent("协作");
     await userEvent.click(trigger);
 
     const popover = page.getByTestId("coordinator-mode-popover");
     await expect.element(popover).toBeVisible();
     const disabledPopoverText = popover.element().textContent ?? "";
-    expect(disabledPopoverText).toContain("任务总控模式");
-    expect(disabledPopoverText).toContain("当前：单会话直接执行");
+    expect(disabledPopoverText).toContain("普通对话");
+    expect(disabledPopoverText).toContain("自动");
+    expect(disabledPopoverText).toContain("模型接力");
+    expect(disabledPopoverText).toContain("后台拆分");
     expect(disabledPopoverText).toContain("管理模板");
 
     await screen.rerender(
-      <UiLanguageContext.Provider value="zh-CN">
+      <ZhWrapper>
         <CoordinatorModeControl
-          coordinatorMode={{ enabled: true, templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }}
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
           providers={PROVIDERS}
           projectId={null}
           rootModelSelection={rootModelSelection}
           onChange={vi.fn()}
         />
-      </UiLanguageContext.Provider>,
+      </ZhWrapper>,
     );
 
+    await expect.element(trigger).toHaveTextContent("自动");
+    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
     await expect
       .element(page.getByTestId("coordinator-preview-source-L0"))
       .toHaveTextContent("跟随当前");
@@ -305,12 +367,8 @@ describe("CoordinatorModeControl", () => {
       .element(page.getByTestId("coordinator-preview-source-L1"))
       .toHaveTextContent("跟随当前");
     const enabledPopoverText = popover.element().textContent ?? "";
-    expect(enabledPopoverText).toContain("协作模板");
-    expect(enabledPopoverText).toContain("默认总控");
-    expect(enabledPopoverText).toContain("场景：代码");
-    expect(enabledPopoverText).toContain("总控拆解");
-    expect(enabledPopoverText).toContain("模块负责");
-    expect(enabledPopoverText).toContain("轻量执行");
+    expect(enabledPopoverText).toContain("模板");
+    expect(enabledPopoverText).toContain("代码");
   });
 
   it("lets L0 and L1 pick per-thread tier models inline, override pinned template tiers back to follow-current, preserve overrides on toggle, and reset to template", async () => {
@@ -318,7 +376,7 @@ describe("CoordinatorModeControl", () => {
     const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
 
     await using screen = await render(
-      <StrictMode>
+      <EnWrapper>
         <CoordinatorModeControl
           coordinatorMode={{ enabled: true, templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
@@ -327,7 +385,7 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={rootModelSelection}
           onChange={onChange}
         />
-      </StrictMode>,
+      </EnWrapper>,
     );
 
     await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
@@ -341,15 +399,17 @@ describe("CoordinatorModeControl", () => {
     );
     const expectedWithL2Override: ThreadCoordinatorMode = {
       enabled: true,
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: {
         L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
       },
+      preferredLocale: "en",
     };
     expect(onChange).toHaveBeenLastCalledWith(expectedWithL2Override);
 
     await screen.rerender(
-      <StrictMode>
+      <EnWrapper>
         <CoordinatorModeControl
           coordinatorMode={expectedWithL2Override}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
@@ -358,7 +418,7 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={rootModelSelection}
           onChange={onChange}
         />
-      </StrictMode>,
+      </EnWrapper>,
     );
 
     await expect
@@ -373,22 +433,28 @@ describe("CoordinatorModeControl", () => {
     await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: false,
+      strategy: "off",
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: {
         L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
       },
+      preferredLocale: "en",
     });
 
     // Resetting overrides clears tierModelOverrides cleanly.
     await userEvent.click(page.getByTestId("coordinator-reset-overrides"));
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: true,
+      source: "user_menu",
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
+      preferredLocale: "en",
     });
 
     // On a pinned template (L1 pinned), user can override L1 back to Follow current thread.
     await screen.rerender(
-      <StrictMode>
+      <EnWrapper>
         <CoordinatorModeControl
           coordinatorMode={{ enabled: true, templateId: CUSTOM_TEMPLATE_ID }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
@@ -397,21 +463,23 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={rootModelSelection}
           onChange={onChange}
         />
-      </StrictMode>,
+      </EnWrapper>,
     );
     await userEvent.click(page.getByTestId("coordinator-preview-picker-L1"));
     await userEvent.click(page.getByTestId("coordinator-preview-option-L1-follow"));
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: true,
+      source: "user_menu",
       templateId: CUSTOM_TEMPLATE_ID,
       tierModelOverrides: {
         L1: null,
       },
+      preferredLocale: "en",
     });
 
     // In L1 Sub-Coordinator mode, user can override L2 inline too.
     await screen.rerender(
-      <UiLanguageContext.Provider value="zh-CN">
+      <ZhWrapper>
         <CoordinatorModeControl
           coordinatorMode={{
             enabled: true,
@@ -424,7 +492,7 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard")}
           onChange={onChange}
         />
-      </UiLanguageContext.Provider>,
+      </ZhWrapper>,
     );
     await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
     await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
@@ -434,15 +502,17 @@ describe("CoordinatorModeControl", () => {
     );
     const expectedL1Override: ThreadCoordinatorMode = {
       enabled: true,
+      source: "user_menu",
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: {
         L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro"),
       },
+      preferredLocale: "zh",
     };
     expect(onChange).toHaveBeenLastCalledWith(expectedL1Override);
 
     await screen.rerender(
-      <UiLanguageContext.Provider value="zh-CN">
+      <ZhWrapper>
         <CoordinatorModeControl
           coordinatorMode={expectedL1Override}
           callerTier="L1"
@@ -452,11 +522,11 @@ describe("CoordinatorModeControl", () => {
           rootModelSelection={createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard")}
           onChange={onChange}
         />
-      </UiLanguageContext.Provider>,
+      </ZhWrapper>,
     );
     await expect
       .element(page.getByTestId("coordinator-preview-source-L2"))
-      .toHaveTextContent("本会话");
+      .toHaveTextContent("当前会话");
     await expect
       .element(page.getByTestId("coordinator-reset-overrides"))
       .toHaveTextContent("恢复模板默认");
