@@ -162,7 +162,9 @@ describe("Upstream Radar Stage 1 -> Stage 2 explicit gate", () => {
       assert.isTrue(classAProposal.proposal.requiresHumanApproval);
       assert.isFalse(classAProposal.proposal.mutatesMainRepoDirectly);
       assert.isTrue(
-        classAProposal.proposal.verificationCommands.includes("node scripts/check-zero-telemetry.ts"),
+        classAProposal.proposal.verificationCommands.includes(
+          "node scripts/check-zero-telemetry.ts",
+        ),
       );
     }
 
@@ -183,7 +185,9 @@ describe("Upstream Radar Stage 1 -> Stage 2 explicit gate", () => {
     assert.isTrue(classBProposal.eligible);
     if (classBProposal.eligible) {
       assert.isTrue(
-        classBProposal.proposal.verificationCommands.includes("vp test run packages/provider-testing"),
+        classBProposal.proposal.verificationCommands.includes(
+          "vp test run packages/provider-testing",
+        ),
       );
     }
 

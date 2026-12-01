@@ -21,15 +21,15 @@ export const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
 export const DEFAULT_RADAR_ALLOWED_HOSTS: ReadonlyArray<string> = ["api.github.com"];
 const DEFAULT_MAX_DIFF_BYTES = 65_536;
 
-export class UpstreamFetchError extends Schema.TaggedError<UpstreamFetchError>()(
-  "UpstreamFetchError",
-  {
-    operation: Schema.String,
-    endpoint: Schema.String,
-    status: Schema.optional(Schema.Number),
-    detail: Schema.String,
-  },
-) {
+export class UpstreamFetchError extends Schema.TaggedError<
+  UpstreamFetchError,
+  { readonly brand: unique symbol }
+>()("UpstreamFetchError", {
+  operation: Schema.String,
+  endpoint: Schema.String,
+  status: Schema.optional(Schema.Number),
+  detail: Schema.String,
+}) {
   override get message(): string {
     const statusSuffix = this.status !== undefined ? ` (HTTP ${this.status})` : "";
     return `Upstream radar fetch failed during "${this.operation}" for ${this.endpoint}${statusSuffix}: ${this.detail}`;
@@ -107,13 +107,17 @@ interface GitHubPullFile {
 interface GitHubCommitSummary {
   readonly sha: string;
   readonly html_url?: string | undefined;
-  readonly commit?: {
-    readonly message?: string | undefined;
-    readonly author?: {
-      readonly name?: string | undefined;
-      readonly date?: string | undefined;
-    } | undefined;
-  } | undefined;
+  readonly commit?:
+    | {
+        readonly message?: string | undefined;
+        readonly author?:
+          | {
+              readonly name?: string | undefined;
+              readonly date?: string | undefined;
+            }
+          | undefined;
+      }
+    | undefined;
   readonly author?: { readonly login?: string | undefined } | null | undefined;
 }
 
@@ -125,11 +129,7 @@ function parseRepoSlug(slug: string): { readonly owner: string; readonly repo: s
   const parts = slug.trim().split("/");
   const owner = parts[0]?.trim() ?? "";
   const repo = parts[1]?.trim() ?? "";
-  if (
-    parts.length !== 2 ||
-    !/^[A-Za-z0-9._-]+$/.test(owner) ||
-    !/^[A-Za-z0-9._-]+$/.test(repo)
-  ) {
+  if (parts.length !== 2 || !/^[A-Za-z0-9._-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repo)) {
     throw new UpstreamFetchError({
       operation: "validate-repo",
       endpoint: slug,
@@ -140,12 +140,7 @@ function parseRepoSlug(slug: string): { readonly owner: string; readonly repo: s
 }
 
 function normalizeFileStatus(status?: string): UpstreamFileStat["status"] {
-  if (
-    status === "added" ||
-    status === "modified" ||
-    status === "removed" ||
-    status === "renamed"
-  ) {
+  if (status === "added" || status === "modified" || status === "removed" || status === "renamed") {
     return status;
   }
   return undefined;
@@ -202,9 +197,7 @@ function collectFilesAndBoundedDiff(
   };
 }
 
-function parseRateLimitHeaders(headers?: {
-  readonly get: (name: string) => string | null;
-}): {
+function parseRateLimitHeaders(headers?: { readonly get: (name: string) => string | null }): {
   readonly remaining?: number | undefined;
   readonly resetAt?: string | undefined;
 } {
@@ -298,9 +291,7 @@ export function createGitHubUpstreamSource(
     kind: "github-rest",
     fetchChanges: async (query) => {
       const { owner, repo } = parseRepoSlug(query.upstreamRepo);
-      const authToken = options.resolveAuthToken
-        ? await options.resolveAuthToken()
-        : undefined;
+      const authToken = options.resolveAuthToken ? await options.resolveAuthToken() : undefined;
       const changes: Array<UpstreamChangeInput> = [];
       const skippedKnownShas: Array<string> = [];
       const seenShas = new Set<string>();
@@ -426,7 +417,7 @@ export function createGitHubUpstreamSource(
             prSha: commit.sha,
             title,
             ...(body ? { body } : {}),
-            ...(detail.html_url ?? commit.html_url
+            ...((detail.html_url ?? commit.html_url)
               ? { url: detail.html_url ?? commit.html_url }
               : {}),
             ...(author ? { author } : {}),
@@ -468,7 +459,9 @@ export function createFixtureUpstreamSource(
     fetchChanges: async (query) => {
       const loaded: ReadonlyArray<UpstreamChangeInput> =
         typeof changesOrFilePath === "string"
-          ? (JSON.parse(NodeFS.readFileSync(changesOrFilePath, "utf8")) as ReadonlyArray<UpstreamChangeInput>)
+          ? (JSON.parse(
+              NodeFS.readFileSync(changesOrFilePath, "utf8"),
+            ) as ReadonlyArray<UpstreamChangeInput>)
           : changesOrFilePath;
 
       const changes: Array<UpstreamChangeInput> = [];

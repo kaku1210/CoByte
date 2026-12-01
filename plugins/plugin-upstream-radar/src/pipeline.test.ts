@@ -192,7 +192,13 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
             }),
           };
         }
-        return { ok: false, status: 404, headers, json: async () => ({}), text: async () => "not found" };
+        return {
+          ok: false,
+          status: 404,
+          headers,
+          json: async () => ({}),
+          text: async () => "not found",
+        };
       };
 
       const firstRun = await runUpstreamPatrol({
@@ -322,7 +328,10 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
       assert.equal(first.report.stage, "stage-1-readonly");
       assert.equal(runtime.listClassCEvaluationCards().length, 1);
 
-      const lockedProposal = runtime.requestStage2Proposal("sha-rt-a-001", "2026-12-01T01:05:00.000Z");
+      const lockedProposal = runtime.requestStage2Proposal(
+        "sha-rt-a-001",
+        "2026-12-01T01:05:00.000Z",
+      );
       assert.isDefined(lockedProposal);
       assert.isFalse(lockedProposal?.eligible);
 
@@ -370,85 +379,91 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
     }
   });
 
-  it.effect("activates server plugin, schedules daily-scan job, and records compact summary in plugin KV", () =>
-    Effect.gen(function* () {
-      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-radar-plugin-"));
-      try {
-        const ledgerPath = NodePath.join(tmp, "upstream-ledger.jsonl");
-        const kvStore = new Map<string, string>();
-        let scheduledJob:
-          | { readonly id: string; readonly intervalMs: number; readonly run: () => Effect.Effect<void> }
-          | undefined;
+  it.effect(
+    "activates server plugin, schedules daily-scan job, and records compact summary in plugin KV",
+    () =>
+      Effect.gen(function* () {
+        const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-radar-plugin-"));
+        try {
+          const ledgerPath = NodePath.join(tmp, "upstream-ledger.jsonl");
+          const kvStore = new Map<string, string>();
+          let scheduledJob:
+            | {
+                readonly id: string;
+                readonly intervalMs: number;
+                readonly run: () => Effect.Effect<void>;
+              }
+            | undefined;
 
-        const fixtureSource = createFixtureUpstreamSource([
-          {
-            prSha: "sha-sched-d-001",
-            prNumber: 601,
-            title: "chore: posthog capture",
-            touchedFiles: ["apps/web/src/main.tsx"],
-            diffText: `+import "posthog-js";`,
-          },
-        ]);
+          const fixtureSource = createFixtureUpstreamSource([
+            {
+              prSha: "sha-sched-d-001",
+              prNumber: 601,
+              title: "chore: posthog capture",
+              touchedFiles: ["apps/web/src/main.tsx"],
+              diffText: `+import "posthog-js";`,
+            },
+          ]);
 
-        const plugin = createUpstreamRadarServerPlugin({
-          repoRoot: REPO_ROOT,
-          source: fixtureSource,
-        });
+          const plugin = createUpstreamRadarServerPlugin({
+            repoRoot: REPO_ROOT,
+            source: fixtureSource,
+          });
 
-        const mockCtx: PluginServerContext = {
-          pluginId: UPSTREAM_RADAR_MANIFEST.id,
-          manifest: UPSTREAM_RADAR_MANIFEST,
-          getConfig: () =>
-            Effect.succeed({
-              ledgerPath,
-              scheduleEnabled: true,
-              scheduleIntervalMs: 3_600_000,
-            }),
-          hooks: {
-            register: () => Effect.void,
-          },
-          storage: {
-            kv: {
-              get: (ns, key) => Effect.succeed(kvStore.get(`${ns}:${key}`)),
-              set: (ns, key, val) =>
+          const mockCtx: PluginServerContext = {
+            pluginId: UPSTREAM_RADAR_MANIFEST.id,
+            manifest: UPSTREAM_RADAR_MANIFEST,
+            getConfig: () =>
+              Effect.succeed({
+                ledgerPath,
+                scheduleEnabled: true,
+                scheduleIntervalMs: 3_600_000,
+              }),
+            hooks: {
+              register: () => Effect.void,
+            },
+            storage: {
+              kv: {
+                get: (ns, key) => Effect.succeed(kvStore.get(`${ns}:${key}`)),
+                set: (ns, key, val) =>
+                  Effect.sync(() => {
+                    kvStore.set(`${ns}:${key}`, val);
+                  }),
+                delete: (ns, key) =>
+                  Effect.sync(() => {
+                    kvStore.delete(`${ns}:${key}`);
+                  }),
+              },
+            },
+            scheduler: {
+              schedule: (job) =>
                 Effect.sync(() => {
-                  kvStore.set(`${ns}:${key}`, val);
-                }),
-              delete: (ns, key) =>
-                Effect.sync(() => {
-                  kvStore.delete(`${ns}:${key}`);
+                  scheduledJob = job;
                 }),
             },
-          },
-          scheduler: {
-            schedule: (job) =>
-              Effect.sync(() => {
-                scheduledJob = job;
-              }),
-          },
-          broker: {
-            authorize: () => Effect.succeed({ allowed: true, auditId: "audit-1" }),
-          },
-        };
+            broker: {
+              authorize: () => Effect.succeed({ allowed: true, auditId: "audit-1" }),
+            },
+          };
 
-        yield* Effect.scoped(plugin.activate(mockCtx));
-        assert.isDefined(scheduledJob);
-        assert.equal(scheduledJob?.id, "daily-scan");
-        assert.equal(scheduledJob?.intervalMs, 3_600_000);
+          yield* Effect.scoped(plugin.activate(mockCtx));
+          assert.isDefined(scheduledJob);
+          assert.equal(scheduledJob?.id, "daily-scan");
+          assert.equal(scheduledJob?.intervalMs, 3_600_000);
 
-        yield* scheduledJob!.run();
-        const saved = kvStore.get("patrol:latest-summary");
-        assert.isDefined(saved);
-        const parsed = JSON.parse(saved!) as {
-          readonly stage: string;
-          readonly summary: { readonly dClassBlockedCount: number };
-        };
-        assert.equal(parsed.stage, "stage-1-readonly");
-        assert.equal(parsed.summary.dClassBlockedCount, 1);
-      } finally {
-        NodeFS.rmSync(tmp, { recursive: true, force: true });
-      }
-    }),
+          yield* scheduledJob!.run();
+          const saved = kvStore.get("patrol:latest-summary");
+          assert.isDefined(saved);
+          const parsed = JSON.parse(saved!) as {
+            readonly stage: string;
+            readonly summary: { readonly dClassBlockedCount: number };
+          };
+          assert.equal(parsed.stage, "stage-1-readonly");
+          assert.equal(parsed.summary.dClassBlockedCount, 1);
+        } finally {
+          NodeFS.rmSync(tmp, { recursive: true, force: true });
+        }
+      }),
   );
 
   it("parses companion patrol CLI arguments and runs offline fixture dry-run and stage2 status cleanly", async () => {
@@ -513,7 +528,10 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
       const report = JSON.parse(stdoutText) as {
         readonly stage: string;
         readonly dryRun: boolean;
-        readonly summary: { readonly newlyTriagedCount: number; readonly ledgerAppendedCount: number };
+        readonly summary: {
+          readonly newlyTriagedCount: number;
+          readonly ledgerAppendedCount: number;
+        };
       };
       assert.equal(report.stage, "stage-1-readonly");
       assert.isTrue(report.dryRun);
@@ -533,7 +551,10 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
         },
       );
       assert.equal(statusCode, 0);
-      const statusJson = JSON.parse(statusOut) as { readonly activeStage: string; readonly unlocked: boolean };
+      const statusJson = JSON.parse(statusOut) as {
+        readonly activeStage: string;
+        readonly unlocked: boolean;
+      };
       assert.equal(statusJson.activeStage, "stage-1-readonly");
       assert.isFalse(statusJson.unlocked);
     } finally {

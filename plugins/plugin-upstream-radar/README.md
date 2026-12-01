@@ -4,17 +4,17 @@ Plugin #0 for CoByte's content-based upstream tracking (`idea-sync`) against `pi
 
 ## Architecture
 
-| Module | Responsibility |
-| --- | --- |
-| `src/policy.ts` | Shared zero-telemetry & credential-read redline loader (`scripts/egress-denied-domains.json`, aligned with `check-zero-telemetry.ts` and `EgressGuard` host rules), `seam-ledger.json` brace-path expander, URL allowlist guard, and plaintext-secret config validator. |
-| `src/ledger.ts` | Heterogeneous `upstream-ledger.jsonl` parser (`baseline`, `local-divergence`, and `triage` rows) with `prSha`-keyed idempotent append and baseline-commit deduplication. |
-| `src/triage.ts` | Deterministic Stage 1 `A / B / C / D` classifier with manual-seam and local-divergence awareness plus `ClassCEvaluationCard` generator. |
-| `src/fetcher.ts` | Read-only GitHub REST fetcher (`GET` only, bounded to `api.github.com`) that skips diff lookups for already-recorded `prSha`s, plus an offline fixture source. |
-| `src/stageGate.ts` | Explicit Stage 1 -> Stage 2 unlock state machine requiring consecutive 100% human-verified calibration rounds plus explicit maintainer unlock approval. |
-| `src/reporting.ts` | Structured daily patrol report (`JSON` + Markdown), Class C evaluation card Markdown, disk artifact writer, and 12-primitive declarative `JsonNode` UI builders. |
-| `src/pipeline.ts` | End-to-end Stage 1 patrol runner, stateful `UpstreamRadarRuntime` (manual + scheduled triggers, overlap guard, Class C card resolution), and `defineServerPlugin` entrypoint (`daily-scan` job + `ctx.storage.kv` summary). |
-| `src/patrolCli.ts` | Companion CLI entrypoint for manual and cron-driven Stage 1 patrols. |
-| `src/radar.ts` | Package barrel re-exporting all public APIs. |
+| Module             | Responsibility                                                                                                                                                                                                                                                          |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/policy.ts`    | Shared zero-telemetry & credential-read redline loader (`scripts/egress-denied-domains.json`, aligned with `check-zero-telemetry.ts` and `EgressGuard` host rules), `seam-ledger.json` brace-path expander, URL allowlist guard, and plaintext-secret config validator. |
+| `src/ledger.ts`    | Heterogeneous `upstream-ledger.jsonl` parser (`baseline`, `local-divergence`, and `triage` rows) with `prSha`-keyed idempotent append and baseline-commit deduplication.                                                                                                |
+| `src/triage.ts`    | Deterministic Stage 1 `A / B / C / D` classifier with manual-seam and local-divergence awareness plus `ClassCEvaluationCard` generator.                                                                                                                                 |
+| `src/fetcher.ts`   | Read-only GitHub REST fetcher (`GET` only, bounded to `api.github.com`) that skips diff lookups for already-recorded `prSha`s, plus an offline fixture source.                                                                                                          |
+| `src/stageGate.ts` | Explicit Stage 1 -> Stage 2 unlock state machine requiring consecutive 100% human-verified calibration rounds plus explicit maintainer unlock approval.                                                                                                                 |
+| `src/reporting.ts` | Structured daily patrol report (`JSON` + Markdown), Class C evaluation card Markdown, disk artifact writer, and 12-primitive declarative `JsonNode` UI builders.                                                                                                        |
+| `src/pipeline.ts`  | End-to-end Stage 1 patrol runner, stateful `UpstreamRadarRuntime` (manual + scheduled triggers, overlap guard, Class C card resolution), and `defineServerPlugin` entrypoint (`daily-scan` job + `ctx.storage.kv` summary).                                             |
+| `src/patrolCli.ts` | Companion CLI entrypoint for manual and cron-driven Stage 1 patrols.                                                                                                                                                                                                    |
+| `src/radar.ts`     | Package barrel re-exporting all public APIs.                                                                                                                                                                                                                            |
 
 ## Stage 1 Triage Categories
 

@@ -60,7 +60,11 @@ describe("Upstream Radar structured daily reports & Class C pluginization evalua
     };
 
     const cls = classifyUpstreamChange(mcpFeature, DEFAULT_DENIED_TELEMETRY_POLICY, [
-      { id: "mcp-dynamic-bridge", files: ["apps/server/src/mcp/McpHttpServer.ts"], review: "manual" },
+      {
+        id: "mcp-dynamic-bridge",
+        files: ["apps/server/src/mcp/McpHttpServer.ts"],
+        review: "manual",
+      },
     ]);
     assert.equal(cls.classification, "C");
 

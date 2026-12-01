@@ -160,10 +160,7 @@ function countChangedDiffLines(change: UpstreamChangeInput): number {
   return count;
 }
 
-function matchesAnyPattern(
-  files: ReadonlyArray<string>,
-  patterns: ReadonlyArray<RegExp>,
-): boolean {
+function matchesAnyPattern(files: ReadonlyArray<string>, patterns: ReadonlyArray<RegExp>): boolean {
   return files.some((file) => patterns.some((re) => re.test(file)));
 }
 
@@ -286,8 +283,7 @@ export function classifyUpstreamChange(
   if (isLargeChange) signals.push("large-diff");
 
   const manualNonPluginSeams = manualSeams.filter((id) => !PLUGIN_SURFACE_SEAM_IDS.has(id));
-  const onlyPluginSurfaceManualSeams =
-    manualSeams.length > 0 && manualNonPluginSeams.length === 0;
+  const onlyPluginSurfaceManualSeams = manualSeams.length > 0 && manualNonPluginSeams.length === 0;
 
   // Class A priority 1: high-sensitivity core manual-review seams always require idea-sync + review.
   if (manualNonPluginSeams.length > 0) {
@@ -437,11 +433,12 @@ export function buildClassCEvaluationCard(
   let requiredStorage: "none" | "kv" | "isolated-sqlite" = "none";
   let executionTier: "declarative" | "sandboxed-ui" | "trusted-worker" = "declarative";
 
-  const combinedText = `${change.title}\n${change.body ?? ""}\n${normalizedFiles.join("\n")}`.toLowerCase();
+  const combinedText =
+    `${change.title}\n${change.body ?? ""}\n${normalizedFiles.join("\n")}`.toLowerCase();
 
   if (
     normalizedFiles.some((f) => f.startsWith("apps/web/src/components/")) ||
-    /\b(?:panel|sidebar|dashboard|view|drawer|inspector)\b/.test(combinedText)
+    /\b(?:panels?|sidebar|dashboards?|views?|drawers?|inspectors?)\b/.test(combinedText)
   ) {
     extensionPoints.add("panels");
   }
@@ -452,26 +449,26 @@ export function buildClassCEvaluationCard(
     extensionPoints.add("mcpTools");
     executionTier = "trusted-worker";
   }
-  if (/\b(?:settings|preference|config)\b/.test(combinedText)) {
+  if (/\b(?:settings?|preferences?|configs?)\b/.test(combinedText)) {
     extensionPoints.add("settingsSection");
     requiredStorage = "kv";
   }
-  if (/\b(?:status bar|statusbar|indicator|badge|metric)\b/.test(combinedText)) {
+  if (/\b(?:status bar|statusbar|indicators?|badges?|metrics?)\b/.test(combinedText)) {
     extensionPoints.add("statusBarItems");
   }
-  if (/\b(?:timeline|card|approval|diff card)\b/.test(combinedText)) {
+  if (/\b(?:timeline|cards?|approvals?|diff card)\b/.test(combinedText)) {
     extensionPoints.add("timelineRenderers");
   }
-  if (/\b(?:schedule|cron|poll|periodic|patrol|watcher)\b/.test(combinedText)) {
+  if (/\b(?:schedul\w*|cron|poll\w*|periodic|recurring|patrol|watcher)\b/.test(combinedText)) {
     extensionPoints.add("scheduler");
     requiredStorage = "kv";
     executionTier = "trusted-worker";
   }
-  if (/\b(?:hook|intercept|guard|before|after)\b/.test(combinedText)) {
+  if (/\b(?:hooks?|intercept\w*|guards?|before|after)\b/.test(combinedText)) {
     extensionPoints.add("hooks");
     executionTier = "trusted-worker";
   }
-  if (/\b(?:command|palette|shortcut|action)\b/.test(combinedText)) {
+  if (/\b(?:commands?|palette|shortcuts?|actions?)\b/.test(combinedText)) {
     extensionPoints.add("commands");
   }
   if (/\b(?:history|sqlite|index|archive|analytics|memory)\b/.test(combinedText)) {
@@ -501,12 +498,11 @@ export function buildClassCEvaluationCard(
     extensionPoints.has("scheduler") ||
     extensionPoints.has("timelineRenderers");
   const userValue: "high" | "medium" | "low" = hasConcreteSurface ? "high" : "medium";
-  const coByteFit: "high" | "medium" | "low" = touchesCoreOutsideSeams
-    ? "medium"
-    : "high";
+  const coByteFit: "high" | "medium" | "low" = touchesCoreOutsideSeams ? "medium" : "high";
 
-  const recommendedDecision: ClassCEvaluationCard["recommendedDecision"] =
-    touchesCoreOutsideSeams ? "idea_sync_plugin" : "port_as_plugin";
+  const recommendedDecision: ClassCEvaluationCard["recommendedDecision"] = touchesCoreOutsideSeams
+    ? "idea_sync_plugin"
+    : "port_as_plugin";
 
   const bodySummary = (change.body ?? "")
     .split(/\r?\n/)

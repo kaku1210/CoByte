@@ -90,7 +90,9 @@ describe("Plugin #0: plugin-upstream-radar Stage 1 D-class gate, A/B/C/D triage 
     });
 
     assert.isTrue(matchesHostPattern("o9912.ingest.sentry.io", "ingest.sentry.io"));
-    assert.isTrue(matchesHostPattern("sub.custom-tracker.example.com", "custom-tracker.example.com"));
+    assert.isTrue(
+      matchesHostPattern("sub.custom-tracker.example.com", "custom-tracker.example.com"),
+    );
     assert.isFalse(matchesHostPattern("api.github.com", "posthog.com"));
 
     const subdomainHit = detectClassDViolations(
@@ -102,7 +104,9 @@ describe("Plugin #0: plugin-upstream-radar Stage 1 D-class gate, A/B/C/D triage 
       },
       policy,
     );
-    assert.isTrue(subdomainHit.some((v) => v.kind === "domain" && v.match === "eu.custom-tracker.example.com"));
+    assert.isTrue(
+      subdomainHit.some((v) => v.kind === "domain" && v.match === "eu.custom-tracker.example.com"),
+    );
 
     const codexAuthHit = detectClassDViolations(
       {
@@ -115,7 +119,10 @@ describe("Plugin #0: plugin-upstream-radar Stage 1 D-class gate, A/B/C/D triage 
     );
     assert.isTrue(
       codexAuthHit.some(
-        (v) => v.kind === "credential-read" && v.match === ".codex/auth.json" && v.detail.includes("active"),
+        (v) =>
+          v.kind === "credential-read" &&
+          v.match === ".codex/auth.json" &&
+          v.detail.includes("active"),
       ),
     );
 
@@ -147,9 +154,7 @@ describe("Plugin #0: plugin-upstream-radar Stage 1 D-class gate, A/B/C/D triage 
 
   it("expands seam-ledger.json brace paths and classifies A, B, and C categories accurately", () => {
     const policy = loadDeniedTelemetryPolicy(SHARED_POLICY_PATH);
-    const expanded = expandSeamLedgerPaths(
-      "apps/{server/src/outboundHttp.ts,desktop/src/main.ts}",
-    );
+    const expanded = expandSeamLedgerPaths("apps/{server/src/outboundHttp.ts,desktop/src/main.ts}");
     assert.deepEqual(expanded, ["apps/server/src/outboundHttp.ts", "apps/desktop/src/main.ts"]);
 
     const repoSeams = loadSeamLookupEntries(SEAM_LEDGER_PATH);

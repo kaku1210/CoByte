@@ -146,8 +146,7 @@ export function evaluateStageGateStatus(
     state.consecutivePerfectRounds >= state.requiredConsecutivePerfectRounds;
   const approvalNotExpired =
     !state.explicitUnlockApproval.expiresAt || state.explicitUnlockApproval.expiresAt > now;
-  const explicitApprovalActive =
-    state.explicitUnlockApproval.approved && approvalNotExpired;
+  const explicitApprovalActive = state.explicitUnlockApproval.approved && approvalNotExpired;
   const unlocked =
     state.activeStage === "stage-2-gated" && calibrationSatisfied && explicitApprovalActive;
 
@@ -332,7 +331,8 @@ export function evaluateStage2Eligibility(
     return {
       eligible: false,
       code: "d-class-prohibited",
-      reason: "Class D telemetry/credential/hosted changes are permanently prohibited from Stage 2.",
+      reason:
+        "Class D telemetry/credential/hosted changes are permanently prohibited from Stage 2.",
     };
   }
   if (category === "C") {

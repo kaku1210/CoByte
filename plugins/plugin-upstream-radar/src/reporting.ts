@@ -5,11 +5,7 @@ import * as NodePath from "node:path";
 
 import type { UpstreamLedgerDecision } from "./ledger.ts";
 import type { UpstreamChangeInput } from "./policy.ts";
-import type {
-  Stage2DispatchProposal,
-  StageGateStatusSnapshot,
-  RadarStage,
-} from "./stageGate.ts";
+import type { Stage2DispatchProposal, StageGateStatusSnapshot, RadarStage } from "./stageGate.ts";
 import type {
   AbsorptionStrategy,
   ClassCEvaluationCard,
@@ -228,7 +224,10 @@ function formatChangeRef(item: {
   readonly prSha: string;
   readonly url?: string | undefined;
 }): string {
-  const label = item.prNumber !== undefined ? `PR #${item.prNumber} (${item.prSha.slice(0, 8)})` : item.prSha.slice(0, 10);
+  const label =
+    item.prNumber !== undefined
+      ? `PR #${item.prNumber} (${item.prSha.slice(0, 8)})`
+      : item.prSha.slice(0, 10);
   return item.url ? `[${label}](${item.url})` : `\`${label}\``;
 }
 
@@ -324,7 +323,10 @@ export function renderDailyReportMarkdown(report: UpstreamDailyReport): string {
       continue;
     }
     for (const item of group) {
-      const tags: Array<string> = [`strategy=\`${item.recommendedStrategy}\``, `decision=\`${item.decision}\``];
+      const tags: Array<string> = [
+        `strategy=\`${item.recommendedStrategy}\``,
+        `decision=\`${item.decision}\``,
+      ];
       if (item.requiresManualReview) tags.push("manual-review");
       if (item.requiresReplayFixture) tags.push("replay-fixture");
       if (item.touchedSeams.length > 0) tags.push(`seams=${item.touchedSeams.join(",")}`);

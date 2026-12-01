@@ -133,13 +133,13 @@ export type UpstreamRadarConfigValidationResult =
   | { readonly ok: true; readonly config: UpstreamRadarConfig }
   | { readonly ok: false; readonly message: string };
 
-export class UpstreamPatrolExecutionError extends Schema.TaggedError<UpstreamPatrolExecutionError>()(
-  "UpstreamPatrolExecutionError",
-  {
-    stage: Schema.String,
-    detail: Schema.String,
-  },
-) {
+export class UpstreamPatrolExecutionError extends Schema.TaggedError<
+  UpstreamPatrolExecutionError,
+  { readonly brand: unique symbol }
+>()("UpstreamPatrolExecutionError", {
+  stage: Schema.String,
+  detail: Schema.String,
+}) {
   override get message(): string {
     return `Upstream radar patrol error (${this.stage}): ${this.detail}`;
   }
@@ -331,8 +331,7 @@ export async function runUpstreamPatrol(
     });
 
   const effectiveSinceIso =
-    options.sinceIso ??
-    (config.useLedgerWatermarkSince ? ledgerDoc.watermarkIso : undefined);
+    options.sinceIso ?? (config.useLedgerWatermarkSince ? ledgerDoc.watermarkIso : undefined);
 
   const fetchResult = await source.fetchChanges({
     upstreamRepo: config.upstreamRepo,
@@ -383,12 +382,7 @@ export async function runUpstreamPatrol(
       classCEvaluationCards.push(card);
       targetPlugin = card.proposedPluginId;
     } else {
-      const eligibility = evaluateStage2Eligibility(
-        stageGateState,
-        change,
-        classification,
-        nowIso,
-      );
+      const eligibility = evaluateStage2Eligibility(stageGateState, change, classification, nowIso);
       if (eligibility.eligible) {
         decision = "queued_stage2";
         stage2Proposals.push(eligibility.proposal);
@@ -502,7 +496,10 @@ export interface UpstreamRadarRuntime {
     readonly lockedAt?: string | undefined;
     readonly note?: string | undefined;
   }) => StageGateState;
-  readonly requestStage2Proposal: (prSha: string, nowIso?: string) => Stage2EligibilityResult | undefined;
+  readonly requestStage2Proposal: (
+    prSha: string,
+    nowIso?: string,
+  ) => Stage2EligibilityResult | undefined;
   readonly listClassCEvaluationCards: () => ReadonlyArray<ClassCEvaluationCard>;
   readonly resolveClassCCard: (input: {
     readonly cardId: string;
@@ -720,66 +717,69 @@ function formatEpochIso(ms: number): string {
 export function createUpstreamRadarServerPlugin(
   runtimeOverrides?: Omit<CreateUpstreamRadarRuntimeOptions, "config">,
 ) {
-  return defineServerPlugin({
-    manifest: UPSTREAM_RADAR_MANIFEST,
-    activate: Effect.fn("pluginUpstreamRadar.activate")(function* (ctx: PluginServerContext) {
-      const rawConfig = yield* ctx.getConfig();
-      const validation = validateUpstreamRadarConfig(rawConfig, runtimeOverrides?.repoRoot);
-      if (!validation.ok) {
-        return yield* new UpstreamPatrolExecutionError({
-          stage: "plugin-activate",
-          detail: validation.message,
-        });
-      }
-      const config = validation.config;
-      const nowMs = yield* Clock.currentTimeMillis;
-      const runtime = createUpstreamRadarRuntime({
-        ...runtimeOverrides,
-        config,
-        nowIso: formatEpochIso(nowMs),
+  const activate = Effect.fn("pluginUpstreamRadar.activate")(function* (ctx: PluginServerContext) {
+    const rawConfig = yield* ctx.getConfig();
+    const validation = validateUpstreamRadarConfig(rawConfig, runtimeOverrides?.repoRoot);
+    if (!validation.ok) {
+      return yield* new UpstreamPatrolExecutionError({
+        stage: "plugin-activate",
+        detail: validation.message,
       });
+    }
+    const config = validation.config;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const runtime = createUpstreamRadarRuntime({
+      ...runtimeOverrides,
+      config,
+      nowIso: formatEpochIso(nowMs),
+    });
 
-      const runPatrolJob = Effect.fn("pluginUpstreamRadar.scheduledPatrol")(function* () {
-        const tickMs = yield* Clock.currentTimeMillis;
-        const tickIso = formatEpochIso(tickMs);
-        const outcome = yield* Effect.exit(
-          Effect.tryPromise({
-            try: () => runtime.runScheduledPatrol({ nowIso: tickIso }),
-            catch: (cause) =>
-              new UpstreamPatrolExecutionError({
-                stage: "scheduled-patrol",
-                detail: cause instanceof Error ? cause.message : String(cause),
-              }),
-          }),
-        );
-        if (Exit.isSuccess(outcome)) {
-          yield* Effect.exit(
-            ctx.storage.kv.set(
-              "patrol",
-              "latest-summary",
-              serializeCompactPatrolSummary(outcome.value.report),
-            ),
-          );
-          return;
-        }
+    const runPatrolJob = Effect.fn("pluginUpstreamRadar.scheduledPatrol")(function* () {
+      const tickMs = yield* Clock.currentTimeMillis;
+      const tickIso = formatEpochIso(tickMs);
+      const outcome = yield* Effect.exit(
+        Effect.tryPromise({
+          try: () => runtime.runScheduledPatrol({ nowIso: tickIso }),
+          catch: (cause) =>
+            new UpstreamPatrolExecutionError({
+              stage: "scheduled-patrol",
+              detail: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+      );
+      if (Exit.isSuccess(outcome)) {
         yield* Effect.exit(
           ctx.storage.kv.set(
             "patrol",
-            "last-error",
-            serializePatrolErrorRecord(String(outcome.cause), tickIso),
+            "latest-summary",
+            serializeCompactPatrolSummary(outcome.value.report),
           ),
         );
-      });
-
-      if (config.scheduleEnabled) {
-        yield* ctx.scheduler.schedule({
-          id: "daily-scan",
-          intervalMs: config.scheduleIntervalMs,
-          run: () => runPatrolJob(),
-        });
+        return;
       }
-    }),
+      yield* Effect.exit(
+        ctx.storage.kv.set(
+          "patrol",
+          "last-error",
+          serializePatrolErrorRecord(String(outcome.cause), tickIso),
+        ),
+      );
+    });
+
+    if (config.scheduleEnabled) {
+      yield* ctx.scheduler.schedule({
+        id: "daily-scan",
+        intervalMs: config.scheduleIntervalMs,
+        run: () => runPatrolJob(),
+      });
+    }
   });
+
+  defineServerPlugin({ manifest: UPSTREAM_RADAR_MANIFEST, activate });
+  return {
+    manifest: UPSTREAM_RADAR_MANIFEST,
+    activate,
+  } as const;
 }
 
 export const upstreamRadarServerPlugin = createUpstreamRadarServerPlugin();

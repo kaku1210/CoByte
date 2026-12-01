@@ -79,7 +79,9 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isBaselineRecord(record: Record<string, unknown>): record is UpstreamBaselineRecord & Record<string, unknown> {
+function isBaselineRecord(
+  record: Record<string, unknown>,
+): record is UpstreamBaselineRecord & Record<string, unknown> {
   return (
     record.kind === "baseline" &&
     typeof record.upstreamRepo === "string" &&
@@ -93,7 +95,9 @@ function isLocalDivergenceRecord(
   return record.kind === "local-divergence" && typeof record.file === "string";
 }
 
-function isTriageEntry(record: Record<string, unknown>): record is UpstreamLedgerEntry & Record<string, unknown> {
+function isTriageEntry(
+  record: Record<string, unknown>,
+): record is UpstreamLedgerEntry & Record<string, unknown> {
   return typeof record.prSha === "string" && record.prSha.trim().length > 0;
 }
 

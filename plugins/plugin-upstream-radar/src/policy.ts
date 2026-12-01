@@ -145,7 +145,10 @@ const CLASS_D_DIFF_MARKERS: ReadonlyArray<{
   { regex: /\bsentry\b/i, label: "sentry" },
   { regex: /\bT3_TELEMETRY\b/i, label: "T3_TELEMETRY" },
   { regex: /@segment\/analytics|cdn\.segment\.com/i, label: "segment-analytics" },
-  { regex: /\bmixpanel-browser\b|@amplitude\/analytics|@datadog\/browser-rum/i, label: "analytics-sdk" },
+  {
+    regex: /\bmixpanel-browser\b|@amplitude\/analytics|@datadog\/browser-rum/i,
+    label: "analytics-sdk",
+  },
 ];
 
 const DENIED_LABELS: ReadonlySet<string> = new Set([
