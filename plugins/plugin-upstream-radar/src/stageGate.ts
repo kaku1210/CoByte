@@ -79,6 +79,7 @@ export type Stage2EligibilityResult =
       readonly code:
         | "d-class-prohibited"
         | "c-class-requires-plugin-card"
+        | "incomplete-diff-requires-manual-review"
         | "stage1-readonly-gate-locked";
       readonly reason: string;
     };
@@ -97,6 +98,40 @@ export type StageGateTransitionResult =
 export const DEFAULT_REQUIRED_CALIBRATION_ROUNDS = 3;
 export const DEFAULT_REQUIRED_ACCURACY_PCT = 100;
 
+function parseIsoInstantMs(iso: string | undefined): number | undefined {
+  if (typeof iso !== "string" || iso.trim().length === 0) return undefined;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function isCalibrationRoundPassing(
+  sampleCount: number,
+  correctCount: number,
+  minimumSamplesPerRound: number,
+  requiredAccuracyPct: number,
+): boolean {
+  if (
+    !Number.isInteger(sampleCount) ||
+    !Number.isInteger(correctCount) ||
+    sampleCount < minimumSamplesPerRound ||
+    correctCount < 0 ||
+    correctCount > sampleCount
+  ) {
+    return false;
+  }
+  if (requiredAccuracyPct >= 100) {
+    return correctCount === sampleCount;
+  }
+  return correctCount * 100 >= requiredAccuracyPct * sampleCount;
+}
+
+function computeExactAccuracyPct(sampleCount: number, correctCount: number): number {
+  if (sampleCount <= 0) return 0;
+  if (correctCount === sampleCount) return 100;
+  // Floor to 2 decimals when imperfect so 29999/30000 never rounds up to 100.
+  return Math.min(99.99, Math.floor((correctCount / sampleCount) * 10000) / 100);
+}
+
 /** Creates the default Stage 1 read-only gate state; Stage 2 is always locked by default. */
 export function createDefaultStageGateState(options?: {
   readonly requiredConsecutivePerfectRounds?: number | undefined;
@@ -109,14 +144,11 @@ export function createDefaultStageGateState(options?: {
     schemaVersion: 1,
     activeStage: "stage-1-readonly",
     requiredConsecutivePerfectRounds: Math.max(
-      1,
-      options?.requiredConsecutivePerfectRounds ?? DEFAULT_REQUIRED_CALIBRATION_ROUNDS,
+      DEFAULT_REQUIRED_CALIBRATION_ROUNDS,
+      Math.trunc(options?.requiredConsecutivePerfectRounds ?? DEFAULT_REQUIRED_CALIBRATION_ROUNDS),
     ),
-    requiredAccuracyPct: Math.min(
-      100,
-      Math.max(1, options?.requiredAccuracyPct ?? DEFAULT_REQUIRED_ACCURACY_PCT),
-    ),
-    minimumSamplesPerRound: Math.max(1, options?.minimumSamplesPerRound ?? 1),
+    requiredAccuracyPct: DEFAULT_REQUIRED_ACCURACY_PCT,
+    minimumSamplesPerRound: Math.max(1, Math.trunc(options?.minimumSamplesPerRound ?? 1)),
     consecutivePerfectRounds: 0,
     calibrationRounds: [],
     explicitUnlockApproval: { approved: false },
@@ -125,16 +157,44 @@ export function createDefaultStageGateState(options?: {
   };
 }
 
-function computeTrailingPassStreak(rounds: ReadonlyArray<CalibrationRoundRecord>): number {
+function validateAndDeriveStreak(
+  rounds: ReadonlyArray<CalibrationRoundRecord>,
+  minimumSamplesPerRound: number,
+  requiredAccuracyPct: number,
+): { readonly valid: boolean; readonly streak: number } {
+  const seenRoundIds = new Set<string>();
+  const derivedPassed: Array<boolean> = [];
+  for (const round of rounds) {
+    if (
+      !round ||
+      typeof round.roundId !== "string" ||
+      round.roundId.trim().length === 0 ||
+      typeof round.verifiedBy !== "string" ||
+      round.verifiedBy.trim().length === 0 ||
+      parseIsoInstantMs(round.verifiedAt) === undefined ||
+      seenRoundIds.has(round.roundId.trim())
+    ) {
+      return { valid: false, streak: 0 };
+    }
+    seenRoundIds.add(round.roundId.trim());
+    derivedPassed.push(
+      isCalibrationRoundPassing(
+        round.sampleCount,
+        round.correctCount,
+        minimumSamplesPerRound,
+        requiredAccuracyPct,
+      ),
+    );
+  }
   let streak = 0;
-  for (let i = rounds.length - 1; i >= 0; i -= 1) {
-    if (rounds[i]?.passed) {
+  for (let i = derivedPassed.length - 1; i >= 0; i -= 1) {
+    if (derivedPassed[i]) {
       streak += 1;
     } else {
       break;
     }
   }
-  return streak;
+  return { valid: true, streak };
 }
 
 export function evaluateStageGateStatus(
@@ -142,21 +202,47 @@ export function evaluateStageGateStatus(
   nowIso?: string,
 ): StageGateStatusSnapshot {
   const now = nowIso ?? new Date().toISOString();
-  const calibrationSatisfied =
-    state.consecutivePerfectRounds >= state.requiredConsecutivePerfectRounds;
+  const nowMs = parseIsoInstantMs(now);
+  const enforcedRequiredRounds = Math.max(
+    DEFAULT_REQUIRED_CALIBRATION_ROUNDS,
+    Math.trunc(state.requiredConsecutivePerfectRounds || DEFAULT_REQUIRED_CALIBRATION_ROUNDS),
+  );
+  const enforcedRequiredAccuracy = DEFAULT_REQUIRED_ACCURACY_PCT;
+  const enforcedMinSamples = Math.max(1, Math.trunc(state.minimumSamplesPerRound || 1));
+  const derived = validateAndDeriveStreak(
+    state.calibrationRounds,
+    enforcedMinSamples,
+    enforcedRequiredAccuracy,
+  );
+  const effectiveStreak = derived.valid ? derived.streak : 0;
+  const calibrationSatisfied = derived.valid && effectiveStreak >= enforcedRequiredRounds;
+
+  const approverValid =
+    typeof state.explicitUnlockApproval.approvedBy === "string" &&
+    state.explicitUnlockApproval.approvedBy.trim().length > 0;
+  const expiresMs =
+    state.explicitUnlockApproval.expiresAt !== undefined
+      ? parseIsoInstantMs(state.explicitUnlockApproval.expiresAt)
+      : undefined;
   const approvalNotExpired =
-    !state.explicitUnlockApproval.expiresAt || state.explicitUnlockApproval.expiresAt > now;
-  const explicitApprovalActive = state.explicitUnlockApproval.approved && approvalNotExpired;
+    state.explicitUnlockApproval.expiresAt === undefined
+      ? true
+      : nowMs !== undefined && expiresMs !== undefined && expiresMs > nowMs;
+  const explicitApprovalActive =
+    state.explicitUnlockApproval.approved && approverValid && approvalNotExpired;
   const unlocked =
     state.activeStage === "stage-2-gated" && calibrationSatisfied && explicitApprovalActive;
 
   let reason: string;
   if (unlocked) {
-    reason = `Stage 2 gated proposals unlocked (${state.consecutivePerfectRounds}/${state.requiredConsecutivePerfectRounds} consecutive ${state.requiredAccuracyPct}% calibration rounds + explicit approval by ${state.explicitUnlockApproval.approvedBy ?? "maintainer"}).`;
+    reason = `Stage 2 gated proposals unlocked (${effectiveStreak}/${enforcedRequiredRounds} consecutive ${enforcedRequiredAccuracy}% calibration rounds + explicit approval by ${state.explicitUnlockApproval.approvedBy}).`;
+  } else if (!derived.valid) {
+    reason =
+      "Locked in Stage 1 read-only mode: calibration history failed integrity validation (duplicate round ID, missing verifier, or invalid timestamp).";
   } else if (!calibrationSatisfied) {
-    reason = `Locked in Stage 1 read-only mode: ${state.consecutivePerfectRounds}/${state.requiredConsecutivePerfectRounds} consecutive ${state.requiredAccuracyPct}% human-verified calibration rounds completed.`;
-  } else if (!state.explicitUnlockApproval.approved) {
-    reason = `Calibration threshold met (${state.consecutivePerfectRounds}/${state.requiredConsecutivePerfectRounds}), awaiting explicit human unlock approval to enter Stage 2.`;
+    reason = `Locked in Stage 1 read-only mode: ${effectiveStreak}/${enforcedRequiredRounds} consecutive ${enforcedRequiredAccuracy}% human-verified calibration rounds completed.`;
+  } else if (!state.explicitUnlockApproval.approved || !approverValid) {
+    reason = `Calibration threshold met (${effectiveStreak}/${enforcedRequiredRounds}), awaiting explicit human unlock approval to enter Stage 2.`;
   } else if (!approvalNotExpired) {
     reason = "Explicit Stage 2 unlock approval has expired; reverted to Stage 1 read-only mode.";
   } else {
@@ -167,9 +253,9 @@ export function evaluateStageGateStatus(
     activeStage: unlocked ? "stage-2-gated" : "stage-1-readonly",
     unlocked,
     calibrationSatisfied,
-    consecutivePerfectRounds: state.consecutivePerfectRounds,
-    requiredConsecutivePerfectRounds: state.requiredConsecutivePerfectRounds,
-    requiredAccuracyPct: state.requiredAccuracyPct,
+    consecutivePerfectRounds: effectiveStreak,
+    requiredConsecutivePerfectRounds: enforcedRequiredRounds,
+    requiredAccuracyPct: enforcedRequiredAccuracy,
     explicitApprovalActive,
     reason,
   };
@@ -181,7 +267,7 @@ export function isStage2Unlocked(state: StageGateState, nowIso?: string): boolea
 
 /**
  * Records one human-verified Stage 1 triage accuracy round.
- * Any round below the accuracy threshold resets the streak and automatically relocks Stage 2.
+ * Any round below exact 100% accuracy resets the streak and automatically relocks Stage 2.
  */
 export function recordCalibrationRound(
   state: StageGateState,
@@ -194,6 +280,22 @@ export function recordCalibrationRound(
     readonly notes?: string | undefined;
   },
 ): StageGateTransitionResult {
+  const verifiedBy = input.verifiedBy.trim();
+  if (!verifiedBy) {
+    return {
+      ok: false,
+      code: "invalid-calibration",
+      message: "verifiedBy must be a non-empty maintainer identity.",
+    };
+  }
+  const verifiedAt = input.verifiedAt ?? new Date().toISOString();
+  if (parseIsoInstantMs(verifiedAt) === undefined) {
+    return {
+      ok: false,
+      code: "invalid-calibration",
+      message: `Invalid verifiedAt ISO timestamp "${verifiedAt}".`,
+    };
+  }
   if (
     !Number.isInteger(input.sampleCount) ||
     !Number.isInteger(input.correctCount) ||
@@ -208,18 +310,39 @@ export function recordCalibrationRound(
     };
   }
 
-  const verifiedAt = input.verifiedAt ?? new Date().toISOString();
-  const accuracyPct = Math.round((input.correctCount / input.sampleCount) * 10000) / 100;
-  const passed = accuracyPct >= state.requiredAccuracyPct;
-  const roundId =
-    input.roundId ?? `cal-${state.calibrationRounds.length + 1}-${verifiedAt.slice(0, 10)}`;
+  const roundId = (
+    input.roundId ?? `cal-${state.calibrationRounds.length + 1}-${verifiedAt.slice(0, 10)}`
+  ).trim();
+  if (!roundId) {
+    return {
+      ok: false,
+      code: "invalid-calibration",
+      message: "roundId must be a non-empty identifier.",
+    };
+  }
+  if (state.calibrationRounds.some((existing) => existing.roundId.trim() === roundId)) {
+    return {
+      ok: false,
+      code: "invalid-calibration",
+      message: `Duplicate calibration roundId "${roundId}" is rejected.`,
+    };
+  }
+
+  const enforcedAccuracy = DEFAULT_REQUIRED_ACCURACY_PCT;
+  const accuracyPct = computeExactAccuracyPct(input.sampleCount, input.correctCount);
+  const passed = isCalibrationRoundPassing(
+    input.sampleCount,
+    input.correctCount,
+    state.minimumSamplesPerRound,
+    enforcedAccuracy,
+  );
 
   const nextRounds: ReadonlyArray<CalibrationRoundRecord> = [
     ...state.calibrationRounds,
     {
       roundId,
       verifiedAt,
-      verifiedBy: input.verifiedBy.trim() || "maintainer",
+      verifiedBy,
       sampleCount: input.sampleCount,
       correctCount: input.correctCount,
       accuracyPct,
@@ -227,12 +350,22 @@ export function recordCalibrationRound(
       ...(input.notes !== undefined ? { notes: input.notes } : {}),
     },
   ];
-  const nextStreak = computeTrailingPassStreak(nextRounds);
+  const derived = validateAndDeriveStreak(
+    nextRounds,
+    state.minimumSamplesPerRound,
+    enforcedAccuracy,
+  );
+  const nextStreak = derived.valid ? derived.streak : 0;
 
   return {
     ok: true,
     state: {
       ...state,
+      requiredConsecutivePerfectRounds: Math.max(
+        DEFAULT_REQUIRED_CALIBRATION_ROUNDS,
+        state.requiredConsecutivePerfectRounds,
+      ),
+      requiredAccuracyPct: enforcedAccuracy,
       // Any calibration drop immediately revokes Stage 2 unlock to enforce safety-first triage.
       activeStage: passed ? state.activeStage : "stage-1-readonly",
       consecutivePerfectRounds: nextStreak,
@@ -253,23 +386,54 @@ export function unlockStage2(
     readonly note?: string | undefined;
   },
 ): StageGateTransitionResult {
-  if (state.consecutivePerfectRounds < state.requiredConsecutivePerfectRounds) {
+  const approvedBy = input.approvedBy.trim();
+  if (!approvedBy) {
+    return {
+      ok: false,
+      code: "invalid-calibration",
+      message: "approvedBy must be a non-empty maintainer identity.",
+    };
+  }
+  const approvedAt = input.approvedAt ?? new Date().toISOString();
+  const approvedAtMs = parseIsoInstantMs(approvedAt);
+  if (approvedAtMs === undefined) {
+    return {
+      ok: false,
+      code: "invalid-calibration",
+      message: `Invalid approvedAt ISO timestamp "${approvedAt}".`,
+    };
+  }
+  if (input.expiresAt !== undefined) {
+    const expiresMs = parseIsoInstantMs(input.expiresAt);
+    if (expiresMs === undefined || expiresMs <= approvedAtMs) {
+      return {
+        ok: false,
+        code: "invalid-calibration",
+        message: "expiresAt must be a valid ISO timestamp strictly after approvedAt.",
+      };
+    }
+  }
+
+  const currentStatus = evaluateStageGateStatus(state, approvedAt);
+  if (!currentStatus.calibrationSatisfied) {
     return {
       ok: false,
       code: "calibration-incomplete",
-      message: `Cannot unlock Stage 2: only ${state.consecutivePerfectRounds}/${state.requiredConsecutivePerfectRounds} consecutive ${state.requiredAccuracyPct}% calibration rounds completed.`,
+      message: `Cannot unlock Stage 2: only ${currentStatus.consecutivePerfectRounds}/${currentStatus.requiredConsecutivePerfectRounds} consecutive ${currentStatus.requiredAccuracyPct}% calibration rounds completed.`,
     };
   }
 
-  const approvedAt = input.approvedAt ?? new Date().toISOString();
   return {
     ok: true,
     state: {
       ...state,
+      requiredConsecutivePerfectRounds: currentStatus.requiredConsecutivePerfectRounds,
+      requiredAccuracyPct: currentStatus.requiredAccuracyPct,
+      consecutivePerfectRounds: currentStatus.consecutivePerfectRounds,
       activeStage: "stage-2-gated",
       explicitUnlockApproval: {
         approved: true,
-        approvedBy: input.approvedBy.trim() || "maintainer",
+        approvedBy,
         approvedAt,
         ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
         ...(input.note !== undefined ? { note: input.note } : {}),
@@ -301,16 +465,13 @@ export function lockStage2(
   };
 }
 
-function buildVerificationCommands(
-  classification: UpstreamClassification,
-  category: "A" | "B",
-): ReadonlyArray<string> {
+function buildVerificationCommands(classification: UpstreamClassification): ReadonlyArray<string> {
   const commands: Array<string> = [
     "node scripts/check-zero-telemetry.ts",
     "node scripts/check-seams.ts --base develop",
     "vp run check:changed",
   ];
-  if (category === "B" && classification.requiresReplayFixture) {
+  if (classification.requiresReplayFixture) {
     commands.push("vp test run packages/provider-testing");
   }
   return commands;
@@ -318,7 +479,8 @@ function buildVerificationCommands(
 
 /**
  * Evaluates whether a classified upstream change may produce a Stage 2 isolated-worktree proposal.
- * Class D is unconditionally prohibited, Class C requires a plugin card, and Stage 1 blocks all dispatch.
+ * Class D is unconditionally prohibited, Class C requires a plugin card, incomplete diffs stay in
+ * manual review, and Stage 1 blocks all dispatch.
  */
 export function evaluateStage2Eligibility(
   state: StageGateState,
@@ -333,6 +495,14 @@ export function evaluateStage2Eligibility(
       code: "d-class-prohibited",
       reason:
         "Class D telemetry/credential/hosted changes are permanently prohibited from Stage 2.",
+    };
+  }
+  if (change.diffComplete === false) {
+    return {
+      eligible: false,
+      code: "incomplete-diff-requires-manual-review",
+      reason:
+        "Incomplete upstream diff cannot receive Stage 2 clearance; inspect manually and rescan.",
     };
   }
   if (category === "C") {
@@ -375,22 +545,146 @@ export function evaluateStage2Eligibility(
       mutatesMainRepoDirectly: false,
       touchedSeams: classification.touchedSeams,
       divergedFiles: classification.divergedFiles ?? [],
-      verificationCommands: buildVerificationCommands(classification, category),
+      verificationCommands: buildVerificationCommands(classification),
       createdAt,
     },
   };
 }
 
 export function readStageGateState(gateFilePath: string, nowIso?: string): StageGateState {
+  const defaults = createDefaultStageGateState({ nowIso });
   if (!NodeFS.existsSync(gateFilePath)) {
-    return createDefaultStageGateState({ nowIso });
+    return defaults;
   }
-  const parsed = JSON.parse(NodeFS.readFileSync(gateFilePath, "utf8")) as StageGateState;
-  const streak = computeTrailingPassStreak(parsed.calibrationRounds ?? []);
+  let parsed: Partial<StageGateState>;
+  try {
+    const raw = JSON.parse(NodeFS.readFileSync(gateFilePath, "utf8")) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return defaults;
+    }
+    parsed = raw as Partial<StageGateState>;
+  } catch {
+    return defaults;
+  }
+
+  const minimumSamplesPerRound = Math.max(
+    1,
+    typeof parsed.minimumSamplesPerRound === "number" &&
+      Number.isFinite(parsed.minimumSamplesPerRound)
+      ? Math.trunc(parsed.minimumSamplesPerRound)
+      : defaults.minimumSamplesPerRound,
+  );
+  const requiredConsecutivePerfectRounds = Math.max(
+    DEFAULT_REQUIRED_CALIBRATION_ROUNDS,
+    typeof parsed.requiredConsecutivePerfectRounds === "number" &&
+      Number.isFinite(parsed.requiredConsecutivePerfectRounds)
+      ? Math.trunc(parsed.requiredConsecutivePerfectRounds)
+      : defaults.requiredConsecutivePerfectRounds,
+  );
+  const requiredAccuracyPct = DEFAULT_REQUIRED_ACCURACY_PCT;
+
+  const rawRounds = Array.isArray(parsed.calibrationRounds) ? parsed.calibrationRounds : [];
+  const validatedRounds: Array<CalibrationRoundRecord> = [];
+  const seenRoundIds = new Set<string>();
+  let corrupted = false;
+  for (const round of rawRounds) {
+    if (
+      !round ||
+      typeof round !== "object" ||
+      typeof round.roundId !== "string" ||
+      round.roundId.trim().length === 0 ||
+      typeof round.verifiedBy !== "string" ||
+      round.verifiedBy.trim().length === 0 ||
+      parseIsoInstantMs(round.verifiedAt) === undefined ||
+      !Number.isInteger(round.sampleCount) ||
+      !Number.isInteger(round.correctCount) ||
+      round.sampleCount < minimumSamplesPerRound ||
+      round.correctCount < 0 ||
+      round.correctCount > round.sampleCount ||
+      seenRoundIds.has(round.roundId.trim())
+    ) {
+      corrupted = true;
+      break;
+    }
+    const roundId = round.roundId.trim();
+    seenRoundIds.add(roundId);
+    const passed = isCalibrationRoundPassing(
+      round.sampleCount,
+      round.correctCount,
+      minimumSamplesPerRound,
+      requiredAccuracyPct,
+    );
+    validatedRounds.push({
+      roundId,
+      verifiedAt: round.verifiedAt,
+      verifiedBy: round.verifiedBy.trim(),
+      sampleCount: round.sampleCount,
+      correctCount: round.correctCount,
+      accuracyPct: computeExactAccuracyPct(round.sampleCount, round.correctCount),
+      passed,
+      ...(typeof round.notes === "string" ? { notes: round.notes } : {}),
+    });
+  }
+
+  if (corrupted) {
+    return defaults;
+  }
+
+  const derived = validateAndDeriveStreak(
+    validatedRounds,
+    minimumSamplesPerRound,
+    requiredAccuracyPct,
+  );
+  const rawApproval = parsed.explicitUnlockApproval;
+  const approvalValid =
+    rawApproval !== undefined &&
+    rawApproval !== null &&
+    typeof rawApproval === "object" &&
+    rawApproval.approved === true &&
+    typeof rawApproval.approvedBy === "string" &&
+    rawApproval.approvedBy.trim().length > 0 &&
+    (rawApproval.expiresAt === undefined || parseIsoInstantMs(rawApproval.expiresAt) !== undefined);
+  const explicitUnlockApproval: Stage2UnlockApproval =
+    approvalValid && rawApproval
+      ? {
+          approved: true,
+          approvedBy: rawApproval.approvedBy!.trim(),
+          ...(typeof rawApproval.approvedAt === "string"
+            ? { approvedAt: rawApproval.approvedAt }
+            : {}),
+          ...(typeof rawApproval.expiresAt === "string"
+            ? { expiresAt: rawApproval.expiresAt }
+            : {}),
+          ...(typeof rawApproval.note === "string" ? { note: rawApproval.note } : {}),
+        }
+      : { approved: false };
+
+  const candidate: StageGateState = {
+    schemaVersion: 1,
+    activeStage:
+      parsed.activeStage === "stage-2-gated" &&
+      derived.valid &&
+      derived.streak >= requiredConsecutivePerfectRounds &&
+      explicitUnlockApproval.approved
+        ? "stage-2-gated"
+        : "stage-1-readonly",
+    requiredConsecutivePerfectRounds,
+    requiredAccuracyPct,
+    minimumSamplesPerRound,
+    consecutivePerfectRounds: derived.valid ? derived.streak : 0,
+    calibrationRounds: validatedRounds,
+    explicitUnlockApproval,
+    stage2AllowedCategories: ["A", "B"],
+    updatedAt:
+      typeof parsed.updatedAt === "string" && parseIsoInstantMs(parsed.updatedAt) !== undefined
+        ? parsed.updatedAt
+        : defaults.updatedAt,
+  };
+  const status = evaluateStageGateStatus(candidate, nowIso);
   return {
-    ...createDefaultStageGateState({ nowIso }),
-    ...parsed,
-    consecutivePerfectRounds: streak,
+    ...candidate,
+    activeStage: status.activeStage,
+    consecutivePerfectRounds: status.consecutivePerfectRounds,
   };
 }
 

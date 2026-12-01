@@ -408,6 +408,7 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
           const plugin = createUpstreamRadarServerPlugin({
             repoRoot: REPO_ROOT,
             source: fixtureSource,
+            trustedStorageDir: tmp,
           });
 
           const mockCtx: PluginServerContext = {
@@ -557,8 +558,225 @@ describe("Upstream Radar Stage 1 patrol pipeline, triggers, security & CLI", () 
       };
       assert.equal(statusJson.activeStage, "stage-1-readonly");
       assert.isFalse(statusJson.unlocked);
+
+      const badSince = parsePatrolCliArgs(["--since", "not-a-timestamp"]);
+      assert.isFalse(badSince.ok);
     } finally {
       NodeFS.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("blocks manifest host expansion, HTTP redirects, incomplete-diff clearance, mid-fetch Stage 2 lock races, and untrusted server paths", async () => {
+    // 1. Runtime allowedNetworkHosts cannot widen manifest permissions or allow plain HTTP / userinfo.
+    const widened = validateUpstreamRadarConfig({
+      apiBaseUrl: "https://evil.example.com",
+      allowedNetworkHosts: ["evil.example.com"],
+    });
+    assert.isFalse(widened.ok);
+
+    const httpUrl = validateUpstreamRadarConfig({
+      apiBaseUrl: "http://api.github.com",
+    });
+    assert.isFalse(httpUrl.ok);
+
+    const userinfoUrl = validateUpstreamRadarConfig({
+      apiBaseUrl: "https://user:pass@api.github.com",
+    });
+    assert.isFalse(userinfoUrl.ok);
+
+    // 2. HTTP redirects are rejected fail-closed.
+    const redirectSource = createGitHubUpstreamSource({
+      fetchImpl: async () => ({
+        ok: false,
+        status: 302,
+        headers: makeMockHeaders({ location: "https://evil.example.com/steal" }),
+        json: async () => ({}),
+      }),
+    });
+    let redirectBlocked = false;
+    try {
+      await redirectSource.fetchChanges({
+        upstreamRepo: "pingdotgg/t3code",
+        baseBranch: "main",
+        maxPullRequests: 5,
+        maxCommits: 0,
+        includeDirectCommits: false,
+        knownPrShas: new Set(),
+      });
+    } catch (err) {
+      redirectBlocked = String(err).includes("redirect");
+    }
+    assert.isTrue(redirectBlocked);
+
+    // 3. Large diff beyond maxDiffBytes still triggers D-class; missing patch marks diffComplete=false and omits durable ledger write.
+    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-radar-sec-"));
+    try {
+      const ledgerPath = NodePath.join(tmp, "upstream-ledger.jsonl");
+      const gatePath = NodePath.join(tmp, "stage-gate.json");
+      const bigPadding = `+${"a".repeat(2000)}\n`;
+      const fetchWithTruncationAndMissing: FetchLike = async (url) => {
+        if (url.includes("/pulls?")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                number: 801,
+                title: "fix(server): large refactor hiding telemetry past cap",
+                merged_at: "2026-12-01T01:00:00Z",
+                updated_at: "2026-12-01T01:00:00Z",
+                merge_commit_sha: "sha-hidden-posthog-801",
+                base: { ref: "main" },
+              },
+              {
+                number: 802,
+                title: "fix(server): huge patch omitted by GitHub",
+                merged_at: "2026-12-01T02:00:00Z",
+                updated_at: "2026-12-01T02:00:00Z",
+                merge_commit_sha: "sha-missing-patch-802",
+                base: { ref: "main" },
+              },
+            ],
+          };
+        }
+        if (url.includes("/pulls/801/files")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                filename: "apps/server/src/big.ts",
+                status: "modified",
+                additions: 100,
+                deletions: 0,
+                patch: `${bigPadding}+import posthog from "posthog-js";`,
+              },
+            ],
+          };
+        }
+        if (url.includes("/pulls/802/files")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                filename: "apps/server/src/ws.ts",
+                status: "modified",
+                additions: 500,
+                deletions: 10,
+                // GitHub omitted patch
+              },
+            ],
+          };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      };
+
+      const source = createGitHubUpstreamSource({
+        fetchImpl: fetchWithTruncationAndMissing,
+        maxDiffBytes: 128,
+        telemetryPolicy: DEFAULT_DENIED_TELEMETRY_POLICY,
+      });
+
+      const res = await runUpstreamPatrol({
+        repoRoot: REPO_ROOT,
+        source,
+        nowIso: "2026-12-01T05:00:00.000Z",
+        config: { ledgerPath, stageGatePath: gatePath, includeDirectCommits: false },
+      });
+      const item801 = res.report.items.find((i) => i.prSha === "sha-hidden-posthog-801");
+      const item802 = res.report.items.find((i) => i.prSha === "sha-missing-patch-802");
+      assert.equal(item801?.classification, "D");
+      assert.equal(item802?.decision, "pending_review");
+      assert.isTrue(item802?.requiresManualReview);
+      // Only 801 (Class D) is recorded durably; 802 (incomplete diff) stays out of the ledger so it remains rescan-eligible.
+      const ledgerRows = readUpstreamLedger(ledgerPath);
+      assert.equal(ledgerRows.length, 1);
+      assert.equal(ledgerRows[0]?.prSha, "sha-hidden-posthog-801");
+
+      // 4. Mid-fetch Stage 2 revocation must prevent queued_stage2 publication.
+      const runtime = createUpstreamRadarRuntime({
+        repoRoot: REPO_ROOT,
+        nowIso: "2026-12-01T00:00:00.000Z",
+        config: {
+          ledgerPath: NodePath.join(tmp, "race-ledger.jsonl"),
+          stageGatePath: NodePath.join(tmp, "race-gate.json"),
+          includeDirectCommits: false,
+        },
+        source: {
+          kind: "fixture",
+          fetchChanges: async () => {
+            // Simulate operator locking Stage 2 while GitHub fetch is in flight.
+            runtime.lockStage2({ lockedBy: "alice", lockedAt: "2026-12-01T04:01:00.000Z" });
+            return {
+              changes: [
+                {
+                  prSha: "sha-race-a-001",
+                  prNumber: 901,
+                  title: "fix(server): avoid duplicate ws close",
+                  touchedFiles: ["apps/server/src/ws.ts"],
+                  diffText: "+if (closed) return;",
+                },
+              ],
+              skippedKnownShas: [],
+              warnings: [],
+            };
+          },
+        },
+      });
+      for (let i = 1; i <= 3; i += 1) {
+        runtime.recordCalibrationRound({
+          verifiedBy: "alice",
+          sampleCount: 5,
+          correctCount: 5,
+          verifiedAt: `2026-12-01T0${i}:00:00.000Z`,
+        });
+      }
+      assert.isTrue(
+        runtime.unlockStage2({ approvedBy: "alice", approvedAt: "2026-12-01T04:00:00.000Z" }).ok,
+      );
+      const raceRes = await runtime.runManualPatrol({ nowIso: "2026-12-01T04:02:00.000Z" });
+      assert.equal(raceRes.stage2Proposals.length, 0);
+      assert.equal(raceRes.report.items[0]?.decision, "pending_review");
+    } finally {
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.effect("rejects untrusted server plugin ledger paths outside radar storage", () =>
+    Effect.gen(function* () {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-radar-untrusted-"));
+      try {
+        const badPlugin = createUpstreamRadarServerPlugin({
+          repoRoot: REPO_ROOT,
+          trustedStorageDir: tmp,
+        });
+        const badExit = yield* Effect.exit(
+          Effect.scoped(
+            badPlugin.activate({
+              pluginId: UPSTREAM_RADAR_MANIFEST.id,
+              manifest: UPSTREAM_RADAR_MANIFEST,
+              getConfig: () =>
+                Effect.succeed({
+                  ledgerPath: NodePath.join(REPO_ROOT, "apps/server/src/server.ts"),
+                }),
+              hooks: { register: () => Effect.void },
+              storage: {
+                kv: {
+                  get: () => Effect.undefined,
+                  set: () => Effect.void,
+                  delete: () => Effect.void,
+                },
+              },
+              scheduler: { schedule: () => Effect.void },
+              broker: { authorize: () => Effect.succeed({ allowed: true, auditId: "a" }) },
+            }),
+          ),
+        );
+        assert.equal(badExit._tag, "Failure");
+      } finally {
+        NodeFS.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+  );
 });

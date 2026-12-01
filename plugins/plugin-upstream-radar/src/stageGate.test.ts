@@ -113,15 +113,24 @@ describe("Upstream Radar Stage 1 -> Stage 2 explicit gate", () => {
       requiredConsecutivePerfectRounds: 1,
       nowIso: "2026-12-01T00:00:00.000Z",
     });
-    const cal = recordCalibrationRound(state, {
-      verifiedBy: "maintainer",
-      sampleCount: 4,
-      correctCount: 4,
-      verifiedAt: "2026-12-01T01:00:00.000Z",
-    });
-    assert.isTrue(cal.ok);
-    if (!cal.ok) return;
-    state = cal.state;
+    // Enforced 3-round floor prevents lowering requiredConsecutivePerfectRounds below 3.
+    assert.equal(state.requiredConsecutivePerfectRounds, 3);
+    for (const [idx, ts] of [
+      "2026-12-01T01:00:00.000Z",
+      "2026-12-01T01:15:00.000Z",
+      "2026-12-01T01:30:00.000Z",
+    ].entries()) {
+      const cal = recordCalibrationRound(state, {
+        roundId: `r-${idx + 1}`,
+        verifiedBy: "maintainer",
+        sampleCount: 4,
+        correctCount: 4,
+        verifiedAt: ts,
+      });
+      assert.isTrue(cal.ok);
+      if (!cal.ok) return;
+      state = cal.state;
+    }
 
     const classAChange = {
       prSha: "aaa111222333444",
@@ -250,6 +259,153 @@ describe("Upstream Radar Stage 1 -> Stage 2 explicit gate", () => {
       const reloaded = readStageGateState(gatePath, "2026-12-01T02:00:00.000Z");
       assert.equal(reloaded.consecutivePerfectRounds, 1);
       assert.equal(reloaded.calibrationRounds.length, 1);
+    } finally {
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects imperfect 29999/30000 rounds, duplicate roundIds, blank identities, tampered disk state, and offset expiry bypasses", () => {
+    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-radar-gate-hard-"));
+    try {
+      let state = createDefaultStageGateState({ nowIso: "2026-12-01T00:00:00.000Z" });
+      const blankVerifier = recordCalibrationRound(state, {
+        roundId: "r-blank",
+        verifiedBy: "   ",
+        sampleCount: 10,
+        correctCount: 10,
+        verifiedAt: "2026-12-01T01:00:00.000Z",
+      });
+      assert.isFalse(blankVerifier.ok);
+
+      const nearPerfect = recordCalibrationRound(state, {
+        roundId: "r-imperfect",
+        verifiedBy: "alice",
+        sampleCount: 30_000,
+        correctCount: 29_999,
+        verifiedAt: "2026-12-01T01:00:00.000Z",
+      });
+      assert.isTrue(nearPerfect.ok);
+      if (nearPerfect.ok) {
+        assert.equal(nearPerfect.state.consecutivePerfectRounds, 0);
+        assert.isFalse(nearPerfect.state.calibrationRounds[0]?.passed);
+        assert.isTrue((nearPerfect.state.calibrationRounds[0]?.accuracyPct ?? 100) < 100);
+        state = nearPerfect.state;
+      }
+
+      const dup = recordCalibrationRound(state, {
+        roundId: "r-imperfect",
+        verifiedBy: "alice",
+        sampleCount: 10,
+        correctCount: 10,
+        verifiedAt: "2026-12-01T02:00:00.000Z",
+      });
+      assert.isFalse(dup.ok);
+
+      // Tampered persisted JSON claiming passed: true with 29999/30000 and requiredConsecutivePerfectRounds: 1 must fail closed.
+      const gatePath = NodePath.join(tmp, "tampered-gate.json");
+      NodeFS.writeFileSync(
+        gatePath,
+        JSON.stringify({
+          schemaVersion: 1,
+          activeStage: "stage-2-gated",
+          requiredConsecutivePerfectRounds: 1,
+          requiredAccuracyPct: 50,
+          minimumSamplesPerRound: 1,
+          consecutivePerfectRounds: 3,
+          calibrationRounds: [
+            {
+              roundId: "r1",
+              verifiedAt: "2026-12-01T01:00:00Z",
+              verifiedBy: "alice",
+              sampleCount: 30000,
+              correctCount: 29999,
+              accuracyPct: 100,
+              passed: true,
+            },
+          ],
+          explicitUnlockApproval: {
+            approved: true,
+            approvedBy: "alice",
+            approvedAt: "2026-12-01T02:00:00Z",
+          },
+          stage2AllowedCategories: ["A", "B"],
+          updatedAt: "2026-12-01T02:00:00Z",
+        }),
+        "utf8",
+      );
+      const reloaded = readStageGateState(gatePath, "2026-12-01T03:00:00.000Z");
+      assert.isFalse(isStage2Unlocked(reloaded, "2026-12-01T03:00:00.000Z"));
+      assert.equal(reloaded.consecutivePerfectRounds, 0);
+
+      // Build valid 3 perfect rounds, unlock with +08:00 expiry, verify parsed instant comparison & Class A provider replay command.
+      let valid = createDefaultStageGateState({ nowIso: "2026-12-01T00:00:00.000Z" });
+      for (let i = 1; i <= 3; i += 1) {
+        const res = recordCalibrationRound(valid, {
+          roundId: `ok-${i}`,
+          verifiedBy: "alice",
+          sampleCount: 5,
+          correctCount: 5,
+          verifiedAt: `2026-12-01T0${i}:00:00.000Z`,
+        });
+        assert.isTrue(res.ok);
+        if (res.ok) valid = res.state;
+      }
+      const blankApprover = unlockStage2(valid, {
+        approvedBy: "  ",
+        approvedAt: "2026-12-01T04:00:00.000Z",
+      });
+      assert.isFalse(blankApprover.ok);
+
+      const unlocked = unlockStage2(valid, {
+        approvedBy: "alice",
+        approvedAt: "2026-12-01T04:00:00.000Z",
+        expiresAt: "2026-12-01T13:00:00+08:00", // 05:00:00Z
+      });
+      assert.isTrue(unlocked.ok);
+      if (!unlocked.ok) return;
+      assert.isTrue(isStage2Unlocked(unlocked.state, "2026-12-01T04:30:00.000Z"));
+      assert.isFalse(isStage2Unlocked(unlocked.state, "2026-12-01T05:01:00.000Z"));
+
+      // Mixed manual-seam + provider change classifies as Class A with requiresReplayFixture: true -> must include provider-testing command.
+      const mixedChange = {
+        prSha: "mixed111222333",
+        prNumber: 499,
+        title: "fix(provider): guard outbound transport in ACP adapter",
+        touchedFiles: [
+          "apps/server/src/outboundHttp.ts",
+          "packages/provider-acp/src/server/adapter.ts",
+        ],
+        diffText: "+const guarded = true;",
+      };
+      const mixedCls = classifyUpstreamChange(mixedChange, DEFAULT_DENIED_TELEMETRY_POLICY, [
+        { id: "egress-guard-mount", files: ["apps/server/src/outboundHttp.ts"], review: "manual" },
+      ]);
+      assert.equal(mixedCls.classification, "A");
+      assert.isTrue(mixedCls.requiresReplayFixture);
+      const proposal = evaluateStage2Eligibility(
+        unlocked.state,
+        mixedChange,
+        mixedCls,
+        "2026-12-01T04:30:00.000Z",
+      );
+      assert.isTrue(proposal.eligible);
+      if (proposal.eligible) {
+        assert.isTrue(
+          proposal.proposal.verificationCommands.includes("vp test run packages/provider-testing"),
+        );
+      }
+
+      // Incomplete diff must never be eligible for Stage 2.
+      const incompleteProposal = evaluateStage2Eligibility(
+        unlocked.state,
+        { ...mixedChange, diffComplete: false, incompleteReasons: ["missing-patch:foo.ts"] },
+        mixedCls,
+        "2026-12-01T04:30:00.000Z",
+      );
+      assert.isFalse(incompleteProposal.eligible);
+      if (!incompleteProposal.eligible) {
+        assert.equal(incompleteProposal.code, "incomplete-diff-requires-manual-review");
+      }
     } finally {
       NodeFS.rmSync(tmp, { recursive: true, force: true });
     }

@@ -33,6 +33,11 @@ export interface UpstreamChangeInput {
   readonly additions?: number | undefined;
   readonly deletions?: number | undefined;
   readonly changedFileStats?: ReadonlyArray<UpstreamFileStat> | undefined;
+  /** False when GitHub omitted file patches, hit pagination limits, or truncated diff scanning. */
+  readonly diffComplete?: boolean | undefined;
+  readonly incompleteReasons?: ReadonlyArray<string> | undefined;
+  /** Pre-scanned D-class violations captured from full file patches prior to report diff truncation. */
+  readonly preScannedDClassViolations?: ReadonlyArray<ClassDViolation> | undefined;
 }
 
 export type ClassDViolationKind =
@@ -284,11 +289,55 @@ function stripDiffPrefix(line: string): string {
 }
 
 /**
- * Evaluates Stage 1 zero-telemetry, EgressGuard denied domains, and credential-read redlines.
- * Returns structured violations so ledger records and daily reports preserve exact audit causes.
+ * Extracts active/added lines from unified diffs so telemetry-removal cleanups (deletion-only `-` lines)
+ * are not misclassified as active telemetry additions. Raw non-unified fixtures are scanned intact.
  */
-export function detectClassDViolations(
-  change: UpstreamChangeInput,
+function extractActiveDiffLines(diffText: string): {
+  readonly lines: ReadonlyArray<string>;
+  readonly isDeletionOnlyDiff: boolean;
+} {
+  const rawLines = diffText.split(/\r?\n/);
+  let hasAddedLine = false;
+  let hasRemovedLine = false;
+  let hasUnifiedMarkers = false;
+  const addedLines: Array<string> = [];
+
+  for (const line of rawLines) {
+    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@")) {
+      hasUnifiedMarkers = true;
+      continue;
+    }
+    if (line.startsWith("+")) {
+      hasUnifiedMarkers = true;
+      hasAddedLine = true;
+      addedLines.push(line.slice(1));
+      continue;
+    }
+    if (line.startsWith("-")) {
+      hasUnifiedMarkers = true;
+      hasRemovedLine = true;
+      continue;
+    }
+    if (line.startsWith(" ")) {
+      hasUnifiedMarkers = true;
+    }
+  }
+
+  if (hasUnifiedMarkers) {
+    return {
+      lines: addedLines,
+      isDeletionOnlyDiff: hasRemovedLine && !hasAddedLine,
+    };
+  }
+  return {
+    lines: rawLines,
+    isDeletionOnlyDiff: false,
+  };
+}
+
+/** Scans raw added/active code lines directly for D-class violations (used before truncating large patches). */
+export function scanActiveCodeForClassDViolations(
+  activeLines: ReadonlyArray<string>,
   policy: DeniedTelemetryPolicy,
 ): ReadonlyArray<ClassDViolation> {
   const effectivePolicy = mergeDeniedTelemetryPolicy(policy);
@@ -299,9 +348,12 @@ export function detectClassDViolations(
     }
   };
 
-  const haystack = `${change.title}\n${change.body ?? ""}\n${change.diffText}`;
-  const lower = haystack.toLowerCase();
-  const urlHosts = extractUrlHosts(haystack);
+  const activeText = activeLines.join("\n");
+  if (!activeText.trim()) {
+    return [];
+  }
+  const lower = activeText.toLowerCase();
+  const urlHosts = extractUrlHosts(activeText);
 
   for (const domain of effectivePolicy.deniedDomains) {
     const normalizedDomain = domain.toLowerCase();
@@ -335,10 +387,9 @@ export function detectClassDViolations(
     }
   }
 
-  const diffLines = change.diffText.split(/\r?\n/);
   for (const cred of effectivePolicy.deniedCredentialReads) {
     const lowerCred = cred.toLowerCase();
-    const hasActiveRead = diffLines.some((rawLine) => {
+    const hasActiveRead = activeLines.some((rawLine) => {
       const code = stripDiffPrefix(rawLine);
       return code.toLowerCase().includes(lowerCred) && CREDENTIAL_READ_CALL_RE.test(code);
     });
@@ -356,7 +407,7 @@ export function detectClassDViolations(
   }
 
   for (const marker of CLASS_D_DIFF_MARKERS) {
-    if (marker.regex.test(haystack)) {
+    if (marker.regex.test(activeText)) {
       addViolation({
         kind: "marker",
         hitKey: `denied-marker:${marker.regex.source}`,
@@ -364,6 +415,45 @@ export function detectClassDViolations(
         source: "hosted-boundary",
         detail: `Matched prohibited telemetry or commercial cloud marker (${marker.label}).`,
       });
+    }
+  }
+
+  return [...violations.values()];
+}
+
+/**
+ * Evaluates Stage 1 zero-telemetry, EgressGuard denied domains, and credential-read redlines.
+ * Active-code rules scan added/resulting lines (not deletion-only cleanups or prose-only mentions).
+ */
+export function detectClassDViolations(
+  change: UpstreamChangeInput,
+  policy: DeniedTelemetryPolicy,
+): ReadonlyArray<ClassDViolation> {
+  const effectivePolicy = mergeDeniedTelemetryPolicy(policy);
+  const violations = new Map<string, ClassDViolation>();
+  const addViolation = (violation: ClassDViolation): void => {
+    if (!violations.has(violation.hitKey)) {
+      violations.set(violation.hitKey, violation);
+    }
+  };
+
+  for (const preScanned of change.preScannedDClassViolations ?? []) {
+    addViolation(preScanned);
+  }
+
+  const { lines: activeDiffLines, isDeletionOnlyDiff } = extractActiveDiffLines(change.diffText);
+  for (const hit of scanActiveCodeForClassDViolations(activeDiffLines, effectivePolicy)) {
+    addViolation(hit);
+  }
+
+  // Only scan title/body as a fallback when no diff text was supplied at all (e.g. metadata-only input),
+  // never overriding a deletion-only telemetry-removal PR.
+  if (!change.diffText.trim() && !isDeletionOnlyDiff) {
+    for (const hit of scanActiveCodeForClassDViolations(
+      [change.title, change.body ?? ""],
+      effectivePolicy,
+    )) {
+      addViolation(hit);
     }
   }
 
@@ -436,11 +526,80 @@ export function loadSeamLookupEntries(seamLedgerPath: string): ReadonlyArray<Sea
   }));
 }
 
-/** Checks that a target HTTP endpoint is on the declared allowlist and never a denied telemetry host. */
+function isPrivateOrLoopbackHost(host: string): boolean {
+  const normalized = normalizeHost(host);
+  if (
+    normalized === "localhost" ||
+    normalized === "0.0.0.0" ||
+    normalized === "::1" ||
+    normalized === "::" ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".local") ||
+    normalized.endsWith(".internal")
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(normalized);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+  if (normalized.includes(":")) {
+    const lower = normalized.toLowerCase();
+    if (
+      lower.startsWith("fc") ||
+      lower.startsWith("fd") ||
+      lower.startsWith("fe8") ||
+      lower.startsWith("fe9") ||
+      lower.startsWith("fea") ||
+      lower.startsWith("feb") ||
+      lower.startsWith("::ffff:127.") ||
+      lower.startsWith("::ffff:10.") ||
+      lower.startsWith("::ffff:169.254.") ||
+      lower.startsWith("::ffff:192.168.")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Restricts runtime allowedHosts strictly to the intersection permitted by manifest networkHosts. */
+export function intersectAllowedHosts(
+  requestedHosts: ReadonlyArray<string>,
+  manifestHosts: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const normalizedManifest = dedupeNormalizedStrings(manifestHosts, true);
+  if (requestedHosts.length === 0) return normalizedManifest;
+  const normalizedRequested = dedupeNormalizedStrings(requestedHosts, true);
+  return normalizedRequested.filter(
+    (requested) =>
+      requested !== "*" &&
+      requested !== "**" &&
+      normalizedManifest.some((allowed) => matchesHostPattern(requested, allowed)),
+  );
+}
+
+/** Checks that a target HTTP endpoint is HTTPS, has no userinfo or private host, and is on the manifest allowlist. */
 export function validateRadarNetworkUrl(
   rawUrl: string,
   allowedHosts: ReadonlyArray<string>,
   policy: DeniedTelemetryPolicy = DEFAULT_DENIED_TELEMETRY_POLICY,
+  options?: {
+    readonly hasAuthToken?: boolean | undefined;
+    readonly allowInsecureLoopbackHttp?: boolean | undefined;
+  },
 ): { readonly ok: true; readonly host: string } | { readonly ok: false; readonly reason: string } {
   let parsed: NodeURL.URL;
   try {
@@ -448,10 +607,30 @@ export function validateRadarNetworkUrl(
   } catch {
     return { ok: false, reason: `Invalid URL "${rawUrl}".` };
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return { ok: false, reason: `Unsupported protocol "${parsed.protocol}" for radar fetch.` };
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return { ok: false, reason: "URL userinfo credentials are forbidden for radar fetch." };
   }
   const host = normalizeHost(parsed.hostname);
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (parsed.protocol === "http:") {
+    if (options?.hasAuthToken) {
+      return { ok: false, reason: "Refusing to send authentication credentials over plain HTTP." };
+    }
+    if (!options?.allowInsecureLoopbackHttp || !isLoopback) {
+      return {
+        ok: false,
+        reason: `HTTPS is required for radar fetch (received "${parsed.protocol}").`,
+      };
+    }
+  } else if (parsed.protocol !== "https:") {
+    return { ok: false, reason: `Unsupported protocol "${parsed.protocol}" for radar fetch.` };
+  }
+  if (isPrivateOrLoopbackHost(host) && !(options?.allowInsecureLoopbackHttp && isLoopback)) {
+    return {
+      ok: false,
+      reason: `Host "${host}" targets a private, loopback, or link-local address.`,
+    };
+  }
   const effectivePolicy = mergeDeniedTelemetryPolicy(policy);
   for (const denied of effectivePolicy.deniedDomains) {
     if (matchesHostPattern(host, denied)) {

@@ -299,4 +299,26 @@ describe("Plugin #0: plugin-upstream-radar Stage 1 D-class gate, A/B/C/D triage 
     assert.isTrue(isShaRecordedInLedger(doc, "534f28eb75abcdef0123456789"));
     assert.isFalse(isShaRecordedInLedger(doc, "9999999999abcdef0123456789"));
   });
+
+  it("does not permanently Class-D skip deletion-only telemetry removal cleanups", () => {
+    const policy = loadDeniedTelemetryPolicy(SHARED_POLICY_PATH);
+    const removalPr = classifyUpstreamChange(
+      {
+        prSha: "sha-remove-posthog-001",
+        prNumber: 9010,
+        title: "chore(web): remove legacy PostHog analytics hook",
+        touchedFiles: ["apps/web/src/main.tsx"],
+        diffText: [
+          "+++ b/apps/web/src/main.tsx",
+          "@@ -1,3 +1,1 @@",
+          '-import posthog from "posthog-js";',
+          '-posthog.init("phc_x", { api_host: "https://us.i.posthog.com" });',
+          " export function boot() {}",
+        ].join("\n"),
+      },
+      policy,
+    );
+    assert.notEqual(removalPr.classification, "D");
+    assert.equal(removalPr.dClassHits.length, 0);
+  });
 });

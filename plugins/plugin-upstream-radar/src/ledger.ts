@@ -59,6 +59,7 @@ export interface UpstreamLedgerEntry {
   readonly localCommit?: string | undefined;
   readonly verifiedWith?: string | undefined;
   readonly processedAt?: string | undefined;
+  readonly upstreamTimestamp?: string | undefined;
 }
 
 export interface UpstreamLedgerDocument {
@@ -166,12 +167,20 @@ export function readUpstreamLedgerDocument(ledgerFilePath: string): UpstreamLedg
     }
   }
 
-  let watermarkIso = baseline?.recordedAt;
-  for (const entry of triageEntries) {
-    const candidate = entry.processedAt ?? entry.recordedAt;
-    if (!watermarkIso || candidate > watermarkIso) {
-      watermarkIso = candidate;
+  let watermarkIso: string | undefined;
+  let watermarkMs = -Infinity;
+  const considerWatermark = (iso: string | undefined): void => {
+    if (!iso) return;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > watermarkMs) {
+      watermarkMs = ms;
+      watermarkIso = new Date(ms).toISOString();
     }
+  };
+  considerWatermark(baseline?.recordedAt);
+  for (const entry of triageEntries) {
+    // Prefer upstream merge/commit timestamp over local processing clock so watermarks never skip unseen merges.
+    considerWatermark(entry.upstreamTimestamp ?? entry.recordedAt);
   }
 
   return {
@@ -209,26 +218,76 @@ export function isShaRecordedInLedger(doc: UpstreamLedgerDocument, prSha: string
   return false;
 }
 
+const LEDGER_LOCK_STALE_MS = 30_000;
+const LEDGER_LOCK_RETRY_LIMIT = 200;
+
+function withLedgerFileLock<T>(ledgerFilePath: string, fn: () => T): T {
+  NodeFS.mkdirSync(NodePath.dirname(ledgerFilePath), { recursive: true });
+  const lockPath = `${ledgerFilePath}.lock`;
+  let lockFd: number | undefined;
+
+  for (let attempt = 0; attempt < LEDGER_LOCK_RETRY_LIMIT; attempt += 1) {
+    try {
+      lockFd = NodeFS.openSync(lockPath, "wx");
+      NodeFS.writeSync(lockFd, `${process.pid}:${Date.now()}\n`);
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const stat = NodeFS.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > LEDGER_LOCK_STALE_MS) {
+          NodeFS.unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      // Yield synchronously for a short bounded slice using Atomics.wait so concurrent CLI/scheduler processes serialize cleanly.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    }
+  }
+  if (lockFd === undefined) {
+    throw new Error(`Timed out acquiring upstream ledger lock "${lockPath}".`);
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      NodeFS.closeSync(lockFd);
+    } catch {
+      // ignore close errors
+    }
+    try {
+      NodeFS.unlinkSync(lockPath);
+    } catch {
+      // ignore unlink errors
+    }
+  }
+}
+
 /**
- * Idempotent JSONL ledger keyed on normalized `prSha`.
+ * Idempotent JSONL ledger keyed on normalized `prSha`, serialized across processes via lockfile.
  * Repeated runs with the same `prSha` are guaranteed no-ops (returns `{ appended: false }`).
  */
 export function recordUpstreamLedgerEntry(
   ledgerFilePath: string,
   entry: UpstreamLedgerEntry,
 ): { readonly appended: boolean; readonly existing?: UpstreamLedgerEntry | undefined } {
-  NodeFS.mkdirSync(NodePath.dirname(ledgerFilePath), { recursive: true });
-  const normalizedTarget = normalizePrSha(entry.prSha);
-  const existingEntries = readUpstreamLedger(ledgerFilePath);
-  const duplicate = existingEntries.find((e) => normalizePrSha(e.prSha) === normalizedTarget);
-  if (duplicate) {
-    return { appended: false, existing: duplicate };
-  }
-  NodeFS.appendFileSync(ledgerFilePath, `${JSON.stringify(entry)}\n`, "utf8");
-  return { appended: true };
+  return withLedgerFileLock(ledgerFilePath, () => {
+    const normalizedTarget = normalizePrSha(entry.prSha);
+    const existingEntries = readUpstreamLedger(ledgerFilePath);
+    const duplicate = existingEntries.find((e) => normalizePrSha(e.prSha) === normalizedTarget);
+    if (duplicate) {
+      return { appended: false, existing: duplicate };
+    }
+    NodeFS.appendFileSync(ledgerFilePath, `${JSON.stringify(entry)}\n`, "utf8");
+    return { appended: true };
+  });
 }
 
-/** Appends a batch of triage entries idempotently by `prSha` without duplicating within or across runs. */
+/** Appends a batch of triage entries idempotently by `prSha` with cross-process serialization. */
 export function recordUpstreamLedgerEntries(
   ledgerFilePath: string,
   entries: ReadonlyArray<UpstreamLedgerEntry>,
@@ -239,28 +298,29 @@ export function recordUpstreamLedgerEntries(
   if (entries.length === 0) {
     return { appended: [], skippedDuplicates: [] };
   }
-  NodeFS.mkdirSync(NodePath.dirname(ledgerFilePath), { recursive: true });
-  const doc = readUpstreamLedgerDocument(ledgerFilePath);
-  const seen = new Set<string>(doc.knownPrShas);
-  const appended: Array<UpstreamLedgerEntry> = [];
-  const skippedDuplicates: Array<string> = [];
-  const linesToWrite: Array<string> = [];
+  return withLedgerFileLock(ledgerFilePath, () => {
+    const doc = readUpstreamLedgerDocument(ledgerFilePath);
+    const seen = new Set<string>(doc.knownPrShas);
+    const appended: Array<UpstreamLedgerEntry> = [];
+    const skippedDuplicates: Array<string> = [];
+    const linesToWrite: Array<string> = [];
 
-  for (const entry of entries) {
-    const normalized = normalizePrSha(entry.prSha);
-    if (seen.has(normalized) || isShaRecordedInLedger(doc, normalized)) {
-      skippedDuplicates.push(entry.prSha);
-      continue;
+    for (const entry of entries) {
+      const normalized = normalizePrSha(entry.prSha);
+      if (seen.has(normalized) || isShaRecordedInLedger(doc, normalized)) {
+        skippedDuplicates.push(entry.prSha);
+        continue;
+      }
+      seen.add(normalized);
+      appended.push(entry);
+      linesToWrite.push(`${JSON.stringify(entry)}\n`);
     }
-    seen.add(normalized);
-    appended.push(entry);
-    linesToWrite.push(`${JSON.stringify(entry)}\n`);
-  }
 
-  if (linesToWrite.length > 0) {
-    NodeFS.appendFileSync(ledgerFilePath, linesToWrite.join(""), "utf8");
-  }
-  return { appended, skippedDuplicates };
+    if (linesToWrite.length > 0) {
+      NodeFS.appendFileSync(ledgerFilePath, linesToWrite.join(""), "utf8");
+    }
+    return { appended, skippedDuplicates };
+  });
 }
 
 export function defaultDecisionForClassification(
@@ -289,6 +349,7 @@ export function buildLedgerEntryFromClassification(
   },
 ): UpstreamLedgerEntry {
   const timestamp = options?.recordedAt ?? new Date().toISOString();
+  const upstreamTimestamp = change.mergedAt ?? change.committedAt;
   const decision = options?.decision ?? defaultDecisionForClassification(classification);
   return {
     schemaVersion: 1,
@@ -309,6 +370,7 @@ export function buildLedgerEntryFromClassification(
     ...(options?.targetPlugin !== undefined ? { targetPlugin: options.targetPlugin } : {}),
     recordedAt: timestamp,
     processedAt: timestamp,
+    ...(upstreamTimestamp !== undefined ? { upstreamTimestamp } : {}),
     notes: options?.notes ?? classification.reason,
   };
 }

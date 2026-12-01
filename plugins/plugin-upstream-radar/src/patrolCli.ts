@@ -12,6 +12,7 @@ import {
 import {
   createDefaultUpstreamRadarConfig,
   resolveDefaultRepoRoot,
+  resolveDefaultStageGatePath,
   runUpstreamPatrol,
 } from "./pipeline.ts";
 import { evaluateStageGateStatus, readStageGateState } from "./stageGate.ts";
@@ -52,7 +53,7 @@ export const PATROL_CLI_USAGE = [
   "  --since-watermark       Use latest timestamp from upstream-ledger.jsonl as --since cutoff",
   "  --limit <1..100>        Max PRs and direct commits per run (default: 30)",
   "  --no-commits            Inspect merged PRs only; skip direct commits",
-  "  --fixture <path>        Load candidate changes from a local JSON file (offline dry-run)",
+  "  --fixture <path>        Load candidate changes from a local JSON file (pass --dry-run to skip ledger/report writes)",
   "  --ledger <path>         Path to upstream-ledger.jsonl",
   "  --seams <path>          Path to seam-ledger.json",
   "  --policy <path>         Path to egress-denied-domains.json",
@@ -142,6 +143,9 @@ export function parsePatrolCliArgs(argv: ReadonlyArray<string>): ParsePatrolCliR
     if (arg === "--since") {
       const value = takeValue(i);
       if (!value) return { ok: false, error: "Missing value for --since." };
+      if (!Number.isFinite(Date.parse(value))) {
+        return { ok: false, error: `Invalid ISO timestamp for --since: "${value}".` };
+      }
       sinceIso = value;
       i += 1;
       continue;
@@ -258,11 +262,12 @@ export async function runPatrolCli(
   const repoRoot = deps.repoRoot ?? resolveDefaultRepoRoot(import.meta.dirname);
   const defaults = createDefaultUpstreamRadarConfig(repoRoot);
 
+  const resolvedGatePath = args.stageGatePath
+    ? NodePath.resolve(args.stageGatePath)
+    : resolveDefaultStageGatePath(repoRoot);
+
   if (args.stage2Status) {
-    const gatePath = args.stageGatePath
-      ? NodePath.resolve(args.stageGatePath)
-      : NodePath.join(repoRoot, ".cobyte", "upstream-radar-stage-gate.json");
-    const state = readStageGateState(gatePath, deps.nowIso);
+    const state = readStageGateState(resolvedGatePath, deps.nowIso);
     const status = evaluateStageGateStatus(state, deps.nowIso);
     writeOut(`${JSON.stringify(status, null, 2)}\n`);
     return 0;
@@ -301,7 +306,7 @@ export async function runPatrolCli(
         telemetryPolicyPath: args.telemetryPolicyPath
           ? NodePath.resolve(args.telemetryPolicyPath)
           : defaults.telemetryPolicyPath,
-        ...(args.stageGatePath ? { stageGatePath: NodePath.resolve(args.stageGatePath) } : {}),
+        stageGatePath: resolvedGatePath,
         ...(args.reportDir ? { reportOutputDir: NodePath.resolve(args.reportDir) } : {}),
       },
     });

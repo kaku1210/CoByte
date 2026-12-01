@@ -285,9 +285,29 @@ export function classifyUpstreamChange(
   const manualNonPluginSeams = manualSeams.filter((id) => !PLUGIN_SURFACE_SEAM_IDS.has(id));
   const onlyPluginSurfaceManualSeams = manualSeams.length > 0 && manualNonPluginSeams.length === 0;
 
+  const isIncompleteDiff = change.diffComplete === false;
+  const finalize = (result: UpstreamClassification): UpstreamClassification => {
+    if (!isIncompleteDiff) return result;
+    const incompleteSignals = [...(result.signals ?? []), "incomplete-diff"];
+    const detail = change.incompleteReasons?.length
+      ? ` (${change.incompleteReasons.join("; ")})`
+      : "";
+    return {
+      ...result,
+      recommendedStrategy:
+        result.classification === "A" || result.classification === "B"
+          ? "idea-sync"
+          : result.recommendedStrategy,
+      requiresManualReview: true,
+      driftRisk: "high",
+      signals: incompleteSignals,
+      reason: `${result.reason} Incomplete diff${detail}; routed to manual review and kept eligible for rescan.`,
+    };
+  };
+
   // Class A priority 1: high-sensitivity core manual-review seams always require idea-sync + review.
   if (manualNonPluginSeams.length > 0) {
-    return {
+    return finalize({
       prSha: change.prSha,
       classification: "A",
       recommendedStrategy: "idea-sync",
@@ -301,7 +321,7 @@ export function classifyUpstreamChange(
       driftRisk: "high",
       signals,
       reason: `Touches high-sensitivity manual-review seam(s): ${touchedSeams.join(", ")}. Prefer idea-sync and manual review.`,
-    };
+    });
   }
 
   // Class C priority: vertical new feature (new panel, MCP tool, integration) must not bloat core.
@@ -312,7 +332,7 @@ export function classifyUpstreamChange(
     !touchesProviderOrAdapter &&
     (touchesVerticalFeaturePath || onlyPluginSurfaceManualSeams || normalizedFiles.length === 0)
   ) {
-    return {
+    return finalize({
       prSha: change.prSha,
       classification: "C",
       recommendedStrategy: "plugin",
@@ -327,7 +347,7 @@ export function classifyUpstreamChange(
       signals,
       reason:
         "Upstream vertical feature candidate. Produce a Class C pluginization evaluation card before porting as a CoByte plugin.",
-    };
+    });
   }
 
   // Class B: isolated provider, ACP, source-control, issue-tracker, or secret-provider adapters.
@@ -337,7 +357,7 @@ export function classifyUpstreamChange(
       divergedFiles.length > 0 ||
       touchesDivergedSeam ||
       isLargeChange;
-    return {
+    return finalize({
       prSha: change.prSha,
       classification: "B",
       recommendedStrategy: preferIdeaSync ? "idea-sync" : "cherry-pick",
@@ -353,7 +373,7 @@ export function classifyUpstreamChange(
       reason: requiresReplayFixture
         ? `Provider/ACP adapter update (${preferIdeaSync ? "idea-sync" : "cherry-pick"}); verify with recorded replay fixtures.`
         : `Isolated adapter update (${preferIdeaSync ? "idea-sync" : "cherry-pick"}).`,
-    };
+    });
   }
 
   // Class A priority 2: core runtime fixes, performance/security patches, or manual UI/MCP seam fixes.
@@ -377,7 +397,7 @@ export function classifyUpstreamChange(
         : touchedSeams.length > 0 || isLargeChange
           ? "medium"
           : "low";
-    return {
+    return finalize({
       prSha: change.prSha,
       classification: "A",
       recommendedStrategy: preferIdeaSync ? "idea-sync" : "cherry-pick",
@@ -393,11 +413,11 @@ export function classifyUpstreamChange(
       reason: preferIdeaSync
         ? `Core change intersecting ${divergedFiles.length > 0 ? `diverged file(s) (${divergedFiles.join(", ")})` : touchedSeams.length > 0 ? `seam(s) (${touchedSeams.join(", ")})` : "high-impact runtime paths"}. Port natively via idea-sync.`
         : "Isolated core fix without manual-seam or local-divergence conflicts; eligible for clean single-PR cherry-pick or idea-sync.",
-    };
+    });
   }
 
   // Default fallback: unclassified non-core vertical surface requires Class C plugin evaluation.
-  return {
+  return finalize({
     prSha: change.prSha,
     classification: "C",
     recommendedStrategy: "plugin",
@@ -412,7 +432,7 @@ export function classifyUpstreamChange(
     signals: [...signals, "default-class-c-eval"],
     reason:
       "Does not intersect core runtime or adapter paths. Evaluate via Class C pluginization card before deciding whether to port as a plugin or skip.",
-  };
+  });
 }
 
 /** Builds a structured one-page Class C value and pluginization evaluation card. */

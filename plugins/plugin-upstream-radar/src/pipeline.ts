@@ -1,5 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Resolves repository paths for default ledger, seam, and policy files.
+// @effect-diagnostics nodeBuiltinImport:off -- Resolves repository paths and persists Class C review state atomically via node:fs/node:path.
 // @effect-diagnostics globalDate:off -- Provides wall-clock ISO timestamps for standalone sync/async patrol runs when caller omits nowIso.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as Clock from "effect/Clock";
@@ -30,6 +32,7 @@ import {
 } from "./ledger.ts";
 import {
   findPlaintextSecretViolationInRadarConfig,
+  intersectAllowedHosts,
   loadDeniedTelemetryPolicyOrDefault,
   loadSeamLookupEntries,
   mergeDeniedTelemetryPolicy,
@@ -149,6 +152,82 @@ export function resolveDefaultRepoRoot(fromDir: string = import.meta.dirname): s
   return NodePath.resolve(fromDir, "../../..");
 }
 
+/** Shared Stage 1 -> Stage 2 gate path used consistently by CLI status checks and patrol runs. */
+export function resolveDefaultStageGatePath(repoRoot: string = resolveDefaultRepoRoot()): string {
+  return NodePath.join(repoRoot, ".cobyte", "upstream-radar-stage-gate.json");
+}
+
+function isPathInsideDirectory(candidatePath: string, directoryPath: string): boolean {
+  const resolvedCandidate = NodePath.resolve(candidatePath);
+  const resolvedDir = NodePath.resolve(directoryPath);
+  const rel = NodePath.relative(resolvedDir, resolvedCandidate);
+  return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
+}
+
+function validateTrustedServerOutputPath(
+  fieldName: string,
+  candidatePath: string,
+  allowedDirs: ReadonlyArray<string>,
+  allowedExactFiles: ReadonlyArray<string> = [],
+): string | undefined {
+  const resolved = NodePath.resolve(candidatePath);
+  if (allowedExactFiles.some((exact) => NodePath.resolve(exact) === resolved)) {
+    return undefined;
+  }
+  if (allowedDirs.some((dir) => isPathInsideDirectory(resolved, dir))) {
+    return undefined;
+  }
+  return `Server plugin config "${fieldName}" ("${candidatePath}") resolves outside trusted radar storage boundaries.`;
+}
+
+interface PersistedClassCCardsDocument {
+  readonly schemaVersion: 1;
+  readonly pendingCards: ReadonlyArray<ClassCEvaluationCard>;
+  readonly resolutions: ReadonlyArray<ClassCCardResolution>;
+}
+
+function resolveClassCCardsStatePath(config: UpstreamRadarConfig): string | undefined {
+  if (config.stageGatePath) {
+    return NodePath.join(
+      NodePath.dirname(config.stageGatePath),
+      "upstream-radar-class-c-cards.json",
+    );
+  }
+  if (config.reportOutputDir) {
+    return NodePath.join(config.reportOutputDir, "class-c-cards-state.json");
+  }
+  return undefined;
+}
+
+function readPersistedClassCCards(statePath: string | undefined): PersistedClassCCardsDocument {
+  if (!statePath || !NodeFS.existsSync(statePath)) {
+    return { schemaVersion: 1, pendingCards: [], resolutions: [] };
+  }
+  try {
+    const raw = JSON.parse(
+      NodeFS.readFileSync(statePath, "utf8"),
+    ) as Partial<PersistedClassCCardsDocument>;
+    return {
+      schemaVersion: 1,
+      pendingCards: Array.isArray(raw.pendingCards) ? raw.pendingCards : [],
+      resolutions: Array.isArray(raw.resolutions) ? raw.resolutions : [],
+    };
+  } catch {
+    return { schemaVersion: 1, pendingCards: [], resolutions: [] };
+  }
+}
+
+function writePersistedClassCCards(
+  statePath: string | undefined,
+  doc: PersistedClassCCardsDocument,
+): void {
+  if (!statePath) return;
+  NodeFS.mkdirSync(NodePath.dirname(statePath), { recursive: true });
+  const tempPath = `${statePath}.tmp-${NodeCrypto.randomBytes(4).toString("hex")}`;
+  NodeFS.writeFileSync(tempPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+  NodeFS.renameSync(tempPath, statePath);
+}
+
 export function createDefaultUpstreamRadarConfig(
   repoRoot: string = resolveDefaultRepoRoot(),
 ): UpstreamRadarConfig {
@@ -187,13 +266,35 @@ export function validateUpstreamRadarConfig(
 
   const defaults = createDefaultUpstreamRadarConfig(repoRoot);
   const input = (rawInput ?? {}) as Partial<UpstreamRadarConfig>;
+  const manifestHosts =
+    UPSTREAM_RADAR_MANIFEST.permissions.networkHosts ?? DEFAULT_RADAR_ALLOWED_HOSTS;
+  const requestedHosts =
+    input.allowedNetworkHosts && input.allowedNetworkHosts.length > 0
+      ? [...input.allowedNetworkHosts]
+      : defaults.allowedNetworkHosts;
+  // Runtime config may only narrow manifest permissions, never expand beyond declared networkHosts.
+  const intersectedHosts = intersectAllowedHosts(requestedHosts, manifestHosts);
+  if (intersectedHosts.length === 0) {
+    return {
+      ok: false,
+      message: `allowedNetworkHosts (${requestedHosts.join(", ")}) must remain within manifest networkHosts (${manifestHosts.join(", ")}).`,
+    };
+  }
+  if (
+    input.githubTokenSecretRef !== undefined &&
+    input.githubTokenSecretRef.trim().length > 0 &&
+    !input.githubTokenSecretRef.trim().startsWith("cobyte.upstream_radar.")
+  ) {
+    return {
+      ok: false,
+      message: `githubTokenSecretRef must belong to declared secret namespace "cobyte.upstream_radar.*".`,
+    };
+  }
+
   const merged: UpstreamRadarConfig = {
     ...defaults,
     ...input,
-    allowedNetworkHosts:
-      input.allowedNetworkHosts && input.allowedNetworkHosts.length > 0
-        ? [...input.allowedNetworkHosts]
-        : defaults.allowedNetworkHosts,
+    allowedNetworkHosts: intersectedHosts,
     extraDeniedDomains: input.extraDeniedDomains ? [...input.extraDeniedDomains] : [],
   };
 
@@ -254,9 +355,16 @@ export interface UpstreamPatrolRunOptions {
   readonly source?: UpstreamChangeSource | undefined;
   readonly fetchImpl?: FetchLike | undefined;
   readonly resolveAuthToken?: (() => Promise<string | undefined> | string | undefined) | undefined;
+  readonly resolveSecretRef?:
+    | ((secretRef: string) => Promise<string | undefined> | string | undefined)
+    | undefined;
   readonly policyOverride?: DeniedTelemetryPolicy | undefined;
   readonly seamsOverride?: ReadonlyArray<SeamLookupEntry> | undefined;
   readonly stageGateStateOverride?: StageGateState | undefined;
+  /** Re-evaluated right before Stage 2 proposal publication to prevent revoke/expiry races during fetch. */
+  readonly resolveStageGateState?: (() => StageGateState) | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+  readonly requestTimeoutMs?: number | undefined;
 }
 
 export interface UpstreamPatrolRunResult {
@@ -285,7 +393,6 @@ export async function runUpstreamPatrol(
     });
   }
   const config = validation.config;
-  const nowIso = options.nowIso ?? new Date().toISOString();
   const trigger = options.trigger ?? "manual";
   const warnings: Array<string> = [];
 
@@ -313,21 +420,30 @@ export async function runUpstreamPatrol(
     );
   }
 
-  const stageGateState =
-    options.stageGateStateOverride ??
-    (config.stageGatePath
-      ? readStageGateState(config.stageGatePath, nowIso)
-      : createDefaultStageGateState({ nowIso }));
-  const stageGateStatus = evaluateStageGateStatus(stageGateState, nowIso);
+  const resolveEffectiveAuthToken = async (): Promise<string | undefined> => {
+    if (options.resolveAuthToken) {
+      const direct = await options.resolveAuthToken();
+      if (direct && direct.trim().length > 0) return direct.trim();
+    }
+    if (config.githubTokenSecretRef && options.resolveSecretRef) {
+      const resolved = await options.resolveSecretRef(config.githubTokenSecretRef);
+      if (resolved && resolved.trim().length > 0) return resolved.trim();
+    }
+    return undefined;
+  };
 
   const source =
     options.source ??
     createGitHubUpstreamSource({
       apiBaseUrl: config.apiBaseUrl,
       allowedHosts: config.allowedNetworkHosts,
+      manifestAllowedHosts: UPSTREAM_RADAR_MANIFEST.permissions.networkHosts,
       telemetryPolicy: effectivePolicy,
       fetchImpl: options.fetchImpl,
-      resolveAuthToken: options.resolveAuthToken,
+      resolveAuthToken: resolveEffectiveAuthToken,
+      ...(options.requestTimeoutMs !== undefined
+        ? { requestTimeoutMs: options.requestTimeoutMs }
+        : {}),
     });
 
   const effectiveSinceIso =
@@ -341,8 +457,19 @@ export async function runUpstreamPatrol(
     maxCommits: config.maxCommitsPerRun,
     includeDirectCommits: config.includeDirectCommits,
     knownPrShas: ledgerDoc.knownPrShas,
+    ...(options.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
   });
   warnings.push(...fetchResult.warnings);
+
+  // Recheck current gate state & publication instant AFTER network fetch so mid-fetch locks/expiries apply immediately.
+  const publicationNowIso = options.nowIso ?? new Date().toISOString();
+  const stageGateState =
+    options.resolveStageGateState?.() ??
+    options.stageGateStateOverride ??
+    (config.stageGatePath
+      ? readStageGateState(config.stageGatePath, publicationNowIso)
+      : createDefaultStageGateState({ nowIso: publicationNowIso }));
+  const stageGateStatus = evaluateStageGateStatus(stageGateState, publicationNowIso);
 
   const deduplicatedShas: Array<string> = [...fetchResult.skippedKnownShas];
   const seenBatchShas = new Set<string>();
@@ -368,21 +495,33 @@ export async function runUpstreamPatrol(
       forceIdeaSync: config.forceIdeaSync,
     });
 
+    const isIncompleteNonD = change.diffComplete === false && classification.classification !== "D";
+
     let decision: UpstreamLedgerDecision;
     let targetPlugin: string | undefined;
 
     if (classification.classification === "D") {
       decision = "skipped";
+    } else if (isIncompleteNonD) {
+      decision = "pending_review";
+      warnings.push(
+        `Change ${change.prSha.slice(0, 10)} had an incomplete diff (${(change.incompleteReasons ?? ["truncated"]).join(", ")}); routed to manual review and omitted from durable ledger so it remains eligible for rescan.`,
+      );
     } else if (classification.classification === "C") {
       decision = "needs_plugin_eval";
       const card = buildClassCEvaluationCard(change, classification, {
         upstreamRepo: config.upstreamRepo,
-        generatedAt: nowIso,
+        generatedAt: publicationNowIso,
       });
       classCEvaluationCards.push(card);
       targetPlugin = card.proposedPluginId;
     } else {
-      const eligibility = evaluateStage2Eligibility(stageGateState, change, classification, nowIso);
+      const eligibility = evaluateStage2Eligibility(
+        stageGateState,
+        change,
+        classification,
+        publicationNowIso,
+      );
       if (eligibility.eligible) {
         decision = "queued_stage2";
         stage2Proposals.push(eligibility.proposal);
@@ -392,15 +531,40 @@ export async function runUpstreamPatrol(
     }
 
     triaged.push({ change, classification, decision });
-    entriesToRecord.push(
-      buildLedgerEntryFromClassification(change, classification, {
-        upstreamRepo: config.upstreamRepo,
-        recordedAt: nowIso,
-        decision,
-        targetPlugin,
-      }),
-    );
+    if (!isIncompleteNonD) {
+      entriesToRecord.push(
+        buildLedgerEntryFromClassification(change, classification, {
+          upstreamRepo: config.upstreamRepo,
+          recordedAt: publicationNowIso,
+          decision,
+          targetPlugin,
+        }),
+      );
+    }
   }
+
+  // Persist report & Class C card artifacts BEFORE appending to the deduplicating ledger so a write failure never hides unreviewed SHAs.
+  const preliminaryReport = buildUpstreamDailyReport({
+    generatedAt: publicationNowIso,
+    trigger,
+    upstreamRepo: config.upstreamRepo,
+    baseBranch: config.baseBranch,
+    baselineCommit: ledgerDoc.baseline?.upstreamCommit,
+    dryRun: config.dryRun,
+    stage2Gate: stageGateStatus,
+    fetchedCount: fetchResult.changes.length + fetchResult.skippedKnownShas.length,
+    deduplicatedShas,
+    ledgerAppendedCount: config.dryRun ? 0 : entriesToRecord.length,
+    triaged,
+    classCEvaluationCards,
+    stage2Proposals,
+    warnings,
+  });
+
+  const writtenArtifacts =
+    !config.dryRun && config.reportOutputDir
+      ? writePatrolReportArtifacts(config.reportOutputDir, preliminaryReport)
+      : undefined;
 
   let appendedEntries: ReadonlyArray<UpstreamLedgerEntry> = [];
   if (!config.dryRun && entriesToRecord.length > 0) {
@@ -411,27 +575,29 @@ export async function runUpstreamPatrol(
     }
   }
 
-  const report = buildUpstreamDailyReport({
-    generatedAt: nowIso,
-    trigger,
-    upstreamRepo: config.upstreamRepo,
-    baseBranch: config.baseBranch,
-    baselineCommit: ledgerDoc.baseline?.upstreamCommit,
-    dryRun: config.dryRun,
-    stage2Gate: stageGateStatus,
-    fetchedCount: fetchResult.changes.length + fetchResult.skippedKnownShas.length,
-    deduplicatedShas,
-    ledgerAppendedCount: appendedEntries.length,
-    triaged,
-    classCEvaluationCards,
-    stage2Proposals,
-    warnings,
-  });
+  const report =
+    appendedEntries.length === preliminaryReport.summary.ledgerAppendedCount
+      ? preliminaryReport
+      : buildUpstreamDailyReport({
+          generatedAt: publicationNowIso,
+          trigger,
+          upstreamRepo: config.upstreamRepo,
+          baseBranch: config.baseBranch,
+          baselineCommit: ledgerDoc.baseline?.upstreamCommit,
+          dryRun: config.dryRun,
+          stage2Gate: stageGateStatus,
+          fetchedCount: fetchResult.changes.length + fetchResult.skippedKnownShas.length,
+          deduplicatedShas,
+          ledgerAppendedCount: appendedEntries.length,
+          triaged,
+          classCEvaluationCards,
+          stage2Proposals,
+          warnings,
+        });
 
-  const writtenArtifacts =
-    !config.dryRun && config.reportOutputDir
-      ? writePatrolReportArtifacts(config.reportOutputDir, report)
-      : undefined;
+  if (!config.dryRun && config.reportOutputDir && report !== preliminaryReport) {
+    writePatrolReportArtifacts(config.reportOutputDir, report);
+  }
 
   return {
     config,
@@ -517,10 +683,14 @@ export interface CreateUpstreamRadarRuntimeOptions {
   readonly source?: UpstreamChangeSource | undefined;
   readonly fetchImpl?: FetchLike | undefined;
   readonly resolveAuthToken?: (() => Promise<string | undefined> | string | undefined) | undefined;
+  readonly resolveSecretRef?:
+    | ((secretRef: string) => Promise<string | undefined> | string | undefined)
+    | undefined;
   readonly policyOverride?: DeniedTelemetryPolicy | undefined;
   readonly seamsOverride?: ReadonlyArray<SeamLookupEntry> | undefined;
   readonly initialStageGateState?: StageGateState | undefined;
   readonly nowIso?: string | undefined;
+  readonly trustedStorageDir?: string | undefined;
 }
 
 /** Creates a stateful Upstream Radar runtime supporting manual/scheduled triggers and Stage 1 to Stage 2 gating. */
@@ -547,12 +717,27 @@ export function createUpstreamRadarRuntime(
     string,
     { readonly change: UpstreamChangeInput; readonly classification: UpstreamClassification }
   >();
-  const pendingClassCCards = new Map<string, ClassCEvaluationCard>();
+  const cardsStatePath = resolveClassCCardsStatePath(config);
+  const loadedCardsDoc = readPersistedClassCCards(cardsStatePath);
+  const pendingClassCCards = new Map<string, ClassCEvaluationCard>(
+    loadedCardsDoc.pendingCards.map((card) => [card.cardId, card]),
+  );
+  const classCCardResolutions: Array<ClassCCardResolution> = [...loadedCardsDoc.resolutions];
 
-  const persistGateState = (): void => {
+  const persistClassCCards = (): void => {
+    writePersistedClassCCards(cardsStatePath, {
+      schemaVersion: 1,
+      pendingCards: [...pendingClassCCards.values()],
+      resolutions: classCCardResolutions,
+    });
+  };
+
+  const commitGateState = (nextState: StageGateState): void => {
+    // Persist gate changes BEFORE exposing them in memory so disk failures never diverge runtime safety state.
     if (config.stageGatePath) {
-      writeStageGateState(config.stageGatePath, stageGateState);
+      writeStageGateState(config.stageGatePath, nextState);
     }
+    stageGateState = nextState;
   };
 
   const executePatrol = async (
@@ -572,9 +757,12 @@ export function createUpstreamRadarRuntime(
         source: overrides?.source ?? options.source,
         fetchImpl: overrides?.fetchImpl ?? options.fetchImpl,
         resolveAuthToken: overrides?.resolveAuthToken ?? options.resolveAuthToken,
+        resolveSecretRef: overrides?.resolveSecretRef ?? options.resolveSecretRef,
         policyOverride: overrides?.policyOverride ?? options.policyOverride,
         seamsOverride: overrides?.seamsOverride ?? options.seamsOverride,
-        stageGateStateOverride: overrides?.stageGateStateOverride ?? stageGateState,
+        ...(overrides?.stageGateStateOverride
+          ? { stageGateStateOverride: overrides.stageGateStateOverride }
+          : { resolveStageGateState: () => stageGateState }),
       });
       lastResult = result;
       for (const item of result.report.items) {
@@ -604,8 +792,11 @@ export function createUpstreamRadarRuntime(
           },
         });
       }
-      for (const card of result.report.classCEvaluationCards) {
-        pendingClassCCards.set(card.cardId, card);
+      if (result.report.classCEvaluationCards.length > 0) {
+        for (const card of result.report.classCEvaluationCards) {
+          pendingClassCCards.set(card.cardId, card);
+        }
+        persistClassCCards();
       }
       return result;
     })();
@@ -641,22 +832,20 @@ export function createUpstreamRadarRuntime(
     recordCalibrationRound: (input) => {
       const transition = recordCalibrationRound(stageGateState, input);
       if (transition.ok) {
-        stageGateState = transition.state;
-        persistGateState();
+        commitGateState(transition.state);
       }
       return transition;
     },
     unlockStage2: (input) => {
       const transition = unlockStage2(stageGateState, input);
       if (transition.ok) {
-        stageGateState = transition.state;
-        persistGateState();
+        commitGateState(transition.state);
       }
       return transition;
     },
     lockStage2: (input) => {
-      stageGateState = lockStage2(stageGateState, input);
-      persistGateState();
+      const next = lockStage2(stageGateState, input);
+      commitGateState(next);
       return stageGateState;
     },
     requestStage2Proposal: (prSha, nowIso) => {
@@ -673,10 +862,7 @@ export function createUpstreamRadarRuntime(
     resolveClassCCard: (input) => {
       const card = pendingClassCCards.get(input.cardId);
       if (!card) return undefined;
-      if (input.decision !== "defer") {
-        pendingClassCCards.delete(input.cardId);
-      }
-      return {
+      const resolution: ClassCCardResolution = {
         cardId: card.cardId,
         prSha: card.prSha,
         decision: input.decision,
@@ -685,6 +871,12 @@ export function createUpstreamRadarRuntime(
         proposedPluginId: card.proposedPluginId,
         ...(input.note !== undefined ? { note: input.note } : {}),
       };
+      if (input.decision !== "defer") {
+        pendingClassCCards.delete(input.cardId);
+      }
+      classCCardResolutions.push(resolution);
+      persistClassCCards();
+      return resolution;
     },
     getPanelTree: () => buildRadarPanelTree(lastResult?.report),
   };
@@ -719,7 +911,8 @@ export function createUpstreamRadarServerPlugin(
 ) {
   const activate = Effect.fn("pluginUpstreamRadar.activate")(function* (ctx: PluginServerContext) {
     const rawConfig = yield* ctx.getConfig();
-    const validation = validateUpstreamRadarConfig(rawConfig, runtimeOverrides?.repoRoot);
+    const repoRoot = runtimeOverrides?.repoRoot ?? resolveDefaultRepoRoot();
+    const validation = validateUpstreamRadarConfig(rawConfig, repoRoot);
     if (!validation.ok) {
       return yield* new UpstreamPatrolExecutionError({
         stage: "plugin-activate",
@@ -727,9 +920,55 @@ export function createUpstreamRadarServerPlugin(
       });
     }
     const config = validation.config;
+
+    // Host server plugins must stay confined to trusted radar storage directories (never arbitrary repo source files).
+    const trustedStorageRoot =
+      runtimeOverrides?.trustedStorageDir ?? NodePath.join(repoRoot, ".cobyte", "upstream-radar");
+    const defaultLedgerPath = NodePath.join(repoRoot, "docs", "cobyte", "upstream-ledger.jsonl");
+    const ledgerCheck = validateTrustedServerOutputPath(
+      "ledgerPath",
+      config.ledgerPath,
+      [trustedStorageRoot],
+      [defaultLedgerPath],
+    );
+    if (ledgerCheck) {
+      return yield* new UpstreamPatrolExecutionError({
+        stage: "plugin-activate",
+        detail: ledgerCheck,
+      });
+    }
+    if (config.stageGatePath) {
+      const gateCheck = validateTrustedServerOutputPath(
+        "stageGatePath",
+        config.stageGatePath,
+        [trustedStorageRoot],
+        [resolveDefaultStageGatePath(repoRoot)],
+      );
+      if (gateCheck) {
+        return yield* new UpstreamPatrolExecutionError({
+          stage: "plugin-activate",
+          detail: gateCheck,
+        });
+      }
+    }
+    if (config.reportOutputDir) {
+      const reportCheck = validateTrustedServerOutputPath(
+        "reportOutputDir",
+        config.reportOutputDir,
+        [trustedStorageRoot],
+      );
+      if (reportCheck) {
+        return yield* new UpstreamPatrolExecutionError({
+          stage: "plugin-activate",
+          detail: reportCheck,
+        });
+      }
+    }
+
     const nowMs = yield* Clock.currentTimeMillis;
     const runtime = createUpstreamRadarRuntime({
       ...runtimeOverrides,
+      repoRoot,
       config,
       nowIso: formatEpochIso(nowMs),
     });
