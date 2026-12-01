@@ -11,11 +11,10 @@ import "vite-plus/test/config";
 import { defineConfig, type Connect, type Plugin } from "vite-plus";
 import * as Hash from "effect/Hash";
 import pkg from "./package.json" with { type: "json" };
-import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
 import { DEV_PROXIED_PATH_PREFIXES } from "@cobyte/shared/devProxy";
 
-import { loadRepoEnv } from "../../scripts/lib/public-config";
+import { resolveIdentityDomain, loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { tailwindPlugins } from "./vite/tailwind";
@@ -34,9 +33,9 @@ const host = explicitHost || "localhost";
 const configuredWsUrl = isSingleOriginDev ? undefined : process.env.VITE_WS_URL?.trim();
 const configuredHttpUrl = isSingleOriginDev ? undefined : process.env.VITE_HTTP_URL?.trim();
 const configuredRelayUrl = repoEnv.VITE_COBYTE_RELAY_URL?.trim() || "";
-const configuredClerkPublishableKey = repoEnv.VITE_CLERK_PUBLISHABLE_KEY?.trim() || "";
-const configuredClerkJwtTemplate = repoEnv.VITE_CLERK_JWT_TEMPLATE?.trim() || "";
-const configuredClerkCliOAuthClientId = repoEnv.VITE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || "";
+const configuredIdentityPublishableKey = repoEnv.VITE_IDENTITY_PUBLISHABLE_KEY?.trim() || "";
+const configuredIdentityJwtTemplate = repoEnv.VITE_IDENTITY_JWT_TEMPLATE?.trim() || "";
+const configuredIdentityCliOAuthClientId = repoEnv.VITE_IDENTITY_CLI_OAUTH_CLIENT_ID?.trim() || "";
 const configuredRelayTracingUrl = repoEnv.VITE_RELAY_OTLP_TRACES_URL?.trim() || "";
 const configuredRelayTracingDataset = repoEnv.VITE_RELAY_OTLP_TRACES_DATASET?.trim() || "";
 const configuredRelayTracingToken = repoEnv.VITE_RELAY_OTLP_TRACES_TOKEN?.trim() || "";
@@ -112,20 +111,11 @@ const browserTestProject = {
       "@pierre/diffs/ssr",
       "effect/testing",
       "saxes",
-      "@betteroffice/docx/editor",
-      "@betteroffice/docx/layout",
-      "@betteroffice/docx/layout/render",
-      "@betteroffice/docx/yrs",
-      "@betteroffice/fonts",
-      "@betteroffice/pptx",
-      "@betteroffice/xlsx",
-      "@betteroffice/xlsx/headless",
       "fast-xml-parser",
       "entities",
       "dompurify",
       "heic-to/csp",
       "jszip",
-      "pdfjs-dist",
       "sql.js",
       "tiff",
     ],
@@ -324,6 +314,19 @@ export default defineConfig(({ command }) => {
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
+      {
+        name: "public-identity-config",
+        configResolved(config) {
+          // loadRepoEnv also services independent builds that still accept historical input names.
+          for (const key of [
+            "VITE_CLERK_PUBLISHABLE_KEY",
+            "VITE_CLERK_JWT_TEMPLATE",
+            "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
+          ]) {
+            delete config.env[key];
+          }
+        },
+      },
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       chunkCycleGuardPlugin(),
@@ -360,10 +363,15 @@ export default defineConfig(({ command }) => {
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),
       "import.meta.env.VITE_COBYTE_RELAY_URL": JSON.stringify(configuredRelayUrl),
-      "import.meta.env.VITE_CLERK_PUBLISHABLE_KEY": JSON.stringify(configuredClerkPublishableKey),
-      "import.meta.env.VITE_CLERK_JWT_TEMPLATE": JSON.stringify(configuredClerkJwtTemplate),
-      "import.meta.env.VITE_CLERK_CLI_OAUTH_CLIENT_ID": JSON.stringify(
-        configuredClerkCliOAuthClientId,
+      "import.meta.env.VITE_IDENTITY_PUBLISHABLE_KEY": JSON.stringify(
+        configuredIdentityPublishableKey,
+      ),
+      "import.meta.env.VITE_IDENTITY_DOMAIN": JSON.stringify(
+        resolveIdentityDomain(configuredIdentityPublishableKey),
+      ),
+      "import.meta.env.VITE_IDENTITY_JWT_TEMPLATE": JSON.stringify(configuredIdentityJwtTemplate),
+      "import.meta.env.VITE_IDENTITY_CLI_OAUTH_CLIENT_ID": JSON.stringify(
+        configuredIdentityCliOAuthClientId,
       ),
       "import.meta.env.VITE_RELAY_OTLP_TRACES_URL": JSON.stringify(configuredRelayTracingUrl),
       "import.meta.env.VITE_RELAY_OTLP_TRACES_DATASET": JSON.stringify(
@@ -434,15 +442,6 @@ export default defineConfig(({ command }) => {
       manifest: true,
       sourcemap: buildSourcemap,
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
-      rolldownOptions: {
-        output: {
-          // PDF.js resolves decoder modules and ICC data relative to wasmUrl.
-          assetFileNames: (asset) =>
-            asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
-              ? `assets/pdfjs-${pdfjsPkg.version}/[name][extname]`
-              : "assets/[name]-[hash][extname]",
-        },
-      },
     },
     worker: { format: "es" },
     test: {

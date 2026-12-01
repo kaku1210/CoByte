@@ -9,6 +9,8 @@
   },
   "dependencies": {
     "@cobyte/contracts": "workspace:*",
+    "@cobyte/plugin-kernel": "workspace:*",
+    "@cobyte/plugin-sdk": "workspace:*",
     "@cobyte/provider-testing": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/tailscale": "workspace:*",

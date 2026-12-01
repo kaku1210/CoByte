@@ -17,6 +17,7 @@ export type PluginEntryMode = typeof PluginEntryMode.Type;
 export const PluginRuntimeKind = Schema.Literals([
   "pure-js",
   "child-process-native",
+  "native-binary",
   "desktop-main",
 ]);
 export type PluginRuntimeKind = typeof PluginRuntimeKind.Type;

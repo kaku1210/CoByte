@@ -1,3 +1,4 @@
+import { OFFICIAL_PLUGIN_DRIVER_IDS } from "./ProviderDriverRegistry.ts";
 import {
   providerInstanceConfigEnabledFlag,
   ProviderInstanceId,
@@ -306,7 +307,9 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
         instanceId,
         displayName: entry.displayName,
         accentColor: entry.accentColor,
-        reason: `Driver '${entry.driver}' is not registered in this build.`,
+        reason: OFFICIAL_PLUGIN_DRIVER_IDS.some((kind) => kind === entry.driver)
+          ? `Install or enable the ${entry.driver} provider plugin in Control Center.`
+          : `Driver '${entry.driver}' is not registered in this build.`,
       }),
     };
   }
@@ -578,6 +581,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
   "ProviderInstanceRegistry.makeProviderInstanceRegistry",
 )(function* <R>(input: {
   readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
+  readonly currentDrivers?: () => Effect.Effect<ReadonlyArray<AnyProviderDriver<R>>>;
   readonly configMap: ProviderInstanceConfigMap;
   /** A reason to show instead of running a driver, such as an administrator's policy. */
   readonly blockedReason?: BlockedReason | undefined;
@@ -621,10 +625,22 @@ export const makeProviderInstanceRegistry = Effect.fn(
   const reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"] =
     (configMap) =>
       semaphore.withPermits(1)(
-        Ref.set(configMapRef, configMap).pipe(
-          Effect.andThen(reconcileWithR(configMap)),
-          Effect.provideContext(driverContext),
-        ),
+        Effect.gen(function* () {
+          const rebuild = new Set<ProviderInstanceId>();
+          if (input.currentDrivers) {
+            const next = new Map(
+              (yield* input.currentDrivers()).map((driver) => [driver.driverKind, driver]),
+            );
+            for (const [id, entry] of Object.entries(configMap)) {
+              if (next.get(entry.driver) !== driversById.get(entry.driver))
+                rebuild.add(ProviderInstanceId.make(id));
+            }
+            driversById.clear();
+            for (const [kind, driver] of next) driversById.set(kind, driver);
+          }
+          yield* Ref.set(configMapRef, configMap);
+          yield* reconcileWithR(configMap, rebuild);
+        }).pipe(Effect.provideContext(driverContext)),
       );
 
   // Rebuilds an instance only when it was unavailable or its secrets changed, so a refresh does
@@ -777,6 +793,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
 
 export const layer = <R>(input: {
   readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
+  readonly currentDrivers?: () => Effect.Effect<ReadonlyArray<AnyProviderDriver<R>>>;
   readonly configMap: ProviderInstanceConfigMap;
   readonly blockedReason?: BlockedReason | undefined;
 }): Layer.Layer<

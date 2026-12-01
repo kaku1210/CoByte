@@ -25,7 +25,7 @@ import {
 import type {
   RelayClientEnvironmentRecord,
   RelayEnvironmentStatusResponse,
-} from "@cobyte/contracts/relay";
+} from "@cobyte/contracts/relay/client";
 import * as Option from "effect/Option";
 import { T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";

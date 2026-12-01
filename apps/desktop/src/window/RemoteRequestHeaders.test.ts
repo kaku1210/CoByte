@@ -8,14 +8,14 @@ import {
 const packagedPolicy: MainWindowRequestHeaderPolicy = {
   desktopOrigin: "cobyte://app",
   mainWebContentsId: 42,
-  clerkFrontendApiHostname: "clerk.cobyte.didyou.eat",
+  identityFrontendApiHostname: "clerk.cobyte.didyou.eat",
   isDevelopment: false,
 };
 
 const devPolicy: MainWindowRequestHeaderPolicy = {
   desktopOrigin: "cobyte-dev://app",
   mainWebContentsId: 42,
-  clerkFrontendApiHostname: "clerk.cobyte.didyou.eat",
+  identityFrontendApiHostname: "clerk.cobyte.didyou.eat",
   devServerOrigin: "http://devbox.internal:5733",
   isDevelopment: true,
 };
@@ -65,7 +65,7 @@ describe("RemoteRequestHeaders", () => {
     });
   });
 
-  it("preserves headers for Clerk frontend API requests", () => {
+  it("preserves headers for identity frontend API requests", () => {
     for (const url of [
       "https://clerk.cobyte.didyou.eat/v1/client",
       "https://CLERK.COBYTE.DIDYOU.EAT./v1/client",

@@ -153,11 +153,14 @@ export default mergeConfig(
         __COBYTE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __COBYTE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         __COBYTE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.COBYTE_RELAY_URL?.trim() ?? ""),
-        __COBYTE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
-          repoEnv.COBYTE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
+        __COBYTE_DESKTOP_DISTRIBUTION__: JSON.stringify(
+          process.env.COBYTE_DESKTOP_DISTRIBUTION === "true",
         ),
-        __COBYTE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: JSON.stringify(
-          repoEnv.COBYTE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() ?? "",
+        __COBYTE_BUILD_IDENTITY_PUBLISHABLE_KEY__: JSON.stringify(
+          repoEnv.COBYTE_IDENTITY_PUBLISHABLE_KEY?.trim() ?? "",
+        ),
+        __COBYTE_BUILD_IDENTITY_CLI_OAUTH_CLIENT_ID__: JSON.stringify(
+          repoEnv.COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID?.trim() ?? "",
         ),
       },
     },

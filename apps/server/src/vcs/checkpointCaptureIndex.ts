@@ -95,7 +95,7 @@ export const gitBool = (value: string | null) => {
   return integer !== null && /[1-9a-f]/i.test(integer[1] ?? integer[2]!);
 };
 
-const statSignature = (fileSystem: FileSystem.FileSystem, file: string) =>
+const fileMetadataSignature = (fileSystem: FileSystem.FileSystem, file: string) =>
   fileSystem.stat(file).pipe(
     Effect.map(
       (info) =>
@@ -168,7 +168,7 @@ export const make = (
           globalAttributes === "" ? "" : path.resolve(input.topLevel, globalAttributes),
           ...parents.map((parent) => path.join(input.topLevel, parent, ".gitattributes")),
         ],
-        (file) => (file === "" ? Effect.succeed("-") : statSignature(fileSystem, file)),
+        (file) => (file === "" ? Effect.succeed("-") : fileMetadataSignature(fileSystem, file)),
       );
       return `${input.config}\0${signatures.join("\0")}`;
     },

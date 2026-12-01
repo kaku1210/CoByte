@@ -15,6 +15,8 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as PluginKernel from "@cobyte/plugin-kernel";
 import type { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { makePluginControlPlane, PluginControlPlane } from "./PluginControlPlane.ts";
+import { makeBotTransportTestRegistry } from "./channels/botTransportTestRegistry.ts";
+const botRegistry = makeBotTransportTestRegistry();
 import { makePluginWebhookRoutes } from "./PluginWebhookHttp.ts";
 
 const tempDirs: Array<string> = [];
@@ -29,6 +31,7 @@ function makeTempEnv() {
   NodeFS.mkdirSync(logsDir, { recursive: true });
   NodeFS.mkdirSync(pluginsDir, { recursive: true });
   return {
+    ...botRegistry.options(),
     rootDir,
     stateDir,
     logsDir,
@@ -355,6 +358,7 @@ describe("CoByte Bots Core & NapCatQQ OneBot v11 end-to-end loop", () => {
 
         // Point NapCatQQ to local loopback mock OneBot server and opt-in enable it for this live loop test.
         const hostActor = { kind: "host-client" as const, actorId: "test-host" };
+        yield* botRegistry.install(cp, "community.napcat-qq");
         yield* cp.setPluginEnabled({
           pluginId: "community.napcat-qq",
           enabled: true,
@@ -739,6 +743,12 @@ describe("CoByte Bots Core & NapCatQQ OneBot v11 end-to-end loop", () => {
         kernel,
         ...env,
         watchFiles: false,
+      });
+      yield* botRegistry.install(cp, "community.napcat-qq");
+      yield* cp.setPluginEnabled({
+        pluginId: "community.napcat-qq",
+        enabled: true,
+        actor: { kind: "host-client", actorId: "test-host" },
       });
       yield* cp.patchPluginConfig({
         pluginId: "community.napcat-qq",

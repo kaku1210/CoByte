@@ -5,17 +5,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import { assert, describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "vite-plus/test";
 
 import {
-  applyPendingStateDbImportIfPresent,
   discoverLegacySourcesReadOnly,
   hasLegacyImportReceipt,
   inferLegacySourceBrand,
   resolveAcpPlatformArch,
   runLegacyReadOnlyImport,
   scanLegacySourceReadOnly,
-} from "./LegacyWorkspaceImporter.ts";
+} from "./importer.ts";
+import { applyPendingStateDbImportIfPresent } from "../../apps/server/src/plugins/PendingLegacyImport.ts";
 
 function hashFile(filePath: string): string {
   return NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(filePath)).digest("hex");

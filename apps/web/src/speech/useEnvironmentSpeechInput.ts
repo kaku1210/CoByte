@@ -419,7 +419,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         toastManager.add({
           type: "error",
           title: m(msg("Voice input is not available")),
-          description: latestStatus.reason,
+          description: latestStatus.requiredPluginId
+            ? m(
+                msg(
+                  "Install and enable Local Speech in Control Center to transcribe on this computer.",
+                ),
+              )
+            : latestStatus.reason,
         });
       } else if (latestStatus.state === "missing-model") {
         session.cancel();
@@ -427,7 +433,12 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       }
     };
 
-    if (currentStatus?.supported && currentStatus.state === "missing-model") {
+    if (
+      currentStatus &&
+      (currentStatus.supported
+        ? currentStatus.state === "missing-model"
+        : currentStatus.requiredPluginId)
+    ) {
       // Setup must remain usable without opening the microphone.
       const latestStatus = await probeSpeechStatus(prepared, true).catch((error: unknown) => {
         if (stillCurrent()) {
@@ -521,7 +532,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       : onDevice ||
         (prepared !== null &&
           (cloudProvider !== undefined ||
-            (status?.prepared === prepared && status.value?.supported !== false)));
+            (status?.prepared === prepared &&
+              (status.value?.supported !== false || status.value.requiredPluginId !== undefined))));
   return {
     available:
       destinationReady &&

@@ -41,7 +41,7 @@ describe("ElectronProtocol", () => {
       yield* protocol.registerDesktopProtocol({
         scheme: "cobyte",
         assetDirectory: directory,
-        clerkFrontendApiHostname: undefined,
+        identityFrontendApiHostname: undefined,
       });
       const request = (pathname: string, init?: RequestInit) =>
         Effect.promise(() => handler!(new Request(`cobyte://app${pathname}`, init)));
@@ -80,7 +80,7 @@ describe("ElectronProtocol", () => {
           yield* protocol.registerDesktopProtocol({
             scheme: "cobyte-dev",
             targetOrigin: new URL("http://127.0.0.1:3773/"),
-            clerkFrontendApiHostname: "clerk.cobyte.didyou.eat",
+            identityFrontendApiHostname: "clerk.cobyte.didyou.eat",
           });
           assert.isDefined(handler);
 
@@ -144,7 +144,7 @@ describe("ElectronProtocol", () => {
           yield* protocol.registerDesktopProtocol({
             scheme: "cobyte-dev",
             targetOrigin: new URL("http://127.0.0.1:5733/"),
-            clerkFrontendApiHostname: undefined,
+            identityFrontendApiHostname: undefined,
           });
           yield* Effect.promise(() =>
             handler!(new Request("cobyte-dev://app//example.com/src/main.tsx?t=1")),
@@ -176,7 +176,7 @@ describe("ElectronProtocol", () => {
           yield* protocol.registerDesktopProtocol({
             scheme: "cobyte",
             targetOrigin: new URL("http://127.0.0.1:3773/"),
-            clerkFrontendApiHostname: undefined,
+            identityFrontendApiHostname: undefined,
           });
           return yield* Effect.promise(() => handler!(new Request("cobyte://other/")));
         }),

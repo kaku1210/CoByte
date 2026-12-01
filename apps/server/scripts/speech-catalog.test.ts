@@ -6,6 +6,7 @@ import { recommendSpeechModels } from "@cobyte/shared/speech";
 import policy from "../../../packages/shared/src/speechRecommendationPolicy.json" with { type: "json" };
 import { expect, it } from "vite-plus/test";
 
+import speechPlugin from "../../../plugins/plugin-speech-native/package.json" with { type: "json" };
 import manifest from "../package.json" with { type: "json" };
 import { generateSpeechCatalog, renderSpeechCatalog } from "./speech-catalog.ts";
 
@@ -13,7 +14,7 @@ const generate = (models = catalog.models) =>
   generateSpeechCatalog(
     { ...catalog.data, models },
     manifest.devDependencies["@handy-computer/models"],
-    manifest.dependencies["transcribe-cpp"],
+    speechPlugin.devDependencies["transcribe-cpp"],
   );
 
 it("reproduces the bundled registry byte for byte without upstream requests", async () => {
@@ -23,7 +24,7 @@ it("reproduces the bundled registry byte for byte without upstream requests", as
     await renderSpeechCatalog(
       catalog.data,
       manifest.devDependencies["@handy-computer/models"],
-      manifest.dependencies["transcribe-cpp"],
+      speechPlugin.devDependencies["transcribe-cpp"],
     ),
   );
   for (const model of generate().models) {

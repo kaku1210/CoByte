@@ -19,8 +19,8 @@ import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as CliTokenManager from "./CliTokenManager.ts";
 
 const TEST_ENV = {
-  COBYTE_CLERK_PUBLISHABLE_KEY: "pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==",
-  COBYTE_CLERK_CLI_OAUTH_CLIENT_ID: "oauth_client_test",
+  COBYTE_IDENTITY_PUBLISHABLE_KEY: "pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==",
+  COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID: "oauth_client_test",
   COBYTE_HOSTED_APP_URL: "https://hosted.example.test",
 };
 

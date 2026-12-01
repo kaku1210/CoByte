@@ -3259,10 +3259,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "på datorn som öppnade den här sidan"
-      ]
+      "c": [" ", "på datorn som öppnade den här sidan"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3274,10 +3271,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· den som kör den får den här åtkomsten"
-      ]
+      "c": [" ", "· den som kör den får den här åtkomsten"]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -6126,9 +6120,7 @@
   "7f5a37821edc1814": "Tillåten",
   "86a2917f997a6e61": "Tillåt",
   "40baaf84b74b6875": "Kunde inte kontrollera behörigheter. Vi försöker igen automatiskt.",
-  "0d16b572a3650618": "Officiell kanal aktiverad.",
-  "1e22dea4ca085d3c": "Officiell kanal inaktiverad.",
-  "a01098e9e927f3ad": "Kunde inte uppdatera kanalens status.",
+  "a101846bfdf8205f": "Installera och aktivera",
   "2110050aa49f5b82": "Lokal QQ Official Bot-konfiguration hittades (skrivskyddad).",
   "2ab56dafcc79d91f": "Ingen lokal QQ Official Bot-konfiguration hittades.",
   "90599d961981763c": "Skanning efter lokal QQ Official Bot-konfiguration misslyckades.",
@@ -6487,7 +6479,7 @@
   "3550186cb00aab84": "Kompatibel",
   "9fec8d8f72a0de4d": "Tom",
   "cda5dbbd7b38f362": "Hittades inte",
-  "44bc0de91ea5c0eb": "Läser ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) och ~/.t3 (T3 Code) helt skrivskyddat in i CoByte. Ändrar aldrig källmappar och exkluderar telemetri-/Clerk-artefakter.",
+  "6634743f8e02fd83": "Läser ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) och ~/.t3 (T3 Code) helt skrivskyddat in i CoByte. Ändrar aldrig källmappar och exkluderar telemetri- och inloggningsdata.",
   "c12bda78bda7f6cf": "Skanna lokala källor",
   "cd1367746677c6bb": [
     "Målmapp för CoByte-användardata: ",
@@ -13284,5 +13276,10 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "8d8ea33a1cd915c5": "Aktivera dokumentvisaren för {name}",
+  "3292593707e321c7": "Installera dokumentvisaren för {name}",
+  "9ce34f9ecf5e9fa6": "Installera och aktivera lokal taligenkänning i kontrollcentret för att transkribera på den här datorn.",
+  "19b73245cef2f8f4": "Det gick inte att installera tillägget.",
+  "b848773fd942cc02": "Installera"
 }

@@ -95,6 +95,19 @@ describe("PluginClientAssetsHttp (Wave 2c)", () => {
         expect(okRes.headers["x-content-type-options"]).toBe("nosniff");
         expect(okRes.headers["x-cobyte-asset-sha256"]).toBe(panelSha);
 
+        NodeFS.appendFileSync(NodePath.join(pluginDir, "client", "panel.mjs"), "// modified");
+        const modified = yield* handlePluginClientAssetRequest(
+          cp,
+          "/api/plugins/official.ui-probe/1.2.3/client/panel.mjs",
+        );
+        expect(modified.status).toBe(409);
+        NodeFS.writeFileSync(NodePath.join(pluginDir, "client", "unlisted.mjs"), panelJs);
+        const undeclared = yield* handlePluginClientAssetRequest(
+          cp,
+          "/api/plugins/official.ui-probe/1.2.3/client/unlisted.mjs",
+        );
+        expect(undeclared.status).toBe(403);
+
         // 2. Path traversal blocked (400).
         const traversalRes = yield* handlePluginClientAssetRequest(
           cp,

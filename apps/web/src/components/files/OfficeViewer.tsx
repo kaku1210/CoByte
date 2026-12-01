@@ -26,7 +26,9 @@ const NotebookPreview = lazy(() => import("./NotebookPreview"));
 
 type Workbook = Extract<OfficeWorkerResult, { type: "ods" }>;
 
-const OpenXmlOfficeViewer = lazy(() => import("./OpenXmlOfficeViewer"));
+const DocumentPluginPreview = lazy(() =>
+  import("./DocumentPluginPreview").then((module) => ({ default: module.DocumentPluginPreview })),
+);
 
 async function readOfficeFile(src: string, signal: AbortSignal) {
   const response = await fetch(src, { signal });
@@ -62,7 +64,7 @@ export default function OfficeViewer(props: {
   if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")
     return (
       <Suspense fallback={<FileSurfaceLoading />}>
-        <OpenXmlOfficeViewer {...props} kind={props.kind} />
+        <DocumentPluginPreview file={{ ...props, kind: props.kind }} />
       </Suspense>
     );
   return <ExtendedOfficeViewer {...props} />;

@@ -11,8 +11,7 @@ import * as Schema from "effect/Schema";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
 import { PASSKEY_CREATE_CHANNEL, PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
-import type { PasskeyBackend, PasskeyCeremonyContext } from "./PasskeyBackend.ts";
-import { macPasskeyBackend } from "./PasskeyBackendMac.ts";
+import type { PasskeyCeremonyContext } from "./PasskeyBackend.ts";
 import type { PasskeyCeremonyResult } from "./PasskeyBridge.ts";
 
 const PasskeyPackageMetadata = Schema.Struct({
@@ -111,9 +110,8 @@ const isTrustworthyOrigin = (origin: string) => {
   );
 };
 
-// Chromium already delegates to Windows Hello.
-const backendFor = (platform: NodeJS.Platform): PasskeyBackend | undefined =>
-  platform === "darwin" ? macPasskeyBackend : undefined;
+// Windows uses Chromium's native Windows Hello support.
+declare const __COBYTE_MAC_PASSKEYS__: boolean | undefined;
 
 const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -130,7 +128,11 @@ const make = Effect.gen(function* () {
           )
       : undefined;
   const keychainAccessGroup = metadata?.touchIdKeychainAccessGroup;
-  const backend = metadata?.browserPasskeys === true ? backendFor(environment.platform) : undefined;
+  const backend =
+    (typeof __COBYTE_MAC_PASSKEYS__ === "undefined" || __COBYTE_MAC_PASSKEYS__) &&
+    metadata?.browserPasskeys === true
+      ? (yield* Effect.promise(() => import("./PasskeyBackendMac.ts"))).macPasskeyBackend
+      : undefined;
   const bridgeEnabled = backend !== undefined;
   const sessionsWithHandlers = new WeakSet<Session>();
 

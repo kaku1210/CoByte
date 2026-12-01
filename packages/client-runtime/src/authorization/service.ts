@@ -7,7 +7,7 @@ import {
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
 } from "@cobyte/contracts";
-import { RelayEnvironmentConnectScope } from "@cobyte/contracts/relay";
+import { RelayEnvironmentConnectScope } from "@cobyte/contracts/relay/client";
 import * as KeyedLock from "@cobyte/shared/KeyedLock";
 import { withRelayClientTracing } from "@cobyte/shared/relayTracing";
 import {
@@ -350,7 +350,7 @@ export const make = Effect.gen(function* () {
     identity: ClientCapabilities.CloudSessionIdentity,
   ) {
     yield* assertSession(identity);
-    const clerkToken = yield* cloudSession.clerkToken.pipe(
+    const identityToken = yield* cloudSession.identityToken.pipe(
       Effect.withSpan("relay.connection.cloudSessionToken.resolve"),
     );
     const deviceId = yield* deviceIdentity.deviceId.pipe(
@@ -359,7 +359,7 @@ export const make = Effect.gen(function* () {
     yield* assertSession(identity);
     const connected = yield* relay
       .connectEnvironment({
-        clerkToken,
+        identityToken,
         scopes: [RelayEnvironmentConnectScope],
         environmentId,
         ...(Option.isSome(deviceId) ? { deviceId: deviceId.value } : {}),

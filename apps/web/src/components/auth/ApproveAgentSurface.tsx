@@ -1,4 +1,4 @@
-import { useAuth, useClerk } from "~/cloud/managedAuth";
+import { useAuth, useIdentityClient } from "~/cloud/managedAuth";
 import { useAtomValue } from "@effect/atom-react";
 import { managedRelaySessionAtom } from "@cobyte/client-runtime/relay";
 import {
@@ -15,8 +15,8 @@ import { m } from "../../i18n/messages";
 
 import { isElectron } from "../../env";
 import { runConnectMcpApproval } from "../../state/connectMcpApproval";
-import { resolveClerkSignInProps } from "../clerk/authRedirect";
-import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
+import { resolveSignInProps } from "../managedAuth/authRedirect";
+import { retryAuthLoad, useAuthLoadFailed } from "../managedAuth/authLoadFailure";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
@@ -89,17 +89,17 @@ export function ApproveAgentSurface() {
   const [transport] = useState(() =>
     environmentId === null ? null : connectTransport(environmentId, setEnvironment),
   );
-  const clerk = useClerk();
+  const identityClient = useIdentityClient();
   const { isLoaded, isSignedIn } = useAuth();
-  const loadFailed = useClerkLoadFailed();
+  const loadFailed = useAuthLoadFailed();
   const session = useAtomValue(managedRelaySessionAtom);
   const signInOpened = useRef(false);
 
   const openSignIn = () =>
-    clerk.openSignIn(resolveClerkSignInProps(window.location.href, isElectron));
+    identityClient.openSignIn(resolveSignInProps(window.location.href, isElectron));
   const openSignInOnLoad = useEffectEvent(openSignIn);
 
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- opens Clerk sign-in once Clerk has loaded and nobody is signed in
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- opens the identity provider sign-in once the identity provider has loaded and nobody is signed in
   useEffect(() => {
     if (!isLoaded || isSignedIn || signInOpened.current || framed) return;
     signInOpened.current = true;
@@ -133,7 +133,7 @@ export function ApproveAgentSurface() {
         )}
       >
         <div className="mt-6">
-          <Button type="button" onClick={retryClerkLoad}>
+          <Button type="button" onClick={retryAuthLoad}>
             <T>Retry sign-in</T>
           </Button>
         </div>
@@ -195,7 +195,7 @@ export function ApproveAgentSurface() {
           <Button
             size="sm"
             variant="link"
-            onClick={() => void clerk.signOut({ redirectUrl: window.location.href })}
+            onClick={() => void identityClient.signOut({ redirectUrl: window.location.href })}
             type="button"
           >
             <T>Use another account</T>

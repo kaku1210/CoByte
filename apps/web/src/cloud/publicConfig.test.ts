@@ -9,8 +9,8 @@ afterEach(() => {
 
 describe("hasCloudPublicConfig", () => {
   it("rejects an insecure relay URL", () => {
-    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example");
-    vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "cobyte-relay");
+    vi.stubEnv("VITE_IDENTITY_PUBLISHABLE_KEY", "pk_test_example");
+    vi.stubEnv("VITE_IDENTITY_JWT_TEMPLATE", "cobyte-relay");
     vi.stubEnv("VITE_COBYTE_RELAY_URL", "http://relay.example.test");
 
     expect(hasCloudPublicConfig()).toBe(false);
@@ -18,8 +18,9 @@ describe("hasCloudPublicConfig", () => {
 
   describe("browser origins", () => {
     beforeEach(() => {
-      vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", `pk_live_${btoa("clerk.example.com$")}`);
-      vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "cobyte-relay");
+      vi.stubEnv("VITE_IDENTITY_DOMAIN", "example.com");
+      vi.stubEnv("VITE_IDENTITY_PUBLISHABLE_KEY", `pk_live_${btoa("clerk.example.com$")}`);
+      vi.stubEnv("VITE_IDENTITY_JWT_TEMPLATE", "cobyte-relay");
       vi.stubEnv("VITE_COBYTE_RELAY_URL", "https://relay.example.test");
     });
 
@@ -63,7 +64,8 @@ describe("hasCloudPublicConfig", () => {
       ["https://tenant.clerk.accounts.dev", true],
       ["https://other.clerk.accounts.dev", false],
     ])("keeps a provider hostname scoped to its own instance: %s", (origin, expected) => {
-      vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", `pk_live_${btoa("tenant.clerk.accounts.dev$")}`);
+      vi.stubEnv("VITE_IDENTITY_DOMAIN", "tenant.clerk.accounts.dev");
+      vi.stubEnv("VITE_IDENTITY_PUBLISHABLE_KEY", `pk_live_${btoa("tenant.clerk.accounts.dev$")}`);
       vi.stubGlobal("window", { location: new URL(origin) });
 
       expect(hasCloudPublicConfig()).toBe(expected);

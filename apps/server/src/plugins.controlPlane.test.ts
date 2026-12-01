@@ -696,13 +696,20 @@ describe("CoByte AI Control Plane (OpenSpec cobyte-ai-control-plane)", () => {
           expect(searched?.map((t) => t.name)).toContain("cobyte_config_read");
           expect(searched?.map((t) => t.name)).toContain("cobyte_plugin_set_enabled");
 
-          // Read config as main thread (5 core builtins + 5 official zero-ban bot channels = 10).
+          // The main thread sees core configuration and all six offline channel setup namespaces.
           const readRes = yield* callAs(mainScope, "cobyte_config_read", {});
           expect(readRes.isError).toBeFalsy();
           const readContent = readRes.structuredContent as
             | { readonly plugins: ReadonlyArray<{ readonly id: string }> }
             | undefined;
-          expect(readContent?.plugins.length).toBe(10);
+          expect(readContent?.plugins.map((plugin) => plugin.id).toSorted()).toEqual(
+            [
+              "builtin.egress-guard",
+              "builtin.token-optimizer",
+              "builtin.bots-core",
+              ...PluginKernel.BOT_CHANNEL_PLUGIN_IDS,
+            ].toSorted(),
+          );
 
           // Read-only client cannot toggle plugins.
           const roToggle = yield* callAs(readOnlyClientScope, "cobyte_plugin_set_enabled", {

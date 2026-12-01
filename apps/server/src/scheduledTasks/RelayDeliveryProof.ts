@@ -1,5 +1,5 @@
 // Trust relay headers only with a mint-key-signed proof; otherwise handle the webhook as a direct request.
-import { RelayHookDeliveryProofPayload } from "@cobyte/contracts/relay";
+import { RelayHookDeliveryProofPayload } from "@cobyte/contracts/relay/client";
 import {
   normalizeRelayIssuer,
   RELAY_HOOK_DELIVERY_HEADER,

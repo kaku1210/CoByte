@@ -17,7 +17,6 @@ import {
   parseJsonSafe,
   parseUrlSafe,
   sanitizeChannelText,
-  toStringArray,
   truncateReply,
   type BotChannelActivityEntry,
   type BotsThreadBridge,
@@ -25,11 +24,13 @@ import {
 } from "./BotChannelRouter.ts";
 import type { BotsCoreService } from "./BotsCoreService.ts";
 
-export const NAPCAT_PLUGIN_ID = "community.napcat-qq";
+import {
+  normalizeNapCatConfig,
+  type NormalizedNapCatConfig,
+} from "./channels/QqFeishuNapcatSetupConfig.ts";
+import { NAPCAT_PLUGIN_ID } from "./channels/BotTransportPlugins.ts";
+export { NAPCAT_PLUGIN_ID };
 const NAPCAT_SECRET_NAMESPACE = "cobyte.napcat";
-const DEFAULT_WEBHOOK_ROUTE = "/api/plugins/community.napcat-qq/onebot/event";
-const DEFAULT_SECRET_REF = "cobyte.napcat.webhook_token";
-const DEFAULT_ONEBOT_BASE_URL = "http://127.0.0.1:3000";
 const REPLAY_CLOCK_SKEW_SEC = 300;
 const OUTBOUND_FETCH_TIMEOUT_MS = 10_000;
 const STRICT_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
@@ -125,19 +126,6 @@ export interface NapCatChannelService {
   >;
 }
 
-interface NormalizedNapCatConfig {
-  readonly endpointMode: "loopback-only";
-  readonly oneBotBaseUrl: string;
-  readonly allowedHosts: ReadonlyArray<string>;
-  readonly rateLimitPerMin: number;
-  readonly webhookRoute: string;
-  readonly webhookAuthMode: "onebot-hmac" | "hmac-and-bearer";
-  readonly tokenSecretRef: string;
-  readonly allowedUserIds: ReadonlyArray<string>;
-  readonly allowedGroupIds: ReadonlyArray<string>;
-  readonly requireAtInGroup: boolean;
-}
-
 interface ParsedOneBotMessage {
   readonly chatType: "private" | "group";
   readonly userId: string;
@@ -172,36 +160,6 @@ function isLoopbackIpLiteral(ipRaw: string): boolean {
     return ip === "::1";
   }
   return false;
-}
-
-function normalizeNapCatConfig(raw: Readonly<Record<string, unknown>>): NormalizedNapCatConfig {
-  const allowedHosts = toStringArray(raw.allowedHosts);
-  return {
-    endpointMode: "loopback-only",
-    oneBotBaseUrl:
-      typeof raw.oneBotBaseUrl === "string" && raw.oneBotBaseUrl.trim().length > 0
-        ? raw.oneBotBaseUrl.trim().replace(/\/+$/, "")
-        : DEFAULT_ONEBOT_BASE_URL,
-    allowedHosts: allowedHosts.length > 0 ? allowedHosts : ["127.0.0.1", "localhost", "::1"],
-    rateLimitPerMin:
-      typeof raw.rateLimitPerMin === "number" &&
-      Number.isFinite(raw.rateLimitPerMin) &&
-      raw.rateLimitPerMin >= 1
-        ? Math.min(600, Math.trunc(raw.rateLimitPerMin))
-        : 50,
-    webhookRoute:
-      typeof raw.webhookRoute === "string" && raw.webhookRoute.trim().length > 0
-        ? raw.webhookRoute.trim()
-        : DEFAULT_WEBHOOK_ROUTE,
-    webhookAuthMode: raw.webhookAuthMode === "hmac-and-bearer" ? "hmac-and-bearer" : "onebot-hmac",
-    tokenSecretRef:
-      typeof raw.tokenSecretRef === "string" && raw.tokenSecretRef.trim().length > 0
-        ? raw.tokenSecretRef.trim()
-        : DEFAULT_SECRET_REF,
-    allowedUserIds: toStringArray(raw.allowedUserIds),
-    allowedGroupIds: toStringArray(raw.allowedGroupIds),
-    requireAtInGroup: raw.requireAtInGroup !== false,
-  };
 }
 
 function parsePositiveIntId(raw: unknown): string | undefined {

@@ -9,6 +9,7 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./legacyImporter": "./src/legacyImporter.ts",
     "./manifest": {
       "types": "./src/manifest.ts",
       "import": "./src/manifest.ts"

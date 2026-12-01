@@ -201,28 +201,14 @@ type Reply = {
   readonly preview?: SpeechStreamText | null;
 };
 
-// transcribe-cpp has an import-only export. Load its disk entry with require so
-// Node SEA can reach it, including its native dependencies.
+// Node SEA uses require(esm) for native packages installed outside its executable.
 const loaderEntry = `
-  const { createRequire, findPackageJSON } = await import("node:module");
-  const { dirname, join } = await import("node:path");
   const loadSpeechModule = async (moduleUrl) => {
-    let speech;
-    if (moduleUrl) speech = await import(moduleUrl);
-    else {
-      const packagePath = findPackageJSON("transcribe-cpp", baseUrl);
-      if (!packagePath) throw new Error("The native speech package is unavailable.");
-      speech = createRequire(packagePath)(join(dirname(packagePath), "dist/index.js"));
-    }
-    if (process.versions.electron && !process.env.TRANSCRIBE_LIBRARY) {
-      const directory = speech.artifactDir();
-      const unpacked = directory.replace(/\\.asar([\\\\/])/g, ".asar.unpacked$1");
-      // Koffi opens native libraries outside Electron's ASAR-aware filesystem.
-      if (unpacked !== directory) process.env.TRANSCRIBE_LIBRARY = join(unpacked,
-        process.platform === "win32" ? "transcribe.dll"
-          : process.platform === "darwin" ? "libtranscribe.dylib" : "libtranscribe.so");
-    }
-    return speech;
+    if (!moduleUrl) throw new Error("Local Speech is not installed or enabled.");
+    if (!moduleUrl.startsWith("file:")) return await import(moduleUrl);
+    const { createRequire } = await import("node:module");
+    const { fileURLToPath } = await import("node:url");
+    return createRequire(moduleUrl)(fileURLToPath(moduleUrl));
   };
 `;
 
@@ -238,18 +224,16 @@ const discoveryEntry = `
 export async function runNativeSpeechWorker(mode: "discover" | "model", moduleUrl?: string) {
   if (!process.send) throw new Error("Speech workers require an IPC channel.");
   const run = new Function(
-    "baseUrl",
     "moduleUrl",
     `return (async () => {${loaderEntry}${mode === "discover" ? discoveryEntry : entry}})();`,
-  ) as (baseUrl: string, moduleUrl?: string) => Promise<void>;
-  await run(import.meta.url, moduleUrl);
+  ) as (moduleUrl?: string) => Promise<void>;
+  await run(moduleUrl);
 }
 
 function speechWorkerArgs(mode: "discover" | "model", moduleUrl?: string) {
   if (NodeSea.isSea()) return ["__speech-worker", mode, ...(moduleUrl ? [moduleUrl] : [])];
   // Normal Node and Electron hosts can evaluate the same entry without a sibling artifact.
-  const loader = `const baseUrl = ${JSON.stringify(import.meta.url)};
-    const moduleUrl = process.argv[1];${loaderEntry}`;
+  const loader = `const moduleUrl = process.argv[1];${loaderEntry}`;
   return [
     "--input-type=module",
     "-e",
@@ -258,12 +242,14 @@ function speechWorkerArgs(mode: "discover" | "model", moduleUrl?: string) {
   ];
 }
 
-export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
+export async function listNativeSpeechGpuDevices(moduleUrl: string, signal?: AbortSignal) {
   const child = NodeChildProcess.spawn(process.execPath, speechWorkerArgs("discover", moduleUrl), {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
+    signal,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
   });
   return await new Promise<{ id: string; name: string }[]>((resolve, reject) => {
+    let result: { id: string; name: string }[] | undefined;
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("Speech device discovery timed out."));
@@ -282,7 +268,7 @@ export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
         )
       ) {
         clearTimeout(timer);
-        resolve(devices);
+        result = devices;
         child.kill();
       }
     });
@@ -293,7 +279,9 @@ export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
     });
     child.once("exit", (code) => {
       clearTimeout(timer);
-      reject(new Error(`Speech device discovery exited (${code}).`));
+      // Windows keeps native DLLs locked until the worker has exited.
+      if (result) resolve(result);
+      else reject(new Error(`Speech device discovery exited (${code}).`));
     });
   });
 }
@@ -302,7 +290,7 @@ export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
 export async function loadNativeSpeechModel(
   path: string,
   signal: AbortSignal,
-  moduleUrl?: string,
+  moduleUrl: string,
   acceleration = "auto",
 ) {
   try {
@@ -316,7 +304,7 @@ export async function loadNativeSpeechModel(
 async function loadNativeSpeechModelOnce(
   path: string,
   signal: AbortSignal,
-  moduleUrl?: string,
+  moduleUrl: string,
   acceleration = "auto",
 ) {
   signal.throwIfAborted();

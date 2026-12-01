@@ -317,7 +317,7 @@ export const makeHotReloadController = Effect.fn("pluginKernel.makeHotReloadCont
               compiledCount += 1;
             }
 
-            if (runtimeKind === "child-process-native") {
+            if (runtimeKind === "child-process-native" || runtimeKind === "native-binary") {
               if (src.onBeforeSwap) {
                 yield* src.onBeforeSwap();
               }

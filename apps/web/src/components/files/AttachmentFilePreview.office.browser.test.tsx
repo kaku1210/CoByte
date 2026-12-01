@@ -7,6 +7,11 @@ const { refresh, assetUrlState } = vi.hoisted(() => ({
   assetUrlState: vi.fn<() => import("~/assets/assetUrls").AssetUrlState>(),
 }));
 
+vi.mock(import("./DocumentPluginPreview"), async () => ({
+  DocumentPluginPreview: (await import("../../../test/installedDocumentViewer"))
+    .InstalledDocumentViewer,
+}));
+
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlRefresh: () => refresh,
@@ -1086,4 +1091,18 @@ it.each([60, 100])("prepares all %i pages of a table-heavy Word report", async (
   });
   expect(screen.container.textContent).not.toContain("Preview limited");
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+  // The original attachment, including binary media, is downloaded for external editing.
+  let download: { name: string; href: string } | undefined;
+  using _anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    download = { name: this.download, href: this.href };
+  });
+  await screen.getByRole("button", { name: "Save file" }).click();
+  await vi.waitFor(() => expect(download).toBeDefined());
+  expect(download!.name).toBe("report.docx");
+  const saved = await fetch(download!.href);
+  expect(new Uint8Array(await saved.arrayBuffer())).toEqual(
+    new Uint8Array(await file.arrayBuffer()),
+  );
 });

@@ -409,8 +409,8 @@ export function LegacyMigrationPanel({
       <p className="text-xs text-muted-foreground">
         <T>
           Reads ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus), and ~/.t3 (T3 Code) strictly
-          read-only into CoByte. Never modifies source folders and excludes telemetry/Clerk
-          artifacts.
+          read-only into CoByte. Never modifies source folders and excludes telemetry and sign-in
+          data.
         </T>
       </p>
 

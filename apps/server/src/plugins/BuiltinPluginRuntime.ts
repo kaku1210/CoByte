@@ -7,19 +7,15 @@ import {
 import * as PluginKernel from "@cobyte/plugin-kernel";
 
 import { BUILTIN_METHODS, BUILTIN_PLUGIN_MANIFESTS } from "./BuiltinPluginManifests.ts";
-import { DINGTALK_PLUGIN_ID } from "./channels/DingTalkChannelService.ts";
-import { FEISHU_PLUGIN_ID } from "./channels/FeishuChannelService.ts";
-import { QQ_OFFICIAL_PLUGIN_ID } from "./channels/QqOfficialChannelService.ts";
-import { TELEGRAM_PLUGIN_ID } from "./channels/TelegramChannelService.ts";
-import { WECOM_PLUGIN_ID } from "./channels/WeComChannelService.ts";
 import {
-  discoverLegacySourcesReadOnly,
-  hasLegacyImportReceipt,
-  runLegacyReadOnlyImport,
-  scanLegacySourceReadOnly,
-  type LegacyImportCategory,
-  type LegacySourceBrand,
-} from "./LegacyWorkspaceImporter.ts";
+  DINGTALK_PLUGIN_ID,
+  FEISHU_PLUGIN_ID,
+  QQ_OFFICIAL_PLUGIN_ID,
+  TELEGRAM_PLUGIN_ID,
+  WECOM_PLUGIN_ID,
+} from "./channels/BotTransportPlugins.ts";
+import type { LegacyImportCategory, LegacySourceBrand } from "@cobyte/plugin-sdk/legacyImporter";
+import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
 import {
   CONTROL_PLANE_PLUGIN_ID,
   type ControlPlaneActor,
@@ -29,7 +25,6 @@ import {
 /** Offline configuration/read-only methods allowed for host UI clients while a bot channel plugin is disabled. */
 const HOST_OFFLINE_CHANNEL_METHODS: ReadonlySet<string> = new Set([
   "status",
-  "testConnection",
   "setSecrets",
   "clearSecrets",
   "setTokenSecret",
@@ -166,6 +161,26 @@ export const invokeBuiltinPluginMethod = Effect.fn(
               new PluginRpcError({
                 code: err.code === "plugin_not_found" ? "plugin_not_found" : "invoke_failed",
                 pluginId: err.pluginId ?? input.pluginId,
+                message: err.message,
+              }),
+          ),
+        );
+    }
+    if (input.method === "installCatalogPlugin") {
+      if (typeof body.pluginId !== "string")
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "Expected a plugin ID.",
+        });
+      return yield* input.controlPlane
+        .installCatalogPlugin({ pluginId: body.pluginId, actor })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new PluginRpcError({
+                code: "invoke_failed",
+                pluginId: input.pluginId,
                 message: err.message,
               }),
           ),
@@ -319,13 +334,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
       return {
         tracks: ["stateless-api", "stateful-cli", "stateful-acp"],
         ...configSummary,
-        hostOverview: input.controlPlane?.tokenOptimizer.getOverview() ?? {
-          trackedThreads: 0,
-          totalObservedTurns: 0,
-          totalCompactBoundaries: 0,
-          totalModelSwitches: 0,
-          prefixViolations: 0,
-        },
+        hostOverview: input.controlPlane?.tokenOptimizer.current?.getOverview() ?? null,
       };
     }
     if (input.method === "threadSummary") {
@@ -341,21 +350,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
       return {
         threadId,
         config: configSummary,
-        summary: input.controlPlane?.tokenOptimizer.getThreadSummary(threadId) ?? {
-          threadId,
-          tracked: false,
-          pinnedRevision: null,
-          lastModelId: null,
-          openSessionCount: 0,
-          observedTurns: 0,
-          compactCount: 0,
-          modelSwitches: 0,
-          prefixHashStable: true,
-          mcpSnapshotStable: true,
-          lastHookAt: null,
-          lastCompactAt: null,
-          recentEvents: [],
-        },
+        summary: input.controlPlane?.tokenOptimizer.current?.getThreadSummary(threadId) ?? null,
       };
     }
   }
@@ -1034,6 +1029,21 @@ export const invokeBuiltinPluginMethod = Effect.fn(
   }
 
   if (input.pluginId === "builtin.legacy-importer") {
+    const {
+      discoverLegacySourcesReadOnly,
+      hasLegacyImportReceipt,
+      runLegacyReadOnlyImport,
+      scanLegacySourceReadOnly,
+    } = yield* loadLegacyImporter(input.controlPlane).pipe(
+      Effect.mapError(
+        (error) =>
+          new PluginRpcError({
+            code: "invoke_failed",
+            pluginId: input.pluginId,
+            message: error.message,
+          }),
+      ),
+    );
     const legacyBody = (input.payload ?? {}) as {
       readonly customSourceDir?: string | undefined;
       readonly sourceBaseDir?: string | undefined;

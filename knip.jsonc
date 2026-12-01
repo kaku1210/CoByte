@@ -11,6 +11,7 @@
       "entry": [
         // CodeRabbit loads its configuration by filename.
         ".coderabbit.config.ts",
+        "packages/ui-modules/*/index.tsx",
         ".github/scripts/thread-transfer-report.cjs",
         ".github/scripts/pr-limits.cjs",
       ],
@@ -42,6 +43,15 @@
         "scenarios/*.ts",
         "setup-worktree.ts",
         "sign-macos.ts",
+        "sign-plugin-catalog.ts",
+        "build-legacy-importer-plugin.mjs",
+        "build-context-xray-plugin.mjs",
+        "build-bot-channel-plugins.mjs",
+        "build-document-plugins.mjs",
+        "verify-document-plugins.mjs",
+        "verify-offline-bundled.mjs",
+        "verify-speech-plugin.mjs",
+        "build-provider-plugins.mjs",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
@@ -55,6 +65,9 @@
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [
+        // The signed transport build imports these factories from generated esbuild entries.
+        "src/plugins/channels/*ChannelService.ts!",
+        "src/plugins/NapCatChannelService.ts!",
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
         "src/process-launcher.ts!",
@@ -85,7 +98,6 @@
         "@napi-rs/keyring",
         "esbuild",
         "ffi-rs",
-        "transcribe-cpp",
       ],
     },
     "apps/desktop": {
@@ -196,6 +208,18 @@
       // graphqlgen reads its config; the generated operations export every selection's class.
       "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+    },
+    "packages/provider-{fx,kiro}": {
+      // Public server exports remain available to independent driver packages.
+      "entry": ["src/server.ts!"],
+    },
+    "packages/provider-{cursor,muse,opencode}": {
+      "entry": ["src/plugin.ts"],
+    },
+    "plugins/plugin-speech-native": {
+      "entry": ["pack.mjs"],
+      // Copied with native libraries into the platform tarball by pack.mjs.
+      "ignoreDependencies": ["transcribe-cpp"],
     },
     "packages/plugin-sdk": {
       "entry": [

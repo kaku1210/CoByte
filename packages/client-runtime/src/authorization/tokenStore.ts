@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@cobyte/contracts";
-import { RelayManagedEndpoint } from "@cobyte/contracts/relay";
+import { RelayManagedEndpoint } from "@cobyte/contracts/relay/client";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";

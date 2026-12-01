@@ -1,16 +1,16 @@
-import { useAuth, useClerk } from "~/cloud/managedAuth";
+import { useAuth, useIdentityClient } from "~/cloud/managedAuth";
 import { readConnectAuthorizeRequest } from "@cobyte/shared/connectAuth";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
-  buildConnectCliClerkAuthorizeUrl,
+  buildConnectCliAuthorizeUrl,
   connectCliSignInRedirectUrl,
 } from "../../cloud/connectCliAuth";
 import { isElectron } from "../../env";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
-import { resolveClerkSignInProps } from "../clerk/authRedirect";
-import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
+import { resolveSignInProps } from "../managedAuth/authRedirect";
+import { retryAuthLoad, useAuthLoadFailed } from "../managedAuth/authLoadFailure";
 import { Button } from "../ui/button";
 
 const invalidLinkMessage = {
@@ -25,9 +25,9 @@ export function ConnectCliAuthorizeSurface() {
   const [request] = useState(() => readConnectAuthorizeRequest(new URL(window.location.href)));
   const gt = useGT();
   const m = useMessages();
-  const clerk = useClerk();
+  const identityClient = useIdentityClient();
   const { isLoaded, isSignedIn } = useAuth();
-  const loadFailed = useClerkLoadFailed();
+  const loadFailed = useAuthLoadFailed();
   const signInOpened = useRef(false);
   const redirecting = useRef(false);
 
@@ -35,16 +35,13 @@ export function ConnectCliAuthorizeSurface() {
     if (!request) {
       return;
     }
-    clerk.openSignIn(
-      resolveClerkSignInProps(
-        connectCliSignInRedirectUrl(request, window.location.href),
-        isElectron,
-      ),
+    identityClient.openSignIn(
+      resolveSignInProps(connectCliSignInRedirectUrl(request, window.location.href), isElectron),
     );
   };
   const openSignInOnLoad = useEffectEvent(openSignIn);
 
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- opens Clerk sign-in or navigates the window to the authorize URL once Clerk has loaded
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- opens the identity provider sign-in or navigates the window to the authorize URL once the identity provider has loaded
   useEffect(() => {
     if (!request || !isLoaded || redirecting.current) {
       return;
@@ -56,7 +53,7 @@ export function ConnectCliAuthorizeSurface() {
       }
       return;
     }
-    const authorizeUrl = buildConnectCliClerkAuthorizeUrl(request);
+    const authorizeUrl = buildConnectCliAuthorizeUrl(request);
     if (!authorizeUrl) {
       return;
     }
@@ -89,7 +86,7 @@ export function ConnectCliAuthorizeSurface() {
       />
       {loadFailed ? (
         <div className="mt-6">
-          <Button type="button" onClick={retryClerkLoad}>
+          <Button type="button" onClick={retryAuthLoad}>
             <T>Retry sign-in</T>
           </Button>
         </div>

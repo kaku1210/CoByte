@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { loadRepoEnv } from "./public-config.ts";
+import { resolveIdentityDomain, loadRepoEnv } from "./public-config.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -15,6 +15,13 @@ afterEach(() => {
 });
 
 describe("loadRepoEnv", () => {
+  it("scopes custom sign-in hosts and hosted tenants to their own domains", () => {
+    expect(resolveIdentityDomain("pk_live_" + btoa("clerk.example.com$"))).toBe("example.com");
+    expect(resolveIdentityDomain("pk_live_" + btoa("tenant.clerk.accounts.dev$"))).toBe(
+      "tenant.clerk.accounts.dev",
+    );
+    expect(resolveIdentityDomain("pk_live_%")).toBe("");
+  });
   it("applies process, root local, and root precedence in that order", () => {
     const repoRoot = makeTemporaryDirectory();
     NodeFS.writeFileSync(
@@ -40,6 +47,8 @@ describe("loadRepoEnv", () => {
         repoRoot,
       }),
     ).toMatchObject({
+      COBYTE_IDENTITY_PUBLISHABLE_KEY: "pk_ci",
+      VITE_IDENTITY_CLI_OAUTH_CLIENT_ID: "oauth_ci",
       COBYTE_CLERK_PUBLISHABLE_KEY: "pk_ci",
       COBYTE_CLERK_CLI_OAUTH_CLIENT_ID: "oauth_ci",
       VITE_CLERK_PUBLISHABLE_KEY: "pk_ci",

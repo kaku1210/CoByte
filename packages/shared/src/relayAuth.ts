@@ -1,34 +1,34 @@
 import * as Schema from "effect/Schema";
 
-const ClerkPublishableKeyPrefix = Schema.Literals(["pk_test", "pk_live", "unknown"]);
+const IdentityPublishableKeyPrefix = Schema.Literals(["pk_test", "pk_live", "unknown"]);
 
-export class ClerkPublishableKeyDecodeError extends Schema.TaggedError<ClerkPublishableKeyDecodeError>()(
-  "ClerkPublishableKeyDecodeError",
+export class IdentityPublishableKeyDecodeError extends Schema.TaggedError<IdentityPublishableKeyDecodeError>()(
+  "IdentityPublishableKeyDecodeError",
   {
-    keyPrefix: ClerkPublishableKeyPrefix,
+    keyPrefix: IdentityPublishableKeyPrefix,
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return `Failed to decode Clerk publishable key (${this.keyPrefix}).`;
+    return `Failed to decode identity publishable key (${this.keyPrefix}).`;
   }
 }
 
-export class ClerkPublishableKeyFrontendApiError extends Schema.TaggedError<ClerkPublishableKeyFrontendApiError>()(
-  "ClerkPublishableKeyFrontendApiError",
+export class IdentityPublishableKeyFrontendApiError extends Schema.TaggedError<IdentityPublishableKeyFrontendApiError>()(
+  "IdentityPublishableKeyFrontendApiError",
   {
-    keyPrefix: ClerkPublishableKeyPrefix,
+    keyPrefix: IdentityPublishableKeyPrefix,
     frontendApi: Schema.String,
     reason: Schema.Literals(["empty", "contains-path", "invalid-url"]),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return `Invalid Clerk frontend API decoded from publishable key (${this.keyPrefix}; ${this.reason}).`;
+    return `Invalid identity frontend API decoded from publishable key (${this.keyPrefix}; ${this.reason}).`;
   }
 }
 
-function parseClerkFrontendApi(publishableKey: string): {
+function parseIdentityFrontendApi(publishableKey: string): {
   readonly hostname: string;
   readonly url: string;
 } {
@@ -42,18 +42,18 @@ function parseClerkFrontendApi(publishableKey: string): {
   try {
     frontendApi = globalThis.atob(encodedFrontendApi).replace(/\$$/u, "");
   } catch (cause) {
-    throw new ClerkPublishableKeyDecodeError({ keyPrefix, cause });
+    throw new IdentityPublishableKeyDecodeError({ keyPrefix, cause });
   }
 
   if (frontendApi.length === 0) {
-    throw new ClerkPublishableKeyFrontendApiError({
+    throw new IdentityPublishableKeyFrontendApiError({
       keyPrefix,
       frontendApi,
       reason: "empty",
     });
   }
   if (frontendApi.includes("/")) {
-    throw new ClerkPublishableKeyFrontendApiError({
+    throw new IdentityPublishableKeyFrontendApiError({
       keyPrefix,
       frontendApi,
       reason: "contains-path",
@@ -64,7 +64,7 @@ function parseClerkFrontendApi(publishableKey: string): {
   try {
     return { hostname: new URL(url).hostname, url };
   } catch (cause) {
-    throw new ClerkPublishableKeyFrontendApiError({
+    throw new IdentityPublishableKeyFrontendApiError({
       keyPrefix,
       frontendApi,
       reason: "invalid-url",
@@ -73,15 +73,15 @@ function parseClerkFrontendApi(publishableKey: string): {
   }
 }
 
-export function clerkFrontendApiUrlFromPublishableKey(publishableKey: string): string {
-  return parseClerkFrontendApi(publishableKey).url;
+export function identityFrontendApiUrlFromPublishableKey(publishableKey: string): string {
+  return parseIdentityFrontendApi(publishableKey).url;
 }
 
-export function clerkFrontendApiHostnameFromPublishableKey(publishableKey: string): string {
-  return parseClerkFrontendApi(publishableKey).hostname;
+export function identityFrontendApiHostnameFromPublishableKey(publishableKey: string): string {
+  return parseIdentityFrontendApi(publishableKey).hostname;
 }
 
-export function relayClerkTokenOptions(template: string) {
+export function relayIdentityTokenOptions(template: string) {
   return {
     template,
     skipCache: true,

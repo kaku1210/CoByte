@@ -23,6 +23,7 @@ export type MachOArchitecture = "arm64" | "x64";
 export const PackagedArtifactViolationKind = Schema.Literals([
   "forbidden-extension",
   "forbidden-package",
+  "forbidden-content",
   "duplicate-playwright-core",
   "missing-bundled-plugin",
   "macho-arch-mismatch",
@@ -326,19 +327,18 @@ function checkPathViolations(
     }
   }
 
-  if (/(?:^|\/)node_modules\/@clerk(?:\/|$)/i.test(posixPath)) {
+  if (
+    /(?:^|\/)(?:node_modules\/(?:@(?:clerk|statsig|betteroffice|transcribe-cpp)\/|@cursor\/sdk(?:[-/]|$)|(?:transcribe-cpp|pdfjs-dist)\/)|\.pnpm\/@(?:clerk|statsig|cursor\+sdk|transcribe-cpp|betteroffice)\+)/i.test(
+      posixPath,
+    ) ||
+    /(?:^|\/)(?:ggml(?:-[\w-]+)?\.dll|(?:docx_(?:edit|layout|parse)|ooxml_opc|xlsx_wasm|pptx_wasm)_bg(?:-[\w-]+)?\.wasm|Noto(?:Sans(?:JP|KR|SC|TC)|SerifSC)-Regular(?:-[\w-]+)?\.otf|pdfjs\/(?:jbig2|openjpeg|qcms_bg|quickjs-eval)\.wasm)$/i.test(
+      posixPath,
+    )
+  ) {
     violations.push({
       kind: "forbidden-package",
       location: fullLocation,
-      detail: "Commercial @clerk/* package must not be bundled in CoByte desktop artifacts.",
-    });
-  }
-
-  if (/(?:^|\/)(?:node_modules\/@statsig|\.pnpm\/@statsig\+)(?:\/|$)/i.test(posixPath)) {
-    violations.push({
-      kind: "forbidden-package",
-      location: fullLocation,
-      detail: "Commercial @statsig/* package must not be bundled in CoByte desktop artifacts.",
+      detail: "Commercial SDK or on-demand dependency found in core package.",
     });
   }
 
@@ -351,6 +351,35 @@ function checkPathViolations(
         detail: `darwin-${arch} package must not carry darwin-${unusedArch} native prebuilds.`,
       });
     }
+  }
+}
+
+/** ASAR stores file bodies uncompressed. Scan the entire byte stream, including headers,
+ * loose native files and notices, keeping overlap for signatures spanning two reads. */
+async function inspectContent(
+  filePath: string,
+  location: string,
+  platform: HygienePlatform,
+  violations: PackagedArtifactViolation[],
+) {
+  // macOS passkey validation uses the public suffix list, which contains a "clerk" label.
+  const brandedContent =
+    platform === "mac"
+      ? /statsig|s\0t\0a\0t\0s\0i\0g|@clerk[+\/]|clerk\.accounts\.dev|clerk(?:Session|LoadFailure)/i
+      : /statsig|clerk|s\0t\0a\0t\0s\0i\0g|c\0l\0e\0r\0k/i;
+  let tail = "";
+  for await (const chunk of NodeFS.createReadStream(filePath)) {
+    const bytes = tail + (chunk as Buffer).toString("latin1");
+    const match = brandedContent.exec(bytes);
+    if (match) {
+      violations.push({
+        kind: "forbidden-content",
+        location,
+        detail: `Found commercial SDK signature "${match[0].replaceAll("\0", "")}".`,
+      });
+      return;
+    }
+    tail = bytes.slice(-20);
   }
 }
 
@@ -405,6 +434,12 @@ export const assertCleanPackagedArtifacts = Effect.fn(
     const looseFiles = await listFilesRecursively(input.resourcesDir);
     for (const relPath of looseFiles) {
       const posixPath = normalizePosix(relPath);
+      await inspectContent(
+        NodePath.join(input.resourcesDir, relPath),
+        `resources:${posixPath}`,
+        input.platform,
+        violations,
+      );
       if (posixPath.endsWith(".asar")) continue;
       checkPathViolations("resources", posixPath, input.platform, input.arch, violations);
 

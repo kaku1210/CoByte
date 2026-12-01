@@ -5,6 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 
+import { normalizeDingTalkConfig, type NormalizedDingTalkConfig } from "./BotChannelSetupConfig.ts";
 import * as PluginKernel from "@cobyte/plugin-kernel";
 import {
   auditOfficialOutboundUrl,
@@ -15,7 +16,6 @@ import {
   normalizeBotsReplyConfig,
   parseJsonSafe,
   sanitizeChannelText,
-  toStringArray,
   truncateReply,
   type BotChannelActivityEntry,
   type BotChannelPairingInfo,
@@ -43,16 +43,6 @@ const DINGTALK_WS_HOSTS = [
 ] as const;
 const DINGTALK_SESSION_WEBHOOK_HOSTS = ["oapi.dingtalk.com", "api.dingtalk.com"] as const;
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 15_000, 30_000] as const;
-
-interface NormalizedDingTalkConfig {
-  readonly clientId: string;
-  readonly robotCode: string;
-  readonly autoConnect: boolean;
-  readonly clientSecretRef: string;
-  readonly allowedUserIds: ReadonlyArray<string>;
-  readonly allowedGroupIds: ReadonlyArray<string>;
-  readonly requireAtInGroup: boolean;
-}
 
 export interface DingTalkStatusSnapshot {
   readonly pluginId: typeof DINGTALK_PLUGIN_ID;
@@ -133,21 +123,6 @@ export interface DingTalkChannelService {
     },
     BotChannelError
   >;
-}
-
-function normalizeDingTalkConfig(raw: Readonly<Record<string, unknown>>): NormalizedDingTalkConfig {
-  return {
-    clientId: typeof raw.clientId === "string" ? raw.clientId.trim() : "",
-    robotCode: typeof raw.robotCode === "string" ? raw.robotCode.trim() : "",
-    autoConnect: raw.autoConnect !== false,
-    clientSecretRef:
-      typeof raw.clientSecretRef === "string" && raw.clientSecretRef.trim().length > 0
-        ? raw.clientSecretRef.trim()
-        : "cobyte.dingtalk.client_secret",
-    allowedUserIds: toStringArray(raw.allowedUserIds),
-    allowedGroupIds: toStringArray(raw.allowedGroupIds),
-    requireAtInGroup: raw.requireAtInGroup !== false,
-  };
 }
 
 type StreamWsItem =

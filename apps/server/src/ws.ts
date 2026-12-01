@@ -327,6 +327,7 @@ import * as PluginKernel from "@cobyte/plugin-kernel"; // cobyte-seam-import:plu
 import { PluginRpcError } from "@cobyte/contracts"; // cobyte-seam-import:plugins-rpc-handlers
 import * as BuiltinPluginRuntime from "./plugins/BuiltinPluginRuntime.ts"; // cobyte-seam-import:plugins-rpc-handlers
 import * as PluginControlPlane from "./plugins/PluginControlPlane.ts"; // cobyte-seam-import:plugins-rpc-handlers
+import * as PluginInstallClient from "./plugins/PluginInstallClient.ts"; // cobyte-seam-import:plugins-rpc-handlers
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
@@ -1669,6 +1670,7 @@ export const layerWsRpc = (
       const relayClient = yield* RelayClient.RelayClient;
       // cobyte-seam:plugins-rpc-handlers
       const maybeControlPlane = yield* Effect.serviceOption(PluginControlPlane.PluginControlPlane);
+      const canInstallCatalogPlugin = yield* PluginInstallClient.CanInstallCatalogPlugin;
       const controlPlane = Option.getOrUndefined(maybeControlPlane);
       const maybePluginKernel = yield* Effect.serviceOption(PluginKernel.PluginKernel);
       const pluginKernel = controlPlane
@@ -3966,6 +3968,17 @@ export const layerWsRpc = (
           };
         }),
         [WS_METHODS.pluginsInvoke]: Effect.fn("ws.plugins.invoke")(function* (input) {
+          if (
+            input.pluginId === PluginControlPlane.CONTROL_PLANE_PLUGIN_ID &&
+            input.method === "installCatalogPlugin" &&
+            !canInstallCatalogPlugin
+          ) {
+            return yield* new PluginRpcError({
+              code: "unauthorized",
+              pluginId: input.pluginId,
+              message: "Install plugins from the local CoByte desktop or browser.",
+            });
+          }
           const verdict = yield* pluginKernel.broker.authorize({
             caller: { kind: "host-client", sessionHash: currentSessionId },
             callerScopes: currentSession.scopes,
@@ -4155,6 +4168,14 @@ export const layer = Layer.unwrap(
                     onNone: () => Layer.empty,
                     onSome: (kernel) => Layer.succeed(PluginKernel.PluginKernel, kernel),
                   }),
+                  Layer.succeed(
+                    PluginInstallClient.CanInstallCatalogPlugin,
+                    PluginInstallClient.isLocalPluginInstallClient(
+                      request,
+                      url.value.hostname,
+                      session.subject,
+                    ),
+                  ),
                   Option.match(maybeServerControlPlane, {
                     onNone: () => Layer.empty,
                     onSome: (cp) => Layer.succeed(PluginControlPlane.PluginControlPlane, cp),

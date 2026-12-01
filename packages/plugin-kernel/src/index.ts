@@ -1,5 +1,7 @@
+export type { ContextXrayObserver } from "@cobyte/plugin-sdk/cacheGuard";
 export type { CoBytePluginManifest, PluginRuntimeDescriptor } from "@cobyte/plugin-sdk/manifest";
 export {
+  decodeSignedPluginRegistryEnvelope,
   isApiVersionCompatible,
   resolveHostPlatform,
   selectRegistryAssetForPlatform,
@@ -21,6 +23,7 @@ export * from "./hooks.ts";
 export * from "./egressGuard.ts";
 export * from "./hotReload.ts";
 export * from "./tarExtract.ts";
+export * from "./pluginIntegrity.ts";
 export * from "./installer.ts";
 export * from "./mcpBridge.ts";
 export * from "./webhookGuard.ts";

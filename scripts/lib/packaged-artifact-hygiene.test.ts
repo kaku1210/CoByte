@@ -214,6 +214,17 @@ describe("packaged-artifact-hygiene", () => {
           NodePath.join(serverSrc, "node_modules/@statsig/js-client/index.js"),
           "module.exports={};",
         );
+        yield* writeFile(NodePath.join(appSrc, "vendor.js"), "loadStatsigClient()");
+        yield* writeFile(
+          NodePath.join(serverSrc, "client/assets/docx_edit_bg-test.wasm"),
+          "optional",
+        );
+        yield* writeFile(NodePath.join(resourcesDir, "ggml-vulkan.dll"), "optional");
+        yield* writeFile(
+          NodePath.join(resourcesDir, "auth.js"),
+          Buffer.from("class ClerkSession {}", "utf16le"),
+        );
+        yield* writeFile(NodePath.join(resourcesDir, "server.asar.unpacked", "notices"), "STATSIG");
         yield* writeFile(NodePath.join(serverSrc, "patches/foo.patch"), "diff");
         yield* writeFile(NodePath.join(serverSrc, "debug/conpty.pdb"), "pdb");
         yield* writeFile(NodePath.join(serverSrc, "assets/phone.glb"), "glb");
@@ -239,6 +250,22 @@ describe("packaged-artifact-hygiene", () => {
         const kinds = new Set(error.violations.map((v) => v.kind));
         expect(kinds.has("forbidden-extension")).toBe(true);
         expect(kinds.has("forbidden-package")).toBe(true);
+        expect(
+          error.violations.filter((v) => v.kind === "forbidden-package").map((v) => v.location),
+        ).toEqual(
+          expect.arrayContaining([
+            "server.asar:client/assets/docx_edit_bg-test.wasm",
+            "resources:ggml-vulkan.dll",
+          ]),
+        );
+        const contaminated = error.violations.filter((v) => v.kind === "forbidden-content");
+        expect(contaminated.map((v) => v.location)).toEqual(
+          expect.arrayContaining([
+            "resources:app.asar",
+            "resources:auth.js",
+            "resources:server.asar.unpacked/notices",
+          ]),
+        );
         expect(kinds.has("duplicate-playwright-core")).toBe(true);
         expect(kinds.has("missing-bundled-plugin")).toBe(true);
       }),

@@ -21,11 +21,14 @@ import {
   type BotBindableThread,
   type BotsThreadBridge,
 } from "./BotChannelRouter.ts";
-import { FEISHU_PLUGIN_ID } from "./channels/FeishuChannelService.ts";
+import {
+  FEISHU_PLUGIN_ID,
+  QQ_OFFICIAL_PLUGIN_ID,
+  WECOM_PLUGIN_ID,
+  NAPCAT_PLUGIN_ID,
+} from "./channels/BotTransportPlugins.ts";
 import type { OfficialChannelWebhookResult } from "./channels/OfficialChannelCommon.ts";
-import { QQ_OFFICIAL_PLUGIN_ID } from "./channels/QqOfficialChannelService.ts";
-import { WECOM_PLUGIN_ID } from "./channels/WeComChannelService.ts";
-import { NAPCAT_PLUGIN_ID } from "./NapCatChannelService.ts";
+
 import * as PluginControlPlane from "./PluginControlPlane.ts";
 
 const NAPCAT_ROUTE_PREFIX = "/api/plugins/community.napcat-qq";

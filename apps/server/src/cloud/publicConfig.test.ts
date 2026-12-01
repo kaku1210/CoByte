@@ -1,3 +1,4 @@
+import { applyStandaloneIdentityConfig } from "./standaloneIdentityConfig.ts";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -37,11 +38,27 @@ it.effect("rejects malformed or insecure hosted app URLs", () =>
   }),
 );
 
+it.effect(
+  "uses existing standalone CLI identity settings with explicit overrides taking precedence",
+  () =>
+    Effect.gen(function* () {
+      const env: Record<string, string> = {
+        COBYTE_CLERK_PUBLISHABLE_KEY: "pk_test_" + btoa("identity.example.test$"),
+        COBYTE_CLERK_CLI_OAUTH_CLIENT_ID: "previous-client",
+        COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID: "current-client",
+      };
+      applyStandaloneIdentityConfig(env);
+      const result = yield* makeCloudCliOAuthConfig().pipe(provideEnv(env));
+      assert.equal(result.tokenEndpoint, "https://identity.example.test/oauth/token");
+      assert.equal(result.clientId, "current-client");
+    }),
+);
+
 it.effect("derives direct Clerk OAuth endpoints from statically injected public config", () =>
   Effect.gen(function* () {
     const config = yield* makeCloudCliOAuthConfig({
-      clerkPublishableKeyFallback: "pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==",
-      clerkCliOAuthClientIdFallback: "oauth_client_embedded",
+      identityPublishableKeyFallback: "pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==",
+      identityCliOAuthClientIdFallback: "oauth_client_embedded",
     }).pipe(provideEnv({}));
 
     assert.deepEqual(config, {

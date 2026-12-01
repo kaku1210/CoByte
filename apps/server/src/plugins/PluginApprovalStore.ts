@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 import { openHashChainedAuditLog, type HashChainedAuditWriter } from "@cobyte/plugin-kernel";
 
-import type { LegacySourceBrand } from "./LegacyWorkspaceImporter.ts";
+import type { LegacySourceBrand } from "@cobyte/plugin-sdk/legacyImporter";
 
 const DEFAULT_APPROVAL_TTL_MS = 10 * 60_000;
 

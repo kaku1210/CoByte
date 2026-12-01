@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { WS_METHODS, type EnvironmentId } from "@cobyte/contracts";
-import { createEnvironmentRpcCommand } from "@cobyte/client-runtime/state/runtime";
+import {
+  createEnvironmentRpcCommand,
+  squashAtomCommandFailure,
+} from "@cobyte/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -357,6 +360,9 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   const [showSandboxDemo, setShowSandboxDemo] = useState(false);
   const [sandboxReady, setSandboxReady] = useState(false);
 
+  const xrayPlugin = plugins.find((item) => item.id === "official.context-xray");
+  const disabledXray =
+    xrayPlugin?.trust === "builtin" && xrayPlugin.status === "disabled" ? xrayPlugin : undefined;
   const isVisible = slotState.modalOpen && slotState.modalHost === host;
 
   const requireEnvId = (): EnvironmentId | null => {
@@ -515,29 +521,62 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     setBusy(false);
   };
 
-  const handleTogglePlugin = async (plugin: PluginListItem) => {
+  const changePluginEnabled = async (
+    pluginId: string,
+    enabled: boolean,
+    transportPluginId?: string,
+  ) => {
     const envId = requireEnvId();
-    if (!envId) return;
+    if (!envId) throw new Error(gt("No connected CoByte server environment."));
+    const invoke = async (
+      method: string,
+      payload: { pluginId?: string; enabled?: boolean; expectedMtimeMs?: number },
+    ) => {
+      const response = await runInvoke({
+        environmentId: envId,
+        input: { pluginId: "builtin.control-plane", method, payload },
+      });
+      if (AsyncResult.isFailure(response)) throw squashAtomCommandFailure(response);
+      if (!AsyncResult.isSuccess(response))
+        throw new Error(gt("Failed to update plugin enabled state."));
+      return response.value.result;
+    };
+    let expectedMtimeMs = configMtimeMs;
+    if (enabled && transportPluginId) {
+      const transport = plugins.find((p) => p.id === transportPluginId);
+      if (transport?.status !== "active" || transport.trust !== "builtin") {
+        if (transport?.trust === "builtin" && transport.status === "disabled") {
+          await invoke("setEnabled", { pluginId: transportPluginId, enabled: true });
+        } else {
+          await invoke("installCatalogPlugin", { pluginId: transportPluginId });
+        }
+        const state = await invoke("getState", {});
+        expectedMtimeMs = (state as { mtimeMs: number }).mtimeMs;
+      }
+    }
+    await invoke("setEnabled", {
+      pluginId,
+      enabled,
+      ...(expectedMtimeMs !== undefined ? { expectedMtimeMs } : {}),
+    });
+  };
+
+  const handleTogglePlugin = async (plugin: PluginListItem) => {
+    if (!environmentId) return;
     setBusy(true);
     setErrorText(null);
-    const nextEnabled = !(plugin.enabled ?? plugin.status === "active");
-    const res = await runInvoke({
-      environmentId: envId,
-      input: {
-        pluginId: "builtin.control-plane",
-        method: "setEnabled",
-        payload: {
-          pluginId: plugin.id,
-          enabled: nextEnabled,
-          ...(configMtimeMs !== undefined ? { expectedMtimeMs: configMtimeMs } : {}),
-        },
-      },
-    });
-    if (!AsyncResult.isSuccess(res)) {
-      setErrorText(gt("Failed to update plugin enabled state."));
+    try {
+      await changePluginEnabled(
+        plugin.id,
+        !(plugin.enabled ?? plugin.status === "active"),
+        plugin.transportPluginId,
+      );
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : String(error));
+    } finally {
+      await refreshControlPlane(environmentId);
+      setBusy(false);
     }
-    await refreshControlPlane(envId);
-    setBusy(false);
   };
 
   const handleOpenConfigEditor = (plugin: PluginListItem) => {
@@ -601,6 +640,26 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     });
     if (!AsyncResult.isSuccess(res)) {
       setErrorText(gt("Failed to resolve approval request."));
+    }
+    await refreshControlPlane(envId);
+    setBusy(false);
+  };
+
+  const handleInstallPlugin = async (pluginId: string) => {
+    const envId = requireEnvId();
+    if (!envId) return;
+    setBusy(true);
+    setErrorText(null);
+    const res = await runInvoke({
+      environmentId: envId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "installCatalogPlugin",
+        payload: { pluginId },
+      },
+    });
+    if (!AsyncResult.isSuccess(res)) {
+      setErrorText(gt("Failed to install plugin."));
     }
     await refreshControlPlane(envId);
     setBusy(false);
@@ -888,6 +947,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
                 onSaveConfig={(pluginId) => void handleSavePluginConfig(pluginId)}
                 onTogglePlugin={(plugin) => void handleTogglePlugin(plugin)}
                 onOpenConfigEditor={handleOpenConfigEditor}
+                onInstallPlugin={(pluginId) => void handleInstallPlugin(pluginId)}
                 onRevertBundled={(pluginId) => void handleRevertBundled(pluginId)}
                 onUninstallPlugin={(pluginId, deleteData) =>
                   void handleUninstallPlugin(pluginId, deleteData)
@@ -929,17 +989,35 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
               </section>
             </>
           ) : slotState.modalTab === "xray" ? (
-            <TokenOptimizerXRayPanel
-              environmentId={environmentId}
-              configMtimeMs={configMtimeMs}
-              onConfigSaved={() => {
-                if (environmentId) {
-                  void refreshControlPlane(environmentId);
+            xrayPlugin?.trust === "builtin" && xrayPlugin.status === "active" ? (
+              <TokenOptimizerXRayPanel
+                environmentId={environmentId}
+                configMtimeMs={configMtimeMs}
+                onConfigSaved={() => {
+                  if (environmentId) {
+                    void refreshControlPlane(environmentId);
+                  }
+                }}
+              />
+            ) : (
+              <Button
+                variant="outline"
+                disabled={busy || !environmentId}
+                onClick={() =>
+                  void (disabledXray
+                    ? handleTogglePlugin(disabledXray)
+                    : handleInstallPlugin("official.context-xray"))
                 }
-              }}
-            />
+              >
+                {disabledXray
+                  ? gt("Enable {name}", { name: "Context X-Ray" })
+                  : gt("Install {name}", { name: "Context X-Ray" })}
+              </Button>
+            )
           ) : slotState.modalTab === "bots" ? (
             <BotsNapCatPanel
+              plugins={plugins}
+              onChangeEnabled={changePluginEnabled}
               environmentId={environmentId}
               configMtimeMs={configMtimeMs}
               onConfigSaved={() => {

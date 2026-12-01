@@ -592,6 +592,13 @@ async function collectProductionDependencyPackages(
   const visitManifest = async (packageJsonPath: string, bundle: string): Promise<void> => {
     const packageJson = await readPackageJson(packageJsonPath);
     for (const dependencyName of dependencyNames(packageJson)) {
+      // The client imports only browser descriptors. Vite tracks their emitted modules
+      // separately; server SDKs ship in the corresponding driver archives.
+      if (
+        packageJson.name === "@cobyte/client-runtime" &&
+        /^@cobyte\/provider-(?:cursor|fx|grok|kiro|muse|opencode|pi)$/.test(dependencyName)
+      )
+        continue;
       const resolved = await resolveDependencyPackage(dependencyName, packageJsonPath);
       if (!resolved) continue;
       const visitKey = `${bundle}:${resolved.packageRoot}`;
@@ -743,7 +750,7 @@ async function readPackageNoticeText(packageRoot: string): Promise<string | null
     });
     await Promise.all(
       directoryEntries.map(async (entry) => {
-        const relativePath = NodePath.join(directory, entry.name);
+        const relativePath = NodePath.posix.join(directory, entry.name);
         if (entry.isFile() && isNoticeTextFile(entry.name)) {
           noticeFiles.push(relativePath);
           return;

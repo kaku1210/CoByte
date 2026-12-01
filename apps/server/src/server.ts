@@ -79,8 +79,6 @@ import * as ResetCreditCoordinator from "./provider/resetCreditCoordinator.ts";
 import * as EventNdjsonLogger from "./provider/EventNdjsonLogger.ts";
 import * as ProviderLatestVersions from "@cobyte/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@cobyte/provider-core/server/McpProviderSessions";
-import * as OpenCodeRuntime from "@cobyte/provider-opencode/server/OpenCodeRuntime";
-import * as OpenCodeServerLedger from "@cobyte/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderHostLive from "./provider/ProviderHostLive.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -95,6 +93,7 @@ import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as ThreadPromptSuggestion from "./textGeneration/ThreadPromptSuggestion.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
+import * as ProviderPluginDrivers from "./provider/ProviderPluginDrivers.ts"; // cobyte-seam-import:kernel-mount
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
@@ -229,9 +228,6 @@ import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinar
 import * as ProcessGroupMetrics from "./resourceTelemetry/ProcessGroupMetrics.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as AntigravityUsage from "./provider/Drivers/AntigravityUsage.ts";
-import { MuseUsageHome } from "@cobyte/provider-muse/server";
-import * as CursorAccountReader from "@cobyte/provider-cursor/server/CursorAccountReader";
-import * as CursorUsageAccounts from "@cobyte/provider-cursor/server/CursorUsageAccounts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
@@ -264,6 +260,7 @@ import * as PluginKernel from "@cobyte/plugin-kernel"; // cobyte-seam-import:ker
 import * as PluginControlPlane from "./plugins/PluginControlPlane.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginClientAssetsHttp from "./plugins/PluginClientAssetsHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginWebhookHttp from "./plugins/PluginWebhookHttp.ts"; // cobyte-seam-import:kernel-mount
+import * as LocalSpeechPluginBridge from "./plugins/LocalSpeechPluginBridge.ts"; // cobyte-seam-import:kernel-mount
 import * as ScmPluginBridge from "./plugins/ScmPluginBridge.ts"; // cobyte-seam-import:kernel-mount
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
@@ -346,12 +343,11 @@ const layerUsage = UsageService.layer.pipe(
     ),
   ),
   Layer.provide(
-    Layer.mergeAll(
-      AntigravityUsage.layer,
-      MuseUsageHome.layer,
-      CodexUsageHistory.layer,
-      CursorUsageAccounts.layer.pipe(Layer.provide(CursorAccountReader.layer)),
-    ).pipe(Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer)))),
+    // cobyte-idea-sync:official-provider-plugins
+    Layer.merge(AntigravityUsage.layer, CodexUsageHistory.layer).pipe(
+      Layer.provideMerge(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+    ),
+    // end-cobyte-idea-sync:official-provider-plugins
   ),
   Layer.provide(layerServerSettings),
 );
@@ -859,18 +855,6 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
       McpProviderSessions.layer,
     ),
   ),
-  Layer.provideMerge(
-    OpenCodeRuntime.layer.pipe(
-      Layer.provide(
-        Layer.unwrap(
-          Effect.gen(function* () {
-            const config = yield* ServerConfig.ServerConfig;
-            return OpenCodeServerLedger.layer({ stateDir: config.stateDir });
-          }),
-        ),
-      ),
-    ),
-  ),
   Layer.provideMerge(layerWorkspace),
   Layer.provideMerge(ProjectEnrichmentService.layer),
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
@@ -910,6 +894,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // fetch interval goes in context here, before the first build captures it.
   Layer.provideMerge(VcsAutomaticFetchInterval.layer.pipe(Layer.provide(layerServerSettings))),
   // cobyte-seam:kernel-mount
+  Layer.provideMerge(ProviderPluginDrivers.layer),
   Layer.provideMerge(
     PluginControlPlane.layer.pipe(
       Layer.provide(ServerSecretStore.layer),
@@ -999,6 +984,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(
     SpeechService.layer.pipe(
+      Layer.provide(LocalSpeechPluginBridge.layer), // cobyte-seam-import:kernel-mount
       Layer.provide(layerServerSettings),
       Layer.provide(SpeechModelStore.layer),
     ),

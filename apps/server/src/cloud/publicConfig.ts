@@ -3,7 +3,7 @@ import {
   CONNECT_OAUTH_SCOPES,
   DEFAULT_HOSTED_APP_URL,
 } from "@cobyte/shared/connectAuth";
-import { clerkFrontendApiUrlFromPublishableKey } from "@cobyte/shared/relayAuth";
+import { identityFrontendApiUrlFromPublishableKey } from "@cobyte/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@cobyte/shared/relayUrl";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -13,8 +13,8 @@ import * as SchemaIssue from "effect/SchemaIssue";
 
 declare const __COBYTE_BUILD_RELAY_URL__: string | undefined;
 declare const __COBYTE_BUILD_CHANNEL__: "nightly" | "latest" | undefined;
-declare const __COBYTE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
-declare const __COBYTE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
+declare const __COBYTE_BUILD_IDENTITY_PUBLISHABLE_KEY__: string | undefined;
+declare const __COBYTE_BUILD_IDENTITY_CLI_OAUTH_CLIENT_ID__: string | undefined;
 
 const CLOUD_CLI_OAUTH_LOOPBACK_PORT = 34338;
 const CLOUD_CLI_OAUTH_SCOPES = CONNECT_OAUTH_SCOPES;
@@ -42,15 +42,15 @@ const buildTimeRelayUrl =
   typeof __COBYTE_BUILD_RELAY_URL__ === "undefined"
     ? ""
     : (normalizeSecureRelayUrl(__COBYTE_BUILD_RELAY_URL__) ?? "");
-const buildTimeClerkPublishableKey = readBuildTimeValue(
-  typeof __COBYTE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
+const buildTimeIdentityPublishableKey = readBuildTimeValue(
+  typeof __COBYTE_BUILD_IDENTITY_PUBLISHABLE_KEY__ === "undefined"
     ? undefined
-    : __COBYTE_BUILD_CLERK_PUBLISHABLE_KEY__,
+    : __COBYTE_BUILD_IDENTITY_PUBLISHABLE_KEY__,
 );
-const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
-  typeof __COBYTE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__ === "undefined"
+const buildTimeIdentityCliOAuthClientId = readBuildTimeValue(
+  typeof __COBYTE_BUILD_IDENTITY_CLI_OAUTH_CLIENT_ID__ === "undefined"
     ? undefined
-    : __COBYTE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
+    : __COBYTE_BUILD_IDENTITY_CLI_OAUTH_CLIENT_ID__,
 );
 
 /** Outbound relay client OTLP/Axiom tracing is removed in CoByte. */
@@ -137,38 +137,38 @@ export interface CloudCliOAuthConfig {
 }
 
 export function makeCloudCliOAuthConfig({
-  clerkPublishableKeyFallback = buildTimeClerkPublishableKey,
-  clerkCliOAuthClientIdFallback = buildTimeClerkCliOAuthClientId,
+  identityPublishableKeyFallback = buildTimeIdentityPublishableKey,
+  identityCliOAuthClientIdFallback = buildTimeIdentityCliOAuthClientId,
 }: {
-  readonly clerkPublishableKeyFallback?: string;
-  readonly clerkCliOAuthClientIdFallback?: string;
+  readonly identityPublishableKeyFallback?: string;
+  readonly identityCliOAuthClientIdFallback?: string;
 } = {}) {
   return Config.all({
-    clerkPublishableKey: makePublicValueConfig(
-      "COBYTE_CLERK_PUBLISHABLE_KEY",
-      clerkPublishableKeyFallback,
+    identityPublishableKey: makePublicValueConfig(
+      "COBYTE_IDENTITY_PUBLISHABLE_KEY",
+      identityPublishableKeyFallback,
     ),
     clientId: makePublicValueConfig(
-      "COBYTE_CLERK_CLI_OAUTH_CLIENT_ID",
-      clerkCliOAuthClientIdFallback,
+      "COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID",
+      identityCliOAuthClientIdFallback,
     ),
   }).pipe(
-    Config.mapEffect(({ clerkPublishableKey, clientId }) =>
+    Config.mapEffect(({ identityPublishableKey, clientId }) =>
       Effect.try({
-        try: () => clerkFrontendApiUrlFromPublishableKey(clerkPublishableKey),
+        try: () => identityFrontendApiUrlFromPublishableKey(identityPublishableKey),
         catch: (cause) =>
           new Config.ConfigError(
             new ConfigProvider.SourceError({
-              message: "Failed to derive Clerk Frontend API URL from the publishable key.",
+              message: "Failed to derive identity frontend API URL from the publishable key.",
               cause,
             }),
           ),
       }).pipe(
         Effect.map(
-          (clerkFrontendApiUrl) =>
+          (identityFrontendApiUrl) =>
             ({
-              tokenEndpoint: `${clerkFrontendApiUrl}/oauth/token`,
-              deviceAuthorizationEndpoint: `${clerkFrontendApiUrl}/oauth/device_authorization`,
+              tokenEndpoint: `${identityFrontendApiUrl}/oauth/token`,
+              deviceAuthorizationEndpoint: `${identityFrontendApiUrl}/oauth/device_authorization`,
               clientId,
               loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
               redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
@@ -184,6 +184,6 @@ export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
 export const hasCloudPublicConfig = Boolean(
   (normalizeSecureRelayUrl(process.env.COBYTE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
-  (process.env.COBYTE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
-  (process.env.COBYTE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+  (process.env.COBYTE_IDENTITY_PUBLISHABLE_KEY?.trim() || buildTimeIdentityPublishableKey) &&
+  (process.env.COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeIdentityCliOAuthClientId),
 );

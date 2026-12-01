@@ -81,16 +81,18 @@ const SnapShotIcon = createLucideIcon("snap-shot", [
   ["circle", { cx: "12", cy: "12", r: "1.5", key: "lens" }],
 ]);
 
+// cobyte-idea-sync:local-managed-auth
 const CoByteConnectSidebarSignIn = lazy(() =>
-  import("../clerk/CoByteConnectSidebarSignIn").then((module) => ({
+  import("../managedAuth/CoByteConnectSidebarSignIn").then((module) => ({
     default: module.CoByteConnectSidebarSignIn,
   })),
 );
 const CoByteConnectSidebarAvatar = lazy(() =>
-  import("../clerk/CoByteConnectSidebarSignIn").then((module) => ({
+  import("../managedAuth/CoByteConnectSidebarSignIn").then((module) => ({
     default: module.CoByteConnectSidebarAvatar,
   })),
 );
+// end-cobyte-idea-sync:local-managed-auth
 
 const SETTINGS_SECTION_ICONS: Readonly<
   Record<SettingsPath, ComponentType<{ className?: string }>>

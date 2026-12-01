@@ -1,4 +1,4 @@
-import { RelayApi } from "@cobyte/contracts/relay";
+import { RelayClientApi } from "@cobyte/contracts/relay/client";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -9,7 +9,7 @@ export const makeRelayEnvironmentClient = (connection: {
   readonly url: string;
   readonly environmentCredential: string;
 }) =>
-  HttpApiClient.make(RelayApi, {
+  HttpApiClient.make(RelayClientApi, {
     baseUrl: connection.url,
     transformClient: HttpClient.mapRequest(
       HttpClientRequest.setHeader("authorization", `Bearer ${connection.environmentCredential}`),

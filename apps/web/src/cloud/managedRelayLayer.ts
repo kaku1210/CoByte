@@ -1,5 +1,5 @@
 import { DpopProof, ManagedRelay } from "@cobyte/client-runtime/relay";
-import { RelayWebClientId } from "@cobyte/contracts/relay";
+import { RelayWebClientId } from "@cobyte/contracts/relay/client";
 import * as Layer from "effect/Layer";
 
 import { loadOrCreateProofKey } from "./dpop";

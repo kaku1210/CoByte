@@ -9,10 +9,10 @@ import {
   type ThreadId,
 } from "@cobyte/contracts";
 import {
-  RelayApi,
+  RelayClientApi,
   type RelayAgentActivityPublishProofPayload,
   type RelayAgentActivityState,
-} from "@cobyte/contracts/relay";
+} from "@cobyte/contracts/relay/client";
 import {
   type SubagentRequestAwareness,
   projectThreadAwarenessV2,
@@ -469,7 +469,7 @@ export const make = Effect.gen(function* () {
     readonly url: string;
     readonly environmentCredential: string;
   }) =>
-    HttpApiClient.make(RelayApi, {
+    HttpApiClient.make(RelayClientApi, {
       baseUrl: relayConfig.url,
       transformClient: relayEnvironmentClient(relayConfig.environmentCredential),
     }).pipe(Effect.provide(FetchHttpClient.layer));

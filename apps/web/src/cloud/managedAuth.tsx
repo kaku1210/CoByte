@@ -10,7 +10,7 @@ export interface LocalManagedAuthState {
   readonly getToken: (options?: unknown) => Promise<string | null>;
 }
 
-export interface LocalManagedClerkClient {
+export interface LocalManagedIdentityClient {
   readonly status: "ready" | "error";
   readonly openSignIn: (props?: unknown) => void;
   readonly openUserProfile: (props?: unknown) => void;
@@ -24,23 +24,23 @@ const SIGNED_OUT_AUTH: LocalManagedAuthState = {
   getToken: async () => null,
 };
 
-const LOCAL_CLERK_CLIENT: LocalManagedClerkClient = {
+const LOCAL_IDENTITY_CLIENT: LocalManagedIdentityClient = {
   status: "ready",
   openSignIn: () => {},
   openUserProfile: () => {},
   signOut: async () => {},
 };
 
-/** Local-first auth hook replacing commercial Clerk in CoByte desktop/web builds. */
-// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
+/** Local-first auth hook replacing hosted identity in CoByte desktop/web builds. */
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring hosted identity.
 export function useAuth(_options?: unknown): LocalManagedAuthState {
   return SIGNED_OUT_AUTH;
 }
 
-/** Local-first client hook replacing commercial Clerk in CoByte desktop/web builds. */
-// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
-export function useClerk(): LocalManagedClerkClient {
-  return LOCAL_CLERK_CLIENT;
+/** Local-first client hook replacing hosted identity in CoByte desktop/web builds. */
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring hosted identity.
+export function useIdentityClient(): LocalManagedIdentityClient {
+  return LOCAL_IDENTITY_CLIENT;
 }
 
 export function deactivateManagedRelayAuthentication(): void {
@@ -49,11 +49,11 @@ export function deactivateManagedRelayAuthentication(): void {
 
 export function activateManagedRelayAuthentication(
   accountId: string,
-  readClerkToken: () => Promise<string | null>,
+  readIdentityToken: () => Promise<string | null>,
 ): void {
   setManagedRelaySession(appAtomRegistry, {
     accountId,
-    readClerkToken,
+    readIdentityToken,
   });
 }
 

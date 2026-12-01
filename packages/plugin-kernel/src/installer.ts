@@ -24,6 +24,7 @@ import type {
   StaleConfigWriteError,
   ConfigWriteIoError,
 } from "./configService.ts";
+import { archiveTreeDigest, installedTreeDigest } from "./pluginIntegrity.ts";
 import { evaluateHostPolicy, type EgressGuardController } from "./egressGuard.ts";
 import {
   readSafeTarGzEntries,
@@ -478,7 +479,16 @@ export const installPluginFromTarball = Effect.fn("pluginKernel.installPluginFro
     }
 
     const entries = yield* Effect.try({
-      try: () => readSafeTarGzEntries(input.tarballBytes),
+      try: () =>
+        readSafeTarGzEntries(
+          input.tarballBytes,
+          input.expectedRegistryEntry?.trust === "official" && input.expectedSha256
+            ? {
+                maxFileBytes: 96 * 1024 * 1024,
+                maxTotalBytes: 256 * 1024 * 1024,
+              }
+            : undefined,
+        ),
       catch: (cause) =>
         new PluginInstallerError({
           code: "unsafe_archive",
@@ -579,12 +589,23 @@ export const installPluginFromTarball = Effect.fn("pluginKernel.installPluginFro
 
     yield* Effect.try({
       try: () => {
-        writeSafeTarEntriesToDir(entries, stagingDir);
-        NodeFS.mkdirSync(NodePath.dirname(installedDir), { recursive: true });
-        if (NodeFS.existsSync(installedDir)) {
-          NodeFS.rmSync(installedDir, { recursive: true, force: true });
+        const container = NodePath.dirname(installedDir);
+        const stagingParent = NodePath.dirname(stagingDir);
+        for (const dir of [container, stagingParent]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+          if (!NodeFS.lstatSync(dir).isDirectory())
+            throw new Error("Invalid plugin installation directory.");
         }
-        NodeFS.renameSync(stagingDir, installedDir);
+        if (NodeFS.existsSync(installedDir)) {
+          if (installedTreeDigest(installedDir) !== archiveTreeDigest(entries)) {
+            throw new Error(
+              "Installed version has different contents. Uninstall it before replacing it.",
+            );
+          }
+        } else {
+          writeSafeTarEntriesToDir(entries, stagingDir);
+          NodeFS.renameSync(stagingDir, installedDir);
+        }
       },
       catch: (cause) => {
         try {

@@ -1,6 +1,13 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
-import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@cobyte/contracts";
-import { AsyncResult } from "effect/reactivity";
+import {
+  EnvironmentId,
+  ThreadId,
+  type EditorId,
+  type ProjectReadFileResult,
+} from "@cobyte/contracts";
+import { computeSha256HexWeb } from "@cobyte/plugin-ui-renderer/moduleProtocol";
+import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
+import { AsyncResult, type Atom } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
@@ -14,6 +21,7 @@ import {
 } from "~/lib/workspaceFocus";
 
 const state = vi.hoisted(() => ({
+  primary: null as Atom.Writable<EnvironmentId | null, EnvironmentId | null> | null,
   file: null as ProjectReadFileResult | null,
   optimistic: null as ProjectReadFileResult | null,
   writeFile: vi.fn(),
@@ -82,6 +90,14 @@ vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentHttpBaseUrl: () => "http://environment.test",
 }));
+vi.mock(import("~/state/primaryEnvironment"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  state.primary = Atom.make<EnvironmentId | null>(null);
+  return {
+    ...(await original()),
+    primaryEnvironmentIdAtom: state.primary,
+  };
+});
 vi.mock(import("~/state/assets"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
@@ -125,9 +141,17 @@ vi.mock(import("~/browser/openFileInPreview"), async (original) => {
   };
 });
 // The Word engine compiles a large WebAssembly bundle; these tests only need the URL it loads.
-vi.mock(import("./OfficeFilePreview"), () => ({
-  OfficeFilePreview: ({ src }: { src: string }) => <div data-testid="office-preview">{src}</div>,
-}));
+vi.mock(import("./OfficeFilePreview"), async (load) => {
+  const { OfficeFilePreview } = await load();
+  return {
+    OfficeFilePreview: (props) =>
+      props.src.includes("original-document") ? (
+        <OfficeFilePreview {...props} />
+      ) : (
+        <div data-testid="office-preview">{props.src}</div>
+      ),
+  };
+});
 vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
 vi.mock(import("./FileBrowserPanel"), () => ({
   default: () => (
@@ -210,7 +234,11 @@ function markdownPreview(
   return filePreview(relativePath);
 }
 
-function filePreview(relativePath: string, workspaceMutationId: string | null = null) {
+function filePreview(
+  relativePath: string,
+  workspaceMutationId: string | null = null,
+  availableEditors: ReadonlyArray<EditorId> = [],
+) {
   return (
     <FilePreviewPanel
       environmentId={environmentId}
@@ -220,7 +248,7 @@ function filePreview(relativePath: string, workspaceMutationId: string | null = 
       threadRef={threadRef}
       composerDraftTarget={threadRef}
       keybindings={[]}
-      availableEditors={[]}
+      availableEditors={availableEditors}
       openInShortcutEnabled={false}
       revealLine={null}
       revealRequestId={0}
@@ -252,6 +280,67 @@ function deepActiveElement() {
 }
 
 describe("source file focus", () => {
+  it.each(["docx", "pdf"])(
+    "opens the original .%s path in the selected host editor while its verified document plugin is mounted",
+    async (extension) => {
+      using _scope = setup();
+      const name = "original-document." + extension;
+      state.mintUrl.mockResolvedValue("/assets/" + name);
+      const pluginId = extension === "pdf" ? "official.doc-pdf" : "official.doc-office";
+      const script =
+        "export function mount(node){node.textContent='Document plugin mounted';return ()=>node.replaceChildren()}";
+      const sha256 = await computeSha256HexWeb(new TextEncoder().encode(script));
+      state.assetUrl = {
+        _tag: "Success",
+        url: "/assets/" + name,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        fileRevision: "v1",
+      };
+      state.writeFile.mockImplementation(async ({ input }) =>
+        AsyncResult.success({
+          result:
+            input?.method === "getState"
+              ? {
+                  plugins: [
+                    {
+                      id: pluginId,
+                      status: "active",
+                      trust: "official",
+                      version: "1.0.0",
+                      clientAssets: [{ path: "index.mjs", sha256 }],
+                    },
+                  ],
+                }
+              : {},
+        }),
+      );
+      const realFetch = globalThis.fetch;
+      using _fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((url, init) =>
+          url === "/api/plugins/" + pluginId + "/1.0.0/client/index.mjs"
+            ? Promise.resolve(new Response(script))
+            : realFetch(url, init),
+        );
+      using _pdf = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(false);
+      appAtomRegistry.set(state.primary!, environmentId);
+      using _primary = {
+        [Symbol.dispose]() {
+          appAtomRegistry.set(state.primary!, null);
+        },
+      };
+      await using screen = await render(
+        <AppAtomRegistryProvider>{filePreview(name, "v1", ["vscode"])}</AppAtomRegistryProvider>,
+      );
+      await expect.element(screen.getByText("Document plugin mounted")).toBeVisible();
+      await screen.getByRole("button", { name: "Open file in preferred editor" }).click();
+      expect(state.writeFile).toHaveBeenCalledWith({
+        environmentId,
+        input: { cwd: "/workspace/" + name, editor: "vscode" },
+      });
+    },
+  );
+
   it("hands panel focus to the file's editor, which owns mod+f", async () => {
     using _settings = setup();
     const style = document.createElement("style");

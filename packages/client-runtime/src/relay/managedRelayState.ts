@@ -16,27 +16,27 @@ import { relayProtectedErrorText } from "./errorPresentation.ts";
 
 const DEFAULT_STALE_TIME_MS = 15_000;
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
-const CLERK_TOKEN_EXPIRY_SKEW_MS = 5_000;
-// Clerk retries a failed token request itself, but waits 3 s before the first
+const IDENTITY_TOKEN_EXPIRY_SKEW_MS = 5_000;
+// the identity provider retries a failed token request itself, but waits 3 s before the first
 // retry and longer before each next one. A fresh request usually answers at
 // once, so a slow read is replaced instead of waited out.
-const CLERK_TOKEN_READ_TIMEOUT_MS = 4_000;
-const CLERK_TOKEN_READ_ATTEMPTS = 3;
+const IDENTITY_TOKEN_READ_TIMEOUT_MS = 4_000;
+const IDENTITY_TOKEN_READ_ATTEMPTS = 3;
 const isManagedRelayRequestFailedError = Schema.is(ManagedRelay.ManagedRelayRequestFailedError);
 
 export interface ManagedRelaySession {
   readonly accountId: string;
-  readonly readClerkToken: () => Effect.Effect<string | null, ManagedRelaySessionError>;
+  readonly readIdentityToken: () => Effect.Effect<string | null, ManagedRelaySessionError>;
 }
 
 export interface ManagedRelaySessionInput {
   readonly accountId: string;
-  readonly readClerkToken: () => Promise<string | null>;
+  readonly readIdentityToken: () => Promise<string | null>;
 }
 
 interface ManagedRelaySessionControl {
-  readonly updateReadClerkToken: (
-    readClerkToken: ManagedRelaySessionInput["readClerkToken"],
+  readonly updateReadIdentityToken: (
+    readIdentityToken: ManagedRelaySessionInput["readIdentityToken"],
   ) => void;
 }
 
@@ -51,7 +51,7 @@ export interface ManagedRelaySnapshotState<A> {
 
 export interface ManagedRelayQueryEvent {
   readonly operation: "environments" | "devices" | "cobytechat-link";
-  readonly stage: "clerk-token" | "relay-request";
+  readonly stage: "identity-token" | "relay-request";
   readonly phase: "start" | "success" | "failure";
   readonly accountId: string;
   readonly environmentId?: string;
@@ -81,21 +81,21 @@ export function createManagedRelaySession(input: ManagedRelaySessionInput): Mana
     readonly operation: Promise<string | null>;
     readonly startedAtMillis: number;
   } | null = null;
-  let readClerkToken = input.readClerkToken;
+  let readIdentityToken = input.readIdentityToken;
   let tokenProviderGeneration = 0;
 
-  const readCachedClerkToken = async (nowMillis: number): Promise<string | null> => {
-    if (cachedToken && cachedToken.expiresAtMillis > nowMillis + CLERK_TOKEN_EXPIRY_SKEW_MS) {
+  const readCachedIdentityToken = async (nowMillis: number): Promise<string | null> => {
+    if (cachedToken && cachedToken.expiresAtMillis > nowMillis + IDENTITY_TOKEN_EXPIRY_SKEW_MS) {
       return cachedToken.token;
     }
     // A read that outlived its timeout is left running, since it still fills
     // the cache, but later readers start a fresh one instead of joining it.
-    if (pendingToken && nowMillis - pendingToken.startedAtMillis < CLERK_TOKEN_READ_TIMEOUT_MS) {
+    if (pendingToken && nowMillis - pendingToken.startedAtMillis < IDENTITY_TOKEN_READ_TIMEOUT_MS) {
       return await pendingToken.operation;
     }
 
     const operationGeneration = tokenProviderGeneration;
-    const operation = readClerkToken().then((token) => {
+    const operation = readIdentityToken().then((token) => {
       if (operationGeneration !== tokenProviderGeneration) {
         return token;
       }
@@ -128,27 +128,29 @@ export function createManagedRelaySession(input: ManagedRelaySessionInput): Mana
 
   const session: ManagedRelaySession = {
     accountId: input.accountId,
-    readClerkToken: Effect.fn("clientRuntime.managedRelaySession.readClerkToken")(function* () {
-      for (let attempt = 0; attempt < CLERK_TOKEN_READ_ATTEMPTS; attempt += 1) {
-        const nowMillis = yield* Clock.currentTimeMillis;
-        const token = yield* Effect.tryPromise({
-          try: () => readCachedClerkToken(nowMillis),
-          catch: (cause) =>
-            new ManagedRelaySessionError({
-              ...translatableMessage(msg("Could not obtain the CoByte Connect session token.")),
-              cause,
-            }),
-        }).pipe(Effect.timeoutOption(CLERK_TOKEN_READ_TIMEOUT_MS));
-        if (Option.isSome(token)) return token.value;
-      }
-      return yield* new ManagedRelaySessionError(
-        translatableMessage(msg("Timed out obtaining the CoByte Connect session token.")),
-      );
-    }),
+    readIdentityToken: Effect.fn("clientRuntime.managedRelaySession.readIdentityToken")(
+      function* () {
+        for (let attempt = 0; attempt < IDENTITY_TOKEN_READ_ATTEMPTS; attempt += 1) {
+          const nowMillis = yield* Clock.currentTimeMillis;
+          const token = yield* Effect.tryPromise({
+            try: () => readCachedIdentityToken(nowMillis),
+            catch: (cause) =>
+              new ManagedRelaySessionError({
+                ...translatableMessage(msg("Could not obtain the CoByte Connect session token.")),
+                cause,
+              }),
+          }).pipe(Effect.timeoutOption(IDENTITY_TOKEN_READ_TIMEOUT_MS));
+          if (Option.isSome(token)) return token.value;
+        }
+        return yield* new ManagedRelaySessionError(
+          translatableMessage(msg("Timed out obtaining the CoByte Connect session token.")),
+        );
+      },
+    ),
   };
   managedRelaySessionControls.set(session, {
-    updateReadClerkToken: (nextReadClerkToken) => {
-      readClerkToken = nextReadClerkToken;
+    updateReadIdentityToken: (nextReadIdentityToken) => {
+      readIdentityToken = nextReadIdentityToken;
       tokenProviderGeneration += 1;
       pendingToken = null;
     },
@@ -170,9 +172,9 @@ export function setManagedRelaySession(
   if (current?.accountId === input.accountId) {
     const control = managedRelaySessionControls.get(current);
     if (control) {
-      // Clerk can replace its token reader during routine same-account refreshes.
+      // the identity provider can replace its token reader during routine same-account refreshes.
       // Keep the session stable so those refreshes do not invalidate queries or reconnect leases.
-      control.updateReadClerkToken(input.readClerkToken);
+      control.updateReadIdentityToken(input.readIdentityToken);
       return;
     }
   }
@@ -189,10 +191,10 @@ export function managedRelayAccountChanges(
   );
 }
 
-function readSessionClerkToken(
+function readSessionIdentityToken(
   session: ManagedRelaySession,
 ): Effect.Effect<string, ManagedRelaySessionError> {
-  return session.readClerkToken().pipe(
+  return session.readIdentityToken().pipe(
     Effect.filterOrFail(
       (token): token is string => Boolean(token),
       () =>
@@ -209,7 +211,7 @@ const SIGN_IN_BEFORE = {
   "unlink-cobytechat": msg("Sign in to CoByte Connect before unlinking CoByte Chat."),
 };
 
-function requireSessionClerkToken(
+function requireSessionIdentityToken(
   registry: AtomRegistry.AtomRegistry,
   accountId: string,
   action: "deregister" | "link-cobytechat" | "unlink-cobytechat",
@@ -218,7 +220,7 @@ function requireSessionClerkToken(
   if (!session || session.accountId !== accountId) {
     return Effect.fail(new ManagedRelaySessionError(translatableMessage(SIGN_IN_BEFORE[action])));
   }
-  return readSessionClerkToken(session);
+  return readSessionIdentityToken(session);
 }
 
 export const deregisterManagedRelayEnvironment = Effect.fn(
@@ -227,33 +229,37 @@ export const deregisterManagedRelayEnvironment = Effect.fn(
   registry: AtomRegistry.AtomRegistry,
   input: { readonly accountId: string; readonly environmentId: EnvironmentId },
 ) {
-  const clerkToken = yield* requireSessionClerkToken(registry, input.accountId, "deregister");
+  const identityToken = yield* requireSessionIdentityToken(registry, input.accountId, "deregister");
   const relay = yield* ManagedRelay.ManagedRelayClient;
-  yield* relay.unlinkEnvironment({ clerkToken, environmentId: input.environmentId });
+  yield* relay.unlinkEnvironment({ identityToken, environmentId: input.environmentId });
 });
 
 /** Returns the CoByte Chat page URL where the signed-in user confirms the link. */
 export const createManagedRelayCoByteChatLinkRequest = Effect.fn(
   "clientRuntime.managedRelaySession.createCoByteChatLinkRequest",
 )(function* (registry: AtomRegistry.AtomRegistry, input: { readonly accountId: string }) {
-  const clerkToken = yield* requireSessionClerkToken(registry, input.accountId, "link-cobytechat");
+  const identityToken = yield* requireSessionIdentityToken(
+    registry,
+    input.accountId,
+    "link-cobytechat",
+  );
   const relay = yield* ManagedRelay.ManagedRelayClient;
-  return (yield* relay.createCoByteChatLinkRequest({ clerkToken })).url;
+  return (yield* relay.createCoByteChatLinkRequest({ identityToken })).url;
 });
 
 export const unlinkManagedRelayCoByteChat = Effect.fn(
   "clientRuntime.managedRelaySession.unlinkCoByteChat",
 )(function* (registry: AtomRegistry.AtomRegistry, input: { readonly accountId: string }) {
-  const clerkToken = yield* requireSessionClerkToken(
+  const identityToken = yield* requireSessionIdentityToken(
     registry,
     input.accountId,
     "unlink-cobytechat",
   );
   const relay = yield* ManagedRelay.ManagedRelayClient;
-  yield* relay.unlinkCoByteChat({ clerkToken });
+  yield* relay.unlinkCoByteChat({ identityToken });
 });
 
-function requireClerkToken(
+function requireIdentityToken(
   get: Atom.AtomContext,
   accountId: string,
 ): Effect.Effect<string, ManagedRelaySessionError> {
@@ -265,7 +271,7 @@ function requireClerkToken(
       ),
     );
   }
-  return readSessionClerkToken(session);
+  return readSessionIdentityToken(session);
 }
 
 function describeManagedRelayFailure(cause: Cause.Cause<unknown>): {
@@ -350,14 +356,14 @@ export function createManagedRelayQueryManager(
       .atom((get) =>
         Effect.gen(function* () {
           const base = { operation: "environments" as const, accountId };
-          const clerkToken = yield* observe(
-            { ...base, stage: "clerk-token" },
-            requireClerkToken(get, accountId),
+          const identityToken = yield* observe(
+            { ...base, stage: "identity-token" },
+            requireIdentityToken(get, accountId),
           );
           const relay = yield* ManagedRelay.ManagedRelayClient;
           return yield* observe(
             { ...base, stage: "relay-request" },
-            relay.listEnvironments({ clerkToken }),
+            relay.listEnvironments({ identityToken }),
           );
         }).pipe(logListingFailure("environment")),
       )
@@ -373,14 +379,14 @@ export function createManagedRelayQueryManager(
       .atom((get) =>
         Effect.gen(function* () {
           const base = { operation: "devices" as const, accountId };
-          const clerkToken = yield* observe(
-            { ...base, stage: "clerk-token" },
-            requireClerkToken(get, accountId),
+          const identityToken = yield* observe(
+            { ...base, stage: "identity-token" },
+            requireIdentityToken(get, accountId),
           );
           const relay = yield* ManagedRelay.ManagedRelayClient;
           return yield* observe(
             { ...base, stage: "relay-request" },
-            relay.listDevices({ clerkToken }),
+            relay.listDevices({ identityToken }),
           );
         }).pipe(logListingFailure("device")),
       )
@@ -396,14 +402,14 @@ export function createManagedRelayQueryManager(
       .atom((get) =>
         Effect.gen(function* () {
           const base = { operation: "cobytechat-link" as const, accountId };
-          const clerkToken = yield* observe(
-            { ...base, stage: "clerk-token" },
-            requireClerkToken(get, accountId),
+          const identityToken = yield* observe(
+            { ...base, stage: "identity-token" },
+            requireIdentityToken(get, accountId),
           );
           const relay = yield* ManagedRelay.ManagedRelayClient;
           return yield* observe(
             { ...base, stage: "relay-request" },
-            relay.getCoByteChatLink({ clerkToken }),
+            relay.getCoByteChatLink({ identityToken }),
           );
         }),
       )

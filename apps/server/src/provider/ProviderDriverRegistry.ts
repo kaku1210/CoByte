@@ -3,8 +3,7 @@ import type { AnyProviderDriver } from "@cobyte/provider-core/server/driver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as PubSub from "effect/PubSub";
-import * as Ref from "effect/Ref";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -26,11 +25,8 @@ export const CORE_BUILT_IN_PROVIDER_DRIVER_IDS = [
   "acpRegistry",
 ] as const;
 
-/**
- * Transitional built-in drivers kept intact in Wave 1-2 for existing user instances
- * and scheduled for on-demand plugin extraction in Wave 3.
- */
-export const TRANSITIONAL_BUILT_IN_PROVIDER_DRIVER_IDS = [
+/** Optional first-party driver IDs have matching official.provider-<kind> packages. */
+export const OFFICIAL_PLUGIN_DRIVER_IDS = [
   "cursor",
   "opencode",
   "grok",
@@ -40,6 +36,23 @@ export const TRANSITIONAL_BUILT_IN_PROVIDER_DRIVER_IDS = [
   "fx",
 ] as const;
 
+/** Usage aggregation takes the first duplicate source, including when plugins are reinstalled. */
+const usageOrder = [
+  "claudeAgent",
+  "codex",
+  "grok",
+  "pi",
+  "opencode",
+  "muse",
+  "antigravity",
+  "cursor",
+  "acpRegistry",
+];
+const usagePriority = (kind: string) => {
+  const index = usageOrder.indexOf(kind);
+  return index < 0 ? usageOrder.length : index;
+};
+
 const CORE_DRIVER_ID_SET = new Set<string>(CORE_BUILT_IN_PROVIDER_DRIVER_IDS);
 
 export function isCoreProviderDriverKind(kind: string): boolean {
@@ -48,7 +61,7 @@ export function isCoreProviderDriverKind(kind: string): boolean {
 
 export interface RegisteredProviderDriverEntry {
   readonly driver: AnyProviderDriver<BuiltInDriversEnv>;
-  readonly source: "core" | "transitional" | "plugin";
+  readonly source: "core" | "plugin";
   readonly pluginId?: string | undefined;
   readonly revision?: number | undefined;
   readonly includeInUsage: boolean;
@@ -100,48 +113,37 @@ export const makeProviderDriverRegistry = Effect.fn("ProviderDriverRegistry.make
 
     const initialEntries: Array<RegisteredProviderDriverEntry> = initialDrivers.map((driver) => ({
       driver,
-      source: isCoreProviderDriverKind(driver.driverKind) ? "core" : "transitional",
+      source: "core",
       includeInUsage: usageDriverKinds.has(driver.driverKind),
     }));
 
     const entriesRef =
-      yield* Ref.make<ReadonlyArray<RegisteredProviderDriverEntry>>(initialEntries);
-    const changesPubSub = yield* PubSub.unbounded<ReadonlyArray<ProviderDriverKind>>();
+      yield* SubscriptionRef.make<ReadonlyArray<RegisteredProviderDriverEntry>>(initialEntries);
 
-    const listEntries: ProviderDriverRegistryService["listEntries"] = () => Ref.get(entriesRef);
+    const listEntries: ProviderDriverRegistryService["listEntries"] = () =>
+      SubscriptionRef.get(entriesRef);
 
     const list: ProviderDriverRegistryService["list"] = () =>
-      Ref.get(entriesRef).pipe(Effect.map((entries) => entries.map((e) => e.driver)));
+      SubscriptionRef.get(entriesRef).pipe(Effect.map((entries) => entries.map((e) => e.driver)));
 
     const listUsageDrivers: ProviderDriverRegistryService["listUsageDrivers"] = () =>
-      Ref.get(entriesRef).pipe(
-        Effect.map((entries) => {
-          const byKind = new Map(entries.map((entry) => [entry.driver.driverKind, entry] as const));
-          const ordered: Array<AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>> = [];
-          const seen = new Set<string>();
-          for (const builtinUsage of initialUsageDrivers) {
-            const match = byKind.get(builtinUsage.driverKind);
-            if (match?.includeInUsage) {
-              ordered.push(
-                match.driver as AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>,
-              );
-              seen.add(builtinUsage.driverKind);
-            }
-          }
-          for (const entry of entries) {
-            if (entry.includeInUsage && !seen.has(entry.driver.driverKind)) {
-              ordered.push(
+      SubscriptionRef.get(entriesRef).pipe(
+        Effect.map((entries) =>
+          entries
+            .filter((entry) => entry.includeInUsage)
+            .sort(
+              (left, right) =>
+                usagePriority(left.driver.driverKind) - usagePriority(right.driver.driverKind),
+            )
+            .map(
+              (entry) =>
                 entry.driver as AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>,
-              );
-              seen.add(entry.driver.driverKind);
-            }
-          }
-          return ordered;
-        }),
+            ),
+        ),
       );
 
     const get: ProviderDriverRegistryService["get"] = (kind) =>
-      Ref.get(entriesRef).pipe(
+      SubscriptionRef.get(entriesRef).pipe(
         Effect.map((entries) => entries.find((e) => e.driver.driverKind === kind)?.driver),
       );
 
@@ -155,22 +157,20 @@ export const makeProviderDriverRegistry = Effect.fn("ProviderDriverRegistry.make
         ...(regOptions?.revision !== undefined ? { revision: regOptions.revision } : {}),
         includeInUsage: regOptions?.includeInUsage === true,
       };
-      const nextKinds = yield* Ref.modify(entriesRef, (current) => {
+      yield* SubscriptionRef.update(entriesRef, (current) => {
         const filtered = current.filter((item) => item.driver.driverKind !== driver.driverKind);
         const next = [...filtered, entry];
-        return [next.map((item) => item.driver.driverKind), next] as const;
+        return next;
       });
-      yield* PubSub.publish(changesPubSub, nextKinds);
 
       let unregistered = false;
       return Effect.fn("ProviderDriverRegistry.unregister")(function* () {
         if (unregistered) return;
         unregistered = true;
-        const remainingKinds = yield* Ref.modify(entriesRef, (current) => {
+        yield* SubscriptionRef.update(entriesRef, (current) => {
           const next = current.filter((item) => item !== entry);
-          return [next.map((item) => item.driver.driverKind), next] as const;
+          return next;
         });
-        yield* PubSub.publish(changesPubSub, remainingKinds);
       });
     });
 
@@ -180,7 +180,9 @@ export const makeProviderDriverRegistry = Effect.fn("ProviderDriverRegistry.make
       );
 
     const subscribeChanges: ProviderDriverRegistryService["subscribeChanges"] = () =>
-      Stream.fromPubSub(changesPubSub);
+      SubscriptionRef.changes(entriesRef).pipe(
+        Stream.map((entries) => entries.map((entry) => entry.driver.driverKind)),
+      );
 
     return ProviderDriverRegistry.of({
       list,

@@ -54,7 +54,7 @@ import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useCoByteConnectTurnOn } from "~/cloud/useCoByteConnectTurnOn";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
-import { useCoByteConnectAccountPage } from "../clerk/CoByteConnectAccountPages";
+import { useCoByteConnectAccountPage } from "../managedAuth/CoByteConnectAccountPages";
 import { TunnelLimitAlert, TunnelUsageMeter } from "../cloud/TunnelUsage";
 import { environmentCatalog } from "~/connection/catalog";
 import { readEnvironmentScope } from "~/state/session";
@@ -70,7 +70,7 @@ import {
   ServerUpdateProgress,
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
-import { useCoByteConnectAuthPrompt } from "../clerk/useCoByteConnectAuthPrompt";
+import { useCoByteConnectAuthPrompt } from "../managedAuth/useCoByteConnectAuthPrompt";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -622,7 +622,7 @@ function ConfiguredCloudLinkRow({
     managedTunnel: managedTunnelActive,
     publish: !publishAgentActivity,
   });
-  // `isSignedIn` is undefined until Clerk loads. Signed out, one row shows a
+  // `isSignedIn` is undefined until the identity provider loads. Signed out, one row shows a
   // sign-in button instead of its switch; the onboarding dialog that opens after
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;

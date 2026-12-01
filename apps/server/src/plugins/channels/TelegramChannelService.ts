@@ -3,6 +3,12 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 
+import {
+  normalizeTelegramConfig,
+  type NormalizedTelegramConfig,
+  TELEGRAM_BOT_TOKEN_RE,
+  validateTelegramToken,
+} from "./BotChannelSetupConfig.ts";
 import * as PluginKernel from "@cobyte/plugin-kernel";
 import {
   BotChannelError,
@@ -11,7 +17,6 @@ import {
   makeBotChannelRouter,
   normalizeBotsReplyConfig,
   sanitizeChannelText,
-  toStringArray,
   truncateReply,
   type BotChannelActivityEntry,
   type BotChannelPairingInfo,
@@ -23,19 +28,9 @@ import { createSecretSlot, type OfficialChannelBaseDeps } from "./OfficialChanne
 export const TELEGRAM_PLUGIN_ID = "builtin.channel-telegram";
 const TELEGRAM_NAMESPACE = "cobyte.telegram";
 const TELEGRAM_API_BASE = "https://api.telegram.org";
-const TELEGRAM_BOT_TOKEN_RE = /^\d{5,20}:[A-Za-z0-9_-]{20,128}$/;
+
 const TELEGRAM_GATE_CALLBACK_RE = /^bdgate:(approve|reject):([A-Za-z0-9_-]{4,64})$/;
 const BACKOFF_MS = [2_000, 5_000, 10_000, 30_000] as const;
-
-interface NormalizedTelegramConfig {
-  readonly apiBaseUrl: "https://api.telegram.org";
-  readonly pollingIntervalSec: number;
-  readonly autoConnect: boolean;
-  readonly botTokenRef: string;
-  readonly allowedUserIds: ReadonlyArray<string>;
-  readonly allowedGroupIds: ReadonlyArray<string>;
-  readonly requireAtInGroup: boolean;
-}
 
 export interface TelegramStatusSnapshot {
   readonly pluginId: typeof TELEGRAM_PLUGIN_ID;
@@ -118,24 +113,6 @@ export interface TelegramChannelService {
     },
     BotChannelError
   >;
-}
-
-function normalizeTelegramConfig(raw: Readonly<Record<string, unknown>>): NormalizedTelegramConfig {
-  return {
-    apiBaseUrl: TELEGRAM_API_BASE,
-    pollingIntervalSec:
-      typeof raw.pollingIntervalSec === "number" && Number.isFinite(raw.pollingIntervalSec)
-        ? Math.max(1, Math.min(30, Math.trunc(raw.pollingIntervalSec)))
-        : 2,
-    autoConnect: raw.autoConnect !== false,
-    botTokenRef:
-      typeof raw.botTokenRef === "string" && raw.botTokenRef.trim().length > 0
-        ? raw.botTokenRef.trim()
-        : "cobyte.telegram.bot_token",
-    allowedUserIds: toStringArray(raw.allowedUserIds),
-    allowedGroupIds: toStringArray(raw.allowedGroupIds),
-    requireAtInGroup: raw.requireAtInGroup !== false,
-  };
 }
 
 /**
@@ -529,11 +506,7 @@ export const makeTelegramChannelService = Effect.fn("TelegramChannelService.make
     if (typeof input.botToken !== "string" || input.botToken.trim().length === 0) {
       return yield* new BotChannelError({ message: "botToken must be a non-empty string." });
     }
-    const res = yield* secretSlot.setSecret(input.botToken, (trimmed) =>
-      TELEGRAM_BOT_TOKEN_RE.test(trimmed)
-        ? undefined
-        : "Telegram Bot Token must match @BotFather format '<bot_id>:<secret>'.",
-    );
+    const res = yield* secretSlot.setSecret(input.botToken, validateTelegramToken);
     botUsername = undefined;
     botId = undefined;
     yield* router.recordActivity({

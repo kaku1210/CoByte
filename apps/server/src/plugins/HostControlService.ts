@@ -33,13 +33,8 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ExternalTunnelService from "../tunnel/ExternalTunnelService.ts";
 import { BUILTIN_PLUGIN_MANIFESTS } from "./BuiltinPluginManifests.ts";
 import * as BuiltinPluginRuntime from "./BuiltinPluginRuntime.ts";
-import {
-  discoverLegacySourcesReadOnly,
-  runLegacyReadOnlyImport,
-  scanLegacySourceReadOnly,
-  type LegacyImportCategory,
-  type LegacySourceBrand,
-} from "./LegacyWorkspaceImporter.ts";
+import type { LegacyImportCategory, LegacySourceBrand } from "@cobyte/plugin-sdk/legacyImporter";
+import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
 import type {
   ControlPlaneApprovalRequest,
   HostApprovalMutation,
@@ -660,6 +655,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
             message: "Invalid legacy import categories in approval payload.",
           });
         }
+        const { runLegacyReadOnlyImport } = yield* loadLegacyImporter(controlPlane);
         const report = yield* Effect.tryPromise({
           try: () =>
             runLegacyReadOnlyImport({
@@ -1466,6 +1462,8 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
     }
 
     if (input.action === "legacy_scan") {
+      const { discoverLegacySourcesReadOnly, scanLegacySourceReadOnly } =
+        yield* loadLegacyImporter(controlPlane);
       const result = yield* Effect.sync(() => {
         const discovered = discoverLegacySourcesReadOnly();
         const custom =
@@ -1544,6 +1542,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         }
       }
 
+      const { runLegacyReadOnlyImport } = yield* loadLegacyImporter(controlPlane);
       const report = yield* Effect.tryPromise({
         try: () =>
           runLegacyReadOnlyImport({

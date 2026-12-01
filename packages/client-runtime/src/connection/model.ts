@@ -1,5 +1,5 @@
 import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@cobyte/contracts";
-import { RelayEnvironmentEndpointFailure } from "@cobyte/contracts/relay";
+import { RelayEnvironmentEndpointFailure } from "@cobyte/contracts/relay/client";
 import * as Schema from "effect/Schema";
 
 import { MarkedText } from "../errors/translatable.ts";

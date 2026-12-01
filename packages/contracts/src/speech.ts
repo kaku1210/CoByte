@@ -246,6 +246,7 @@ export const EnvironmentSpeechStatus = Schema.Union([
   Schema.Struct({
     supported: Schema.Literal(false),
     reason: Schema.String,
+    requiredPluginId: Schema.optionalKey(Schema.Literal("official.speech-native")),
   }),
   SupportedSpeechStatusWire.pipe(
     Schema.decodeTo(

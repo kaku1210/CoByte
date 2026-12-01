@@ -26,6 +26,7 @@ export const PluginRegistryAsset = Schema.Struct({
   url: Schema.String,
   sha256: Schema.String,
   sizeBytes: Schema.Number,
+  treeSha256: Schema.optionalKey(Schema.String),
 });
 export type PluginRegistryAsset = typeof PluginRegistryAsset.Type;
 
