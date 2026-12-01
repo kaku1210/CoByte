@@ -32,6 +32,6 @@
 
 文档 12 的整仓 `test:perf:v2-wire` 为 500/505。另在干净起点 `5922b4a` 复现相同五项失败，三项涉及 PR URL 或仓库名大小写，两项涉及移动项目后的 `sidebarProjectId: null`。完整放量门禁仍待这些宿主基线回归修复。
 
-桌面渲染指标套件为 13/17，四个计数涉及流式回复、切换会话、从草稿打开会话和 Git 状态更新。另有两条 Ghostty 终端 WASM 加载错误，已从起点二进制复现 env.t3_write_pty 导入与宿主命名不匹配。基线浏览器对照未生成四个计数，无法判定其归因。
+桌面渲染指标套件为 13/17，四个计数涉及流式回复（`ConversationTimeline` 3–4 次 vs ≤3）、切换会话（`SidebarThreadRow` 5 vs 2）、从草稿打开会话（`SidebarThreadRow` 5 vs 1）和 Git 状态更新（侧聊 `ConversationTimeline` 20 vs 0）。同版 Chromium / 1400×900 视口 / 同依赖对照分支起点 `5922b4a` 与 `4ca9a81`，上述四项计数超标及流式用例 `MarkdownParagraph` 断言失配均在 `5922b4a` 完整复现，本次改动引入 0 项。另有两条 Ghostty 终端 WASM 加载错误，已从起点二进制复现 `env.t3_write_pty` 导入与宿主命名不匹配。
 
 公网 VPS/4G、手机实机、打包后桌面的托盘手动操作、30 分钟功耗/宿主浸泡、真实设备帧耗和 VPS 现场取证仍待按联调计划签收。以上基准取自 Windows 回环。macOS 真机不在本次范围。
