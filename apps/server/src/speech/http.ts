@@ -53,6 +53,7 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
   effect.pipe(
     Effect.catchTags({
       SpeechInvalidAudioError: () => failEnvironmentInvalidRequest("invalid_audio"),
+      SpeechPluginUnavailableError: () => failEnvironmentInvalidRequest("speech_unavailable"),
       SpeechUnsupportedPlatformError: () => failEnvironmentInvalidRequest("speech_unavailable"),
       SpeechBusyError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechDownloadCancelledError: () => failEnvironmentInvalidRequest("speech_busy"),

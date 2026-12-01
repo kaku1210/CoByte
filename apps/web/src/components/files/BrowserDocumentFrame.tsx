@@ -79,7 +79,9 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 export const isPdfPreviewFile = (path: string): boolean =>
   /\.pdf$/i.test(path.split(/[?#]/, 1)[0] ?? "");
 
-const PdfViewer = lazy(() => import("./PdfViewer"));
+const DocumentPluginPreview = lazy(() =>
+  import("./DocumentPluginPreview").then((module) => ({ default: module.DocumentPluginPreview })),
+);
 
 // The document stays mounted while each revision gets a fresh PDF.js document.
 function PdfDocument(props: {
@@ -132,15 +134,16 @@ function PdfDocumentRevision(props: {
     />
   ) : (
     <Suspense fallback={<FileSurfaceLoading />}>
-      <PdfViewer
-        src={src}
-        title={props.title}
-        positionKey={props.positionKey}
-        initialView={props.initialView}
-        onViewChange={props.onViewChange}
-        onOpenLink={(url, event) => {
-          void openLink(url, { event }).catch((cause: unknown) => console.error(cause));
+      <DocumentPluginPreview
+        file={{
+          kind: "pdf",
+          src,
+          name: props.title,
+          positionKey: props.positionKey,
+          initialView: props.initialView,
         }}
+        onViewChange={props.onViewChange}
+        onOpenLink={openLink}
         actions={props.actions}
       />
     </Suspense>

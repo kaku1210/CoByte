@@ -1,21 +1,21 @@
 import {
-  buildConnectClerkAuthorizeUrl,
+  buildConnectOAuthAuthorizeUrl,
   connectLoopbackRedirectUri,
   CONNECT_OAUTH_SCOPES,
   type ConnectAuthorizeRequest,
 } from "@cobyte/shared/connectAuth";
-import { clerkFrontendApiUrlFromPublishableKey } from "@cobyte/shared/relayAuth";
+import { identityFrontendApiUrlFromPublishableKey } from "@cobyte/shared/relayAuth";
 
 import { isHostedStaticApp } from "../hostedPairing";
 import { hasCloudPublicConfig, resolveCloudPublicConfig, trimNonEmpty } from "./publicConfig";
 
 function resolveConnectCliOAuthClientId(): string | null {
-  return trimNonEmpty(import.meta.env.VITE_CLERK_CLI_OAUTH_CLIENT_ID as string | undefined);
+  return trimNonEmpty(import.meta.env.VITE_IDENTITY_CLI_OAUTH_CLIENT_ID as string | undefined);
 }
 
 function hasConnectCliAuthConfig(): boolean {
   return Boolean(
-    resolveCloudPublicConfig().clerkPublishableKey && resolveConnectCliOAuthClientId(),
+    resolveCloudPublicConfig().identityPublishableKey && resolveConnectCliOAuthClientId(),
   );
 }
 
@@ -23,14 +23,14 @@ export function connectCliAuthRoutesEnabled(): boolean {
   return isHostedStaticApp() && hasCloudPublicConfig() && hasConnectCliAuthConfig();
 }
 
-export function buildConnectCliClerkAuthorizeUrl(request: ConnectAuthorizeRequest): string | null {
-  const { clerkPublishableKey } = resolveCloudPublicConfig();
+export function buildConnectCliAuthorizeUrl(request: ConnectAuthorizeRequest): string | null {
+  const { identityPublishableKey } = resolveCloudPublicConfig();
   const clientId = resolveConnectCliOAuthClientId();
-  if (!clerkPublishableKey || !clientId) {
+  if (!identityPublishableKey || !clientId) {
     return null;
   }
-  return buildConnectClerkAuthorizeUrl({
-    authorizationEndpoint: `${clerkFrontendApiUrlFromPublishableKey(clerkPublishableKey)}/oauth/authorize`,
+  return buildConnectOAuthAuthorizeUrl({
+    authorizationEndpoint: `${identityFrontendApiUrlFromPublishableKey(identityPublishableKey)}/oauth/authorize`,
     clientId,
     redirectUri: connectLoopbackRedirectUri(request.loopbackPort),
     scopes: CONNECT_OAUTH_SCOPES,
@@ -39,10 +39,10 @@ export function buildConnectCliClerkAuthorizeUrl(request: ConnectAuthorizeReques
   });
 }
 
-/** Force a new document: fragment revisits do not reload, and Clerk suppresses post-sign-in session updates. */
+/** Force a new document: fragment revisits do not reload, and the identity provider suppresses post-sign-in session updates. */
 export function connectCliSignInRedirectUrl(
   request: ConnectAuthorizeRequest,
   currentHref: string,
 ): string {
-  return buildConnectCliClerkAuthorizeUrl(request) ?? currentHref;
+  return buildConnectCliAuthorizeUrl(request) ?? currentHref;
 }

@@ -24,7 +24,7 @@ import {
   RelayManagedEndpointRecoveryResponse,
   type RelayManagedEndpointRuntimeConfig,
   RelayOkResponse,
-} from "@cobyte/contracts/relay";
+} from "@cobyte/contracts/relay/client";
 import { withRelayClientTracing } from "@cobyte/shared/relayTracing";
 import {
   decodeRelayJwt,

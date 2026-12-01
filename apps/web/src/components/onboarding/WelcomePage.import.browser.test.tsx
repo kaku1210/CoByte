@@ -72,11 +72,11 @@ vi.mock(import("../../cloud/managedAuth"), async (original) => ({
   ...(await original()),
   useAuth: (() => state.auth) as never,
 }));
-vi.mock(import("../clerk/clerkLoadFailure"), async (original) => ({
+vi.mock(import("../managedAuth/authLoadFailure"), async (original) => ({
   ...(await original()),
-  useClerkLoadFailed: () => false,
+  useAuthLoadFailed: () => false,
 }));
-vi.mock(import("../clerk/useCoByteConnectAuthPrompt"), async (original) => ({
+vi.mock(import("../managedAuth/useCoByteConnectAuthPrompt"), async (original) => ({
   ...(await original()),
   useCoByteConnectAuthPrompt: (() => ({ openAuthPrompt: () => {} })) as never,
 }));

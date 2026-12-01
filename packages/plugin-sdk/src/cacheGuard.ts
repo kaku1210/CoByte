@@ -105,3 +105,43 @@ export interface CacheImpactReport {
   readonly invalidatedBy?: ReadonlyArray<string>;
   readonly estimatedSavingsUsd?: number;
 }
+
+export interface TokenOptimizerHostEvent {
+  readonly kind: "open-prepare" | "open-session" | "turn-before" | "compact-before";
+  readonly at: string;
+  readonly revision: number;
+  readonly modelId?: string | undefined;
+  readonly note?: string | undefined;
+}
+
+export interface TokenOptimizerThreadHostSummary {
+  readonly threadId: string;
+  readonly tracked: boolean;
+  readonly pinnedRevision: number | null;
+  readonly lastModelId: string | null;
+  readonly openSessionCount: number;
+  readonly observedTurns: number;
+  readonly compactCount: number;
+  readonly modelSwitches: number;
+  readonly prefixHashStable: boolean;
+  readonly mcpSnapshotStable: boolean;
+  readonly lastHookAt: string | null;
+  readonly lastCompactAt: string | null;
+  readonly recentEvents: ReadonlyArray<TokenOptimizerHostEvent>;
+}
+
+export interface TokenOptimizerHostOverview {
+  readonly trackedThreads: number;
+  readonly totalObservedTurns: number;
+  readonly totalCompactBoundaries: number;
+  readonly totalModelSwitches: number;
+  readonly prefixViolations: number;
+}
+
+export interface ContextXrayObserver {
+  readonly recordOpenHook: (input: unknown, revision: number, nowIso: string) => void;
+  readonly recordTurnHook: (input: unknown, revision: number, nowIso: string) => void;
+  readonly recordCompactHook: (input: unknown, revision: number, nowIso: string) => void;
+  readonly getOverview: () => TokenOptimizerHostOverview;
+  readonly getThreadSummary: (threadId: string) => TokenOptimizerThreadHostSummary;
+}

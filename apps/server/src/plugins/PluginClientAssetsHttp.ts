@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Serves verified static client ESM/WASM assets from active plugin directories.
-import * as NodeFS from "node:fs";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
@@ -23,6 +24,11 @@ const ALLOWED_CLIENT_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".otf": "font/otf",
+  ".ttf": "font/ttf",
+  ".pfb": "application/octet-stream",
+  ".bcmap": "application/octet-stream",
+  ".icc": "application/octet-stream",
 };
 
 const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
@@ -77,8 +83,11 @@ export const handlePluginClientAssetRequest = Effect.fn(
     });
   }
 
-  const bytesResult = yield* Effect.try({
-    try: () => NodeFS.readFileSync(resolved.filePath),
+  if (!resolved.expectedSha256) {
+    return HttpServerResponse.text("Undeclared plugin client asset.", { status: 403 });
+  }
+  const bytesResult = yield* Effect.tryPromise({
+    try: () => NodeFSP.readFile(resolved.filePath),
     catch: () => null,
   }).pipe(Effect.result);
 
@@ -89,9 +98,17 @@ export const handlePluginClientAssetRequest = Effect.fn(
     });
   }
 
+  if (
+    NodeCrypto.createHash("sha256").update(bytesResult.success).digest("hex") !==
+    resolved.expectedSha256
+  ) {
+    return HttpServerResponse.text("Plugin client asset failed integrity verification.", {
+      status: 409,
+    });
+  }
   const headers: Record<string, string> = {
     "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "private, max-age=300",
+    "Cache-Control": "private, no-cache",
     ...(ext === ".svg" ? { "Content-Security-Policy": SVG_CSP } : {}),
     ...(resolved.expectedSha256 ? { "X-CoByte-Asset-Sha256": resolved.expectedSha256 } : {}),
   };

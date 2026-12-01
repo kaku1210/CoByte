@@ -927,6 +927,34 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     );
   }
 
+  it.effect("hydrates a saved instance after its driver arrives and parks it again on unload", () =>
+    Effect.gen(function* () {
+      const id = ProviderInstanceId.make("saved-instance");
+      const configMap: ProviderInstanceConfigMap = {
+        [id]: {
+          driver: CodexDriver.driverKind,
+          enabled: false,
+          displayName: "Saved instance",
+          config: makeCodexConfig({}),
+        },
+      };
+      let installed = false;
+      const { registry, mutator } = yield* makeProviderInstanceRegistry<CodexDriverEnv>({
+        drivers: [],
+        configMap,
+        currentDrivers: () => Effect.succeed(installed ? [CodexDriver] : []),
+      });
+      expect((yield* registry.listUnavailable).map((entry) => entry.instanceId)).toEqual([id]);
+      installed = true;
+      yield* mutator.reconcile(configMap);
+      expect((yield* registry.getInstance(id))?.displayName).toBe("Saved instance");
+      installed = false;
+      yield* mutator.reconcile(configMap);
+      expect(yield* registry.getInstance(id)).toBeUndefined();
+      expect((yield* registry.listUnavailable).map((entry) => entry.instanceId)).toEqual([id]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "shadows instances whose driver is not registered in this build without failing boot",
     () =>

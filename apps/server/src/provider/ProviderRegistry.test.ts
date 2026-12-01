@@ -68,6 +68,7 @@ import * as OpenCodeRuntime from "@cobyte/provider-opencode/server/OpenCodeRunti
 import * as OpenCodeServerLedger from "@cobyte/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderEventLoggers from "@cobyte/provider-core/server/ProviderEventLoggers";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import * as ProviderDriverRegistry from "./ProviderDriverRegistry.ts";
 import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHydration.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerConfig from "../config.ts";
@@ -1940,13 +1941,20 @@ it.layer(
                 Effect.provide(
                   ProviderRegistry.layer.pipe(
                     Layer.provide(layerInstanceRegistry),
-                    Layer.provide(layerUnusedMutator),
+                    // PATH reconciliation may ask for an empty rebuild even though this Pi instance is installed.
+                    Layer.provide(
+                      Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+                        rebuild: (ids) => Effect.sync(() => assert.deepStrictEqual(ids, [])),
+                      }),
+                    ),
                   ),
                 ),
                 Effect.scoped,
               );
             }
           }).pipe(
+            Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin" }),
+            Effect.provideService(WindowsShellEnvironment, () => Effect.succeed({})),
             Effect.provide(
               ServerConfig.layerTest(process.cwd(), {
                 prefix: "t3-pi-model-cache-",
@@ -2898,21 +2906,6 @@ it.layer(
         }),
     );
 
-    // A login shell stand-in that prints the capture with one more PATH entry, as a profile edited
-    // after launch would.
-    const withLateLoginShell = <A, E, R>(effect: (shell: string) => Effect.Effect<A, E, R>) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-login-shell-" });
-        const shell = `${dir}/sh`;
-        yield* fs.writeFileString(
-          shell,
-          '#!/bin/sh\nPATH=/opt/late:/usr/bin exec /bin/sh -c "$2"\n',
-        );
-        yield* fs.chmod(shell, 0o755);
-        return yield* effect(shell);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-
     it.effect.each([
       {
         name: "Windows PATH",
@@ -2926,92 +2919,98 @@ it.layer(
         path: "/usr/bin",
         expectedPath: "/opt/late:/usr/bin",
       },
-    ])("rebuilds only instances missing their CLI when a refresh finds a new $name", (host) =>
-      withLateLoginShell((shell) => {
-        const env: NodeJS.ProcessEnv = { PATH: host.path, SHELL: shell };
-        return Effect.gen(function* () {
-          const driver = ProviderDriverKind.make("codex");
-          const makeInstance = (id: string, installed: boolean): ProviderInstance => {
-            const instanceId = ProviderInstanceId.make(id);
-            const provider = {
-              instanceId,
-              driver,
-              status: installed ? "ready" : "error",
-              enabled: true,
-              installed,
-              auth: { status: "unknown" },
-              checkedAt: "1970-01-01T00:00:00.000Z",
-              version: null,
-              models: [],
-              slashCommands: [],
-              skills: [],
-            } as const satisfies ServerProvider;
-            return {
-              instanceId,
-              driverKind: driver,
-              continuationIdentity: { driverKind: driver, continuationKey: `codex:${id}` },
-              displayName: undefined,
-              enabled: true,
-              snapshot: {
-                resolveMaintenance: () =>
-                  Effect.succeed(
-                    makeManualOnlyProviderMaintenanceCapabilities({
-                      provider: driver,
-                      packageName: null,
-                    }),
-                  ),
-                getSnapshot: Effect.succeed(provider),
-                refresh: Effect.succeed(provider),
-                streamChanges: Stream.empty,
-                applyUsageLimits: () => Effect.void,
-              },
-              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-              textGeneration: {} as ProviderInstance["textGeneration"],
-            };
+    ])("rebuilds only instances missing their CLI when a refresh finds a new $name", (host) => {
+      const env: NodeJS.ProcessEnv = { PATH: host.path, SHELL: "/bin/sh" };
+      return Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const makeInstance = (id: string, installed: boolean): ProviderInstance => {
+          const instanceId = ProviderInstanceId.make(id);
+          const provider = {
+            instanceId,
+            driver,
+            status: installed ? "ready" : "error",
+            enabled: true,
+            installed,
+            auth: { status: "unknown" },
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            version: null,
+            models: [],
+            slashCommands: [],
+            skills: [],
+          } as const satisfies ServerProvider;
+          return {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: `codex:${id}` },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(provider),
+              refresh: Effect.succeed(provider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
           };
-          const instances = [makeInstance("present", true), makeInstance("missing", false)];
-          const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
-          const changes = yield* PubSub.unbounded<void>();
-          const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
-            Effect.provide(
-              ProviderRegistry.layer.pipe(
-                Layer.provide(
-                  Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
-                    rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
-                  }),
-                ),
-                Layer.provideMerge(
-                  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-                    getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
-                    listInstances: Effect.succeed(instances),
-                    listUnavailable: Effect.succeed([]),
-                    streamChanges: Stream.fromPubSub(changes),
-                    subscribeChanges: PubSub.subscribe(changes),
-                  }),
-                ),
-                Layer.provideMerge(
-                  ServerConfig.layerTest(process.cwd(), {
-                    prefix: "t3-provider-registry-path-",
-                  }),
-                ),
-                Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        };
+        const instances = [makeInstance("present", true), makeInstance("missing", false)];
+        const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
+        const changes = yield* PubSub.unbounded<void>();
+        const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
+          Effect.provide(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(
+                Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+                  rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
+                }),
               ),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
+                  listInstances: Effect.succeed(instances),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.fromPubSub(changes),
+                  subscribeChanges: PubSub.subscribe(changes),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-path-",
+                }),
+              ),
+              // Exercise login-shell parsing without asking Windows to execute a POSIX script.
+              Layer.provideMerge(
+                layerMockSpawner(() => ({
+                  stdout: "__COBYTE_ENV_PATH_START__/opt/late:/usr/bin__COBYTE_ENV_PATH_END__",
+                  stderr: "",
+                  code: 0,
+                })),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             ),
-          );
-
-          yield* registry.refresh();
-
-          assert.strictEqual(env.PATH, host.expectedPath);
-          assert.deepStrictEqual(rebuilt, [[ProviderInstanceId.make("missing")]]);
-        }).pipe(
-          Effect.provideService(HostProcess.Platform, host.platform),
-          Effect.provideService(HostProcess.Environment, env),
-          Effect.provideService(WindowsShellEnvironment, () =>
-            Effect.succeed({ PATH: "C:\\Windows;C:\\Tools" }),
           ),
         );
-      }),
-    );
+
+        yield* registry.refresh();
+
+        assert.strictEqual(env.PATH, host.expectedPath);
+        assert.deepStrictEqual(rebuilt, [[ProviderInstanceId.make("missing")]]);
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, host.platform),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(WindowsShellEnvironment, () =>
+          Effect.succeed({ PATH: "C:\\Windows;C:\\Tools" }),
+        ),
+      );
+    });
 
     it.effect("publishes a new label for an instance the registry kept live", () =>
       Effect.gen(function* () {
@@ -4534,6 +4533,7 @@ it.layer(
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(ProviderDriverRegistry.layer),
               Layer.provide(
                 Layer.mergeAll(
                   PortScanner.layerTest,
@@ -4612,6 +4612,8 @@ it.layer(
               Stream.filter((provider) => provider.status === "warning" && !provider.installed),
             ),
           );
+          // Start pulling before the settings update can publish the transient rebuild snapshot.
+          const pending = yield* Effect.forkChild(pendingRebuild, { startImmediately: true });
           yield* serverSettings.updateSettings({
             providerInstances: {
               ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode"),
@@ -4625,12 +4627,13 @@ it.layer(
           yield* Deferred.succeed(allowLazySettingsStream, undefined);
 
           yield* Deferred.await(secondProbeStarted);
-          yield* pendingRebuild;
+          yield* Fiber.join(pending);
           const rebuiltError = yield* Stream.toPull(
             codexSnapshots.pipe(Stream.filter((provider) => provider.status === "error")),
           );
+          const errorAfterProbe = yield* Effect.forkChild(rebuiltError, { startImmediately: true });
           yield* Deferred.succeed(releaseSecondProbe, undefined);
-          const [reprobedCodex] = yield* rebuiltError;
+          const [reprobedCodex] = yield* Fiber.join(errorAfterProbe);
           assert.deepStrictEqual(spawnedCommands, [firstMissing, secondMissing]);
           assert.strictEqual(reprobedCodex?.status, "error");
           assert.strictEqual(reprobedCodex?.installed, false);
@@ -4660,6 +4663,7 @@ it.layer(
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(ProviderDriverRegistry.layer),
               Layer.provide(
                 Layer.mergeAll(
                   PortScanner.layerTest,
@@ -4803,6 +4807,7 @@ it.layer(
       readSeed = false;
       const services = yield* Layer.build(
         ProviderInstanceRegistryHydration.layer.pipe(
+          Layer.provide(ProviderDriverRegistry.layer),
           Layer.provide(
             Layer.mergeAll(
               PortScanner.layerTest,

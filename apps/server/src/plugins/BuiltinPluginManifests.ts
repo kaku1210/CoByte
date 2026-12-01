@@ -31,7 +31,7 @@ export const BUILTIN_PLUGIN_MANIFESTS: ReadonlyArray<CoBytePluginManifest> = [
   },
   {
     id: "builtin.token-optimizer",
-    name: "CoByte Token Optimizer & X-Ray",
+    name: "CoByte Token Optimizer",
     version: "0.1.0",
     apiVersion: "0.1",
     execution: "trusted-worker",
@@ -39,16 +39,9 @@ export const BUILTIN_PLUGIN_MANIFESTS: ReadonlyArray<CoBytePluginManifest> = [
     permissions: {
       rpcScopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
       storage: "isolated-sqlite",
-      hooks: [
-        { name: "agent.open.before", onError: "pass", timeoutMs: 2_000 },
-        { name: "agent.turn.before", onError: "pass", timeoutMs: 500 },
-        { name: "agent.compact.before", onError: "pass", timeoutMs: 2_000 },
-        { name: "agent.tool.after", onError: "pass", timeoutMs: 500 },
-      ],
     },
     contributes: {
       statusBarItems: [{ id: "ttft-tps-cache", align: "right", priority: 20 }],
-      timelineRenderers: [{ id: "xray-bill", matchType: "plugin-card" }],
     },
   },
   {
@@ -222,26 +215,6 @@ export const BUILTIN_PLUGIN_MANIFESTS: ReadonlyArray<CoBytePluginManifest> = [
         icon: "message-square",
       },
       statusBarItems: [{ id: "napcat-status", align: "right", priority: 40 }],
-    },
-  },
-  {
-    id: "builtin.legacy-importer",
-    name: "CoByte / CoByte Read-Only Importer",
-    version: "0.1.0",
-    apiVersion: "0.1",
-    execution: "trusted-worker",
-    trust: "builtin",
-    permissions: {
-      rpcScopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
-      storage: "none",
-    },
-    contributes: {
-      settingsSection: {
-        id: "legacy-import",
-        titleI18n: "Import from CoByte / Plus",
-        group: "plugins",
-        icon: "download",
-      },
     },
   },
 ];

@@ -21,9 +21,13 @@ const devElectronCommand =
   NodeOS.platform() === "win32"
     ? "node scripts/dev-electron.mjs"
     : "exec node scripts/dev-electron.mjs";
+const desktopTarget = repoEnv.COBYTE_DESKTOP_PLATFORM?.trim();
+// oxlint-disable-next-line cobyte/no-global-process-runtime -- A local build defaults to its host platform.
+const macPasskeys = desktopTarget ? desktopTarget === "mac" : NodeOS.platform() === "darwin";
 const publicConfigDefine = {
-  __COBYTE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
-    repoEnv.COBYTE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
+  __COBYTE_MAC_PASSKEYS__: JSON.stringify(macPasskeys),
+  __COBYTE_BUILD_IDENTITY_PUBLISHABLE_KEY__: JSON.stringify(
+    repoEnv.COBYTE_IDENTITY_PUBLISHABLE_KEY?.trim() ?? "",
   ),
 };
 

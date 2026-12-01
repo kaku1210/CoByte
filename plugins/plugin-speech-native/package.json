@@ -1,0 +1,12 @@
+{
+  "name": "@cobyte/plugin-speech-native",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pack:plugin": "node pack.mjs"
+  },
+  "devDependencies": {
+    "transcribe-cpp": "0.4.1"
+  }
+}

@@ -1,14 +1,11 @@
-import {
-  clerkFrontendApiHostnameFromPublishableKey,
-  relayClerkTokenOptions,
-} from "@cobyte/shared/relayAuth";
+import { relayIdentityTokenOptions } from "@cobyte/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@cobyte/shared/relayUrl";
 import * as Schema from "effect/Schema";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(
   "CloudPublicConfigMissingError",
   {
-    key: Schema.Literal("COBYTE_CLERK_JWT_TEMPLATE"),
+    key: Schema.Literal("COBYTE_IDENTITY_JWT_TEMPLATE"),
   },
 ) {
   override get message(): string {
@@ -17,8 +14,8 @@ export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPubli
 }
 
 export interface CloudPublicConfig {
-  readonly clerkPublishableKey: string | null;
-  readonly clerkJwtTemplate: string | null;
+  readonly identityPublishableKey: string | null;
+  readonly identityJwtTemplate: string | null;
   readonly relayUrl: string | null;
   readonly relayTracing: {
     readonly tracesUrl: string | null;
@@ -33,10 +30,12 @@ export function trimNonEmpty(value: string | undefined): string | null {
 
 export function resolveCloudPublicConfig(): CloudPublicConfig {
   return {
-    clerkPublishableKey: trimNonEmpty(
-      import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
+    identityPublishableKey: trimNonEmpty(
+      import.meta.env.VITE_IDENTITY_PUBLISHABLE_KEY as string | undefined,
     ),
-    clerkJwtTemplate: trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE as string | undefined),
+    identityJwtTemplate: trimNonEmpty(
+      import.meta.env.VITE_IDENTITY_JWT_TEMPLATE as string | undefined,
+    ),
     relayUrl: normalizeSecureRelayUrl(
       (import.meta.env.VITE_COBYTE_RELAY_URL as string | undefined) ?? "",
     ),
@@ -62,7 +61,7 @@ export function resolveRelayTracingConfig() {
 
 export function hasCloudPublicConfig(): boolean {
   const config = resolveCloudPublicConfig();
-  if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
+  if (!config.identityPublishableKey || !config.identityJwtTemplate || !config.relayUrl) {
     return false;
   }
 
@@ -70,32 +69,23 @@ export function hasCloudPublicConfig(): boolean {
   if (
     typeof window === "undefined" ||
     window.desktopBridge !== undefined ||
-    !config.clerkPublishableKey.startsWith("pk_live_")
+    !config.identityPublishableKey.startsWith("pk_live_")
   ) {
     return true;
   }
 
-  try {
-    // Custom Frontend API hosts use clerk.<production domain>.
-    const domain = clerkFrontendApiHostnameFromPublishableKey(config.clerkPublishableKey).replace(
-      /^clerk\./u,
-      "",
-    );
-    const { hostname, protocol, port } = window.location;
-    return (
-      protocol === "https:" &&
-      port === "" &&
-      (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
-  } catch {
-    return false;
-  }
+  const domain = trimNonEmpty(import.meta.env.VITE_IDENTITY_DOMAIN);
+  if (!domain) return false;
+  const { hostname, protocol, port } = window.location;
+  return (
+    protocol === "https:" && port === "" && (hostname === domain || hostname.endsWith(`.${domain}`))
+  );
 }
 
-export function resolveRelayClerkTokenOptions() {
-  const { clerkJwtTemplate } = resolveCloudPublicConfig();
-  if (!clerkJwtTemplate) {
-    throw new CloudPublicConfigMissingError({ key: "COBYTE_CLERK_JWT_TEMPLATE" });
+export function resolveRelayIdentityTokenOptions() {
+  const { identityJwtTemplate } = resolveCloudPublicConfig();
+  if (!identityJwtTemplate) {
+    throw new CloudPublicConfigMissingError({ key: "COBYTE_IDENTITY_JWT_TEMPLATE" });
   }
-  return relayClerkTokenOptions(clerkJwtTemplate);
+  return relayIdentityTokenOptions(identityJwtTemplate);
 }

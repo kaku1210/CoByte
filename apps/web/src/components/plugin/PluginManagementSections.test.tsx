@@ -118,6 +118,7 @@ describe("PluginManagementSections (Wave 2c)", () => {
           onSaveConfig={() => {}}
           onTogglePlugin={() => {}}
           onOpenConfigEditor={() => {}}
+          onInstallPlugin={() => undefined}
           onRevertBundled={() => {}}
           onUninstallPlugin={() => {}}
           onRestartApp={() => {}}

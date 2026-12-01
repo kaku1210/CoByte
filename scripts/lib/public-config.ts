@@ -1,8 +1,19 @@
 // @effect-diagnostics nodeBuiltinImport:off - Build bootstrap reads optional root env files before an Effect runtime exists.
+import { identityFrontendApiHostnameFromPublishableKey } from "@cobyte/shared/relayAuth";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
+
+/** Scope a custom sign-in host to its application domain and hosted tenants to their own hostname. */
+export function resolveIdentityDomain(key: string): string {
+  if (!key.startsWith("pk_live_")) return "";
+  try {
+    return identityFrontendApiHostnameFromPublishableKey(key).replace(/^clerk\./u, "");
+  } catch {
+    return "";
+  }
+}
 
 export interface CoBytePublicConfig {
   readonly clerkPublishableKey: string | undefined;
@@ -32,6 +43,8 @@ export function loadRepoEnv({
     ...baseEnv,
     ...(config.clerkPublishableKey
       ? {
+          COBYTE_IDENTITY_PUBLISHABLE_KEY: config.clerkPublishableKey,
+          VITE_IDENTITY_PUBLISHABLE_KEY: config.clerkPublishableKey,
           COBYTE_CLERK_PUBLISHABLE_KEY: config.clerkPublishableKey,
           VITE_CLERK_PUBLISHABLE_KEY: config.clerkPublishableKey,
           EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: config.clerkPublishableKey,
@@ -39,6 +52,8 @@ export function loadRepoEnv({
       : {}),
     ...(config.clerkJwtTemplate
       ? {
+          COBYTE_IDENTITY_JWT_TEMPLATE: config.clerkJwtTemplate,
+          VITE_IDENTITY_JWT_TEMPLATE: config.clerkJwtTemplate,
           COBYTE_CLERK_JWT_TEMPLATE: config.clerkJwtTemplate,
           VITE_CLERK_JWT_TEMPLATE: config.clerkJwtTemplate,
           EXPO_PUBLIC_CLERK_JWT_TEMPLATE: config.clerkJwtTemplate,
@@ -46,6 +61,8 @@ export function loadRepoEnv({
       : {}),
     ...(config.clerkCliOAuthClientId
       ? {
+          COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID: config.clerkCliOAuthClientId,
+          VITE_IDENTITY_CLI_OAUTH_CLIENT_ID: config.clerkCliOAuthClientId,
           COBYTE_CLERK_CLI_OAUTH_CLIENT_ID: config.clerkCliOAuthClientId,
           VITE_CLERK_CLI_OAUTH_CLIENT_ID: config.clerkCliOAuthClientId,
         }
@@ -63,18 +80,24 @@ function resolvePublicConfig(...sources: readonly Environment[]): CoBytePublicCo
   return {
     clerkPublishableKey: firstNonEmpty(
       sources,
+      "COBYTE_IDENTITY_PUBLISHABLE_KEY",
+      "VITE_IDENTITY_PUBLISHABLE_KEY",
       "COBYTE_CLERK_PUBLISHABLE_KEY",
       "VITE_CLERK_PUBLISHABLE_KEY",
       "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
     ),
     clerkJwtTemplate: firstNonEmpty(
       sources,
+      "COBYTE_IDENTITY_JWT_TEMPLATE",
+      "VITE_IDENTITY_JWT_TEMPLATE",
       "COBYTE_CLERK_JWT_TEMPLATE",
       "VITE_CLERK_JWT_TEMPLATE",
       "EXPO_PUBLIC_CLERK_JWT_TEMPLATE",
     ),
     clerkCliOAuthClientId: firstNonEmpty(
       sources,
+      "COBYTE_IDENTITY_CLI_OAUTH_CLIENT_ID",
+      "VITE_IDENTITY_CLI_OAUTH_CLIENT_ID",
       "COBYTE_CLERK_CLI_OAUTH_CLIENT_ID",
       "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
     ),

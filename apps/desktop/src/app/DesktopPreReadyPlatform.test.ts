@@ -253,12 +253,13 @@ describe("DesktopPreReadyPlatform", () => {
   });
 
   it.effect(
-    "acquires a synchronous pre-ready layer before an asynchronous Clerk-shaped layer",
+    "acquires a synchronous pre-ready layer before an asynchronous identity client layer",
     () =>
       Effect.gen(function* () {
-        class ClerkShaped extends Context.Service<ClerkShaped, { readonly ready: true }>()(
-          "@cobyte/desktop/app/DesktopPreReadyPlatform.test/ClerkShaped",
-        ) {}
+        class ManagedIdentitySession extends Context.Service<
+          ManagedIdentitySession,
+          { readonly ready: true }
+        >()("@cobyte/desktop/app/DesktopPreReadyPlatform.test/ManagedIdentitySession") {}
 
         const events: Array<string> = [];
         registerSchemesMock.mockImplementation(() => {
@@ -269,8 +270,8 @@ describe("DesktopPreReadyPlatform", () => {
           Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
         );
 
-        const layerClerkShaped = Layer.effect(
-          ClerkShaped,
+        const layerIdentitySession = Layer.effect(
+          ManagedIdentitySession,
           Effect.promise(() => Promise.resolve()).pipe(
             Effect.map(() => {
               events.push("clerk");
@@ -279,13 +280,13 @@ describe("DesktopPreReadyPlatform", () => {
           ),
         );
 
-        const layerRuntime = layerClerkShaped.pipe(
-          Layer.flatMap((clerkContext) => Layer.succeedContext(clerkContext)),
+        const layerRuntime = layerIdentitySession.pipe(
+          Layer.flatMap((identityContext) => Layer.succeedContext(identityContext)),
           Layer.provideMerge(layerPreReady),
         );
 
         const result = yield* Effect.all({
-          clerk: ClerkShaped,
+          clerk: ManagedIdentitySession,
           preReady: DesktopPreReadyPlatform.DesktopPreReadyElectronOptions,
         }).pipe(Effect.provide(layerRuntime));
 

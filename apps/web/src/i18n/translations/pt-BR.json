@@ -6118,9 +6118,7 @@
   "7f5a37821edc1814": "Permitido",
   "86a2917f997a6e61": "Permitir",
   "40baaf84b74b6875": "Não foi possível verificar as permissões. Vamos tentar novamente automaticamente.",
-  "0d16b572a3650618": "Canal oficial ativado.",
-  "1e22dea4ca085d3c": "Canal oficial desativado.",
-  "a01098e9e927f3ad": "Falha ao atualizar o estado do canal.",
+  "a101846bfdf8205f": "Instalar e ativar",
   "2110050aa49f5b82": "Configuração local do QQ Official Bot detectada (somente leitura).",
   "2ab56dafcc79d91f": "Nenhuma configuração local do QQ Official Bot encontrada.",
   "90599d961981763c": "Falha ao procurar configuração local do QQ Official Bot.",
@@ -6479,7 +6477,7 @@
   "3550186cb00aab84": "Compatível",
   "9fec8d8f72a0de4d": "Vazio",
   "cda5dbbd7b38f362": "Não encontrado",
-  "44bc0de91ea5c0eb": "Lê ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) e ~/.t3 (T3 Code) estritamente em modo somente leitura para o CoByte. Nunca modifica as pastas de origem e exclui artefatos de telemetria/Clerk.",
+  "6634743f8e02fd83": "Lê ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) e ~/.t3 (T3 Code) estritamente em modo somente leitura para o CoByte. Nunca modifica as pastas de origem e exclui dados de telemetria e de login.",
   "c12bda78bda7f6cf": "Verificar fontes locais",
   "cd1367746677c6bb": [
     "Dados de usuário CoByte de destino: ",
@@ -13271,5 +13269,10 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "8d8ea33a1cd915c5": "Ativar o visualizador de documentos {name}",
+  "3292593707e321c7": "Instalar o visualizador de documentos {name}",
+  "9ce34f9ecf5e9fa6": "Instale e ative o reconhecimento de voz local na Central de Controle para transcrever neste computador.",
+  "19b73245cef2f8f4": "Falha ao instalar o plugin.",
+  "b848773fd942cc02": "Instalar"
 }

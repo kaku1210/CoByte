@@ -16,6 +16,7 @@ import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@cobyte/contracts";
 import * as ServerSettings from "../serverSettings.ts";
 import { listNativeSpeechGpuDevices } from "./native.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
+import { LocalSpeechPlugin } from "./LocalSpeechPlugin.ts";
 import * as SpeechService from "./SpeechService.ts";
 import { SILERO_VAD } from "./silero.ts";
 
@@ -111,7 +112,14 @@ const store = Layer.succeed(
       }),
   }),
 );
+let speechPluginEnabled = true;
+const testRuntime = { moduleUrl: "file:///test/native.js", signal: new AbortController().signal };
 const layer = SpeechService.layer.pipe(
+  Layer.provide(
+    Layer.succeed(LocalSpeechPlugin, {
+      current: Effect.sync(() => (speechPluginEnabled ? testRuntime : undefined)),
+    }),
+  ),
   Layer.provide(store),
   Layer.provideMerge(ServerSettings.layerTest({ speechModelId: "test-model" })),
   Layer.provide(NodeServices.layer),
@@ -119,6 +127,7 @@ const layer = SpeechService.layer.pipe(
 const pcm = () => new Uint8Array(new Float32Array([0.25]).buffer);
 
 beforeEach(() => {
+  speechPluginEnabled = true;
   vi.clearAllMocks();
   loadNative.mockReset();
   native.finish.mockReset();
@@ -130,6 +139,22 @@ beforeEach(() => {
   readyModels.add("test-model");
   readyModels.add("fallback-model");
 });
+
+it.effect("requires the local plugin before model work and recovers after enablement", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    speechPluginEnabled = false;
+    expect(yield* speech.status).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("Install and enable Local Speech"),
+    });
+    expect((yield* Effect.flip(speech.prepareModel))._tag).toBe("SpeechPluginUnavailableError");
+    expect(listNativeSpeechGpuDevices).not.toHaveBeenCalled();
+    expect(loadNative).not.toHaveBeenCalled();
+    speechPluginEnabled = true;
+    expect(yield* speech.status).toMatchObject({ supported: true });
+  }).pipe(Effect.provide(layer)),
+);
 
 it("decodes a pooled Node Buffer without reading adjacent bytes", () => {
   const pool = Buffer.allocUnsafe(64);

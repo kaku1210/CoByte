@@ -2,7 +2,7 @@ import {
   cobyteConnectTroubleshootingUrl,
   type CoByteConnectTroubleshootingSection,
 } from "@cobyte/contracts";
-import type { RelayEnvironmentStatusResponse } from "@cobyte/contracts/relay";
+import type { RelayEnvironmentStatusResponse } from "@cobyte/contracts/relay/client";
 import * as DateTime from "effect/DateTime";
 
 import type {

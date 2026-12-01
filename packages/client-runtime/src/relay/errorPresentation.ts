@@ -3,7 +3,7 @@ import {
   COBYTECHAT_PLAN_TUNNEL_LIMITS,
   type RelayEnvironmentStatusResponse,
   type RelayProtectedError,
-} from "@cobyte/contracts/relay";
+} from "@cobyte/contracts/relay/client";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 

@@ -9,34 +9,30 @@ import {
   CORE_BUILT_IN_PROVIDER_DRIVER_IDS,
   isCoreProviderDriverKind,
   makeProviderDriverRegistry,
-  TRANSITIONAL_BUILT_IN_PROVIDER_DRIVER_IDS,
+  OFFICIAL_PLUGIN_DRIVER_IDS,
 } from "./ProviderDriverRegistry.ts";
 import type { BuiltInDriversEnv } from "./builtInDrivers.ts";
 
-describe("ProviderDriverRegistry (Wave 2c)", () => {
-  it.effect(
-    "classifies the 4 core built-in drivers vs 7 transitional drivers and preserves all 11 out of the box",
-    () =>
-      Effect.gen(function* () {
-        const registry = yield* makeProviderDriverRegistry();
-        const entries = yield* registry.listEntries();
+describe("ProviderDriverRegistry", () => {
+  it.effect("starts only the four core drivers before optional driver plugins are installed", () =>
+    Effect.gen(function* () {
+      const registry = yield* makeProviderDriverRegistry();
+      const entries = yield* registry.listEntries();
 
-        const coreIds = entries
-          .filter((e) => e.source === "core")
-          .map((e) => e.driver.driverKind)
-          .sort();
-        const transitionalIds = entries
-          .filter((e) => e.source === "transitional")
-          .map((e) => e.driver.driverKind)
-          .sort();
+      const coreIds = entries
+        .filter((e) => e.source === "core")
+        .map((e) => e.driver.driverKind)
+        .sort();
 
-        expect(coreIds).toEqual([...CORE_BUILT_IN_PROVIDER_DRIVER_IDS].sort());
-        expect(transitionalIds).toEqual([...TRANSITIONAL_BUILT_IN_PROVIDER_DRIVER_IDS].sort());
-        expect(isCoreProviderDriverKind("acpRegistry")).toBe(true);
-        expect(isCoreProviderDriverKind("acp")).toBe(false);
-        expect(isCoreProviderDriverKind("cursor")).toBe(false);
-        expect((yield* registry.list()).length).toBe(11);
-      }),
+      expect(coreIds).toEqual([...CORE_BUILT_IN_PROVIDER_DRIVER_IDS].sort());
+      for (const id of OFFICIAL_PLUGIN_DRIVER_IDS) {
+        expect(yield* registry.get(ProviderDriverKind.make(id))).toBeUndefined();
+      }
+      expect(isCoreProviderDriverKind("acpRegistry")).toBe(true);
+      expect(isCoreProviderDriverKind("acp")).toBe(false);
+      expect(isCoreProviderDriverKind("cursor")).toBe(false);
+      expect((yield* registry.list()).length).toBe(4);
+    }),
   );
 
   it.effect(

@@ -671,7 +671,7 @@ export class RelayEnvironmentPrincipal extends Context.Service<
 const RelayClientBearerAuthorization = HttpApiSecurity.http({ scheme: "bearer" }).pipe(
   HttpApiSecurity.annotate(
     OpenApi.Description,
-    "Clerk session or OAuth bearer token for the signed-in CoByte Connect user.",
+    "Session or OAuth bearer token for the signed-in CoByte Connect user.",
   ),
 );
 
@@ -767,7 +767,7 @@ export const RelayWebClientId = "t3-web" as const;
 export const RelayDpopAccessTokenRequest = Schema.Struct({
   grant_type: Schema.Literal(RelayDpopTokenExchangeGrantType),
   subject_token: TrimmedNonEmptyString.annotate({
-    description: "Clerk bearer token for the signed-in cloud user.",
+    description: "Identity-provider bearer token for the signed-in cloud user.",
   }),
   subject_token_type: Schema.Literal(RelayJwtSubjectTokenType),
   requested_token_type: Schema.Literal(RelayAccessTokenType),
@@ -1004,26 +1004,6 @@ export const RelayHealthResponse = Schema.Struct({
 });
 export type RelayHealthResponse = typeof RelayHealthResponse.Type;
 
-const RelayHealthGroup = HttpApiGroup.make("health")
-  .add(
-    HttpApiEndpoint.get("health", "/health", {
-      success: RelayHealthResponse,
-      error: RelayInternalError,
-    }).annotate(OpenApi.Summary, "Check relay health"),
-  )
-  .annotate(OpenApi.Description, "Service health and readiness.");
-
-const RelayMetadataGroup = HttpApiGroup.make("metadata")
-  .add(
-    HttpApiEndpoint.get("authorizationServer", "/.well-known/oauth-authorization-server", {
-      success: RelayAuthorizationServerMetadata,
-    }).annotate(OpenApi.Summary, "Read OAuth authorization-server metadata"),
-    HttpApiEndpoint.get("protectedResource", "/.well-known/oauth-protected-resource", {
-      success: RelayProtectedResourceMetadata,
-    }).annotate(OpenApi.Summary, "Read OAuth protected-resource metadata"),
-  )
-  .annotate(OpenApi.Description, "OAuth and DPoP discovery metadata.");
-
 export const RelayRegisterDeviceEndpoint = HttpApiEndpoint.post(
   "registerDevice",
   "/v1/mobile/devices",
@@ -1165,10 +1145,10 @@ export const RelayExchangeDpopAccessTokenEndpoint = HttpApiEndpoint.post(
     error: RelayAuthAndInternalErrors,
   },
 )
-  .annotate(OpenApi.Summary, "Exchange a Clerk token for a DPoP access token")
+  .annotate(OpenApi.Summary, "Exchange a subject token for a DPoP access token")
   .annotate(
     OpenApi.Description,
-    "Bootstrap endpoint. Send the DPoP proof JWT in the dpop header and the Clerk token in subject_token. The returned access token is bound to the proof key.",
+    "Bootstrap endpoint. Send the DPoP proof JWT in the dpop header and the identity-provider token in subject_token. The returned access token is bound to the proof key.",
   );
 
 const RelayTokenGroup = HttpApiGroup.make("token")
@@ -1288,62 +1268,11 @@ const RelayServerGroup = HttpApiGroup.make("server")
   .annotate(OpenApi.Description, "Environment-authenticated activity publication.")
   .middleware(RelayEnvironmentAuth);
 
-// Path token authenticates; forward raw bytes for signature verification.
-// endpointKey is the managed endpoint hash, not the account-linkable environment id.
-const RelayHookParams = Schema.Struct({
-  endpointKey: Schema.String,
-  hookId: Schema.String,
-  token: Schema.String,
-});
-const RELAY_HOOK_PATH = "/v1/hooks/:endpointKey/:hookId/:token";
-const relayHookEndpoint = { params: RelayHookParams } as const;
-const RelayHooksGroup = HttpApiGroup.make("hooks")
-  .add(
-    HttpApiEndpoint.post("forwardPost", RELAY_HOOK_PATH, relayHookEndpoint),
-    HttpApiEndpoint.put("forwardPut", RELAY_HOOK_PATH, relayHookEndpoint),
-    HttpApiEndpoint.patch("forwardPatch", RELAY_HOOK_PATH, relayHookEndpoint),
-    HttpApiEndpoint.get("forwardGet", RELAY_HOOK_PATH, relayHookEndpoint),
-  )
-  .annotate(OpenApi.Description, "Forward webhook requests to an environment.");
-
-export const RelayMobileTelemetrySignal = Schema.Literals(["logs", "metrics", "traces"]);
-export type RelayMobileTelemetrySignal = typeof RelayMobileTelemetrySignal.Type;
-
-// expo-observe appends `<easProjectId>/v1/<signal>` to its endpoint URL and cannot send credentials.
-const RelayMobileTelemetryParams = Schema.Struct({
-  projectId: Schema.String.check(Schema.isGUID()),
-  signal: RelayMobileTelemetrySignal,
-});
-const RelayMobileTelemetryGroup = HttpApiGroup.make("mobileTelemetry")
-  .add(
-    HttpApiEndpoint.post("ingest", "/v1/mobile/observe/:projectId/v1/:signal", {
-      params: RelayMobileTelemetryParams,
-    }),
-  )
-  .annotate(OpenApi.Description, "Receive mobile app telemetry from expo-observe.");
-
-// Clerk signs with Svix headers; the handler reads raw bytes to verify the signature.
-const RelayAccountWebhooksGroup = HttpApiGroup.make("accountWebhooks")
-  .add(HttpApiEndpoint.post("clerk", "/v1/webhooks/clerk"))
-  .annotate(OpenApi.Description, "Receive Clerk account lifecycle events.");
-
-export const RelayApi = HttpApi.make("RelayApi")
-  .add(
-    RelayHealthGroup,
-    RelayMetadataGroup,
-    RelayMobileGroup,
-    RelayClientGroup,
-    RelayTokenGroup,
-    RelayDpopClientGroup,
-    RelayServerGroup,
-    RelayHooksGroup,
-    RelayMobileTelemetryGroup,
-    RelayAccountWebhooksGroup,
-  )
-  .annotate(OpenApi.Title, "CoByte Relay API")
-  .annotate(OpenApi.Version, "1.0.0")
-  .annotate(
-    OpenApi.Description,
-    "Control-plane API for linking CoByte environments, connecting authorized clients, and publishing agent activity.",
-  );
-export type RelayApi = typeof RelayApi;
+/** Typed relay operations called by CoByte client and environment processes. */
+export const RelayClientApi = HttpApi.make("RelayClientApi").add(
+  RelayMobileGroup,
+  RelayClientGroup,
+  RelayTokenGroup,
+  RelayDpopClientGroup,
+  RelayServerGroup,
+);

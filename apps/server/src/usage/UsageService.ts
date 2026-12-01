@@ -36,7 +36,8 @@ import { writeFileStringAtomically } from "@cobyte/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@cobyte/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
+import type { AnyProviderDriver } from "@cobyte/provider-core/server/driver";
+import { ProviderDriverRegistry } from "../provider/ProviderDriverRegistry.ts";
 import type { ProviderDriver } from "@cobyte/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@cobyte/provider-core/server/instanceEnvironment";
 import type {
@@ -109,36 +110,52 @@ const STALE_TEMP_DIRECTORY_MS = 60 * 60 * 1000;
 
 const TRANSCRIPT_READ_CONCURRENCY = 4;
 
-const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
-  driver.usage?.kind === "transcripts"
-    ? [
-        {
-          driver,
-          reader: {
-            ...driver.usage,
-            format:
-              driver.usage.provider === "codex"
-                ? (codexEstimateFormat as TranscriptUsageFormat<unknown>)
-                : driver.usage.format,
+function indexUsageDrivers<R>(drivers: ReadonlyArray<AnyProviderDriver<unknown, R>>) {
+  const transcriptReaders = drivers.flatMap((driver) =>
+    driver.usage?.kind === "transcripts"
+      ? [
+          {
+            driver,
+            reader: {
+              ...driver.usage,
+              format:
+                driver.usage.provider === "codex"
+                  ? (codexEstimateFormat as TranscriptUsageFormat<unknown>)
+                  : driver.usage.format,
+            },
           },
-        },
-      ]
-    : [],
-);
+        ]
+      : [],
+  );
 
-const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
-  driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
-);
+  const scanReaders = drivers.flatMap((driver) =>
+    driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
+  );
 
-const providerRateModels = new Map(
-  BUILT_IN_USAGE_DRIVERS.flatMap(({ usage }) =>
-    usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
-  ),
-);
+  const providerRateModels = new Map(
+    drivers.flatMap(({ usage }) =>
+      usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
+    ),
+  );
 
-const transcriptFormats = new Map(
-  transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
-);
+  const transcriptFormats = new Map(
+    transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
+  );
+
+  const sharedSessionProviders: ReadonlySet<UsageProviderKind> = new Set(
+    transcriptReaders.flatMap(({ reader }) =>
+      reader.format.sharedSessionsAcrossFiles ? [reader.provider] : [],
+    ),
+  );
+
+  return {
+    transcriptReaders,
+    scanReaders,
+    transcriptFormats,
+    providerRateModels,
+    sharedSessionProviders,
+  };
+}
 
 interface TranscriptSource {
   readonly instanceIds: string[];
@@ -167,14 +184,9 @@ function isLaterRead(a: CachedFile, b: CachedFile): boolean {
   return a.mtimeMs > b.mtimeMs || (a.mtimeMs === b.mtimeMs && a.size > b.size);
 }
 
-const sharedSessionProviders: ReadonlySet<UsageProviderKind> = new Set(
-  transcriptReaders.flatMap(({ reader }) =>
-    reader.format.sharedSessionsAcrossFiles ? [reader.provider] : [],
-  ),
-);
-
 // Only shared sessions need cross-file dedupe; per-file occurrence counts make other keys unique.
 function sharedSessions(
+  sharedSessionProviders: ReadonlySet<UsageProviderKind>,
   files: readonly { readonly records: readonly UsageRecord[] }[],
 ): ReadonlySet<string> {
   const firstFile = new Map<string, number>();
@@ -231,7 +243,9 @@ export class UsageService extends Context.Service<
   }
 >()("cobyte/usage/UsageService") {}
 
-export const make = Effect.gen(function* () {
+export const make = Effect.fn("UsageService.make")(function* <R>(
+  getDrivers: Effect.Effect<ReadonlyArray<AnyProviderDriver<unknown, R>>>,
+) {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const crypto = yield* Digest.Digest;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -268,7 +282,7 @@ export const make = Effect.gen(function* () {
   const hostname = yield* HostProcess.Hostname;
   const estimateStore = yield* UsageEstimateStore.UsageEstimateStore;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
-  const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
+  const readerContext = yield* Effect.context<R>();
 
   const fileCache: ScanCache = new Map();
   // Reads from concurrent windows can still hold the original record after it is corrected.
@@ -483,6 +497,7 @@ export const make = Effect.gen(function* () {
   });
 
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
+    transcriptReaders: ReturnType<typeof indexUsageDrivers<R>>["transcriptReaders"],
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
@@ -581,7 +596,10 @@ export const make = Effect.gen(function* () {
         cacheDirty = document !== null;
       }
       if (document === null) return;
-      const decoded = decodeScanCache(document, transcriptFormats);
+      const decoded = decodeScanCache(
+        document,
+        indexUsageDrivers(yield* getDrivers).transcriptFormats,
+      );
       for (const [path, entry] of decoded) fileCache.set(path, entry);
       const saved = (document as { readonly files?: unknown }).files;
       const complete =
@@ -954,6 +972,7 @@ export const make = Effect.gen(function* () {
   });
 
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
+    scanReaders: ReturnType<typeof indexUsageDrivers<R>>["scanReaders"],
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
     windowStartMs: number,
     settings: ServerSettingsValue,
@@ -1053,6 +1072,13 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     provisional: boolean,
   ) {
+    const {
+      transcriptReaders,
+      scanReaders,
+      transcriptFormats,
+      providerRateModels,
+      sharedSessionProviders,
+    } = indexUsageDrivers(yield* getDrivers);
     if (input.sinceDay > input.untilDay) {
       return yield* new UsageReadError({
         reason: "invalidWindow",
@@ -1146,9 +1172,12 @@ export const make = Effect.gen(function* () {
     );
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
-      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
-        Effect.provideContext(readerContext),
-      );
+      const resolved = yield* resolveTranscriptDirs(
+        transcriptReaders,
+        settings,
+        retentionCutoffMs,
+        awaitRefresh,
+      ).pipe(Effect.provideContext(readerContext));
       const relevantDirs =
         scopedProviders === undefined
           ? resolved.dirs
@@ -1166,6 +1195,7 @@ export const make = Effect.gen(function* () {
         [
           fromMemory ? loadSavedRates : provisional ? ensureRates(false) : Effect.void,
           collectDirs(
+            scanReaders,
             resolved,
             scanWindowStartMs,
             settings,
@@ -1392,7 +1422,7 @@ export const make = Effect.gen(function* () {
         cacheDirty = true;
       }
     }
-    const crossFileSessions = sharedSessions(filesByDir.flat());
+    const crossFileSessions = sharedSessions(sharedSessionProviders, filesByDir.flat());
     const subscriptionSources: SubscriptionUsageSource[] = [];
 
     for (const [
@@ -1732,4 +1762,7 @@ export const make = Effect.gen(function* () {
   return { readSummary, refreshRates, awaitPersisted } as const;
 });
 
-export const layer = Layer.effect(UsageService, make);
+export const layer = Layer.effect(
+  UsageService,
+  Effect.flatMap(ProviderDriverRegistry, (registry) => make(registry.listUsageDrivers())),
+);

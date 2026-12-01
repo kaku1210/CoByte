@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  ClerkPublishableKeyFrontendApiError,
-  clerkFrontendApiHostnameFromPublishableKey,
-  clerkFrontendApiUrlFromPublishableKey,
+  IdentityPublishableKeyFrontendApiError,
+  identityFrontendApiHostnameFromPublishableKey,
+  identityFrontendApiUrlFromPublishableKey,
 } from "./relayAuth.ts";
 
-const clerkPublishableKey = (hostname: string): string => `pk_test_${btoa(`${hostname}$`)}`;
+const identityPublishableKey = (hostname: string): string => `pk_test_${btoa(`${hostname}$`)}`;
 
 const captureError = (run: () => unknown): unknown => {
   try {
@@ -18,30 +18,32 @@ const captureError = (run: () => unknown): unknown => {
 };
 
 describe("Clerk relay auth", () => {
-  it("derives a custom Frontend API hostname from a Clerk publishable key", () => {
+  it("derives a custom Frontend API hostname from a identity publishable key", () => {
     expect(
-      clerkFrontendApiHostnameFromPublishableKey(clerkPublishableKey("clerk.cobyte.didyou.eat")),
+      identityFrontendApiHostnameFromPublishableKey(
+        identityPublishableKey("clerk.cobyte.didyou.eat"),
+      ),
     ).toBe("clerk.cobyte.didyou.eat");
     expect(
-      clerkFrontendApiUrlFromPublishableKey(clerkPublishableKey("clerk.cobyte.didyou.eat")),
+      identityFrontendApiUrlFromPublishableKey(identityPublishableKey("clerk.cobyte.didyou.eat")),
     ).toBe("https://clerk.cobyte.didyou.eat");
   });
 
   it("reports semantic frontend API failures without inventing a cause", () => {
-    const emptyError = captureError(() => clerkFrontendApiUrlFromPublishableKey("pk_test_"));
+    const emptyError = captureError(() => identityFrontendApiUrlFromPublishableKey("pk_test_"));
     const pathFrontendApi = "clerk.cobyte.didyou.eat/path";
     const pathError = captureError(() =>
-      clerkFrontendApiUrlFromPublishableKey(clerkPublishableKey(pathFrontendApi)),
+      identityFrontendApiUrlFromPublishableKey(identityPublishableKey(pathFrontendApi)),
     );
 
-    expect(emptyError).toBeInstanceOf(ClerkPublishableKeyFrontendApiError);
+    expect(emptyError).toBeInstanceOf(IdentityPublishableKeyFrontendApiError);
     expect(emptyError).toMatchObject({
       keyPrefix: "pk_test",
       frontendApi: "",
       reason: "empty",
     });
     expect((emptyError as Error & { cause?: unknown }).cause).toBeUndefined();
-    expect(pathError).toBeInstanceOf(ClerkPublishableKeyFrontendApiError);
+    expect(pathError).toBeInstanceOf(IdentityPublishableKeyFrontendApiError);
     expect(pathError).toMatchObject({
       keyPrefix: "pk_test",
       frontendApi: pathFrontendApi,

@@ -19,7 +19,7 @@ import { fromYaml } from "@cobyte/shared/schemaYaml";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import { type DesktopBuildInfo, LOCAL_PACKAGE_INFO_FILE } from "@cobyte/contracts";
 import * as DateTime from "effect/DateTime";
-import { clerkFrontendApiHostnameFromPublishableKey } from "@cobyte/shared/relayAuth";
+import { identityFrontendApiHostnameFromPublishableKey } from "@cobyte/shared/relayAuth";
 import { resolveSpawnCommand } from "@cobyte/shared/shell";
 import rootPackageJson from "../package.json" with { type: "json" };
 import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
@@ -588,7 +588,8 @@ const desktopBuildInputArtifactNames = {
 const BUNDLE_SELF_CONTAINED_SENTINEL = "effect";
 
 const BUNDLE_SELF_CHECK_TIMEOUT = Duration.seconds(120);
-const WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT = Duration.seconds(30);
+// On Windows the native process can take over 50 seconds to exit cleanly after FileFinder.destroy().
+const WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT = Duration.seconds(90);
 
 const WINDOWS_PRIMARY_FFF_PROBE_SOURCE = `
 const { join } = await import("node:path");
@@ -1024,14 +1025,12 @@ interface StagePackageJson {
 export const STAGE_INSTALL_ARGS = ["install", "--prod"] as const;
 export const DESKTOP_ELECTRON_LANGUAGES = ["en-US"] as const;
 export const DESKTOP_FILE_EXCLUSIONS = [
-  // Cursor walks from argv[1] to platform assets; helpers and native addons need real paths outside ASAR.
-  "!**/node_modules/@cursor/sdk-*/**/*",
-  "!apps/desktop/prod-resources/cursor-sdk",
-  "!apps/desktop/prod-resources/cursor-sdk/**/*",
   // The installed Claude CLI is supplied explicitly; exclude optional bundled executables, retaining SDK JavaScript.
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   "!**/*.map",
   "!**/*.d.cts",
+  "!pnpm-workspace.yaml",
+  "!pnpm-lock.yaml",
   "!**/*.patch",
   "!**/*.pdb",
   "!**/*.glb",
@@ -1093,8 +1092,6 @@ export const WINDOWS_SERVER_ASAR_UNPACK_GLOBS = [
 ] as const;
 // Keep sidecar exclusions aligned with the app; .bin symlinks are unused and unsupported by ASAR extraction.
 export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
-  "**/node_modules/@cursor/sdk-*",
-  "**/node_modules/@cursor/sdk-*/**",
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*",
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*/**",
   "**/node_modules/node-pty/third_party/conpty",
@@ -1157,10 +1154,6 @@ export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/bundled-plugins",
     to: "bundled-plugins",
-  },
-  {
-    from: "apps/desktop/prod-resources/cursor-sdk",
-    to: "node_modules/@cursor",
   },
   {
     from: "apps/desktop/prod-resources/resource-monitor",
@@ -1347,7 +1340,7 @@ export function resolveMacPasskeySigningConfiguration(
     }
     let hostname: string;
     try {
-      hostname = clerkFrontendApiHostnameFromPublishableKey(publishableKey);
+      hostname = identityFrontendApiHostnameFromPublishableKey(publishableKey);
     } catch (cause) {
       throw new InvalidMacPasskeyPublishableKeyError({ cause });
     }
@@ -1514,23 +1507,6 @@ export function resolveMergedStageDependencies(input: {
     ...resolveFffNativeDependencies(input.platform, input.arch, input.fffNodeVersion),
   };
 }
-
-/** Cursor's helper lookup falls through the archive to this real resources tree. */
-export const stageCursorSdkPlatformPackages = Effect.fn("stageCursorSdkPlatformPackages")(
-  function* (nodeModulesDir: string, destination: string) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    yield* fs.makeDirectory(destination, { recursive: true });
-    const sdkDirectory = path.join(nodeModulesDir, "@cursor/sdk");
-    if (!(yield* fs.exists(sdkDirectory))) return;
-    const cursorDirectory = path.dirname(yield* fs.realPath(sdkDirectory));
-    for (const name of yield* fs.readDirectory(cursorDirectory)) {
-      if (!name.startsWith("sdk-")) continue;
-      const source = yield* fs.realPath(path.join(cursorDirectory, name));
-      yield* fs.copy(source, path.join(destination, name));
-    }
-  },
-);
 
 export interface PlatformNativeArtifact {
   readonly packageName: string;
@@ -1853,6 +1829,7 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
   repoRoot: string,
   appVersion: string,
   verbose: boolean,
+  targetPlatform?: typeof BuildPlatform.Type,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1878,7 +1855,11 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd: repoRoot,
             shell: spawnCommand.shell,
-            env: { APP_VERSION: appVersion },
+            env: {
+              APP_VERSION: appVersion,
+              COBYTE_DESKTOP_DISTRIBUTION: "true",
+              ...(targetPlatform ? { COBYTE_DESKTOP_PLATFORM: targetPlatform } : {}),
+            },
             extendEnv: true,
           }),
           { label: "vp run build:desktop", verbose },
@@ -2860,7 +2841,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     // Disable smart unpack so native packages' JS/metadata stay archived and avoid slowing NSIS with loose files.
     ...(platform === "win"
       ? { asar: { smartUnpack: false }, asarUnpack: [WINDOWS_NATIVE_ASAR_UNPACK_GLOB] }
-      : { asarUnpack: ["**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}"] }),
+      : {}),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
@@ -3238,6 +3219,15 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     arch: input.arch === "universal" ? "x64" : input.arch,
   });
 
+  // Installation settings contain build-only overrides for the full monorepo.
+  for (const file of [
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    "node_modules/.pnpm/lock.yaml",
+    "node_modules/.pnpm-workspace-state-v1.json",
+  ]) {
+    yield* fs.remove(path.join(serverStageDir, file), { force: true });
+  }
   yield* Effect.log("[desktop-artifact] Packing server.asar...");
   yield* fs.makeDirectory(path.dirname(input.asarPath), { recursive: true });
   yield* packWindowsServerAsar({
@@ -3843,7 +3833,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
+    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose, options.platform);
   }
 
   const requiredBuildInputs = [
@@ -3997,6 +3987,19 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* fs.copy(repoBundledPluginsDir, path.join(stageProdResourcesDir, "bundled-plugins"));
   }
 
+  const pluginRegistryDir = yield* Config.String("COBYTE_PLUGIN_REGISTRY_DIR").pipe(
+    Config.withDefault(""),
+  );
+  const registryDirectory = pluginRegistryDir || path.join(repoRoot, "release/plugins");
+  if (pluginRegistryDir || (yield* fs.exists(path.join(registryDirectory, "registry.json")))) {
+    for (const file of ["registry-public.pem", "registry.json"]) {
+      yield* fs.copyFile(
+        path.join(registryDirectory, file),
+        path.join(stageProdResourcesDir, "bundled-plugins", file),
+      );
+    }
+  }
+
   const configuredMacPasskeySigning =
     options.platform === "mac" && options.signed
       ? yield* Effect.try({
@@ -4147,13 +4150,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       verbose: options.verbose,
     });
   }
-  yield* stageCursorSdkPlatformPackages(
-    path.join(
-      options.platform === "win" ? path.join(stageRoot, "server") : stageAppDir,
-      "node_modules",
-    ),
-    path.join(stageProdResourcesDir, "cursor-sdk"),
-  );
   if (
     options.wslRuntime !== undefined &&
     bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime })

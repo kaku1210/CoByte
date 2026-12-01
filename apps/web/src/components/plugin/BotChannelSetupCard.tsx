@@ -40,6 +40,7 @@ export type OfficialChannelPluginId =
   | "builtin.channel-wecom";
 
 export interface BotChannelCatalogItem {
+  readonly transportPluginId?: string;
   readonly pluginId: string;
   readonly name: string;
   readonly official: boolean;
@@ -237,6 +238,8 @@ export function isOfficialBotChannelId(pluginId: string): pluginId is OfficialCh
 }
 
 export function BotChannelSetupCard({
+  needsInstall,
+  onToggleEnabled,
   pluginId,
   channel,
   detail,
@@ -252,6 +255,8 @@ export function BotChannelSetupCard({
 }: {
   readonly pluginId: OfficialChannelPluginId;
   readonly channel: BotChannelCatalogItem;
+  readonly needsInstall: boolean;
+  readonly onToggleEnabled: () => Promise<void>;
   readonly detail: OfficialChannelStatusDetail | null;
   readonly activeBotId: string | undefined;
   readonly environmentId: EnvironmentId | null;
@@ -332,32 +337,6 @@ export function BotChannelSetupCard({
     } catch {
       // Ignore clipboard failures in headless browsers.
     }
-  };
-
-  const handleToggleEnabled = async () => {
-    if (!environmentId) return;
-    onBusyChange(true);
-    const nextEnabled = !channel.enabled;
-    const res = await runInvoke({
-      environmentId,
-      input: {
-        pluginId: "builtin.control-plane",
-        method: "setEnabled",
-        payload: {
-          pluginId,
-          enabled: nextEnabled,
-          expectedMtimeMs: configMtimeMs,
-        },
-      },
-    });
-    if (AsyncResult.isSuccess(res)) {
-      onSuccess(nextEnabled ? gt("Official channel enabled.") : gt("Official channel disabled."));
-      onConfigSaved();
-      await onReload();
-    } else {
-      onError(gt("Failed to update channel enabled state."));
-    }
-    onBusyChange(false);
   };
 
   const canBrowseLocalFolder = canPickDesktopFolder();
@@ -686,10 +665,16 @@ export function BotChannelSetupCard({
             size="xs"
             variant={channel.enabled ? "outline" : "default"}
             disabled={busy || !environmentId}
-            onClick={() => void handleToggleEnabled()}
+            onClick={() => void onToggleEnabled()}
           >
             <PowerIcon className="size-3.5" />
-            {channel.enabled ? <T>Disable</T> : <T>Enable</T>}
+            {channel.enabled ? (
+              <T>Disable</T>
+            ) : needsInstall ? (
+              gt("Install and enable")
+            ) : (
+              <T>Enable</T>
+            )}
           </Button>
         </div>
       </div>

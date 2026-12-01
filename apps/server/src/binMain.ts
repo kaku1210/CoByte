@@ -31,11 +31,11 @@ export async function runCliCommand() {
     const { runNativeSpeechWorker } = await import("./speech/native.ts");
     await runNativeSpeechWorker(mode, process.argv[4]);
   } else if (command === "__cursor-sdk-worker") {
-    const [NodeServices, { runCursorSdkWorker }] = await Promise.all([
-      import("@effect/platform-node/NodeServices"),
-      import("@cobyte/provider-cursor/server/worker"),
-    ]);
-    await runCursorSdkWorker(NodeServices.layer);
+    // SEA runs the authenticated plugin worker using its embedded Node runtime.
+    const { pathToFileURL } = await import("node:url");
+    const worker = process.argv[3];
+    if (!worker) throw new Error("Missing Cursor plugin worker path.");
+    await import(pathToFileURL(worker).href);
   } else {
     enableCliCompileCache();
     // Windows desktop launches without stdin; attach before reading, except on fast paths using pipes.

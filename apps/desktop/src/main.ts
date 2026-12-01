@@ -38,7 +38,7 @@ import * as DesktopAppActivation from "./app/DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
-// cobyte-idea-sync:wave1-core-slimming -- retired DesktopClerk
+// cobyte-idea-sync:wave1-core-slimming -- retired hosted desktop identity client
 import * as DesktopCliCommand from "./app/DesktopCliCommand.ts";
 import * as DesktopWindowsDefenderExclusions from "./app/DesktopWindowsDefenderExclusions.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
@@ -235,7 +235,7 @@ const layerDesktopApplication = Layer.mergeAll(
   Layer.provideMerge(layerDesktopLocalEnvironmentAuth),
 );
 
-// cobyte-idea-sync:wave1-core-slimming -- retired DesktopClerk runtime layer
+// cobyte-idea-sync:wave1-core-slimming -- retired hosted desktop identity client runtime layer
 const layerDesktopApplicationRuntime = layerDesktopApplication.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   Layer.provideMerge(NodeHttpClient.layerUndici),

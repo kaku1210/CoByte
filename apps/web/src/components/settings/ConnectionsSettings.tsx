@@ -95,7 +95,7 @@ import {
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
-import { RemoveCoByteConnectEnvironmentDialog } from "../clerk/RemoveCoByteConnectEnvironmentDialog";
+import { RemoveCoByteConnectEnvironmentDialog } from "../managedAuth/RemoveCoByteConnectEnvironmentDialog";
 import { authEnvironment } from "~/state/auth";
 import { environmentCatalog } from "~/connection/catalog";
 import {

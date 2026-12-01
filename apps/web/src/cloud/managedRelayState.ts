@@ -18,7 +18,7 @@ import {
   type RelayClientDeviceRecord,
   type RelayClientEnvironmentRecord,
   type RelayCoByteChatLinkResponse,
-} from "@cobyte/contracts/relay";
+} from "@cobyte/contracts/relay/client";
 import type { EnvironmentId } from "@cobyte/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

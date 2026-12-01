@@ -1,6 +1,6 @@
 import {
   RelayAccessTokenType,
-  RelayApi,
+  RelayClientApi,
   type RelayClientEnvironmentRecord,
   type RelayClientDeviceRecord,
   RelayConnectEnvironmentEndpoint,
@@ -30,7 +30,7 @@ import {
   RelayProtectedError,
   type RelayProtectedError as RelayProtectedErrorType,
   RelayUnregisterDeviceEndpoint,
-} from "@cobyte/contracts/relay";
+} from "@cobyte/contracts/relay/client";
 import { encodeOAuthScope, oauthScopeSetEquals } from "@cobyte/shared/oauthScope";
 import { decodeRelayJwt } from "@cobyte/shared/relayJwt";
 import { withRelayClientTracing } from "@cobyte/shared/relayTracing";
@@ -380,57 +380,57 @@ export class ManagedRelayClient extends Context.Service<
   {
     readonly relayUrl: string;
     readonly listEnvironments: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
     }) => Effect.Effect<ReadonlyArray<RelayClientEnvironmentRecord>, ManagedRelayClientError>;
     readonly listDevices: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
     }) => Effect.Effect<ReadonlyArray<RelayClientDeviceRecord>, ManagedRelayClientError>;
     readonly createEnvironmentLinkChallenge: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly payload: RelayEnvironmentLinkChallengeRequest;
     }) => Effect.Effect<RelayEnvironmentLinkChallengeResponse, ManagedRelayClientError>;
     readonly linkEnvironment: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly payload: RelayEnvironmentLinkRequest;
     }) => Effect.Effect<RelayEnvironmentLinkResponse, ManagedRelayClientError>;
     readonly unlinkEnvironment: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
     readonly getCoByteChatLink: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
     }) => Effect.Effect<RelayCoByteChatLinkResponse, ManagedRelayClientError>;
     readonly createCoByteChatLinkRequest: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
     }) => Effect.Effect<RelayCoByteChatLinkRequestResponse, ManagedRelayClientError>;
     readonly unlinkCoByteChat: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
     readonly getEnvironmentStatus: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
     }) => Effect.Effect<RelayEnvironmentStatusResponse, ManagedRelayClientError>;
     readonly connectEnvironment: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
       readonly deviceId?: string;
     }) => Effect.Effect<RelayEnvironmentConnectResponse, ManagedRelayClientError>;
     readonly registerDevice: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly payload: RelayDeviceRegistrationRequest;
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
     readonly unregisterDevice: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly deviceId: string;
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
     readonly registerLiveActivity: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly payload: RelayLiveActivityRegistrationRequest;
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
     readonly getAgentActivitySnapshot: (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
     }) => Effect.Effect<RelayAgentActivitySnapshotResponse, ManagedRelayClientError>;
     readonly resetTokenCache: Effect.Effect<void>;
   }
@@ -526,15 +526,15 @@ function tokenMatches(
 }
 
 const relayAccountId = Effect.fn("clientRuntime.managedRelay.relayAccountId")(function* (
-  clerkToken: string,
+  identityToken: string,
 ) {
-  const claims = yield* decodeRelayJwt(clerkToken).pipe(Effect.option);
+  const claims = yield* decodeRelayJwt(identityToken).pipe(Effect.option);
   const sub = Option.isSome(claims) ? claims.value.sub : undefined;
   return typeof sub === "string" && sub.length > 0 ? Option.some(sub) : Option.none<string>();
 });
 
-function bearerHeaders(clerkToken: string) {
-  return { authorization: `Bearer ${clerkToken}` };
+function bearerHeaders(identityToken: string) {
+  return { authorization: `Bearer ${identityToken}` };
 }
 
 function dpopHeaders(authorization: ManagedRelayAuthorization) {
@@ -584,12 +584,12 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     return disabledManagedRelayClient(options.relayUrl);
   }
   const signer = yield* ManagedRelayDpopSigner;
-  const client = yield* HttpApiClient.make(RelayApi, { baseUrl: relayUrl });
+  const client = yield* HttpApiClient.make(RelayClientApi, { baseUrl: relayUrl });
   const initialTokens = options.accessTokenStore ? yield* options.accessTokenStore.load : [];
   const cachedTokens = yield* SynchronizedRef.make<
     ReadonlyArray<ManagedRelayAccessTokenCacheEntry>
   >(initialTokens.filter((token) => token.clientId === options.clientId));
-  const urlBuilder = HttpApiClient.urlBuilder(RelayApi, { baseUrl: relayUrl });
+  const urlBuilder = HttpApiClient.urlBuilder(RelayClientApi, { baseUrl: relayUrl });
 
   type DpopProofTarget = Pick<ManagedRelayDpopProofInput, "method" | "url">;
   const dpopProofTargets = {
@@ -629,7 +629,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
 
   const exchangeAccessToken = Effect.fn("clientRuntime.managedRelay.exchangeAccessToken")(
     function* (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
     }) {
       yield* Effect.annotateCurrentSpan({
@@ -648,7 +648,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
           headers: { dpop: proof },
           payload: {
             grant_type: RelayDpopTokenExchangeGrantType,
-            subject_token: input.clerkToken,
+            subject_token: input.identityToken,
             subject_token_type: RelayJwtSubjectTokenType,
             requested_token_type: RelayAccessTokenType,
             resource: relayUrl,
@@ -672,7 +672,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
 
   const obtainAccessToken = Effect.fn("clientRuntime.managedRelay.obtainAccessToken")(
     function* (input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly thumbprint: string;
     }) {
@@ -681,7 +681,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
         "relay.scopes": input.scopes.join(" "),
       });
       const nowMillis = yield* Clock.currentTimeMillis;
-      const accountId = yield* relayAccountId(input.clerkToken);
+      const accountId = yield* relayAccountId(input.identityToken);
       if (Option.isNone(accountId)) {
         yield* Effect.annotateCurrentSpan({
           "relay.token_cache.result": "bypass",
@@ -754,7 +754,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
   );
 
   const authorize = Effect.fn("clientRuntime.managedRelay.authorize")(function* (input: {
-    readonly clerkToken: string;
+    readonly identityToken: string;
     readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
     readonly target: DpopProofTarget;
   }) {
@@ -766,7 +766,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     });
     const thumbprint = yield* signer.thumbprint;
     const token = yield* obtainAccessToken({
-      clerkToken: input.clerkToken,
+      identityToken: input.identityToken,
       scopes: input.scopes,
       thumbprint,
     });
@@ -799,7 +799,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
 
   const runDpopRequest = <A>(
     input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
       readonly target: DpopProofTarget;
     },
@@ -838,7 +838,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
 
   const mobileRegistrationRequest = <A>(
     input: {
-      readonly clerkToken: string;
+      readonly identityToken: string;
       readonly target: DpopProofTarget;
     },
     request: (
@@ -858,7 +858,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     listEnvironments: Effect.fnUntraced(
       function* (input) {
         return yield* client.client
-          .listEnvironments({ headers: bearerHeaders(input.clerkToken) })
+          .listEnvironments({ headers: bearerHeaders(input.identityToken) })
           .pipe(
             Effect.map((response) => response.environments),
             Effect.mapError(relayRequestError("list relay-managed environments")),
@@ -872,7 +872,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* client.client
           .listDevicesV2({
-            headers: bearerHeaders(input.clerkToken),
+            headers: bearerHeaders(input.identityToken),
           })
           .pipe(
             Effect.map((response) => response.devices),
@@ -887,7 +887,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* client.client
           .createEnvironmentLinkChallenge({
-            headers: bearerHeaders(input.clerkToken),
+            headers: bearerHeaders(input.identityToken),
             payload: input.payload,
           })
           .pipe(
@@ -902,7 +902,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* client.client
           .linkEnvironment({
-            headers: bearerHeaders(input.clerkToken),
+            headers: bearerHeaders(input.identityToken),
             payload: input.payload,
           })
           .pipe(
@@ -917,7 +917,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* client.client
           .unlinkEnvironment({
-            headers: bearerHeaders(input.clerkToken),
+            headers: bearerHeaders(input.identityToken),
             params: { environmentId: input.environmentId },
           })
           .pipe(
@@ -931,7 +931,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     getCoByteChatLink: Effect.fnUntraced(
       function* (input) {
         return yield* client.client
-          .getCoByteChatLink({ headers: bearerHeaders(input.clerkToken) })
+          .getCoByteChatLink({ headers: bearerHeaders(input.identityToken) })
           .pipe(
             Effect.mapError(relayRequestError("read linked CoByte Chat account")),
             timeoutRelayRequest("Relay CoByte Chat link lookup"),
@@ -943,7 +943,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     createCoByteChatLinkRequest: Effect.fnUntraced(
       function* (input) {
         return yield* client.client
-          .createCoByteChatLinkRequest({ headers: bearerHeaders(input.clerkToken) })
+          .createCoByteChatLinkRequest({ headers: bearerHeaders(input.identityToken) })
           .pipe(
             Effect.mapError(relayRequestError("start CoByte Chat linking")),
             timeoutRelayRequest("Relay CoByte Chat link request"),
@@ -955,7 +955,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     unlinkCoByteChat: Effect.fnUntraced(
       function* (input) {
         return yield* client.client
-          .unlinkCoByteChat({ headers: bearerHeaders(input.clerkToken) })
+          .unlinkCoByteChat({ headers: bearerHeaders(input.identityToken) })
           .pipe(
             Effect.mapError(relayRequestError("unlink CoByte Chat account")),
             timeoutRelayRequest("Relay CoByte Chat unlinking"),
@@ -971,7 +971,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
         });
         return yield* runDpopRequest(
           {
-            clerkToken: input.clerkToken,
+            identityToken: input.identityToken,
             scopes: input.scopes,
             target: dpopProofTargets.getEnvironmentStatus(input.environmentId),
           },
@@ -997,7 +997,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
         });
         return yield* runDpopRequest(
           {
-            clerkToken: input.clerkToken,
+            identityToken: input.identityToken,
             scopes: input.scopes,
             target: dpopProofTargets.connectEnvironment(input.environmentId),
           },
@@ -1026,7 +1026,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* mobileRegistrationRequest(
           {
-            clerkToken: input.clerkToken,
+            identityToken: input.identityToken,
             target: dpopProofTargets.registerDevice(),
           },
           (authorization) =>
@@ -1048,7 +1048,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* mobileRegistrationRequest(
           {
-            clerkToken: input.clerkToken,
+            identityToken: input.identityToken,
             target: dpopProofTargets.unregisterDevice(input.deviceId),
           },
           (authorization) =>
@@ -1070,7 +1070,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* mobileRegistrationRequest(
           {
-            clerkToken: input.clerkToken,
+            identityToken: input.identityToken,
             target: dpopProofTargets.getAgentActivitySnapshot(),
           },
           (authorization) =>
@@ -1091,7 +1091,7 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       function* (input) {
         return yield* mobileRegistrationRequest(
           {
-            clerkToken: input.clerkToken,
+            identityToken: input.identityToken,
             target: dpopProofTargets.registerLiveActivity(),
           },
           (authorization) =>

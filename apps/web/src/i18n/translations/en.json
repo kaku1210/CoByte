@@ -6121,9 +6121,7 @@
   "7f5a37821edc1814": "Allowed",
   "86a2917f997a6e61": "Allow",
   "40baaf84b74b6875": "Could not check permissions. We'll try again automatically.",
-  "0d16b572a3650618": "Official channel enabled.",
-  "1e22dea4ca085d3c": "Official channel disabled.",
-  "a01098e9e927f3ad": "Failed to update channel enabled state.",
+  "a101846bfdf8205f": "Install and enable",
   "2110050aa49f5b82": "Detected local QQ Official Bot configuration (read-only).",
   "2ab56dafcc79d91f": "No local QQ Official Bot config found in standard or custom directories.",
   "90599d961981763c": "Failed to scan for local QQ Official Bot configuration.",
@@ -6481,7 +6479,7 @@
   "3550186cb00aab84": "Compatible",
   "9fec8d8f72a0de4d": "Empty",
   "cda5dbbd7b38f362": "Not found",
-  "44bc0de91ea5c0eb": "Reads ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus), and ~/.t3 (T3 Code) strictly read-only into CoByte. Never modifies source folders and excludes telemetry/Clerk artifacts.",
+  "6634743f8e02fd83": "Reads ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus), and ~/.t3 (T3 Code) strictly read-only into CoByte. Never modifies source folders and excludes telemetry and sign-in data.",
   "c12bda78bda7f6cf": "Scan Local Sources",
   "cd1367746677c6bb": [
     "Target CoByte userdata: ",
@@ -13281,5 +13279,10 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "8d8ea33a1cd915c5": "Enable the {name} document viewer",
+  "3292593707e321c7": "Install the {name} document viewer",
+  "9ce34f9ecf5e9fa6": "Install and enable Local Speech in Control Center to transcribe on this computer.",
+  "19b73245cef2f8f4": "Failed to install plugin.",
+  "b848773fd942cc02": "Install"
 }

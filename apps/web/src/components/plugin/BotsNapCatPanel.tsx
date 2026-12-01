@@ -287,10 +287,18 @@ function buildBotsOverviewCard(
 }
 
 export function BotsNapCatPanel({
+  plugins,
+  onChangeEnabled,
   environmentId,
   configMtimeMs,
   onConfigSaved,
 }: {
+  readonly plugins: ReadonlyArray<{ readonly id: string }>;
+  readonly onChangeEnabled: (
+    pluginId: string,
+    enabled: boolean,
+    transportPluginId?: string,
+  ) => Promise<void>;
   readonly environmentId: EnvironmentId | null;
   readonly configMtimeMs: number | undefined;
   readonly onConfigSaved: () => void;
@@ -512,31 +520,28 @@ export function BotsNapCatPanel({
     napcatStatus?.webhookRoute ?? "/api/plugins/community.napcat-qq/onebot/event",
   );
 
+  const needsTransportInstall = (channel: BotChannelCatalogItem) =>
+    Boolean(
+      channel.transportPluginId &&
+      !plugins.some((plugin) => plugin.id === channel.transportPluginId),
+    );
+
   const handleToggleChannelEnabled = async (pluginId: string, nextEnabled: boolean) => {
     if (!environmentId) return;
     setBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
-    const res = await runInvoke({
-      environmentId,
-      input: {
-        pluginId: "builtin.control-plane",
-        method: "setEnabled",
-        payload: {
-          pluginId,
-          enabled: nextEnabled,
-          expectedMtimeMs: configMtimeMs,
-        },
-      },
-    });
-    if (AsyncResult.isSuccess(res)) {
+    try {
+      const channel = channels.find((entry) => entry.pluginId === pluginId);
+      await onChangeEnabled(pluginId, nextEnabled, channel?.transportPluginId);
       setStatusMessage(nextEnabled ? gt("Bot channel enabled.") : gt("Bot channel disabled."));
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
       onConfigSaved();
       await loadAll(environmentId);
-    } else {
-      setErrorMessage(gt("Failed to update channel enabled state."));
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   const handleCreateBot = async () => {
@@ -968,7 +973,13 @@ export function BotsNapCatPanel({
                     onClick={() => void handleToggleChannelEnabled(ch.pluginId, !ch.enabled)}
                   >
                     <PowerIcon className="size-3" />
-                    {ch.enabled ? <T>Disable</T> : <T>Enable</T>}
+                    {ch.enabled ? (
+                      <T>Disable</T>
+                    ) : needsTransportInstall(ch) ? (
+                      gt("Install and enable")
+                    ) : (
+                      <T>Enable</T>
+                    )}
                   </Button>
                 </div>
               </div>
@@ -983,6 +994,10 @@ export function BotsNapCatPanel({
           key={selectedChannelId}
           pluginId={selectedChannelId}
           channel={selectedChannelItem}
+          needsInstall={needsTransportInstall(selectedChannelItem)}
+          onToggleEnabled={() =>
+            handleToggleChannelEnabled(selectedChannelId, !selectedChannelItem.enabled)
+          }
           detail={
             selectedOfficialDetail?.pluginId === selectedChannelId ? selectedOfficialDetail : null
           }
@@ -1031,7 +1046,13 @@ export function BotsNapCatPanel({
                 }
               >
                 <PowerIcon className="size-3.5" />
-                {napcatCatalogItem.enabled ? <T>Disable</T> : <T>Enable</T>}
+                {napcatCatalogItem.enabled ? (
+                  <T>Disable</T>
+                ) : needsTransportInstall(napcatCatalogItem) ? (
+                  gt("Install and enable")
+                ) : (
+                  <T>Enable</T>
+                )}
               </Button>
             </div>
           </div>
@@ -1386,7 +1407,13 @@ export function BotsNapCatPanel({
               }
             >
               <PowerIcon className="size-3.5" />
-              {napcatCatalogItem.enabled ? <T>Disable</T> : <T>Enable</T>}
+              {napcatCatalogItem.enabled ? (
+                <T>Disable</T>
+              ) : needsTransportInstall(napcatCatalogItem) ? (
+                gt("Install and enable")
+              ) : (
+                <T>Enable</T>
+              )}
             </Button>
           </div>
         </div>

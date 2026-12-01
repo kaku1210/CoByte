@@ -10,7 +10,7 @@ import {
 import { T, useGT, useMessages } from "gt-react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
-import { useCoByteConnectAuthPrompt } from "../clerk/useCoByteConnectAuthPrompt";
+import { useCoByteConnectAuthPrompt } from "../managedAuth/useCoByteConnectAuthPrompt";
 import { Button } from "../ui/button";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -39,7 +39,7 @@ export function LabsSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection id="beta" title={gt("Beta")}>
         <BoringSidebarRow />
-        {/* Clerk is only mounted when this build has CoByte Connect. */}
+        {/* the identity provider is only mounted when this build has CoByte Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
         <LinkedEnvironmentsRow />
         <WorkflowsRow />
@@ -112,7 +112,7 @@ function GuestLinksRowWithSignIn() {
   const gt = useGT();
   const { isSignedIn } = useAuth();
   const { openAuthPrompt } = useCoByteConnectAuthPrompt();
-  // `isSignedIn` is undefined until Clerk loads.
+  // `isSignedIn` is undefined until the identity provider loads.
   if (isSignedIn !== false) return <GuestLinksRow />;
   return (
     <SettingsRow

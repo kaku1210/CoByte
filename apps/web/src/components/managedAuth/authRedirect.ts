@@ -1,11 +1,11 @@
-export interface ClerkSignInProps {
+export interface ManagedSignInProps {
   forceRedirectUrl?: string;
   signUpForceRedirectUrl?: string;
 }
 
-export function resolveClerkSignInProps(href: string, isElectron: boolean): ClerkSignInProps {
+export function resolveSignInProps(href: string, isElectron: boolean): ManagedSignInProps {
   if (isElectron) {
-    // Electron routes through the hash, so reset any Clerk virtual pathname without losing the T3 page.
+    // Electron routes through the hash, so reset any sign-in callback pathname without losing the T3 page.
     const redirectUrl = new URL(href);
     redirectUrl.pathname = "/";
     redirectUrl.search = "";

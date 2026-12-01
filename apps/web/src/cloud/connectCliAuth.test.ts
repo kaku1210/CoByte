@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { buildConnectCliClerkAuthorizeUrl, connectCliSignInRedirectUrl } from "./connectCliAuth";
+import { buildConnectCliAuthorizeUrl, connectCliSignInRedirectUrl } from "./connectCliAuth";
 
 const TEST_PUBLISHABLE_KEY = `pk_test_${btoa("witty-mole-42.clerk.accounts.dev$")}`;
 
@@ -10,10 +10,10 @@ describe("connectCliAuth", () => {
   });
 
   it("builds a PKCE authorize URL that redirects to the CLI's loopback listener", () => {
-    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", TEST_PUBLISHABLE_KEY);
-    vi.stubEnv("VITE_CLERK_CLI_OAUTH_CLIENT_ID", "oauthapp_123");
+    vi.stubEnv("VITE_IDENTITY_PUBLISHABLE_KEY", TEST_PUBLISHABLE_KEY);
+    vi.stubEnv("VITE_IDENTITY_CLI_OAUTH_CLIENT_ID", "oauthapp_123");
 
-    const authorizeUrl = buildConnectCliClerkAuthorizeUrl({
+    const authorizeUrl = buildConnectCliAuthorizeUrl({
       state: "state-1",
       challenge: "challenge-1",
       loopbackPort: 34338,
@@ -30,8 +30,8 @@ describe("connectCliAuth", () => {
   });
 
   it("sends the sign-in redirect to the authorize endpoint, not back to /connect", () => {
-    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", TEST_PUBLISHABLE_KEY);
-    vi.stubEnv("VITE_CLERK_CLI_OAUTH_CLIENT_ID", "oauthapp_123");
+    vi.stubEnv("VITE_IDENTITY_PUBLISHABLE_KEY", TEST_PUBLISHABLE_KEY);
+    vi.stubEnv("VITE_IDENTITY_CLI_OAUTH_CLIENT_ID", "oauthapp_123");
 
     const connectUrl =
       "https://app.cobyte.didyou.eat/connect#state=state-1&challenge=challenge-1&port=34338";

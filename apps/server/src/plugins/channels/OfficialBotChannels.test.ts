@@ -26,6 +26,9 @@ import { makeQqOfficialChannelService, QQ_OFFICIAL_PLUGIN_ID } from "./QqOfficia
 import { TELEGRAM_PLUGIN_ID } from "./TelegramChannelService.ts";
 import { WECOM_PLUGIN_ID } from "./WeComChannelService.ts";
 
+import { makeBotTransportTestRegistry } from "./botTransportTestRegistry.ts";
+
+const botRegistry = makeBotTransportTestRegistry();
 const tempDirs: Array<string> = [];
 const HOST_ACTOR = { kind: "host-client" as const, actorId: "test-host" };
 const MAIN_MCP_ACTOR = {
@@ -48,6 +51,7 @@ function makeTempEnv() {
   NodeFS.mkdirSync(logsDir, { recursive: true });
   NodeFS.mkdirSync(pluginsDir, { recursive: true });
   return {
+    ...botRegistry.options(),
     rootDir,
     stateDir,
     logsDir,
@@ -334,6 +338,62 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
         });
         expect((offlineSecret as { readonly configured: boolean }).configured).toBe(true);
 
+        // Each host setup reads the same credential refs the installed transport will use.
+        const callOffline = (
+          pluginId: string,
+          method: string,
+          payload: Record<string, unknown> = {},
+        ) =>
+          BuiltinPluginRuntime.invokeBuiltinPluginMethod({
+            kernel,
+            controlPlane: cp,
+            targetStateDir: env.stateDir,
+            pluginId,
+            method,
+            payload,
+            callerKind: "host-client",
+          });
+        for (const [id, credentials] of [
+          ["builtin.channel-dingtalk", { clientSecret: "ding-offline" }],
+          ["builtin.channel-telegram", { botToken: "123456:abcdefghijklmnopqrstuv" }],
+          [
+            "builtin.channel-wecom",
+            {
+              corpSecret: "corp-offline",
+              callbackToken: "callback-offline",
+              encodingAesKey: "A".repeat(43),
+            },
+          ],
+        ] as const) {
+          expect(yield* callOffline(id, "setSecrets", credentials)).toMatchObject({
+            configured: true,
+          });
+          const status = yield* callOffline(id, "status");
+          expect(status).toMatchObject({
+            enabled: false,
+            secretConfigured: true,
+            activePairing: null,
+          });
+          expect(JSON.stringify(status)).not.toContain(Object.values(credentials)[0]);
+          if (id === "builtin.channel-wecom") expect(status).toMatchObject({ callbackReady: true });
+          yield* callOffline(id, "clearSecrets");
+          expect(yield* callOffline(id, "status")).toMatchObject({ secretConfigured: false });
+        }
+        expect(
+          Exit.isFailure(
+            yield* Effect.exit(
+              callOffline("builtin.channel-telegram", "setSecrets", { botToken: "invalid" }),
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          Exit.isFailure(
+            yield* Effect.exit(
+              callOffline("builtin.channel-wecom", "setSecrets", { encodingAesKey: "invalid" }),
+            ),
+          ),
+        ).toBe(true);
+
         // Runtime methods remain blocked while disabled even for host-client.
         const connectDisabled = yield* Effect.exit(
           BuiltinPluginRuntime.invokeBuiltinPluginMethod({
@@ -362,7 +422,16 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
         );
         expect(Exit.isFailure(cpFromMcp)).toBe(true);
 
+        const missingTransport = yield* Effect.result(
+          cp.setPluginEnabled({
+            pluginId: QQ_OFFICIAL_PLUGIN_ID,
+            enabled: true,
+            actor: HOST_ACTOR,
+          }),
+        );
+        expect(missingTransport._tag).toBe("Failure");
         // MCP strict allowlist: status allowed when enabled; all mutating/secret/local-import methods denied!
+        yield* botRegistry.install(cp, QQ_OFFICIAL_PLUGIN_ID);
         yield* cp.setPluginEnabled({
           pluginId: QQ_OFFICIAL_PLUGIN_ID,
           enabled: true,
@@ -415,6 +484,7 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
           );
           expect(Exit.isFailure(nonMainPatch)).toBe(true);
 
+          yield* botRegistry.install(cp, chId);
           const mainEnable = yield* cp.setPluginEnabled({
             pluginId: chId,
             enabled: true,
@@ -521,6 +591,7 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
         expect(Exit.isFailure(bigDetect)).toBe(true);
 
         // 2. Enable QQ Official + connect mock Gateway WS + hardened pairing + passive C2C reply
+        yield* botRegistry.install(cp, QQ_OFFICIAL_PLUGIN_ID);
         yield* cp.setPluginEnabled({
           pluginId: QQ_OFFICIAL_PLUGIN_ID,
           enabled: true,
@@ -835,6 +906,7 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
           actor: HOST_ACTOR,
         });
         yield* cp.officialChannels.feishu.setSecrets({ appSecret: "feishu-secret-abc" });
+        yield* botRegistry.install(cp, FEISHU_PLUGIN_ID);
         yield* cp.setPluginEnabled({
           pluginId: FEISHU_PLUGIN_ID,
           enabled: true,
@@ -888,7 +960,13 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
         const ackFrame = yield* Effect.promise(() => feishuAckPromise);
         expect(ackFrame).toBeDefined();
         expect(yield* Effect.promise(() => feishuReplyPromise)).toBeDefined();
-        yield* cp.officialChannels.feishu.disconnect();
+        const transport = "official.transport-feishu";
+        yield* cp.setPluginEnabled({ pluginId: transport, enabled: false, actor: HOST_ACTOR });
+        expect(feishuWs.readyState).toBe(3);
+        expect(yield* cp.isPluginEnabled(FEISHU_PLUGIN_ID)).toBe(false);
+        expect((yield* cp.officialChannels.feishu.getStatus()).secretConfigured).toBe(true);
+        yield* cp.setPluginEnabled({ pluginId: transport, enabled: true, actor: HOST_ACTOR });
+        expect(yield* cp.isPluginEnabled(FEISHU_PLUGIN_ID)).toBe(true);
 
         // Feishu Webhook MUST fail closed (503) without verificationToken, 403 on wrong token, 200 on valid challenge.
         yield* cp.patchPluginConfig({
@@ -998,6 +1076,7 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
             actor: HOST_ACTOR,
           });
           yield* cp.officialChannels.dingtalk.setSecrets({ clientSecret: "dt-secret-1" });
+          yield* botRegistry.install(cp, DINGTALK_PLUGIN_ID);
           yield* cp.setPluginEnabled({
             pluginId: DINGTALK_PLUGIN_ID,
             enabled: true,
@@ -1083,6 +1162,7 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
             actor: HOST_ACTOR,
           });
           yield* cp.officialChannels.telegram.setSecrets({ botToken: tgToken });
+          yield* botRegistry.install(cp, TELEGRAM_PLUGIN_ID);
           yield* cp.setPluginEnabled({
             pluginId: TELEGRAM_PLUGIN_ID,
             enabled: true,
@@ -1120,6 +1200,7 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
             callbackToken: wecomToken,
             encodingAesKey: wecomAesKey,
           });
+          yield* botRegistry.install(cp, WECOM_PLUGIN_ID);
           yield* cp.setPluginEnabled({
             pluginId: WECOM_PLUGIN_ID,
             enabled: true,
@@ -1213,6 +1294,19 @@ describe("CoByte Official Zero-Ban Bot Channels", () => {
             ),
           );
           expect(wecomBadPad.status).toBe(403);
+          yield* cp.uninstallPlugin({ pluginId: "official.transport-wecom", actor: HOST_ACTOR });
+          expect(yield* cp.isPluginEnabled(WECOM_PLUGIN_ID)).toBe(false);
+          const removedWebhook = yield* Effect.promise(() =>
+            routerHandler.handler(
+              new Request("https://bot.example/api/plugins/builtin.channel-wecom/webhook", {
+                method: "POST",
+                body: "<xml/>",
+              }),
+            ),
+          );
+          expect(removedWebhook.status).toBe(503);
+          yield* botRegistry.install(cp, WECOM_PLUGIN_ID);
+          expect(yield* cp.isPluginEnabled(WECOM_PLUGIN_ID)).toBe(true);
         } finally {
           yield* Effect.promise(() => routerHandler.dispose());
         }

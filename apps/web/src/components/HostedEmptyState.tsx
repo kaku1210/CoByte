@@ -11,8 +11,8 @@ import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { useRelayEnvironmentDiscovery } from "../state/environments";
 import { InstallCoByteCommands } from "./InstallCoByteCommands";
-import { retryClerkLoad, useClerkLoadFailed } from "./clerk/clerkLoadFailure";
-import { useCoByteConnectAuthPrompt } from "./clerk/useCoByteConnectAuthPrompt";
+import { retryAuthLoad, useAuthLoadFailed } from "./managedAuth/authLoadFailure";
+import { useCoByteConnectAuthPrompt } from "./managedAuth/useCoByteConnectAuthPrompt";
 import { CloudEnvironmentConnectRows } from "./cloud/CloudEnvironmentConnectList";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -69,7 +69,7 @@ export function HostedEmptyState() {
 
 function CoByteConnectSteps() {
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
-  const loadFailed = useClerkLoadFailed();
+  const loadFailed = useAuthLoadFailed();
   const { openAuthPrompt } = useCoByteConnectAuthPrompt();
   // Adding the first computer unmounts this screen. Wait for all health checks
   // so every compatible registration is queued before that happens.
@@ -82,7 +82,7 @@ function CoByteConnectSteps() {
     <>
       <SetupStep number={1}>
         {loadFailed ? (
-          <Button size="sm" onClick={retryClerkLoad}>
+          <Button size="sm" onClick={retryAuthLoad}>
             <T>Retry sign-in</T>
           </Button>
         ) : isSignedIn ? (

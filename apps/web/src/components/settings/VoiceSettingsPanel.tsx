@@ -981,9 +981,15 @@ function SpeechModelBrowser(props: {
       <SettingsRow
         {...setting("speech-models")}
         title={gt("Models")}
-        description={gt("This environment can’t transcribe audio: {reason}.", {
-          reason: status.reason,
-        })}
+        description={
+          status.requiredPluginId
+            ? gt(
+                "Install and enable Local Speech in Control Center to transcribe on this computer.",
+              )
+            : gt("This environment can’t transcribe audio: {reason}.", {
+                reason: status.reason,
+              })
+        }
       />
     );
   return (
@@ -1268,7 +1274,11 @@ function TranscriptionTest(props: {
             ) : (
               <span className="text-xs text-muted-foreground">
                 {speech.status?.supported === false
-                  ? speech.status.reason
+                  ? speech.status.requiredPluginId
+                    ? gt(
+                        "Install and enable Local Speech in Control Center to transcribe on this computer.",
+                      )
+                    : speech.status.reason
                   : gt("Waiting for the environment to connect")}
               </span>
             )}

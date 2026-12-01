@@ -40,7 +40,11 @@ import { listNativeSpeechGpuDevices, loadNativeSpeechModel } from "./native.ts";
 import { nativeSpeechLanguage } from "./nativeLanguage.ts";
 import { SILERO_VAD } from "./silero.ts";
 import { isSpeechPlatformSupported } from "./platform.ts";
+import { LocalSpeechPlugin, type NativeSpeechRuntime } from "./LocalSpeechPlugin.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
+
+const LOCAL_PLUGIN_REQUIRED =
+  "Install and enable Local Speech in Control Center to transcribe on this computer.";
 
 const SAMPLE_RATE = 16_000;
 const MAX_SPEECH_DURATION_SECONDS = 5 * 60;
@@ -91,6 +95,11 @@ export class SpeechUnsupportedPlatformError extends Schema.TaggedError<SpeechUns
   { platform: Schema.String, architecture: Schema.String },
 ) {}
 
+export class SpeechPluginUnavailableError extends Schema.TaggedError<SpeechPluginUnavailableError>()(
+  "SpeechPluginUnavailableError",
+  {},
+) {}
+
 export class SpeechBusyError extends Schema.TaggedError<SpeechBusyError>()("SpeechBusyError", {
   operation: Schema.String,
 }) {}
@@ -109,6 +118,7 @@ export type SpeechError =
   | SpeechOperationError
   | SpeechInvalidAudioError
   | SpeechUnsupportedPlatformError
+  | SpeechPluginUnavailableError
   | SpeechModelNotFoundError
   | SpeechDownloadCancelledError
   | SpeechBusyError;
@@ -117,6 +127,7 @@ const isSpeechError = Schema.is(
   Schema.Union([
     SpeechInvalidAudioError,
     SpeechUnsupportedPlatformError,
+    SpeechPluginUnavailableError,
     SpeechBusyError,
     SpeechModelNotFoundError,
     SpeechDownloadCancelledError,
@@ -178,6 +189,7 @@ const make = Effect.gen(function* () {
   const architecture = yield* HostProcess.Architecture;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const store = yield* SpeechModelStore.SpeechModelStore;
+  const plugin = yield* LocalSpeechPlugin;
   const scope = yield* Effect.scope;
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
@@ -187,14 +199,30 @@ const make = Effect.gen(function* () {
     : `voice transcription is not available on ${platform}-${architecture}`;
 
   let model: LoadedModel | undefined;
+  let loadedSignal: AbortSignal | undefined;
   let loadedModelId: string | undefined;
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
-  const discoverGpuDevices = yield* Effect.tryPromise({
-    try: () => listNativeSpeechGpuDevices(),
-    catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
-  }).pipe(Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? Duration.infinity : "1 minute")));
+  const makeGpuProbe = (runtime: NativeSpeechRuntime) =>
+    Effect.tryPromise({
+      try: () => listNativeSpeechGpuDevices(runtime.moduleUrl, runtime.signal),
+      catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
+    }).pipe(
+      Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? Duration.infinity : "1 minute")),
+    );
+  let gpuCache:
+    | {
+        signal: AbortSignal;
+        probe: Effect.Effect<{ id: string; name: string }[], SpeechOperationError>;
+      }
+    | undefined;
+  const discoverGpuDevices = Effect.fnUntraced(function* (runtime: NativeSpeechRuntime) {
+    if (gpuCache?.signal !== runtime.signal) {
+      gpuCache = { signal: runtime.signal, probe: yield* makeGpuProbe(runtime) };
+    }
+    return yield* gpuCache.probe.pipe(Effect.orElseSucceed(() => []));
+  });
   let downloading:
     | {
         modelId: string;
@@ -363,21 +391,29 @@ const make = Effect.gen(function* () {
   const loadModel = async (
     modelPath: string,
     definition: SpeechModel,
-    signal = lifetime.signal,
+    runtime: NativeSpeechRuntime,
+    requestSignal: AbortSignal,
     requestedAcceleration = "auto",
   ) => {
+    const signal = AbortSignal.any([requestSignal, runtime.signal]);
+    signal.throwIfAborted();
     const acceleration =
       requestedAcceleration === "auto" && autoCpuModel === definition.id
         ? "cpu"
         : requestedAcceleration;
-    if (model && loadedModelId === definition.id && loadedAcceleration === acceleration) {
+    if (
+      model &&
+      loadedSignal === runtime.signal &&
+      loadedModelId === definition.id &&
+      loadedAcceleration === acceleration
+    ) {
       scheduleUnload();
       return model;
     }
     if (loading) return loading;
     await disposeModel();
     signal.throwIfAborted();
-    const pending = loadNativeSpeechModel(modelPath, signal, undefined, acceleration).then(
+    const pending = loadNativeSpeechModel(modelPath, signal, runtime.moduleUrl, acceleration).then(
       async (loaded) => {
         if (closing || signal.aborted) {
           await loaded.dispose();
@@ -385,6 +421,7 @@ const make = Effect.gen(function* () {
           throw new SpeechBusyError({ operation: "model preparation" });
         }
         model = loaded;
+        loadedSignal = runtime.signal;
         loadedModelId = definition.id;
         loadedAcceleration = acceleration;
         scheduleUnload();
@@ -459,9 +496,16 @@ const make = Effect.gen(function* () {
     settings: SettingsSnapshot,
   ): Effect.fn.Return<EnvironmentSpeechStatus> {
     if (unsupportedReason) return { supported: false, reason: unsupportedReason };
+    const runtime = yield* plugin.current;
+    if (!runtime)
+      return {
+        supported: false,
+        reason: LOCAL_PLUGIN_REQUIRED,
+        requiredPluginId: "official.speech-native",
+      };
     const definition = selectedModel(settings);
     const ready = yield* store.isReady(definition);
-    const gpuDevices = yield* discoverGpuDevices.pipe(Effect.orElseSucceed(() => []));
+    const gpuDevices = yield* discoverGpuDevices(runtime);
     const autoUsesCpu =
       gpuDevices.length === 0 ||
       autoCpuModel === definition.id ||
@@ -541,11 +585,13 @@ const make = Effect.gen(function* () {
     );
   const modelsEffect = readModels(false);
 
-  const requireSupported = Effect.suspend(() =>
-    unsupportedReason
-      ? Effect.fail(new SpeechUnsupportedPlatformError({ platform, architecture }))
-      : Effect.void,
-  );
+  const requireSupported = Effect.gen(function* () {
+    if (unsupportedReason)
+      return yield* new SpeechUnsupportedPlatformError({ platform, architecture });
+    const runtime = yield* plugin.current;
+    if (!runtime) return yield* new SpeechPluginUnavailableError({});
+    return runtime;
+  });
 
   const finalizeTranscript = (
     text: string,
@@ -564,21 +610,27 @@ const make = Effect.gen(function* () {
       exclusive(
         "model preparation",
         requireSupported.pipe(
-          Effect.andThen(installedModelPath(selectedModel(settings))),
-          Effect.flatMap((modelPath) =>
-            attempt("model preparation", (signal) =>
-              loadModel(
-                modelPath,
-                selectedModel(settings),
-                AbortSignal.any([signal, lifetime.signal]),
-                settings.speechAcceleration,
+          Effect.flatMap((runtime) =>
+            installedModelPath(selectedModel(settings)).pipe(
+              Effect.flatMap((modelPath) =>
+                attempt("model preparation", (signal) =>
+                  loadModel(
+                    modelPath,
+                    selectedModel(settings),
+                    runtime,
+                    AbortSignal.any([signal, lifetime.signal]),
+                    settings.speechAcceleration,
+                  ),
+                ).pipe(
+                  Effect.timeout("2 minutes"),
+                  Effect.catchTags({
+                    TimeoutError: (cause) =>
+                      Effect.fail(
+                        new SpeechOperationError({ operation: "model preparation", cause }),
+                      ),
+                  }),
+                ),
               ),
-            ).pipe(
-              Effect.timeout("2 minutes"),
-              Effect.catchTags({
-                TimeoutError: (cause) =>
-                  Effect.fail(new SpeechOperationError({ operation: "model preparation", cause })),
-              }),
             ),
           ),
         ),
@@ -602,7 +654,7 @@ const make = Effect.gen(function* () {
       return yield* exclusive(
         "transcription",
         Effect.gen(function* () {
-          yield* requireSupported;
+          const runtime = yield* requireSupported;
           const pcm = yield* Effect.try({
             try: () => decodeSpeechPcm(pcmBytes),
             catch: (cause) => speechError("transcription", cause),
@@ -622,6 +674,7 @@ const make = Effect.gen(function* () {
                 loadModel(
                   modelPath,
                   definition,
+                  runtime,
                   AbortSignal.any([signal, lifetime.signal]),
                   settings.speechAcceleration,
                 ),
@@ -670,6 +723,7 @@ const make = Effect.gen(function* () {
                     loadModel(
                       modelPath,
                       definition,
+                      runtime,
                       AbortSignal.any([signal, lifetime.signal]),
                       "cpu",
                     ),
@@ -707,7 +761,7 @@ const make = Effect.gen(function* () {
   // Stream setup shares the public startStream span.
   const openStream = Effect.fnUntraced(function* (options: SpeechTranscriptionOptions) {
     const operation = "streaming transcription";
-    yield* requireSupported;
+    const runtime = yield* requireSupported;
     const released = Promise.withResolvers<void>();
     // @effect-diagnostics-next-line abortControllerInEffect:off - Stream cancellation must abort native work independently of the caller fiber.
     const controller = new AbortController();
@@ -764,7 +818,7 @@ const make = Effect.gen(function* () {
     let correct = makeSpeechTextCorrector(customWords, dictionary);
     const modelPath = yield* installedModelPath(definition);
     let streamModel = yield* attempt(operation, () =>
-      loadModel(modelPath, definition, signal, settings.speechAcceleration),
+      loadModel(modelPath, definition, runtime, signal, settings.speechAcceleration),
     );
     loaded = streamModel;
     const vadPath = yield* silenceModelPath(streamModel, options, streamModel.supportsStreaming);
@@ -804,7 +858,7 @@ const make = Effect.gen(function* () {
       forgetModel(streamModel);
       await streamModel.dispose();
       if (closed || signal.aborted) throw cause;
-      streamModel = await loadModel(modelPath, definition, signal, "cpu");
+      streamModel = await loadModel(modelPath, definition, runtime, signal, "cpu");
       autoCpuModel = definition.id;
       loaded = streamModel;
       await beginStream();

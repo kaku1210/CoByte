@@ -6,7 +6,7 @@ import {
   type RelayClientInstallProgressEvent,
   type RelayClientInstallProgressStage,
 } from "@cobyte/contracts";
-import { RelayOkResponse } from "@cobyte/contracts/relay";
+import { RelayOkResponse } from "@cobyte/contracts/relay/client";
 import * as RelayClient from "@cobyte/shared/relayClient";
 import { withRelayClientTracing } from "@cobyte/shared/relayTracing";
 import * as Cause from "effect/Cause";

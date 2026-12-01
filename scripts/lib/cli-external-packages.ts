@@ -1,18 +1,12 @@
 /** Keep bundler externals and staged runtime dependency roots aligned. */
 // Filesystem-loaded externals need dependencies outside the bundle.
 const CLI_RUNTIME_EXTERNAL_PREFIXES = [
-  // Cursor ships computed Webpack imports and platform helper packages.
-  "@cursor/sdk",
   // Playwright reads package.json and browsers.json beside its runtime modules.
   "playwright-core",
   "node-pty",
   "ffi-rs",
   "@yuuang/",
   "@ff-labs/",
-  "transcribe-cpp",
-  "@transcribe-cpp/",
-  "koffi",
-  "@koromix/",
   "esbuild",
   "@esbuild/",
   "@napi-rs/keyring",
@@ -22,27 +16,8 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "utf-8-validate",
 ] as const;
 
-// Match Cursor dependency boundaries so zod does not externalize zod-to-json-schema.
-// `@statsig/*` stay listed here solely to satisfy `@cursor/sdk`'s declared package.json closure
-// (so the bundler never inlines them); `pruneStagedArtifactBloat` strips them before ASAR packing
-// until `@cursor/sdk` moves out in Wave 3.
-const CURSOR_RUNTIME_DEPENDENCIES = [
-  "@bufbuild/protobuf",
-  "@connectrpc/connect",
-  "@connectrpc/connect-node",
-  "@connectrpc/connect-web",
-  "@statsig/client-core",
-  "@statsig/js-client",
-  "zod",
-  "undici",
-  "@fastify/busboy",
-] as const;
-
 export function isRuntimeExternalCliDependency(id: string): boolean {
-  return (
-    CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix)) ||
-    CURSOR_RUNTIME_DEPENDENCIES.some((name) => id === name || id.startsWith(`${name}/`))
-  );
+  return CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix));
 }
 
 /** Use neverBundle: false from alwaysBundle means no opinion and leaves transitive packages bundled. */

@@ -146,3 +146,13 @@ To support real decoupling across Wave 2 and Wave 3, the host kernel exposes 4 o
   - **Track B · Mobile Phase 1 (`feat/cobyte-remote-mvp`)**: Build the lightweight Web/PWA remote client loop in parallel per [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) and [12-pc-and-mobile-joint-integration-plan.md](./12-pc-and-mobile-joint-integration-plan.md) (`infra/cobyte-relay` in Go + `plugins/plugin-remote-gateway` as a standard Wave-2 plugin + `apps/remote` Preact ≤ 120 KB Core + `packages/surface-bridge`), keeping `packages/contracts` `import type`-only.
 - **Phase 3 (After Mobile Phase 1 Real-Device Acceptance & Wave 3 Core Packaging)**:
   - **Mobile Phase 2 (`mobile-shell/`)**: Wrap the proven `apps/remote` bundle in the thin Capacitor native shell (Secure Enclave/StrongBox keys, APNs/FCM push, quick reply, Live Activities, widgets) without colliding with desktop packaging work.
+
+## Building and signing the official plugin catalog
+
+Run `vp run dist:plugins:build` on the target platform with the workspace dependencies installed. The builders write the document viewers, speech runtime, seven provider drivers, six bot transports, legacy importer and Context X-Ray archives to `release/plugins/`. The native speech and Cursor archives are platform-specific. Use a clean release directory for each version. Review its archives before signing.
+
+Sign the catalog with `node scripts/sign-plugin-catalog.ts release/plugins <https-download-base> <ed25519-private-key-file>`. Publish the archives at that HTTPS base when releasing. The catalog pins each archive and its extracted file tree. Desktop packaging reads the signed catalog and public key from `release/plugins/` or the directory selected by `COBYTE_PLUGIN_REGISTRY_DIR`. Only the catalog and public key ship with the desktop app. Keep the private key outside the source tree and release directories.
+
+For isolated acceptance, use `--local-test` in place of the private-key file. This generates a disposable key. Set `COBYTE_PLUGIN_ARCHIVE_MIRROR` to the local archive directory when running the test server. The same signature and digest checks apply to that mirror. Production distribution requires the release key and published HTTPS assets.
+
+The six bot channels keep their original configuration IDs. The host stores credentials and allowlists while a channel is disabled. Each channel uses its own signed transport and closes its connections, polling and webhook handlers when disabled or uninstalled.

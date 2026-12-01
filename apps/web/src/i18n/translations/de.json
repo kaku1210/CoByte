@@ -6118,9 +6118,7 @@
   "7f5a37821edc1814": "Erlaubt",
   "86a2917f997a6e61": "Erlauben",
   "40baaf84b74b6875": "Berechtigungen konnten nicht geprüft werden. Wir versuchen es automatisch erneut.",
-  "0d16b572a3650618": "Offizieller Kanal aktiviert.",
-  "1e22dea4ca085d3c": "Offizieller Kanal deaktiviert.",
-  "a01098e9e927f3ad": "Kanalstatus konnte nicht aktualisiert werden.",
+  "a101846bfdf8205f": "Installieren und aktivieren",
   "2110050aa49f5b82": "Lokale QQ-Official-Bot-Konfiguration erkannt (schreibgeschützt).",
   "2ab56dafcc79d91f": "Keine lokale QQ-Official-Bot-Konfiguration gefunden.",
   "90599d961981763c": "Suche nach lokaler QQ-Official-Bot-Konfiguration fehlgeschlagen.",
@@ -6479,7 +6477,7 @@
   "3550186cb00aab84": "Kompatibel",
   "9fec8d8f72a0de4d": "Leer",
   "cda5dbbd7b38f362": "Nicht gefunden",
-  "44bc0de91ea5c0eb": "Liest ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) und ~/.t3 (T3 Code) strikt schreibgeschützt in CoByte ein. Quellordner werden nie verändert und Telemetrie-/Clerk-Artefakte werden ausgeschlossen.",
+  "6634743f8e02fd83": "Liest ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) und ~/.t3 (T3 Code) strikt schreibgeschützt in CoByte ein. Quellordner werden nie verändert und Telemetrie- und Anmeldedaten werden ausgeschlossen.",
   "c12bda78bda7f6cf": "Lokale Quellen scannen",
   "cd1367746677c6bb": [
     "Ziel-CoByte-Benutzerdaten: ",
@@ -13273,5 +13271,10 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "8d8ea33a1cd915c5": "Dokumentbetrachter für {name} aktivieren",
+  "3292593707e321c7": "Dokumentbetrachter für {name} installieren",
+  "9ce34f9ecf5e9fa6": "Installieren und aktivieren Sie „Lokale Spracherkennung“ im Kontrollzentrum, um auf diesem Computer zu transkribieren.",
+  "19b73245cef2f8f4": "Das Plugin konnte nicht installiert werden.",
+  "b848773fd942cc02": "Installieren"
 }

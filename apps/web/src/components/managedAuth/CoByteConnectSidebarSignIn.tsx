@@ -1,4 +1,4 @@
-/** Local-first no-op replacement after retiring commercial Clerk sidebar auth. */
+/** Local-first no-op replacement after retiring hosted identity sidebar auth. */
 export function CoByteConnectSidebarSignIn() {
   return null;
 }

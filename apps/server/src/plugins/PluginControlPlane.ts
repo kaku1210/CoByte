@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -37,6 +38,7 @@ import {
   type PluginRuntimeDescriptor,
 } from "@cobyte/plugin-kernel";
 
+import { readOfficialCatalog, isAuthenticInstallation } from "./OfficialPluginCatalog.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -52,7 +54,8 @@ import {
   type BotChannelCatalogEntry,
   type OfficialBotChannelsManager,
 } from "./channels/OfficialBotChannelsManager.ts";
-import { makeNapCatChannelService, type NapCatChannelService } from "./NapCatChannelService.ts";
+import type { NapCatChannelService } from "./NapCatChannelService.ts";
+import { transportForChannel } from "./channels/BotTransportPlugins.ts";
 import {
   makePluginApprovalStore,
   type ApprovalKind,
@@ -62,6 +65,7 @@ import {
 } from "./PluginApprovalStore.ts";
 import {
   makeTokenOptimizerTelemetry,
+  CONTEXT_XRAY_PLUGIN_ID,
   type TokenOptimizerTelemetryService,
 } from "./TokenOptimizerTelemetry.ts";
 
@@ -137,6 +141,7 @@ export interface ConfigDiagnostic {
 }
 
 export interface ControlPlanePluginEntry {
+  readonly transportPluginId?: string;
   readonly id: string;
   readonly name: string;
   readonly version: string;
@@ -245,6 +250,7 @@ interface DiscoveredPlugin {
   readonly entryPath: string;
   readonly sourcePath: string;
   readonly permissionsFingerprint: string;
+  readonly officialTreeDigest?: string | undefined;
   readonly layer: "bundled" | "user";
   readonly diskSizeBytes: number;
 }
@@ -321,6 +327,14 @@ export interface PluginControlPlaneService {
     },
     ControlPlaneError
   >;
+  readonly installCatalogPlugin: (input: {
+    readonly pluginId: string;
+    readonly actor: ControlPlaneActor;
+  }) => Effect.Effect<
+    { readonly pluginId: string; readonly version: string; readonly activeRevision: number },
+    ControlPlaneError
+  >;
+  readonly resolveOfficialPluginRoot: (pluginId: string) => Effect.Effect<string | undefined>;
   readonly getRegistryCatalog: () => Effect.Effect<ControlPlaneRegistryCatalog>;
   readonly resolveClientAssetFile: (input: {
     readonly pluginId: string;
@@ -374,6 +388,7 @@ const CONTROL_PLANE_METHODS: ReadonlyArray<{
 }> = [
   { method: "getState", minScopes: [AuthOrchestrationReadScope] },
   { method: "listApprovals", minScopes: [AuthOrchestrationReadScope] },
+  { method: "installCatalogPlugin", minScopes: [AuthOrchestrationOperateScope] },
   { method: "getRegistryCatalog", minScopes: [AuthOrchestrationReadScope] },
   { method: CONTROL_PLANE_EVENTS_TOPIC, minScopes: [AuthOrchestrationReadScope] },
   { method: "setEnabled", minScopes: [AuthOrchestrationOperateScope] },
@@ -601,6 +616,7 @@ function scanPluginsDirectory(
   pluginsDir: string | undefined,
   options: {
     readonly layer: "bundled" | "user";
+    readonly officialDigest?: (id: string, version: string) => string | undefined;
     readonly activeVersionsByPlugin?: Readonly<Record<string, string>> | undefined;
   },
 ): {
@@ -691,8 +707,30 @@ function scanPluginsDirectory(
         });
         continue;
       }
+      const digest =
+        activeVersions[parsed.id] === parsed.version
+          ? options.officialDigest?.(parsed.id, parsed.version)
+          : undefined;
+      const officialTreeDigest =
+        digest &&
+        dir.name === parsed.id &&
+        NodePath.basename(pluginRoot) === parsed.version &&
+        isAuthenticInstallation(pluginRoot, digest)
+          ? digest
+          : undefined;
       discovered.push({
-        manifest: parsed,
+        manifest:
+          options.layer === "user"
+            ? {
+                ...parsed,
+                trust: officialTreeDigest
+                  ? "builtin"
+                  : parsed.trust === "local-dev"
+                    ? "local-dev"
+                    : "community",
+              }
+            : parsed,
+        officialTreeDigest,
         entryPath,
         sourcePath: pluginRoot,
         permissionsFingerprint: PluginKernel.computePluginPermissionsFingerprint(parsed),
@@ -725,6 +763,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   readonly pluginConfigPath: string;
   readonly pluginsDir: string;
   readonly bundledPluginsDir?: string | undefined;
+  readonly registryDir?: string | undefined;
+  readonly archiveMirrorDir?: string | undefined;
   readonly registryCatalogProvider?:
     | (() => Effect.Effect<{
         readonly signatureVerified: boolean;
@@ -741,6 +781,27 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   readonly watchFiles?: boolean | undefined;
   readonly approvalTtlMs?: number | undefined;
 }) {
+  const catalogDir = options.registryDir ?? options.bundledPluginsDir;
+  const releaseCatalog =
+    catalogDir && NodeFS.existsSync(NodePath.join(catalogDir, "registry.json"))
+      ? yield* readOfficialCatalog(catalogDir).pipe(
+          Effect.tapError((err) => Effect.logError("Plugin catalog rejected", err)),
+          Effect.option,
+        )
+      : Option.none<PluginKernel.PluginRegistryDocument>();
+  const registry = Option.getOrUndefined(releaseCatalog);
+  const [systemPlatform, systemArch] = yield* Effect.all([
+    HostProcess.Platform,
+    HostProcess.Architecture,
+  ]);
+  const officialPlatform = resolveHostPlatform(systemPlatform, systemArch) ?? "noarch";
+  function officialAsset(id: string, version?: string) {
+    const entry = registry?.plugins.find(
+      (p) => p.id === id && p.trust === "official" && (!version || p.version === version),
+    );
+    const asset = entry && selectRegistryAssetForPlatform(entry, officialPlatform);
+    return entry && asset?.treeSha256 ? { entry, asset } : undefined;
+  }
   const serviceScope = yield* Scope.Scope;
   const opGate = yield* Semaphore.make(1);
   const configService = yield* PluginKernel.makePluginConfigService(options.pluginConfigPath);
@@ -749,7 +810,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     logsDir: options.logsDir,
     defaultTtlMs: options.approvalTtlMs,
   });
-  const tokenOptimizer = makeTokenOptimizerTelemetry();
+  const tokenOptimizer = makeTokenOptimizerTelemetry(options.kernel, serviceScope);
   const stateRef = yield* Ref.make<InternalRuntimeState>(buildDefaultState());
   const lastWrittenMtimeRef = yield* Ref.make<number | undefined>(undefined);
   const lastUiCommandRef = yield* Ref.make<UiControlCommand | undefined>(undefined);
@@ -842,14 +903,6 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     exposedApprovals
       .listApprovals()
       .pipe(Effect.map((list) => list.some((a) => a.requestId === requestId)));
-  const napcat = yield* makeNapCatChannelService({
-    kernel: options.kernel,
-    botsCore,
-    secretStore: options.secretStore,
-    hasControlPlaneApproval,
-    emitEvent: (kind, payload) => emitControlEvent(kind, payload),
-    fetchImpl: options.fetchImpl,
-  });
   const officialChannels = yield* makeOfficialBotChannelsManager({
     kernel: options.kernel,
     botsCore,
@@ -906,6 +959,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     autoStartChannels: options.autoStartChannels,
   });
 
+  const napcat = officialChannels.napcat;
+
   // Ensure builtin manifests and broker methods are registered once on the shared kernel.
   const registerBuiltinsOnce = Effect.gen(function* () {
     const existing = yield* options.kernel.listDescriptors();
@@ -933,7 +988,6 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         manifestScopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
       });
     }
-    yield* tokenOptimizer.attachKernelHooks(options.kernel, active.rev);
     yield* botsCore.attachKernelHooks(options.kernel, active.rev);
   });
 
@@ -985,7 +1039,9 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     for (const local of st.localPlugins) {
       const id = local.manifest.id;
       if (bundledIds.has(id)) continue;
-      const approved = yield* approvals.isLocalPluginApproved(id, local.permissionsFingerprint);
+      const approved =
+        local.officialTreeDigest !== undefined ||
+        (yield* approvals.isLocalPluginApproved(id, local.permissionsFingerprint));
       const effectiveEnabled = approved && st.enabledByPlugin[id] === true;
       resolved.push({
         effective: local,
@@ -1024,20 +1080,33 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     const botsCfg =
       next.configByPlugin["builtin.bots-core"] ??
       PluginKernel.getDefaultPluginConfig("builtin.bots-core");
-    const napcatCfg =
-      next.configByPlugin["community.napcat-qq"] ??
-      PluginKernel.getDefaultPluginConfig("community.napcat-qq");
     botsCore.syncConfig(botsCfg);
-    yield* napcat.syncConfig({
-      napcatConfig: napcatCfg,
-      botsConfig: botsCfg,
-    });
-    yield* officialChannels.syncAll({
+    const roots = new Map<string, string>();
+    for (const item of dynamicPlugins) {
+      const plugin = item.effective;
+      if (
+        plugin.manifest.id.startsWith("official.transport-") &&
+        plugin.officialTreeDigest &&
+        item.effectiveEnabled &&
+        !next.degradedLocalPluginIds.has(plugin.manifest.id) &&
+        isAuthenticInstallation(plugin.sourcePath, plugin.officialTreeDigest)
+      ) {
+        roots.set(plugin.manifest.id, plugin.sourcePath);
+      }
+    }
+    const failures = yield* officialChannels.syncAll({
+      roots,
       enabledByPlugin: resolvedEnabled,
       configByPlugin: next.configByPlugin,
       botsConfig: botsCfg,
     });
+    for (const channel of PluginKernel.BOT_CHANNEL_PLUGIN_IDS) {
+      resolvedEnabled[channel] = officialChannels.isActive(channel);
+      yield* options.kernel.hooks.setPluginEnabled(channel, resolvedEnabled[channel]);
+      options.kernel.mcpBridge.setPluginEnabled(channel, resolvedEnabled[channel]);
+    }
     notifySyncListeners(syncListeners, resolvedEnabled);
+    return failures;
   });
 
   const buildPluginEntries = Effect.fn("PluginControlPlane.buildPluginEntries")(function* (
@@ -1046,9 +1115,13 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   ) {
     const list: Array<ControlPlanePluginEntry> = [];
     for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
-      const enabled = st.enabledByPlugin[manifest.id] ?? getDefaultPluginEnabled(manifest.id);
+      const transport = transportForChannel(manifest.id);
+      const enabled = transport
+        ? officialChannels.isActive(manifest.id)
+        : (st.enabledByPlugin[manifest.id] ?? getDefaultPluginEnabled(manifest.id));
       list.push({
         id: manifest.id,
+        ...(transport ? { transportPluginId: transport.plugin } : {}),
         name: manifest.name,
         version: manifest.version,
         revision: activeRev,
@@ -1198,6 +1271,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     const userScan = scanPluginsDirectory(options.pluginsDir, {
       layer: "user",
       activeVersionsByPlugin: nextActiveVersions,
+      officialDigest: (id, version) => officialAsset(id, version)?.asset.treeSha256,
     });
     const combinedScanErrors = [...bundledScan.errors, ...userScan.errors];
 
@@ -1261,6 +1335,32 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       reloadStatus = "kept-previous-on-error";
     }
 
+    const xray = dynamicPlugins.find(
+      (plugin) => plugin.effective.manifest.id === CONTEXT_XRAY_PLUGIN_ID,
+    );
+    const observerSource =
+      xray?.effective.officialTreeDigest &&
+      xray.effectiveEnabled &&
+      !degraded.has(CONTEXT_XRAY_PLUGIN_ID) &&
+      (nextEnabled["builtin.token-optimizer"] ?? getDefaultPluginEnabled("builtin.token-optimizer"))
+        ? { root: xray.effective.sourcePath, digest: xray.effective.officialTreeDigest }
+        : undefined;
+    yield* tokenOptimizer.sync(observerSource, (yield* options.kernel.revisions.active()).rev).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          degraded.add(CONTEXT_XRAY_PLUGIN_ID);
+          reloadStatus = "kept-previous-on-error";
+          nextReloadDiag = {
+            pluginId: CONTEXT_XRAY_PLUGIN_ID,
+            tag: error._tag,
+            file: observerSource?.root ?? "",
+            line: 1,
+            column: 1,
+            message: error.message,
+          };
+        }),
+      ),
+    );
     const nextState: InternalRuntimeState = {
       ...candidateState,
       degradedLocalPluginIds: degraded,
@@ -1270,7 +1370,22 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       lastReloadDiagnostic: nextReloadDiag,
     };
     yield* Ref.set(stateRef, nextState);
-    yield* syncRuntimeEffects(nextState);
+    const failures = yield* syncRuntimeEffects(nextState);
+    for (const failure of failures) degraded.add(failure.pluginId);
+    const firstFailure = failures[0];
+    if (firstFailure) {
+      nextReloadDiag = {
+        pluginId: firstFailure.pluginId,
+        tag: "ChannelLoadError",
+        file: "",
+        line: 1,
+        column: 1,
+        message: firstFailure.message,
+      };
+      reloadStatus = "kept-previous-on-error";
+    }
+    if (firstFailure)
+      yield* Ref.set(stateRef, { ...nextState, lastReloadDiagnostic: nextReloadDiag });
 
     const activeRev = (yield* options.kernel.revisions.active()).rev;
     const plugins = yield* buildPluginEntries(nextState, activeRev);
@@ -1480,6 +1595,15 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
             code: "main_session_required",
             pluginId: input.pluginId,
             message: `Bot channel "${input.pluginId}" can only be toggled from a live local main CoByte session (${input.actor.reason}).`,
+          });
+        }
+
+        const transport = transportForChannel(input.pluginId);
+        if (transport && input.enabled && !(yield* resolveOfficialPluginRoot(transport.plugin))) {
+          return yield* new ControlPlaneError({
+            code: "plugin_disabled",
+            pluginId: input.pluginId,
+            message: "Install and enable " + transport.plugin + " before enabling this channel.",
           });
         }
 
@@ -1934,6 +2058,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   const isPluginEnabled: PluginControlPlaneService["isPluginEnabled"] = (pluginId) =>
     Ref.get(stateRef).pipe(
       Effect.flatMap((st) => {
+        if (transportForChannel(pluginId))
+          return Effect.succeed(officialChannels.isActive(pluginId));
         if (BUILTIN_BY_ID.has(pluginId)) {
           return Effect.succeed(st.enabledByPlugin[pluginId] ?? getDefaultPluginEnabled(pluginId));
         }
@@ -1945,7 +2071,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           );
         }
         const local = st.localPlugins.find((p) => p.manifest.id === pluginId);
-        if (!local) return Effect.succeed(false);
+        if (!local || st.degradedLocalPluginIds.has(pluginId)) return Effect.succeed(false);
+        if (local.officialTreeDigest) return Effect.succeed(st.enabledByPlugin[pluginId] === true);
         return approvals
           .isLocalPluginApproved(pluginId, local.permissionsFingerprint)
           .pipe(Effect.map((approved) => approved && st.enabledByPlugin[pluginId] === true));
@@ -2180,6 +2307,103 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       }),
     );
 
+  const resolveOfficialPluginRoot: PluginControlPlaneService["resolveOfficialPluginRoot"] =
+    Effect.fn("PluginControlPlane.resolveOfficialPluginRoot")(function* (id) {
+      const st = yield* Ref.get(stateRef);
+      const plugin = st.localPlugins.find((p) => p.manifest.id === id);
+      if (
+        st.enabledByPlugin[id] !== true ||
+        st.degradedLocalPluginIds.has(id) ||
+        !plugin?.officialTreeDigest
+      )
+        return undefined;
+      return isAuthenticInstallation(plugin.sourcePath, plugin.officialTreeDigest)
+        ? plugin.sourcePath
+        : undefined;
+    });
+
+  const installCatalogPlugin: PluginControlPlaneService["installCatalogPlugin"] = (input) =>
+    opGate.withPermits(1)(
+      Effect.gen(function* () {
+        const { pluginId, actor } = input;
+        if (actor.kind !== "host-client")
+          return yield* new ControlPlaneError({
+            code: "host_client_required",
+            pluginId,
+            message: "Install plugins from the authenticated host UI.",
+          });
+        const selected = officialAsset(pluginId);
+        if (
+          !selected ||
+          !isApiVersionCompatible(
+            PluginKernel.DEFAULT_PLUGIN_API_VERSION,
+            selected.entry.minApiVersion,
+          )
+        ) {
+          return yield* new ControlPlaneError({
+            code: "plugin_not_found",
+            pluginId,
+            message: "No verified compatible release is available for this plugin.",
+          });
+        }
+        const { entry, asset } = selected;
+        const config = yield* configService.read();
+        const mirror = options.archiveMirrorDir;
+        const bytes = mirror
+          ? yield* Effect.try({
+              try: () => {
+                const file = NodePath.basename(new URL(asset.url).pathname);
+                if (!/^[a-zA-Z0-9_.-]+\.tgz$/.test(file))
+                  throw new Error("Invalid plugin archive name.");
+                return NodeFS.readFileSync(NodePath.join(mirror, file));
+              },
+              catch: (cause) =>
+                new ControlPlaneError({ code: "io_error", pluginId, message: String(cause) }),
+            })
+          : yield* PluginKernel.downloadVerifiedPluginTarball({
+              pluginId,
+              url: asset.url,
+              expectedSha256: asset.sha256,
+              egressGuard: options.kernel.egress,
+            }).pipe(
+              Effect.map((download) => download.bytes),
+              Effect.mapError(
+                (e) =>
+                  new ControlPlaneError({ code: "action_failed", pluginId, message: e.message }),
+              ),
+            );
+        yield* PluginKernel.installPluginFromTarball({
+          pluginsDir: options.pluginsDir,
+          configService,
+          tarballBytes: bytes,
+          expectedSha256: asset.sha256,
+          expectedRegistryEntry: entry,
+          expectedMtimeMs: config.mtimeMs,
+        }).pipe(
+          Effect.mapError(
+            (e) => new ControlPlaneError({ code: "action_failed", pluginId, message: e.message }),
+          ),
+        );
+        const outcome = yield* reloadUnlocked(`install:${pluginId}`);
+        if (!(yield* resolveOfficialPluginRoot(pluginId))) {
+          return yield* new ControlPlaneError({
+            code: "action_failed",
+            pluginId,
+            message:
+              outcome.reloadDiagnostic?.message ??
+              "Installed plugin failed verification or activation.",
+          });
+        }
+        yield* approvals.recordAudit({
+          event: "catalog_plugin_installed",
+          pluginId,
+          version: entry.version,
+          actor: actor.actorId,
+        });
+        return { pluginId, version: entry.version, activeRevision: outcome.activeRevision };
+      }),
+    );
+
   const getRegistryCatalog: PluginControlPlaneService["getRegistryCatalog"] = Effect.fn(
     "PluginControlPlane.getRegistryCatalog",
   )(function* () {
@@ -2194,10 +2418,10 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     const rawCatalog = options.registryCatalogProvider
       ? yield* options.registryCatalogProvider()
       : {
-          signatureVerified: true,
-          keyId: "bundled-official-v1",
-          generatedAt: undefined,
-          entries: [] as ReadonlyArray<PluginRegistryEntry>,
+          signatureVerified: registry !== undefined,
+          keyId: registry?.keyId,
+          generatedAt: registry?.generatedAt,
+          entries: registry?.plugins ?? [],
         };
 
     const items: Array<ControlPlaneRegistryCatalogItem> = rawCatalog.entries.map((entry) => {
@@ -2323,19 +2547,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     };
   };
 
-  const listChannelCatalog: PluginControlPlaneService["listChannelCatalog"] = () =>
-    Ref.get(stateRef).pipe(
-      Effect.flatMap((st) => {
-        const enabledByPlugin: Record<string, boolean> = {};
-        for (const id of PluginKernel.BOT_CHANNEL_PLUGIN_IDS) {
-          enabledByPlugin[id] = st.enabledByPlugin[id] ?? getDefaultPluginEnabled(id);
-        }
-        return officialChannels.listChannelCatalog({
-          enabledByPlugin,
-          napcat,
-        });
-      }),
-    );
+  const listChannelCatalog = officialChannels.listChannelCatalog;
 
   const getPluginConfig: PluginControlPlaneService["getPluginConfig"] = (pluginId) =>
     Ref.get(stateRef).pipe(
@@ -2515,6 +2727,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     patchPluginConfig,
     revertBundledPlugin,
     uninstallPlugin,
+    installCatalogPlugin,
+    resolveOfficialPluginRoot,
     getRegistryCatalog,
     resolveClientAssetFile,
     onPluginsSynced,
@@ -2564,6 +2778,12 @@ export const layer = Layer.effect(
       pluginConfigPath: config.pluginConfigPath,
       pluginsDir: config.pluginsDir,
       bundledPluginsDir: resolveDefaultBundledPluginsDir(),
+      registryDir: Option.getOrUndefined(
+        yield* Config.String("COBYTE_PLUGIN_REGISTRY_DIR").pipe(Config.option),
+      ),
+      archiveMirrorDir: Option.getOrUndefined(
+        yield* Config.String("COBYTE_PLUGIN_ARCHIVE_MIRROR").pipe(Config.option),
+      ),
       secretStore: Option.getOrUndefined(maybeSecretStore),
       getWorkspaceRoots,
       watchFiles: true,

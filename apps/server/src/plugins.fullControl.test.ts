@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Integration tests exercise temp dirs for plugins, legacy T3 import, and scaffolding.
 // @effect-diagnostics anyUnknownInErrorContext:off -- In-process McpServer.tools entries carry erased handler error/context types.
+import * as NodeChildProcess from "node:child_process";
+import { vi } from "vite-plus/test";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -76,6 +78,7 @@ function makeMcpClient() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir && NodeFS.existsSync(dir)) {
@@ -426,10 +429,27 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
     () =>
       Effect.gen(function* () {
         const env = makeTempEnv();
+        // Isolate discovery of default legacy roots as well as the explicitly supplied source.
+        vi.stubEnv("USERPROFILE", env.rootDir);
+        vi.stubEnv("HOME", env.rootDir);
+        const registryDir = NodePath.join(env.rootDir, "registry");
+        const scripts = NodePath.resolve(import.meta.dirname, "../../../scripts");
+        NodeChildProcess.execFileSync(process.execPath, [
+          NodePath.join(scripts, "build-legacy-importer-plugin.mjs"),
+          registryDir,
+        ]);
+        NodeChildProcess.execFileSync(process.execPath, [
+          NodePath.join(scripts, "sign-plugin-catalog.ts"),
+          registryDir,
+          "https://github.com/example/plugins/releases/download/test/",
+          "--local-test",
+        ]);
         const kernel = yield* PluginKernel.makePluginKernel();
         const cp = yield* makePluginControlPlane({
           kernel,
           ...env,
+          registryDir,
+          archiveMirrorDir: registryDir,
           watchFiles: false,
         });
 
@@ -638,6 +658,15 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           expect(proofData.liveAttribution.verdict).toBe("pass");
           expect(proofData.detachedAllBlock.verdict).toBe("pass");
 
+          expect(yield* cp.resolveOfficialPluginRoot("builtin.legacy-importer")).toBeUndefined();
+          const missingImporter = yield* callAs(readOnlyScope, "cobyte_plugin_action", {
+            action: "legacy_scan",
+          });
+          expect(missingImporter.isError).toBe(true);
+          yield* cp.installCatalogPlugin({
+            pluginId: "builtin.legacy-importer",
+            actor: { kind: "host-client", actorId: "test-host" },
+          });
           const scanRes = yield* callAs(readOnlyScope, "cobyte_plugin_action", {
             action: "legacy_scan",
             customSourceDir: legacySourceDir,
@@ -663,13 +692,13 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
               readonly data: {
                 readonly threadId: string;
                 readonly config: { readonly watchdogWarnAfterSec: number };
-                readonly summary: { readonly prefixHashStable: boolean };
+                readonly summary: { readonly prefixHashStable: boolean } | null;
               };
             }
           ).data;
           expect(summaryData.threadId).toBe(mainThreadId);
           expect(summaryData.config.watchdogWarnAfterSec).toBe(45);
-          expect(summaryData.summary.prefixHashStable).toBe(true);
+          expect(summaryData.summary).toBeNull();
 
           // Privileged control-plane and direct legacy import invoke are blocked.
           const invokeCp = yield* callAs(mainScope, "cobyte_plugin_action", {

@@ -5,6 +5,12 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 
+import {
+  normalizeWeComConfig,
+  type NormalizedWeComConfig,
+  validateWeComEncodingKey,
+  WECOM_ENCODING_AES_KEY_RE,
+} from "./BotChannelSetupConfig.ts";
 import * as PluginKernel from "@cobyte/plugin-kernel";
 import {
   BotChannelError,
@@ -14,7 +20,6 @@ import {
   normalizeBotsReplyConfig,
   sanitizeChannelText,
   timingSafeEqualStrings,
-  toStringArray,
   truncateReply,
   type BotChannelActivityEntry,
   type BotChannelPairingInfo,
@@ -32,21 +37,9 @@ import {
 export const WECOM_PLUGIN_ID = "builtin.channel-wecom";
 const WECOM_NAMESPACE = "cobyte.wecom";
 const WECOM_API_BASE = "https://qyapi.weixin.qq.com";
-const WECOM_ENCODING_AES_KEY_RE = /^[A-Za-z0-9+/]{43}$/;
+
 const REPLAY_CLOCK_SKEW_SEC = 300;
 const MAX_ECHOSTR_BYTES = 4096;
-
-interface NormalizedWeComConfig {
-  readonly corpId: string;
-  readonly agentId: string;
-  readonly apiBaseUrl: "https://qyapi.weixin.qq.com";
-  readonly webhookRoute: string;
-  readonly rateLimitPerMin: number;
-  readonly corpSecretRef: string;
-  readonly callbackTokenRef: string;
-  readonly encodingAesKeyRef: string;
-  readonly allowedUserIds: ReadonlyArray<string>;
-}
 
 export interface WeComStatusSnapshot {
   readonly pluginId: typeof WECOM_PLUGIN_ID;
@@ -129,35 +122,6 @@ export interface WeComChannelService {
     },
     BotChannelError
   >;
-}
-
-function normalizeWeComConfig(raw: Readonly<Record<string, unknown>>): NormalizedWeComConfig {
-  return {
-    corpId: typeof raw.corpId === "string" ? raw.corpId.trim() : "",
-    agentId: typeof raw.agentId === "string" ? raw.agentId.trim() : "",
-    apiBaseUrl: WECOM_API_BASE,
-    webhookRoute:
-      typeof raw.webhookRoute === "string" && raw.webhookRoute.trim().length > 0
-        ? raw.webhookRoute.trim()
-        : "/api/plugins/builtin.channel-wecom/webhook",
-    rateLimitPerMin:
-      typeof raw.rateLimitPerMin === "number" && Number.isFinite(raw.rateLimitPerMin)
-        ? Math.max(1, Math.min(600, Math.trunc(raw.rateLimitPerMin)))
-        : 60,
-    corpSecretRef:
-      typeof raw.corpSecretRef === "string" && raw.corpSecretRef.trim().length > 0
-        ? raw.corpSecretRef.trim()
-        : "cobyte.wecom.corp_secret",
-    callbackTokenRef:
-      typeof raw.callbackTokenRef === "string" && raw.callbackTokenRef.trim().length > 0
-        ? raw.callbackTokenRef.trim()
-        : "cobyte.wecom.callback_token",
-    encodingAesKeyRef:
-      typeof raw.encodingAesKeyRef === "string" && raw.encodingAesKeyRef.trim().length > 0
-        ? raw.encodingAesKeyRef.trim()
-        : "cobyte.wecom.encoding_aes_key",
-    allowedUserIds: toStringArray(raw.allowedUserIds),
-  };
 }
 
 /** Computes official WeCom SHA-1 msg_signature over lexicographically sorted [token, timestamp, nonce, encrypt]. */
@@ -578,15 +542,7 @@ export const makeWeComChannelService = Effect.fn("WeComChannelService.make")(fun
         changed = true;
       }
       if (typeof input.encodingAesKey === "string" && input.encodingAesKey.trim().length > 0) {
-        yield* aesKeySlot.setSecret(input.encodingAesKey, (trimmed) => {
-          if (!WECOM_ENCODING_AES_KEY_RE.test(trimmed)) {
-            return "WeCom EncodingAESKey must be exactly 43 Base64 characters.";
-          }
-          if (Buffer.from(`${trimmed}=`, "base64").length !== 32) {
-            return "WeCom EncodingAESKey must decode to exactly 32 bytes.";
-          }
-          return undefined;
-        });
+        yield* aesKeySlot.setSecret(input.encodingAesKey, validateWeComEncodingKey);
         changed = true;
       }
       if (!changed) {

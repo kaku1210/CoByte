@@ -6119,9 +6119,7 @@
   "7f5a37821edc1814": "Autorisé",
   "86a2917f997a6e61": "Autoriser",
   "40baaf84b74b6875": "Impossible de vérifier les autorisations. Nous réessaierons automatiquement.",
-  "0d16b572a3650618": "Canal officiel activé.",
-  "1e22dea4ca085d3c": "Canal officiel désactivé.",
-  "a01098e9e927f3ad": "Échec de la mise à jour de l'état du canal.",
+  "a101846bfdf8205f": "Installer et activer",
   "2110050aa49f5b82": "Configuration locale QQ Official Bot détectée (lecture seule).",
   "2ab56dafcc79d91f": "Aucune configuration locale QQ Official Bot trouvée.",
   "90599d961981763c": "Échec de l'analyse de la configuration locale QQ Official Bot.",
@@ -6480,7 +6478,7 @@
   "3550186cb00aab84": "Compatible",
   "9fec8d8f72a0de4d": "Vide",
   "cda5dbbd7b38f362": "Introuvable",
-  "44bc0de91ea5c0eb": "Lit ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) et ~/.t3 (T3 Code) strictement en lecture seule dans CoByte. Ne modifie jamais les dossiers sources et exclut la télémétrie ainsi que les artefacts Clerk.",
+  "6634743f8e02fd83": "Lit ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) et ~/.t3 (T3 Code) strictement en lecture seule dans CoByte. Ne modifie jamais les dossiers sources et exclut les données de télémétrie et de connexion.",
   "c12bda78bda7f6cf": "Analyser les sources locales",
   "cd1367746677c6bb": [
     "Données utilisateur CoByte cibles : ",
@@ -13271,5 +13269,10 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "8d8ea33a1cd915c5": "Activer la visionneuse de documents {name}",
+  "3292593707e321c7": "Installer la visionneuse de documents {name}",
+  "9ce34f9ecf5e9fa6": "Installez et activez la reconnaissance vocale locale dans le centre de contrôle pour transcrire sur cet ordinateur.",
+  "19b73245cef2f8f4": "Impossible d’installer le module.",
+  "b848773fd942cc02": "Installer"
 }

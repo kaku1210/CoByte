@@ -16,6 +16,11 @@ const { refresh, assetUrlState, pdfOpens, pdfWorkerUrl } = await vi.hoisted(asyn
   };
 });
 
+vi.mock(import("./DocumentPluginPreview"), async () => ({
+  DocumentPluginPreview: (await import("../../../test/installedDocumentViewer"))
+    .InstalledDocumentViewer,
+}));
+
 vi.mock(import("pdfjs-dist/build/pdf.worker.min.mjs?url"), () => ({
   default: pdfWorkerUrl,
 }));

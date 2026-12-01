@@ -145,6 +145,83 @@ function SettingsAndChatHarness({
 }
 
 describe("CoByteControlCenterModal", () => {
+  it("installs a missing Bot transport and uses the refreshed configuration revision to enable its channel", async () => {
+    using _scope = pluginSlotStoreScope();
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, EnvironmentId.make("env-bot-setup"));
+    const channel = "builtin.channel-telegram";
+    const transport = "official.transport-telegram";
+    const calls: Array<{ method: string; payload: unknown }> = [];
+    let installed = false;
+    let enabled = false;
+    testState.runCommand.mockImplementation(({ input }) => {
+      const { pluginId, method, payload } = input;
+      let result: unknown = {};
+      if (pluginId === "builtin.control-plane") {
+        calls.push({ method, payload });
+        if (method === "installCatalogPlugin") installed = true;
+        if (method === "setEnabled") enabled = true;
+        if (method === "getState") {
+          const plugin = {
+            version: "1.0.0",
+            revision: 1,
+            execution: "trusted-worker",
+            trust: "builtin",
+            bundled: false,
+          };
+          result = {
+            mtimeMs: installed ? 200 : 100,
+            activeRevision: 1,
+            approvals: [],
+            plugins: [
+              {
+                ...plugin,
+                id: channel,
+                name: "Telegram",
+                status: enabled ? "active" : "disabled",
+                enabled,
+                transportPluginId: transport,
+              },
+              ...(installed
+                ? [
+                    {
+                      ...plugin,
+                      id: transport,
+                      name: "Telegram Transport",
+                      status: "active",
+                      enabled: true,
+                    },
+                  ]
+                : []),
+            ],
+          };
+        } else if (method === "getRegistryCatalog") {
+          result = { entries: [], hostPlatform: "win32-x64", signatureVerified: true };
+        }
+      }
+      return Promise.resolve(AsyncResult.success({ revision: 1, result }));
+    });
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <SettingsAndChatHarness initialShowSettings={false} />
+      </AppAtomRegistryProvider>,
+    );
+    await userEvent.click(page.getByRole("button", { name: "Open from Chat" }));
+    const install = page.getByRole("button", { name: "Install and enable", exact: true });
+    await expect.element(install).toBeVisible();
+    const start = calls.length;
+    await userEvent.click(install);
+    await vi.waitFor(() =>
+      expect(calls.slice(start, start + 3)).toEqual([
+        { method: "installCatalogPlugin", payload: { pluginId: transport } },
+        { method: "getState", payload: {} },
+        {
+          method: "setEnabled",
+          payload: { pluginId: channel, enabled: true, expectedMtimeMs: 200 },
+        },
+      ]),
+    );
+  });
+
   it("portals out of the masked Settings sidebar ScrollArea and closes without dismissing Settings", async () => {
     using _store = pluginSlotStoreScope();
     await page.viewport(1280, 900);
@@ -409,6 +486,29 @@ describe("CoByteControlCenterModal", () => {
     appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, envId);
 
     const invokedCalls: Array<{ readonly method: string; readonly payload: unknown }> = [];
+    const catalogEntries = (
+      [
+        ["official.provider-cursor", "Cursor provider", "win32-x64"],
+        ["official.provider-fx", "fx provider", "noarch"],
+        ["official.provider-grok", "Grok provider", "noarch"],
+        ["official.provider-kiro", "Kiro provider", "noarch"],
+        ["official.provider-muse", "Muse provider", "noarch"],
+        ["official.provider-opencode", "OpenCode provider", "noarch"],
+        ["official.provider-pi", "Pi provider", "noarch"],
+        ["official.speech-native", "Local Speech", "win32-x64"],
+        ["builtin.legacy-importer", "Legacy Importer", "noarch"],
+      ] as const
+    ).map(([id, name, platformLabel]) => ({
+      id,
+      name,
+      platformLabel,
+      version: "1.0.0",
+      minApiVersion: "1.0.0",
+      signatureVerified: true,
+      compatible: true,
+      installed: false,
+      updateAvailable: false,
+    }));
 
     testState.runCommand.mockImplementation(
       (arg?: {
@@ -472,19 +572,7 @@ describe("CoByteControlCenterModal", () => {
               result: {
                 hostPlatform: "win32-x64",
                 signatureVerified: true,
-                entries: [
-                  {
-                    id: "official.provider-cursor",
-                    name: "Cursor CLI Provider",
-                    version: "1.0.0",
-                    minApiVersion: "1.0.0",
-                    signatureVerified: true,
-                    compatible: true,
-                    platformLabel: "noarch",
-                    installed: false,
-                    updateAvailable: false,
-                  },
-                ],
+                entries: catalogEntries,
               },
             }),
           );
@@ -519,6 +607,17 @@ describe("CoByteControlCenterModal", () => {
     await expect.element(modal.getByText("Registry Catalog")).toBeVisible();
     await expect.element(modal.getByText("Ed25519 verified")).toBeVisible();
 
+    for (const entry of catalogEntries) {
+      const item = modal.getByText(entry.name, { exact: true });
+      await expect.element(item).toBeVisible();
+      const row = page.elementLocator(item.element().closest("[data-cobyte-catalog-item]")!);
+      await userEvent.click(row.getByRole("button", { name: "Install", exact: true }));
+      expect(invokedCalls).toContainEqual({
+        method: "installCatalogPlugin",
+        payload: { pluginId: entry.id },
+      });
+    }
+
     await userEvent.click(modal.getByRole("button", { name: "Revert to bundled" }));
     expect(
       invokedCalls.some(
@@ -540,5 +639,12 @@ describe("CoByteControlCenterModal", () => {
           (c.payload as { deleteData?: boolean })?.deleteData === true,
       ),
     ).toBe(true);
+
+    await userEvent.click(modal.getByRole("button", { name: "Context X-Ray", exact: true }));
+    await userEvent.click(modal.getByRole("button", { name: "Install Context X-Ray" }));
+    expect(invokedCalls).toContainEqual({
+      method: "installCatalogPlugin",
+      payload: { pluginId: "official.context-xray" },
+    });
   });
 });

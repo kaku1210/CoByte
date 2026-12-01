@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import type { OtlpEndpointSource } from "@cobyte/contracts";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
-import { applyPendingStateDbImportIfPresent } from "./plugins/LegacyWorkspaceImporter.ts";
+import { applyPendingStateDbImportIfPresent } from "./plugins/PendingLegacyImport.ts";
 import {
   DEFAULT_SIGNAL_EXPORT,
   nodeProcessRuntimeAttributes,

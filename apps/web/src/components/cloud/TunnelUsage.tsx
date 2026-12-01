@@ -1,4 +1,4 @@
-import { COBYTECHAT_PLAN_TUNNEL_LIMITS } from "@cobyte/contracts/relay";
+import { COBYTECHAT_PLAN_TUNNEL_LIMITS } from "@cobyte/contracts/relay/client";
 import { TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT } from "gt-react";
 import type { ReactNode } from "react";

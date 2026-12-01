@@ -7,8 +7,8 @@ const NOOP_ACCOUNT_PAGE: {
   readonly portals: ReactNode;
 } = { open: null, portals: null };
 
-/** Local-first no-op replacement after retiring commercial Clerk account portals. */
-// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring commercial Clerk.
+/** Local-first no-op replacement after retiring hosted identity account portals. */
+// oxlint-disable-next-line cobyte/no-hookless-use-function -- Stable constant local-first compatibility stub after retiring hosted identity.
 export function useCoByteConnectAccountPage(): {
   readonly open: ((page?: CoByteConnectAccountPageUrl) => void) | null;
   readonly portals: ReactNode;

@@ -3259,10 +3259,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "en el ordenador que abrió esta página"
-      ]
+      "c": [" ", "en el ordenador que abrió esta página"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3274,10 +3271,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quien lo ejecute obtiene este acceso"
-      ]
+      "c": [" ", "· quien lo ejecute obtiene este acceso"]
     }
   ],
   "c54cc9c75db9dc58": "Aprueba solo un inicio de sesión que acabes de iniciar.",
@@ -6124,9 +6118,7 @@
   "7f5a37821edc1814": "Permitido",
   "86a2917f997a6e61": "Permitir",
   "40baaf84b74b6875": "No se pudieron comprobar los permisos. Lo volveremos a intentar automáticamente.",
-  "0d16b572a3650618": "Canal oficial habilitado.",
-  "1e22dea4ca085d3c": "Canal oficial deshabilitado.",
-  "a01098e9e927f3ad": "Error al actualizar el estado del canal.",
+  "a101846bfdf8205f": "Instalar y activar",
   "2110050aa49f5b82": "Configuración local de QQ Official Bot detectada (solo lectura).",
   "2ab56dafcc79d91f": "No se encontró configuración local de QQ Official Bot.",
   "90599d961981763c": "Error al buscar la configuración local de QQ Official Bot.",
@@ -6485,7 +6477,7 @@
   "3550186cb00aab84": "Compatible",
   "9fec8d8f72a0de4d": "Vacío",
   "cda5dbbd7b38f362": "No encontrado",
-  "44bc0de91ea5c0eb": "Lee ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) y ~/.t3 (T3 Code) de forma estrictamente de solo lectura en CoByte. Nunca modifica las carpetas de origen y excluye artefactos de telemetría y Clerk.",
+  "6634743f8e02fd83": "Lee ~/.bytedock (ByteDock), ~/.t3-plus (T3 Code Plus) y ~/.t3 (T3 Code) de forma estrictamente de solo lectura en CoByte. Nunca modifica las carpetas de origen y excluye datos de telemetría y de inicio de sesión.",
   "c12bda78bda7f6cf": "Escanear orígenes locales",
   "cd1367746677c6bb": [
     "Datos de usuario de destino de CoByte: ",
@@ -13272,5 +13264,10 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "8d8ea33a1cd915c5": "Activar el visor de documentos {name}",
+  "3292593707e321c7": "Instalar el visor de documentos {name}",
+  "9ce34f9ecf5e9fa6": "Instala y activa Voz local en el Centro de control para transcribir en este equipo.",
+  "19b73245cef2f8f4": "No se ha podido instalar el complemento.",
+  "b848773fd942cc02": "Instalar"
 }

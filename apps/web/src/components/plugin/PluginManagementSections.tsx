@@ -13,6 +13,7 @@ import { useState } from "react";
 import { Button } from "../ui/button";
 
 export interface ControlPlanePluginListItem {
+  readonly transportPluginId?: string;
   readonly id: string;
   readonly name: string;
   readonly version: string;
@@ -78,6 +79,7 @@ export interface PluginManagementSectionsProps {
   readonly onSaveConfig: (pluginId: string) => void;
   readonly onTogglePlugin: (plugin: ControlPlanePluginListItem) => void;
   readonly onOpenConfigEditor: (plugin: ControlPlanePluginListItem) => void;
+  readonly onInstallPlugin: (pluginId: string) => void;
   readonly onRevertBundled: (pluginId: string) => void;
   readonly onUninstallPlugin: (pluginId: string, deleteData: boolean) => void;
   readonly onRestartApp: () => void;
@@ -123,6 +125,7 @@ export function PluginManagementSections({
   onSaveConfig,
   onTogglePlugin,
   onOpenConfigEditor,
+  onInstallPlugin,
   onRevertBundled,
   onUninstallPlugin,
   onRestartApp,
@@ -196,7 +199,12 @@ export function PluginManagementSections({
               disabled={busy}
               onClick={() => onTogglePlugin(plugin)}
             >
-              {isEnabled ? gt("Disable") : gt("Enable")}
+              {isEnabled
+                ? gt("Disable")
+                : plugin.transportPluginId &&
+                    !plugins.some((p) => p.id === plugin.transportPluginId)
+                  ? gt("Install and enable")
+                  : gt("Enable")}
             </Button>
             {plugin.bundled && plugin.overridden ? (
               <Button
@@ -437,6 +445,18 @@ export function PluginManagementSections({
                       </span>
                     ) : null}
                   </div>
+                  {entry.signatureVerified &&
+                  entry.compatible &&
+                  (!entry.installed || entry.updateAvailable) ? (
+                    <Button
+                      disabled={busy}
+                      size="xs"
+                      variant="outline"
+                      onClick={() => onInstallPlugin(entry.id)}
+                    >
+                      <T>Install</T>
+                    </Button>
+                  ) : null}
                   {entry.description ? (
                     <p className="text-2xs text-muted-foreground">{entry.description}</p>
                   ) : null}

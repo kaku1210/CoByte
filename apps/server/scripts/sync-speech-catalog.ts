@@ -8,6 +8,7 @@ import { catalog } from "@handy-computer/models";
 import { format } from "vite-plus/fmt";
 import * as Schema from "effect/Schema";
 
+import speechPlugin from "../../../plugins/plugin-speech-native/package.json" with { type: "json" };
 import manifest from "../package.json" with { type: "json" };
 import { renderSpeechCatalog } from "./speech-catalog.ts";
 
@@ -23,7 +24,7 @@ const target = new URL("../src/speech/catalog.json", import.meta.url);
 const expected = await renderSpeechCatalog(
   catalog.data,
   sourceManifest.version,
-  manifest.dependencies["transcribe-cpp"],
+  speechPlugin.devDependencies["transcribe-cpp"],
 );
 const policyTarget = new URL(
   "../../../packages/shared/src/speechRecommendationPolicy.json",
