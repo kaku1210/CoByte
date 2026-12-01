@@ -46,3 +46,17 @@ attachments reserve 4,096 each for their references. Existing context is estimat
 activity when usage telemetry is unavailable. Known smaller windows still constrain the handoff.
 These are fallback estimates, not exact token counts. Image resolution, custom models, and hidden
 native context can differ, so the provider may still reject an input.
+
+## Stage-boundary model relay handoffs
+
+When a thread uses **Auto**, **Model relay**, or **Split + relay**, CoByte can hand off a scoped
+implementation stage from the resident main-chat model to a pinned execution model at a clean
+stage boundary:
+
+- Before dispatching a stage handoff, the server verifies that referenced file paths and working
+  directories exist on disk so the stage executor starts from grounded workspace state.
+- If a stage hits a broken assumption, missing dependency, or contradictory requirement, the stage
+  executor hands back early to the main session with concrete failure evidence instead of looping.
+- Every execution attempt records its expected target, concrete dispatched target, and
+  provider-observed model so retries, failures, and any model mismatches remain auditable in
+  **Thread usage** and the **Multi-Agent Collaboration Tree**.

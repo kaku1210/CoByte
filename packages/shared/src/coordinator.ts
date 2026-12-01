@@ -6,12 +6,14 @@ import {
   isBuiltInCoordinatorRoleTemplateId,
   isProviderAvailable,
   resolveProviderInstanceEnabled,
+  type CoordinatorModelProfile,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateConfig,
   type CoordinatorRoleTemplateId,
   type CoordinatorTier,
   type CoordinatorTierModelOverrides,
   type ModelSelection,
+  type ModelTargetOrigin,
   type ProjectId,
   type ProviderInstanceId,
   type ProviderOptionDescriptor,
@@ -21,6 +23,7 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
+  type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import { createModelSelection } from "./model.ts";
 
@@ -39,7 +42,10 @@ export type CoordinatorResolutionSettingsSlice = Pick<
   | "favorites"
   | "defaultModelSelection"
   | "fallbackModelSelection"
->;
+> & {
+  readonly coordinatorModelProfiles?: Readonly<Record<string, CoordinatorModelProfile>> | undefined;
+  readonly coordinatorReviewDefaults?: ServerSettings["coordinatorReviewDefaults"] | undefined;
+};
 
 export interface ResolvedCoordinatorTemplateLookup {
   readonly template: CoordinatorRoleTemplate;
@@ -57,6 +63,76 @@ export interface ResolveCoordinatorModelsInput {
   readonly rootModelSelection?: ModelSelection | null | undefined;
   readonly callerTier?: "L0" | "L1" | undefined;
   readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  /** Review-only connections are excluded from routine execution unless explicitly permitted. */
+  readonly allowReviewOnly?: boolean | undefined;
+  readonly extraReviewOnlyInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+}
+
+/** Collects provider instance IDs designated strictly for independent review (excluded from routine execution). */
+export function resolveReviewOnlyInstanceIds(
+  settings: Pick<
+    CoordinatorResolutionSettingsSlice,
+    "coordinatorModelProfiles" | "coordinatorReviewDefaults"
+  >,
+  extraIds?: ReadonlyArray<ProviderInstanceId> | ReadonlySet<ProviderInstanceId> | undefined,
+): ReadonlySet<ProviderInstanceId> {
+  const result = new Set<ProviderInstanceId>();
+  for (const id of settings.coordinatorReviewDefaults?.reviewOnlyInstanceIds ?? []) {
+    result.add(id);
+  }
+  if (extraIds !== undefined) {
+    for (const id of extraIds) {
+      result.add(id);
+    }
+  }
+  const profiles = settings.coordinatorModelProfiles;
+  if (profiles) {
+    for (const profile of Object.values(profiles)) {
+      if (
+        (profile.reviewOnly ||
+          (profile.allowedRoles.length > 0 &&
+            profile.allowedRoles.every((role) => role === "review" || role === "review_only"))) &&
+        (profile.model === "*" || profile.model === "")
+      ) {
+        result.add(profile.providerInstanceId);
+      }
+    }
+  }
+  return result;
+}
+
+/** Checks whether a specific provider instance + model pair is marked review-only. */
+export function isReviewOnlyModelTarget(
+  settings: Pick<
+    CoordinatorResolutionSettingsSlice,
+    "coordinatorModelProfiles" | "coordinatorReviewDefaults"
+  >,
+  selection: Pick<ModelSelection, "instanceId" | "model">,
+  extraReviewOnlyInstanceIds?:
+    | ReadonlyArray<ProviderInstanceId>
+    | ReadonlySet<ProviderInstanceId>
+    | undefined,
+): boolean {
+  const instanceSet = resolveReviewOnlyInstanceIds(settings, extraReviewOnlyInstanceIds);
+  if (instanceSet.has(selection.instanceId)) {
+    return true;
+  }
+  const profiles = settings.coordinatorModelProfiles;
+  if (!profiles) return false;
+  for (const profile of Object.values(profiles)) {
+    if (profile.providerInstanceId !== selection.instanceId) continue;
+    if (profile.model !== "*" && profile.model.toLowerCase() !== selection.model.toLowerCase()) {
+      continue;
+    }
+    if (
+      profile.reviewOnly ||
+      (profile.allowedRoles.length > 0 &&
+        profile.allowedRoles.every((role) => role === "review" || role === "review_only"))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface CoordinatorSelectableProviderGroup {
@@ -174,8 +250,20 @@ function providerUnavailabilityReason(input: {
   readonly settings: CoordinatorResolutionSettingsSlice;
   readonly projectId: ProjectId | null;
   readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly allowReviewOnly?: boolean | undefined;
+  readonly reviewOnlyInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
 }): string | null {
-  const { provider, settings, projectId, orchestrationCapableInstanceIds } = input;
+  const {
+    provider,
+    settings,
+    projectId,
+    orchestrationCapableInstanceIds,
+    allowReviewOnly,
+    reviewOnlyInstanceIds,
+  } = input;
+  if (allowReviewOnly !== true && reviewOnlyInstanceIds?.has(provider.instanceId)) {
+    return `Provider "${provider.instanceId}" is reserved for independent review and cannot run routine execution tasks.`;
+  }
   if (
     orchestrationCapableInstanceIds !== undefined &&
     !orchestrationCapableInstanceIds.has(provider.instanceId)
@@ -303,7 +391,13 @@ export function listSelectableCoordinatorProviderModels(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly projectId: ProjectId | null;
   readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly allowReviewOnly?: boolean | undefined;
+  readonly extraReviewOnlyInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
 }): ReadonlyArray<CoordinatorSelectableProviderGroup> {
+  const reviewOnlyInstanceIds = resolveReviewOnlyInstanceIds(
+    input.settings,
+    input.extraReviewOnlyInstanceIds,
+  );
   const groups: Array<CoordinatorSelectableProviderGroup> = [];
   for (const provider of input.providers) {
     const reason = providerUnavailabilityReason({
@@ -311,6 +405,8 @@ export function listSelectableCoordinatorProviderModels(input: {
       settings: input.settings,
       projectId: input.projectId,
       orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+      allowReviewOnly: input.allowReviewOnly,
+      reviewOnlyInstanceIds,
     });
     if (reason !== null || provider.models.length === 0) {
       continue;
@@ -320,7 +416,18 @@ export function listSelectableCoordinatorProviderModels(input: {
     const visible = provider.models.filter((model) => !hiddenSet.has(model.slug));
     const afterHidden = visible.length > 0 ? visible : provider.models;
     const nonLegacy = afterHidden.filter((model) => model.isLegacy !== true);
-    const models = nonLegacy.length > 0 ? nonLegacy : afterHidden;
+    const pool = nonLegacy.length > 0 ? nonLegacy : afterHidden;
+    const models =
+      input.allowReviewOnly === true
+        ? pool
+        : pool.filter(
+            (model) =>
+              !isReviewOnlyModelTarget(
+                input.settings,
+                { instanceId: provider.instanceId, model: model.slug },
+                reviewOnlyInstanceIds,
+              ),
+          );
     if (models.length > 0) {
       groups.push({ provider, models });
     }
@@ -343,9 +450,12 @@ export function resolveCoordinatorModels(
     rootModelSelection,
     orchestrationCapableInstanceIds,
     callerTier = "L0",
+    allowReviewOnly = false,
+    extraReviewOnlyInstanceIds,
   } = input;
   const templateLookup = resolveCoordinatorRoleTemplate(settings, input.templateId);
   const { template } = templateLookup;
+  const reviewOnlyInstanceIds = resolveReviewOnlyInstanceIds(settings, extraReviewOnlyInstanceIds);
 
   const usableProviders: Array<ServerProvider> = [];
   const usableByInstanceId = new Map<ProviderInstanceId, ServerProvider>();
@@ -357,6 +467,8 @@ export function resolveCoordinatorModels(
       settings,
       projectId,
       orchestrationCapableInstanceIds,
+      allowReviewOnly,
+      reviewOnlyInstanceIds,
     });
     if (reason === null) {
       usableProviders.push(provider);
@@ -371,6 +483,12 @@ export function resolveCoordinatorModels(
   ):
     | { readonly ok: true; readonly selection: ModelSelection }
     | { readonly ok: false; readonly reason: string } => {
+    if (!allowReviewOnly && isReviewOnlyModelTarget(settings, selection, reviewOnlyInstanceIds)) {
+      return {
+        ok: false,
+        reason: `Model "${selection.instanceId}/${selection.model}" is designated as review-only and cannot be selected for routine execution.`,
+      };
+    }
     const provider = usableByInstanceId.get(selection.instanceId);
     if (provider === undefined) {
       return {
@@ -523,5 +641,202 @@ export function resolveCoordinatorModels(
       L1: resolveTier("L1"),
       L2: resolveTier("L2"),
     },
+  };
+}
+
+export interface ResolveCoordinatorDelegationTargetInput {
+  readonly coordinatorMode: ThreadCoordinatorMode | null | undefined;
+  readonly settings: CoordinatorResolutionSettingsSlice;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly projectId: ProjectId | null;
+  readonly rootModelSelection: ModelSelection;
+  readonly callerTier: "L0" | "L1";
+  readonly role?: string | undefined;
+  readonly explicitTier?: "L1" | "L2" | undefined;
+  readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+}
+
+export type ResolvedCoordinatorDelegationTarget =
+  | {
+      readonly ok: true;
+      readonly mode: "legacy_inherit";
+    }
+  | {
+      readonly ok: true;
+      readonly mode: "coordinator_resolved";
+      readonly targetTier: "L1" | "L2" | "review";
+      readonly modelSelection: ModelSelection;
+      readonly expectedTarget: ModelSelection;
+      readonly expectedSource: ModelTargetOrigin;
+      readonly resolvedConfig: ResolvedCoordinatorConfiguration;
+    }
+  | {
+      readonly ok: false;
+      readonly targetTier: "L1" | "L2" | "review";
+      readonly expectedTarget: ModelSelection | null;
+      readonly expectedSource: ModelTargetOrigin;
+      readonly reason: string;
+    };
+
+function mapTierSourceToTargetOrigin(
+  source: ResolvedCoordinatorTierModel["source"],
+): ModelTargetOrigin {
+  switch (source) {
+    case "thread_override":
+      return "thread_override";
+    case "template_configured":
+      return "template_configured";
+    case "root_thread":
+    case "dynamic_available":
+    case "fallback_available":
+    case "unavailable":
+      return "follow_current";
+  }
+}
+
+/**
+ * Panel-aligned server target resolver used when a coordinator thread dispatches a task
+ * or stage relay with omitted target fields. Prevents pinned economy tiers from silently
+ * inheriting an expensive parent model, and fails loudly when a pinned target is unavailable.
+ */
+export function resolveCoordinatorDelegationTarget(
+  input: ResolveCoordinatorDelegationTargetInput,
+): ResolvedCoordinatorDelegationTarget {
+  const { coordinatorMode, settings, providers, projectId, rootModelSelection, callerTier } = input;
+  if (coordinatorMode?.enabled !== true) {
+    return { ok: true, mode: "legacy_inherit" };
+  }
+
+  const extraReviewOnly = new Set(coordinatorMode.reviewSettings?.reviewOnlyInstanceIds ?? []);
+
+  // Review steps may route to a dedicated single-turn or deep review model / review-only connection.
+  if (
+    input.role === "review" ||
+    input.role === "single_turn_review" ||
+    input.role === "deep_review"
+  ) {
+    const reviewSelection =
+      input.role === "single_turn_review"
+        ? (coordinatorMode.reviewSettings?.singleTurnModelSelection ??
+          settings.coordinatorReviewDefaults?.singleTurnModelSelection ??
+          coordinatorMode.reviewSettings?.reviewModelSelection ??
+          settings.coordinatorReviewDefaults?.reviewModelSelection ??
+          null)
+        : input.role === "deep_review"
+          ? (coordinatorMode.reviewSettings?.deepReviewModelSelection ??
+            settings.coordinatorReviewDefaults?.deepReviewModelSelection ??
+            coordinatorMode.reviewSettings?.reviewModelSelection ??
+            settings.coordinatorReviewDefaults?.reviewModelSelection ??
+            null)
+          : (coordinatorMode.reviewSettings?.reviewModelSelection ??
+            settings.coordinatorReviewDefaults?.reviewModelSelection ??
+            coordinatorMode.reviewSettings?.singleTurnModelSelection ??
+            settings.coordinatorReviewDefaults?.singleTurnModelSelection ??
+            coordinatorMode.reviewSettings?.deepReviewModelSelection ??
+            settings.coordinatorReviewDefaults?.deepReviewModelSelection ??
+            null);
+    if (reviewSelection !== null) {
+      const reviewResolved = resolveCoordinatorModels({
+        settings,
+        providers,
+        projectId,
+        templateId: coordinatorMode.templateId,
+        tierModelOverrides: { L1: reviewSelection },
+        rootModelSelection,
+        callerTier: "L0",
+        allowReviewOnly: true,
+        extraReviewOnlyInstanceIds: extraReviewOnly,
+        orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+      });
+      const reviewTier = reviewResolved.tiers.L1;
+      if (reviewTier.source === "unavailable" || reviewTier.modelSelection === null) {
+        return {
+          ok: false,
+          targetTier: "review",
+          expectedTarget: reviewSelection,
+          expectedSource: "review_only",
+          reason:
+            reviewTier.fallbackReason ??
+            `Configured review model "${reviewSelection.instanceId}/${reviewSelection.model}" is unavailable.`,
+        };
+      }
+      return {
+        ok: true,
+        mode: "coordinator_resolved",
+        targetTier: "review",
+        modelSelection: reviewTier.modelSelection,
+        expectedTarget: reviewSelection,
+        expectedSource: "review_only",
+        resolvedConfig: reviewResolved,
+      };
+    }
+  }
+
+  const resolved = resolveCoordinatorModels({
+    settings,
+    providers,
+    projectId,
+    templateId: coordinatorMode.templateId,
+    tierModelOverrides: coordinatorMode.tierModelOverrides,
+    rootModelSelection,
+    callerTier,
+    allowReviewOnly: false,
+    extraReviewOnlyInstanceIds: extraReviewOnly,
+    orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+  });
+
+  const overrides = coordinatorMode.tierModelOverrides;
+  const hasExplicitL1Override =
+    overrides !== undefined && Object.hasOwn(overrides, "L1") && overrides.L1 !== undefined;
+  const hasTemplateL1Pin = resolved.template.tierModels.L1 !== null;
+  const hasL2Pin =
+    (overrides !== undefined && Object.hasOwn(overrides, "L2") && overrides.L2 != null) ||
+    resolved.template.tierModels.L2 !== null;
+
+  let targetTier: "L1" | "L2";
+  if (callerTier === "L1") {
+    targetTier = "L2";
+  } else if (input.explicitTier !== undefined) {
+    targetTier = input.explicitTier;
+  } else if (hasExplicitL1Override || hasTemplateL1Pin) {
+    targetTier = "L1";
+  } else if (hasL2Pin) {
+    // When only the economy/lightweight L2 tier is pinned (and L1 is not explicitly set to follow current),
+    // omit-target dispatches resolve to L2 instead of silently falling back to the expensive L0 parent.
+    targetTier = "L2";
+  } else {
+    targetTier = "L1";
+  }
+
+  const resolvedTier = resolved.tiers[targetTier];
+  const expectedSource: ModelTargetOrigin =
+    resolvedTier.source === "unavailable"
+      ? overrides && Object.hasOwn(overrides, targetTier) && overrides[targetTier] != null
+        ? "thread_override"
+        : resolved.template.tierModels[targetTier] !== null
+          ? "template_configured"
+          : "follow_current"
+      : mapTierSourceToTargetOrigin(resolvedTier.source);
+
+  if (resolvedTier.source === "unavailable" || resolvedTier.modelSelection === null) {
+    return {
+      ok: false,
+      targetTier,
+      expectedTarget: resolvedTier.configuredModelSelection,
+      expectedSource,
+      reason:
+        resolvedTier.fallbackReason ??
+        `Configured ${targetTier} coordinator model is unavailable; dispatch did not start.`,
+    };
+  }
+
+  return {
+    ok: true,
+    mode: "coordinator_resolved",
+    targetTier,
+    modelSelection: resolvedTier.modelSelection,
+    expectedTarget: resolvedTier.configuredModelSelection ?? resolvedTier.modelSelection,
+    expectedSource,
+    resolvedConfig: resolved,
   };
 }

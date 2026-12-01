@@ -49,7 +49,14 @@ import {
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
-import { ThreadCoordinatorMode } from "./coordinator.ts";
+import {
+  AttemptModelEvidence,
+  CoordinatorExecutionRoute,
+  CoordinatorStepKind,
+  ModelObservationSource,
+  ModelTargetOrigin,
+  ThreadCoordinatorMode,
+} from "./coordinator.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -934,6 +941,13 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  /** Top-level logical coordinator task id grouping turns, relays, child tasks, reviews, and rework. */
+  coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),
+  coordinatorStageId: Schema.optional(TrimmedNonEmptyString),
+  coordinatorRoute: Schema.optional(CoordinatorExecutionRoute),
+  coordinatorStepKind: Schema.optional(CoordinatorStepKind),
+  expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
+  expectedTargetSource: Schema.optional(ModelTargetOrigin),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -975,6 +989,10 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
   startedModes: Schema.optional(
     Schema.Struct({ runtimeMode: RuntimeMode, interactionMode: ProviderInteractionMode }),
   ),
+  expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
+  expectedTargetSource: Schema.optional(ModelTargetOrigin),
+  dispatchedTarget: Schema.optional(ModelSelection),
+  modelEvidence: Schema.optional(AttemptModelEvidence),
 });
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 
@@ -1122,6 +1140,16 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
+  coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),
+  coordinatorStageId: Schema.optional(TrimmedNonEmptyString),
+  coordinatorRoute: Schema.optional(CoordinatorExecutionRoute),
+  coordinatorStepKind: Schema.optional(CoordinatorStepKind),
+  expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
+  expectedTargetSource: Schema.optional(ModelTargetOrigin),
+  dispatchedTarget: Schema.optional(ModelSelection),
+  attemptEvidence: Schema.optional(Schema.Array(AttemptModelEvidence)),
+  acceptanceCriteria: Schema.optional(Schema.String),
+  responsibleScope: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
@@ -1445,6 +1473,11 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   turnTokenUsage: Schema.optional(TurnTokenUsage),
   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
   model: Schema.optional(TrimmedNonEmptyString),
+  /** Raw provider-reported model identifier preserved alongside canonicalized model aliases. */
+  observedModelRaw: Schema.optional(TrimmedNonEmptyString),
+  observationSource: Schema.optional(ModelObservationSource),
+  observedAt: Schema.optional(Schema.DateTimeUtc),
+  coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
 });
@@ -3677,6 +3710,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     coordinatorMode: Schema.NullOr(ThreadCoordinatorMode),
+    /** Initiating client locale used for localized switch receipts and mid-run steering instructions. */
+    clientLocale: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.model-selection.set"),
@@ -3730,6 +3765,12 @@ export const OrchestrationV2Command = Schema.Union([
     ),
     childReport: Schema.optional(OrchestrationV2ChildReport),
     causationChain: Schema.optional(Schema.Array(ThreadId)),
+    coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),
+    coordinatorStageId: Schema.optional(TrimmedNonEmptyString),
+    coordinatorRoute: Schema.optional(CoordinatorExecutionRoute),
+    coordinatorStepKind: Schema.optional(CoordinatorStepKind),
+    expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
+    expectedTargetSource: Schema.optional(ModelTargetOrigin),
     dispatchMode: Schema.Union([
       Schema.Struct({
         type: Schema.Literal("defer_start"),
@@ -3904,6 +3945,14 @@ export const OrchestrationV2Command = Schema.Union([
     causationChain: Schema.optional(Schema.Array(ThreadId)),
     /** Optional source anchor preserved when L0 fulfills an L1 horizontal escalation. */
     sourceAnchor: Schema.optional(OrchestrationV2SubtaskSourceAnchor),
+    coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),
+    coordinatorStageId: Schema.optional(TrimmedNonEmptyString),
+    coordinatorRoute: Schema.optional(CoordinatorExecutionRoute),
+    coordinatorStepKind: Schema.optional(CoordinatorStepKind),
+    expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
+    expectedTargetSource: Schema.optional(ModelTargetOrigin),
+    acceptanceCriteria: Schema.optional(Schema.String),
+    responsibleScope: Schema.optional(Schema.String),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({

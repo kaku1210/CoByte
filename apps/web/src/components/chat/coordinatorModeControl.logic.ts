@@ -1,11 +1,19 @@
 import {
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   isCoordinatorEligibleThread,
+  isLegacyThreadCoordinatorMode,
   isSubCoordinatorEligibleThread,
   ProviderInstanceId,
+  resolveThreadCoordinatorStrategy,
   type CoordinatorDelegationStrategy,
+  type CoordinatorExecutionRoute,
+  type CoordinatorReviewMode,
+  type CoordinatorReviewSettings,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateId,
   type CoordinatorSceneMode,
+  type CoordinatorStrategy,
+  type CoordinatorSwitchReceipt,
   type CoordinatorTier,
   type CoordinatorTierModelOverrides,
   type CoordinatorTierResolutionSource,
@@ -103,26 +111,96 @@ export function resolveCoordinatorTierSelectValue(input: {
   return encodeCoordinatorTierModelOption(active.instanceId, active.model);
 }
 
+export const COORDINATOR_STRATEGIES: ReadonlyArray<CoordinatorStrategy> = [
+  "off",
+  "auto",
+  "model_relay",
+  "background_split",
+  "split_and_relay",
+];
+
+export const COORDINATOR_REVIEW_MODES: ReadonlyArray<CoordinatorReviewMode> = [
+  "auto",
+  "off",
+  "single_turn",
+  "deep",
+];
+
 export function buildCoordinatorToggleMode(input: {
   readonly enabled: boolean;
   readonly templateId: CoordinatorRoleTemplateId;
   readonly tierModelOverrides: CoordinatorTierModelOverrides | null | undefined;
+  readonly currentMode?: ThreadCoordinatorMode | null | undefined;
+  readonly rootModelSelection?: ModelSelection | null | undefined;
+  readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   const normalizedOverrides = normalizeCoordinatorTierModelOverrides(input.tierModelOverrides);
+  const strategy: CoordinatorStrategy = input.enabled
+    ? input.currentMode?.strategy && input.currentMode.strategy !== "off"
+      ? input.currentMode.strategy
+      : "auto"
+    : "off";
   return {
+    ...input.currentMode,
     enabled: input.enabled,
+    strategy,
+    source: "user_menu",
     templateId: input.templateId,
-    ...(normalizedOverrides ? { tierModelOverrides: normalizedOverrides } : {}),
+    ...(normalizedOverrides
+      ? { tierModelOverrides: normalizedOverrides }
+      : { tierModelOverrides: undefined }),
+    ...(input.enabled && (input.currentMode?.residentMainModelSelection ?? input.rootModelSelection)
+      ? {
+          residentMainModelSelection:
+            input.currentMode?.residentMainModelSelection ?? input.rootModelSelection ?? undefined,
+        }
+      : {}),
+    ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
+  };
+}
+
+export function buildCoordinatorStrategyChangeMode(input: {
+  readonly strategy: CoordinatorStrategy;
+  readonly templateId: CoordinatorRoleTemplateId;
+  readonly tierModelOverrides: CoordinatorTierModelOverrides | null | undefined;
+  readonly currentMode?: ThreadCoordinatorMode | null | undefined;
+  readonly rootModelSelection?: ModelSelection | null | undefined;
+  readonly clientLocale?: string | undefined;
+}): ThreadCoordinatorMode {
+  const enabled = input.strategy !== "off";
+  const normalizedOverrides = normalizeCoordinatorTierModelOverrides(input.tierModelOverrides);
+  return {
+    ...input.currentMode,
+    enabled,
+    strategy: input.strategy,
+    source: "user_menu",
+    templateId: input.templateId,
+    ...(normalizedOverrides
+      ? { tierModelOverrides: normalizedOverrides }
+      : { tierModelOverrides: undefined }),
+    ...(enabled && (input.currentMode?.residentMainModelSelection ?? input.rootModelSelection)
+      ? {
+          residentMainModelSelection:
+            input.currentMode?.residentMainModelSelection ?? input.rootModelSelection ?? undefined,
+        }
+      : {}),
+    ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
   };
 }
 
 export function buildCoordinatorTemplateSwitchMode(input: {
   readonly enabled: boolean;
   readonly templateId: CoordinatorRoleTemplateId;
+  readonly currentMode?: ThreadCoordinatorMode | null | undefined;
+  readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   return {
+    ...input.currentMode,
     enabled: input.enabled,
     templateId: input.templateId,
+    tierModelOverrides: undefined,
+    source: "user_menu",
+    ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
   };
 }
 
@@ -133,6 +211,8 @@ export function buildCoordinatorTierOverrideMode(input: {
   readonly tier: CoordinatorOverridableTier;
   readonly templateTierModel: ModelSelection | null;
   readonly nextValue: ModelSelection | null | undefined;
+  readonly currentMode?: ThreadCoordinatorMode | null | undefined;
+  readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   const draft: { L1?: ModelSelection | null | undefined; L2?: ModelSelection | null | undefined } =
     {
@@ -147,9 +227,30 @@ export function buildCoordinatorTierOverrideMode(input: {
   }
   const normalizedOverrides = normalizeCoordinatorTierModelOverrides(draft);
   return {
+    ...input.currentMode,
     enabled: input.enabled,
     templateId: input.templateId,
-    ...(normalizedOverrides ? { tierModelOverrides: normalizedOverrides } : {}),
+    source: "user_menu",
+    ...(normalizedOverrides
+      ? { tierModelOverrides: normalizedOverrides }
+      : { tierModelOverrides: undefined }),
+    ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
+  };
+}
+
+export function buildCoordinatorReviewSettingsMode(input: {
+  readonly enabled: boolean;
+  readonly templateId: CoordinatorRoleTemplateId;
+  readonly currentMode?: ThreadCoordinatorMode | null | undefined;
+  readonly reviewSettings: CoordinatorReviewSettings;
+  readonly clientLocale?: string | undefined;
+}): ThreadCoordinatorMode {
+  return {
+    ...input.currentMode,
+    enabled: input.enabled,
+    templateId: input.templateId,
+    reviewSettings: input.reviewSettings,
+    ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
   };
 }
 
@@ -196,6 +297,13 @@ export function isThreadCoordinatorControlVisible(input: {
 
 export interface CoordinatorControlState {
   readonly enabled: boolean;
+  readonly strategy: CoordinatorStrategy;
+  readonly isLegacy: boolean;
+  readonly activeRoute: CoordinatorExecutionRoute | null;
+  readonly switchReceipt: CoordinatorSwitchReceipt | null;
+  readonly residentMainModelSelection: ModelSelection | null;
+  readonly stageModelSelection: ModelSelection | null;
+  readonly reviewSettings: CoordinatorReviewSettings;
   readonly callerTier: "L0" | "L1";
   readonly visibleTiers: ReadonlyArray<CoordinatorTier>;
   readonly selectedTemplateId: CoordinatorRoleTemplateId;
@@ -221,6 +329,15 @@ export function resolveCoordinatorControlState(input: {
   const visibleTiers: ReadonlyArray<CoordinatorTier> =
     callerTier === "L1" ? ["L2"] : COORDINATOR_TIERS;
   const enabled = input.coordinatorMode?.enabled === true;
+  const strategy = resolveThreadCoordinatorStrategy(input.coordinatorMode);
+  const isLegacy = isLegacyThreadCoordinatorMode(input.coordinatorMode);
+  const activeRoute = enabled ? (input.coordinatorMode?.activeRoute ?? null) : null;
+  const switchReceipt = input.coordinatorMode?.switchReceipt ?? null;
+  const residentMainModelSelection =
+    input.coordinatorMode?.residentMainModelSelection ?? input.rootModelSelection ?? null;
+  const stageModelSelection = input.coordinatorMode?.stageModelSelection ?? null;
+  const reviewSettings: CoordinatorReviewSettings =
+    input.coordinatorMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
   const selectedTemplateId =
     input.coordinatorMode?.templateId ??
     (callerTier === "L1" && input.inheritedRootTemplateId
@@ -234,6 +351,7 @@ export function resolveCoordinatorControlState(input: {
     settings: input.settings,
     providers: input.providers,
     projectId: input.projectId,
+    extraReviewOnlyInstanceIds: new Set(reviewSettings.reviewOnlyInstanceIds ?? []),
   });
   const resolved = resolveCoordinatorModels({
     settings: input.settings,
@@ -241,8 +359,10 @@ export function resolveCoordinatorControlState(input: {
     projectId: input.projectId,
     templateId: selectedTemplateId,
     tierModelOverrides,
-    rootModelSelection: input.rootModelSelection,
+    rootModelSelection: residentMainModelSelection,
     callerTier,
+    allowReviewOnly: false,
+    extraReviewOnlyInstanceIds: new Set(reviewSettings.reviewOnlyInstanceIds ?? []),
   });
   const hasThreadOverrides = visibleTiers.some(
     (tier) =>
@@ -257,6 +377,13 @@ export function resolveCoordinatorControlState(input: {
   );
   return {
     enabled,
+    strategy: strategy === "legacy" ? "background_split" : strategy,
+    isLegacy,
+    activeRoute,
+    switchReceipt,
+    residentMainModelSelection,
+    stageModelSelection,
+    reviewSettings,
     callerTier,
     visibleTiers,
     selectedTemplateId,

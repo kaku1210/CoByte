@@ -8,6 +8,12 @@ import type {
 } from "@cobyte/contracts";
 import { hasCoordinatorRoleTemplate } from "@cobyte/shared/coordinator";
 import {
+  buildCoordinatorRunMetadata,
+  buildInitialAttemptTargetFields,
+  evaluateCoordinatorModeSwitch,
+  markCoordinatorSwitchAdopted,
+} from "./coordinatorRouting.ts";
+import {
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -43,6 +49,7 @@ import {
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
+  type ThreadCoordinatorMode,
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
   type PullRequestWatchUntil,
@@ -3910,6 +3917,71 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
+  // Restores the resident main-chat model after a stage-relay run finishes, fails, cancels, or is
+  // interrupted without chaining another relay or explicit `return_to_main` verification run.
+  const restoreResidentMainAfterStageRelay = Effect.fn(
+    "Orchestrator.restoreResidentMainAfterStageRelay",
+  )(function* (threadId: ThreadId, endedRun?: OrchestrationV2Run) {
+    if (endedRun !== undefined && endedRun.coordinatorStepKind !== "relay") return;
+    const projection = yield* readCommandProjection(threadId);
+    if (
+      projection.thread.archivedAt !== null ||
+      projection.thread.deletedAt !== null ||
+      projection.runs.some(isActiveRun)
+    ) {
+      return;
+    }
+    const mode = projection.thread.coordinatorMode;
+    if (mode === undefined || mode === null) return;
+    const queued = nextQueuedRun(projection);
+    if (
+      queued !== undefined &&
+      (queued.coordinatorStepKind === "relay" || queued.coordinatorStepKind === "verify")
+    ) {
+      return;
+    }
+    const residentMain = mode.residentMainModelSelection ?? null;
+    const hasStageSelection =
+      mode.stageModelSelection !== null && mode.stageModelSelection !== undefined;
+    const needsModelRestore =
+      residentMain !== null &&
+      (hasStageSelection || endedRun?.coordinatorStepKind === "relay") &&
+      (!modelSelectionsEqual(projection.thread.modelSelection, residentMain) ||
+        projection.thread.providerInstanceId !== residentMain.instanceId);
+    if (!hasStageSelection && !needsModelRestore) return;
+
+    const now = yield* DateTime.now;
+    const nextCoordinatorMode: ThreadCoordinatorMode = hasStageSelection
+      ? { ...mode, stageModelSelection: null }
+      : mode;
+    const restoredThread: OrchestrationV2AppThread = {
+      ...projection.thread,
+      ...(needsModelRestore && residentMain !== null
+        ? {
+            providerInstanceId: residentMain.instanceId,
+            modelSelection: residentMain,
+          }
+        : {}),
+      coordinatorMode: nextCoordinatorMode,
+      updatedAt: now,
+    };
+    const eventType =
+      needsModelRestore && residentMain !== null
+        ? projection.thread.providerInstanceId === residentMain.instanceId
+          ? ("thread.model-selection-updated" as const)
+          : ("thread.provider-switched" as const)
+        : ("thread.coordinator-mode-updated" as const);
+    yield* writeSystemEvents([
+      {
+        type: eventType,
+        threadId,
+        providerInstanceId: restoredThread.providerInstanceId,
+        occurredAt: now,
+        payload: restoredThread,
+      },
+    ]);
+  });
+
   // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
     startNextQueuedRunOnce(...args).pipe(
@@ -5604,6 +5676,119 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let resolvedCoordinatorMode: ThreadCoordinatorMode | null | undefined = undefined;
+    if (command.type === "thread.coordinator-mode.set") {
+      const activeRunsRecords = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs"], {
+          runStatuses: ["preparing", "starting", "running", "waiting"],
+        })
+        .pipe(
+          Effect.catchTags({
+            ProjectionStoreThreadNotFoundError: () => Effect.succeed({ runs: [] }),
+          }),
+          mapDispatchError(command),
+        );
+      const activeRun = activeRunsRecords.runs.at(-1);
+      const activeTurnItems =
+        activeRun === undefined
+          ? []
+          : (yield* projectionStore
+              .getThreadRecords(command.threadId, ["turnItems"], {
+                turnItemRunIds: [activeRun.id],
+              })
+              .pipe(
+                Effect.catchTags({
+                  ProjectionStoreThreadNotFoundError: () => Effect.succeed({ turnItems: [] }),
+                }),
+                mapDispatchError(command),
+              )).turnItems;
+      const activeCapabilities =
+        activeRun === undefined
+          ? null
+          : yield* providerAdapters.get(activeRun.providerInstanceId).pipe(
+              Effect.flatMap((adapter) => adapter.getCapabilities()),
+              Effect.orElseSucceed(() => null),
+            );
+      const evaluated = evaluateCoordinatorModeSwitch({
+        thread,
+        nextMode: command.coordinatorMode,
+        activeRun,
+        activeTurnItems,
+        supportsActiveSteering: activeCapabilities?.turns.supportsActiveSteering === true,
+        activeSteeringInterruptsTools:
+          activeCapabilities?.turns.activeSteeringInterruptsTools === true,
+        commandId: command.commandId,
+        clientLocale: command.clientLocale,
+        now,
+      });
+      resolvedCoordinatorMode = evaluated.coordinatorMode;
+      if (
+        evaluated.steeringInstruction !== null &&
+        evaluated.coordinatorMode?.switchReceipt !== undefined &&
+        evaluated.coordinatorMode.switchReceipt !== null &&
+        activeRun !== undefined
+      ) {
+        const runningCtx = yield* projectionStore.getRunningTurnContext(command.threadId).pipe(
+          Effect.orElseSucceed(() => ({
+            providerThread: undefined,
+            providerTurn: undefined,
+          })),
+        );
+        const providerSessionId = runningCtx.providerThread?.providerSessionId;
+        const liveSession =
+          runningCtx.providerThread !== undefined &&
+          runningCtx.providerTurn !== undefined &&
+          providerSessionId !== null &&
+          providerSessionId !== undefined
+            ? yield* providerSessions
+                .get(providerSessionId)
+                .pipe(Effect.orElseSucceed(() => Option.none()))
+            : Option.none();
+        if (Option.isSome(liveSession) && liveSession.value.steerTurn !== undefined) {
+          const steerResult = yield* Effect.result(
+            liveSession.value.steerTurn({
+              threadId: command.threadId,
+              runId: activeRun.id,
+              providerThread: runningCtx.providerThread!,
+              providerTurnId: runningCtx.providerTurn!.id,
+              message: {
+                messageId: MessageId.make(`coord-steer:${command.commandId}`),
+                text: evaluated.steeringInstruction,
+                attachments: [],
+                createdBy: "user",
+                creationSource: "server",
+              },
+            }),
+          );
+          if (steerResult._tag === "Failure") {
+            resolvedCoordinatorMode = {
+              ...evaluated.coordinatorMode,
+              switchReceipt: {
+                ...evaluated.coordinatorMode.switchReceipt,
+                status: "saved_for_next_task",
+                deliveryKind: "post_completion_preference",
+                reason:
+                  "Active turn finished before the switch landed; saved collaboration preference for the next task.",
+              },
+            };
+          }
+        } else {
+          const isStillStarting =
+            activeRun.status === "preparing" || activeRun.status === "starting";
+          resolvedCoordinatorMode = {
+            ...evaluated.coordinatorMode,
+            switchReceipt: {
+              ...evaluated.coordinatorMode.switchReceipt,
+              status: isStillStarting ? "pending" : "saved_for_next_task",
+              deliveryKind: isStillStarting ? "queued_next_stage" : "post_completion_preference",
+              reason: isStillStarting
+                ? "Active run is starting; new collaboration strategy will take effect at the next boundary."
+                : "Active turn finished before the switch landed; saved collaboration preference for the next task.",
+            },
+          };
+        }
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6151,13 +6336,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.interaction-mode.set":
           return { ...thread, interactionMode: command.interactionMode, updatedAt: now };
         case "thread.coordinator-mode.set":
-          return { ...thread, coordinatorMode: command.coordinatorMode, updatedAt: now };
+          return {
+            ...thread,
+            coordinatorMode:
+              resolvedCoordinatorMode === undefined
+                ? command.coordinatorMode
+                : resolvedCoordinatorMode,
+            updatedAt: now,
+          };
         case "thread.model-selection.set":
         case "provider.switch":
           return {
             ...thread,
             providerInstanceId: command.modelSelection.instanceId,
             modelSelection: command.modelSelection,
+            ...(thread.coordinatorMode !== undefined && thread.coordinatorMode !== null
+              ? {
+                  coordinatorMode: {
+                    ...thread.coordinatorMode,
+                    residentMainModelSelection: command.modelSelection,
+                  },
+                }
+              : {}),
             updatedAt: now,
           };
       }
@@ -7910,6 +8110,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       status: "pending",
       startedAt: null,
       completedAt: null,
+      ...(targetRun.expectedTarget === undefined
+        ? {}
+        : { expectedTarget: targetRun.expectedTarget }),
+      ...(targetRun.expectedTargetSource === undefined
+        ? {}
+        : { expectedTargetSource: targetRun.expectedTargetSource }),
+      dispatchedTarget: input.modelSelection,
     };
     const nextRootNode: OrchestrationV2ExecutionNode = {
       id: nextRootNodeId,
@@ -9409,6 +9616,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
+        ...buildCoordinatorRunMetadata({
+          thread: projection.thread,
+          runs: projection.runs,
+          runId,
+          modelSelection,
+          command,
+        }),
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -9422,6 +9636,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "pending",
         startedAt: null,
         completedAt: null,
+        ...buildInitialAttemptTargetFields({
+          modelSelection,
+          metadata: run,
+        }),
       };
       const rootNode: OrchestrationV2ExecutionNode = {
         id: rootNodeId,
@@ -9484,6 +9702,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: run,
       });
+      const updatedQueuedCoordinatorMode = markCoordinatorSwitchAdopted(
+        projection.thread.coordinatorMode,
+        now,
+        run.coordinatorTaskId,
+      );
+      if (updatedQueuedCoordinatorMode !== undefined) {
+        yield* emitEvent({
+          type: "thread.coordinator-mode-updated",
+          threadId: command.threadId,
+          providerInstanceId: projection.thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            coordinatorMode: updatedQueuedCoordinatorMode,
+            updatedAt: now,
+          },
+        });
+      }
       if (steerFollowUpQueuePosition !== undefined) {
         for (const queued of projection.runs) {
           if (
@@ -9628,6 +9864,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
       projection.thread.providerInstanceId !== modelSelection.instanceId
     ) {
+      const nextCoordinatorMode =
+        command.createdBy === "user" &&
+        command.coordinatorStepKind !== "relay" &&
+        projection.thread.coordinatorMode !== undefined &&
+        projection.thread.coordinatorMode !== null
+          ? {
+              ...projection.thread.coordinatorMode,
+              residentMainModelSelection: modelSelection,
+            }
+          : projection.thread.coordinatorMode;
       yield* emit(
         events,
         command,
@@ -9643,6 +9889,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...projection.thread,
           providerInstanceId: modelSelection.instanceId,
           modelSelection,
+          ...(nextCoordinatorMode === undefined ? {} : { coordinatorMode: nextCoordinatorMode }),
           updatedAt: now,
         },
       });
@@ -9945,6 +10192,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
+        ...buildCoordinatorRunMetadata({
+          thread: projection.thread,
+          runs: projection.runs,
+          runId,
+          modelSelection,
+          command,
+        }),
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -9958,6 +10212,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "pending",
         startedAt: null,
         completedAt: null,
+        ...buildInitialAttemptTargetFields({
+          modelSelection,
+          metadata: run,
+        }),
       };
       const rootNode: OrchestrationV2ExecutionNode = {
         id: rootNodeId,
@@ -10163,6 +10421,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: run,
       });
+      const updatedQueuedCoordinatorMode = markCoordinatorSwitchAdopted(
+        projection.thread.coordinatorMode,
+        now,
+        run.coordinatorTaskId,
+      );
+      if (updatedQueuedCoordinatorMode !== undefined) {
+        yield* emitEvent({
+          type: "thread.coordinator-mode-updated",
+          threadId: command.threadId,
+          providerInstanceId: projection.thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            coordinatorMode: updatedQueuedCoordinatorMode,
+            updatedAt: now,
+          },
+        });
+      }
       yield* completeSourcePlan(now);
       yield* recordChildReportTransfer(runId, now);
       const supersededForkTransfer = supersedesForkTransfer
@@ -10871,6 +11147,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
+      ...buildCoordinatorRunMetadata({
+        thread: projection.thread,
+        runs: projection.runs,
+        runId,
+        modelSelection,
+        command,
+      }),
     };
     const attempt: OrchestrationV2RunAttempt = {
       id: attemptId,
@@ -10884,6 +11167,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       status: "pending",
       startedAt: null,
       completedAt: null,
+      ...buildInitialAttemptTargetFields({
+        modelSelection,
+        metadata: run,
+      }),
     };
     const rootNode: OrchestrationV2ExecutionNode = {
       id: rootNodeId,
@@ -11234,6 +11521,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: run,
     });
+    const updatedStandardCoordinatorMode = markCoordinatorSwitchAdopted(
+      projection.thread.coordinatorMode,
+      now,
+      run.coordinatorTaskId,
+    );
+    if (updatedStandardCoordinatorMode !== undefined) {
+      yield* emitEvent({
+        type: "thread.coordinator-mode-updated",
+        threadId: command.threadId,
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...projection.thread,
+          coordinatorMode: updatedStandardCoordinatorMode,
+          updatedAt: now,
+        },
+      });
+    }
     yield* completeSourcePlan(now);
     yield* emitEvent({
       type: "run-attempt.created",
@@ -11527,6 +11832,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
+      const inheritedCoordinatorTaskId =
+        command.coordinatorTaskId ??
+        parentProjection.thread.coordinatorMode?.activeTaskId ??
+        parentRun.coordinatorTaskId;
+      const inheritedCoordinatorStageId =
+        command.coordinatorStageId ??
+        parentProjection.thread.coordinatorMode?.activeStageId ??
+        parentRun.coordinatorStageId;
+      const inheritedCoordinatorRoute =
+        command.coordinatorRoute ??
+        parentProjection.thread.coordinatorMode?.activeRoute ??
+        parentRun.coordinatorRoute;
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
         threadId: command.parentThreadId,
@@ -11544,6 +11861,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(inheritedCoordinatorTaskId === undefined
+          ? {}
+          : { coordinatorTaskId: inheritedCoordinatorTaskId }),
+        ...(inheritedCoordinatorStageId === undefined
+          ? {}
+          : { coordinatorStageId: inheritedCoordinatorStageId }),
+        ...(inheritedCoordinatorRoute === undefined
+          ? {}
+          : { coordinatorRoute: inheritedCoordinatorRoute }),
+        ...(command.coordinatorStepKind === undefined
+          ? {}
+          : { coordinatorStepKind: command.coordinatorStepKind }),
+        ...(command.expectedTarget === undefined ? {} : { expectedTarget: command.expectedTarget }),
+        ...(command.expectedTargetSource === undefined
+          ? {}
+          : { expectedTargetSource: command.expectedTargetSource }),
+        dispatchedTarget: command.modelSelection,
+        ...(command.acceptanceCriteria === undefined
+          ? {}
+          : { acceptanceCriteria: command.acceptanceCriteria }),
+        ...(command.responsibleScope === undefined
+          ? {}
+          : { responsibleScope: command.responsibleScope }),
         status: "running",
         result: null,
         startedAt: now,
@@ -11633,6 +11973,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: taskTurnItem,
       });
 
+      const adoptedParentCoordinatorMode = markCoordinatorSwitchAdopted(
+        parentProjection.thread.coordinatorMode,
+        now,
+        inheritedCoordinatorTaskId,
+      );
+      if (adoptedParentCoordinatorMode !== undefined) {
+        yield* emitEvent({
+          type: "thread.coordinator-mode-updated",
+          threadId: command.parentThreadId,
+          providerInstanceId: parentProjection.thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...parentProjection.thread,
+            coordinatorMode: adoptedParentCoordinatorMode,
+            updatedAt: now,
+          },
+        });
+      }
+
       const childMessageCommand = {
         type: "message.dispatch",
         createdBy: command.createdBy,
@@ -11644,6 +12003,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.task,
         attachments: [],
         modelSelection: command.modelSelection,
+        ...(inheritedCoordinatorTaskId === undefined
+          ? {}
+          : { coordinatorTaskId: inheritedCoordinatorTaskId }),
+        ...(inheritedCoordinatorStageId === undefined
+          ? {}
+          : { coordinatorStageId: inheritedCoordinatorStageId }),
+        ...(inheritedCoordinatorRoute === undefined
+          ? {}
+          : { coordinatorRoute: inheritedCoordinatorRoute }),
+        ...(command.coordinatorStepKind === undefined
+          ? {}
+          : { coordinatorStepKind: command.coordinatorStepKind }),
+        ...(command.expectedTarget === undefined ? {} : { expectedTarget: command.expectedTarget }),
+        ...(command.expectedTargetSource === undefined
+          ? {}
+          : { expectedTargetSource: command.expectedTargetSource }),
         ...(delegatedChain.causationChain === undefined
           ? {}
           : { causationChain: [...delegatedChain.causationChain] }),
@@ -18433,6 +18808,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* mapDispatchError(command)(
         requeueUnreadSteers(command.threadId).pipe(
+          Effect.andThen(restoreResidentMainAfterStageRelay(command.threadId)),
           Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
         ),
       );
@@ -18950,6 +19326,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 requeueUnreadSteers(threadId, [run.id]).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("Failed to read unread steers", { threadId, cause }),
+                  ),
+                ),
+              ),
+              Effect.andThen(
+                restoreResidentMainAfterStageRelay(threadId, run).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to restore resident main model after stage relay", {
+                      threadId,
+                      runId: run.id,
+                      cause,
+                    }),
                   ),
                 ),
               ),

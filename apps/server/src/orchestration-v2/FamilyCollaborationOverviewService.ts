@@ -16,7 +16,9 @@ import {
   type FamilyCollaborationTaskStatus,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
@@ -25,6 +27,7 @@ import {
   type ThreadId,
   type WorktreeApprovalRequest,
 } from "@cobyte/contracts";
+import { collectRunAttemptEvidence } from "@cobyte/shared/coordinatorEvidence";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -47,6 +50,8 @@ const ACTIVE_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
 
 interface ThreadDetailRecords {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
+  readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
@@ -55,6 +60,8 @@ interface ThreadDetailRecords {
 
 const EMPTY_RECORDS: ThreadDetailRecords = {
   runs: [],
+  attempts: [],
+  providerTurns: [],
   subagents: [],
   runtimeRequests: [],
   messages: [],
@@ -679,10 +686,20 @@ function buildDigest(input: {
       }
     }
     const cleanedOverrides = overrideParts.filter((part) => part.length > 0);
+    const routeSuffix = node.activeRoute !== undefined ? ` | route=${node.activeRoute}` : "";
     const overrideSuffix =
       cleanedOverrides.length > 0 ? ` | overrides: ${cleanedOverrides.join(", ")}` : "";
-    return ` [${role}:${node.coordinatorMode.templateId}${overrideSuffix}]`;
+    return ` [${role}:${node.coordinatorMode.templateId}${routeSuffix}${overrideSuffix}]`;
   };
+
+  const mismatchNodes = nodes.filter((node) =>
+    node.attemptEvidence?.some((entry) => entry.mismatchDetected),
+  );
+  if (mismatchNodes.length > 0) {
+    highlights.push(
+      `${mismatchNodes.length} node(s) detected a dispatched vs provider-observed model mismatch.`,
+    );
+  }
 
   const rootTitle = nodes.find((node) => node.threadId === rootThreadId)?.title ?? rootThreadId;
   const lines: Array<string> = [
@@ -814,6 +831,8 @@ export const layer: Layer.Layer<
           projectionStore
             .getThreadRecords(shell.id, [
               "runs",
+              "attempts",
+              "providerTurns",
               "subagents",
               "runtimeRequests",
               "messages",
@@ -824,6 +843,8 @@ export const layer: Layer.Layer<
                 shell.id,
                 {
                   runs: records.runs,
+                  attempts: records.attempts,
+                  providerTurns: records.providerTurns,
                   subagents: records.subagents,
                   runtimeRequests: records.runtimeRequests,
                   messages: records.messages,
@@ -1060,6 +1081,23 @@ export const layer: Layer.Layer<
             hasActiveDelegation);
 
         const settled = shell.settledOverride === "settled" || shell.settledAt !== null;
+        const attemptEvidence = records.runs
+          .toSorted((left, right) => left.ordinal - right.ordinal)
+          .flatMap((run) =>
+            collectRunAttemptEvidence({
+              run,
+              attempts: records.attempts,
+              providerTurns: records.providerTurns,
+            }),
+          );
+        const coordinatorTaskId =
+          shell.coordinatorMode?.activeTaskId ??
+          latestRun?.coordinatorTaskId ??
+          parentSubagent?.coordinatorTaskId;
+        const activeRoute =
+          shell.coordinatorMode?.activeRoute ??
+          latestRun?.coordinatorRoute ??
+          parentSubagent?.coordinatorRoute;
 
         return {
           threadId: shell.id,
@@ -1075,6 +1113,9 @@ export const layer: Layer.Layer<
           ...(shell.coordinatorMode === undefined
             ? {}
             : { coordinatorMode: shell.coordinatorMode }),
+          ...(coordinatorTaskId === undefined ? {} : { coordinatorTaskId }),
+          ...(activeRoute === undefined ? {} : { activeRoute }),
+          ...(attemptEvidence.length === 0 ? {} : { attemptEvidence }),
           worktreePath: shell.worktreePath,
           branch: shell.branch,
           usesSharedWorktree,

@@ -2,6 +2,7 @@ import { ThreadId, RunId } from "./baseSchemas.ts";
 import * as Schema from "effect/Schema";
 
 import { ForwardCompatibleArray, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { TaskAccountingSummary } from "./usageAccounting.ts";
 import { UsageEstimateSeries } from "./usageEstimates.ts";
 
 /** Bump for incompatible UsageSummary changes; skipped unknown array variants need no bump. */
@@ -162,6 +163,10 @@ export type UsageSessionScope = typeof UsageSessionScope.Type;
 export const UsageSummaryInput = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   runId: Schema.optional(RunId),
+  /** Optional top-level coordinator task id filter when inspecting task-level usage. */
+  coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),
+  /** When true on a thread summary, aggregates root + delegated subtasks/relays/reviews by task. */
+  includeTaskAccounting: Schema.optional(Schema.Boolean),
   sessionScopes: Schema.optional(Schema.Array(UsageSessionScope)),
   apiEquivalent: Schema.optional(Schema.Boolean),
   sinceDay: UsageDay,
@@ -192,6 +197,8 @@ export const UsageSummary = Schema.Struct({
       reasoningMs: Schema.NullOr(NonNegativeInt),
     }),
   ),
+  /** Task-level premium usage, two-ledger costs, attempt evidence, and end-to-end delivery durations. */
+  taskAccounting: Schema.optional(TaskAccountingSummary),
   sessionScopes: Schema.optional(Schema.Array(UsageSessionScope)),
   apiEquivalent: Schema.optional(Schema.Boolean),
   contractVersion: Schema.Number,

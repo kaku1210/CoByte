@@ -1,0 +1,1031 @@
+import {
+  IsoDateTime,
+  resolveThreadCoordinatorStrategy,
+  type BillingCyclePlanRecord,
+  type CoordinatorExecutionRoute,
+  type CoordinatorModelProfile,
+  type CoordinatorStepKind,
+  type CoordinatorStrategy,
+  type CurrencyAmount,
+  type CurrencyCode,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Subagent,
+  type ProviderInstanceId,
+  type RunId,
+  type ServerProvider,
+  type ServerSettings,
+  type TaskAccountingCoverageScope,
+  type TaskAccountingLedger,
+  type TaskAccountingSummary,
+  type TaskDurationMetrics,
+  type ThreadId,
+  type UsageBucket,
+  type UsageProviderKind,
+} from "@cobyte/contracts";
+import {
+  buildBillingPeriodActualLedger,
+  buildTaskAccountingLedger,
+  type RawTokenInput,
+  type SubscriptionShareObservationInput,
+  type TaskUsageObservationInput,
+  type TimelinePhaseSpanInput,
+} from "@cobyte/shared/coordinatorAccounting";
+import { collectRunAttemptEvidence } from "@cobyte/shared/coordinatorEvidence";
+import type { UsageRecord } from "@cobyte/provider-core/server/usage";
+import * as DateTime from "effect/DateTime";
+import { priceUsage, type RateTable } from "./usagePricing.ts";
+
+export interface FamilyThreadAccountingRecords {
+  readonly thread: Pick<
+    OrchestrationV2AppThread,
+    "id" | "title" | "createdAt" | "coordinatorMode" | "lineage"
+  >;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
+  readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+  readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
+  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+  readonly messages?: ReadonlyArray<OrchestrationV2ConversationMessage>;
+}
+
+export interface BuildFamilyTaskAccountingInput {
+  readonly rootThreadId: ThreadId;
+  readonly familyThreads: ReadonlyArray<FamilyThreadAccountingRecords>;
+  readonly transcriptRecords: ReadonlyArray<UsageRecord>;
+  readonly settings: ServerSettings;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly rateTable: RateTable;
+  readonly priceOverrides: RateTable;
+  readonly modelAliases: ReadonlyMap<string, string>;
+  readonly providerRateModel?: (provider: UsageProviderKind, model: string) => string | undefined;
+  readonly nowMs: number;
+  readonly environmentId?: string | undefined;
+  readonly filterTaskId?: string | undefined;
+  readonly filterRunId?: RunId | null | undefined;
+}
+
+const SYNTHETIC_MODELS = new Set(["<synthetic>", "synthetic"]);
+
+function usageProviderForDriver(driver: string): string {
+  return driver === "claudeAgent" ? "claude" : driver;
+}
+
+export function collectFamilySessionInfo(
+  familyThreads: ReadonlyArray<FamilyThreadAccountingRecords>,
+): {
+  readonly sessionKeys: ReadonlySet<string>;
+  readonly providers: ReadonlySet<string>;
+  readonly earliestThreadCreatedAtMs: number | null;
+} {
+  const sessionKeys = new Set<string>();
+  const providers = new Set<string>();
+  let earliest: number | null = null;
+  for (const entry of familyThreads) {
+    const createdMs = DateTime.toEpochMillis(entry.thread.createdAt);
+    if (earliest === null || createdMs < earliest) {
+      earliest = createdMs;
+    }
+    for (const providerThread of entry.providerThreads) {
+      const nativeId = providerThread.nativeThreadRef?.nativeId;
+      if (!nativeId) continue;
+      const usageProvider = usageProviderForDriver(providerThread.driver);
+      providers.add(usageProvider);
+      sessionKeys.add(`${usageProvider}\0${nativeId}`);
+    }
+  }
+  return { sessionKeys, providers, earliestThreadCreatedAtMs: earliest };
+}
+
+function summarizeTitle(text: string | null | undefined, maxLength = 96): string | null {
+  if (!text) return null;
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return null;
+  return cleaned.length <= maxLength ? cleaned : `${cleaned.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function isNonSyntheticModel(model: string | null | undefined): model is string {
+  if (!model) return false;
+  const trimmed = model.trim();
+  return trimmed.length > 0 && !SYNTHETIC_MODELS.has(trimmed.toLowerCase());
+}
+
+function findMatchingPlanForInstance(
+  providerInstanceId: ProviderInstanceId,
+  billingPlans: ReadonlyArray<BillingCyclePlanRecord>,
+  timestampMs: number | null,
+): BillingCyclePlanRecord | undefined {
+  const candidates = billingPlans.filter((plan) =>
+    plan.providerInstanceIds.includes(providerInstanceId),
+  );
+  if (candidates.length === 0) return undefined;
+  if (timestampMs !== null) {
+    const inPeriod = candidates.find((plan) => {
+      const start = Date.parse(plan.periodStart);
+      const end = Date.parse(plan.periodEnd);
+      return (
+        Number.isFinite(start) && Number.isFinite(end) && timestampMs >= start && timestampMs <= end
+      );
+    });
+    if (inPeriod !== undefined) return inPeriod;
+  }
+  return candidates[0];
+}
+
+function lookupProfileForAttempt(
+  providerInstanceId: ProviderInstanceId,
+  model: string | null,
+  profiles: Readonly<Record<string, CoordinatorModelProfile>>,
+): CoordinatorModelProfile | undefined {
+  const values = Object.values(profiles);
+  if (model !== null) {
+    const exact = values.find(
+      (profile) =>
+        profile.providerInstanceId === providerInstanceId &&
+        profile.model.toLowerCase() === model.toLowerCase(),
+    );
+    if (exact !== undefined) return exact;
+  }
+  return values.find(
+    (profile) => profile.providerInstanceId === providerInstanceId && profile.model === "*",
+  );
+}
+
+function resolveAttemptBillingContext(input: {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly model: string | null;
+  readonly billingProvider?: string | undefined;
+  readonly timestampMs: number | null;
+  readonly settings: ServerSettings;
+  readonly providerByInstanceId: ReadonlyMap<ProviderInstanceId, ServerProvider>;
+}): {
+  readonly billingMode: "subscription" | "pay_as_you_go" | "hybrid" | "unknown";
+  readonly billingAccountId: string | null;
+  readonly matchedPlan: BillingCyclePlanRecord | undefined;
+} {
+  const profile = lookupProfileForAttempt(
+    input.providerInstanceId,
+    input.model,
+    input.settings.coordinatorModelProfiles,
+  );
+  const matchedPlan = findMatchingPlanForInstance(
+    input.providerInstanceId,
+    Object.values(input.settings.usageBillingPlans),
+    input.timestampMs,
+  );
+  const provider = input.providerByInstanceId.get(input.providerInstanceId);
+  const billingAccountId =
+    profile?.billingAccountId ??
+    matchedPlan?.billingAccountId ??
+    provider?.auth.email ??
+    `${input.providerInstanceId}`;
+
+  if (profile !== undefined && profile.billingMode !== "unknown") {
+    return { billingMode: profile.billingMode, billingAccountId, matchedPlan };
+  }
+
+  // Native billing provider hints (e.g. direct API vs subscription OAuth) take precedence over defaults.
+  const billingHint = input.billingProvider?.toLowerCase();
+  if (billingHint !== undefined) {
+    if (
+      billingHint.includes("api") ||
+      billingHint.includes("bedrock") ||
+      billingHint.includes("vertex") ||
+      billingHint.includes("foundry")
+    ) {
+      return { billingMode: "pay_as_you_go", billingAccountId, matchedPlan };
+    }
+    if (
+      billingHint.includes("sub") ||
+      billingHint.includes("oauth") ||
+      billingHint.includes("plan")
+    ) {
+      return { billingMode: "subscription", billingAccountId, matchedPlan };
+    }
+  }
+
+  if (matchedPlan !== undefined || provider?.usageLimits?.subscription?.plan !== undefined) {
+    return { billingMode: "subscription", billingAccountId, matchedPlan };
+  }
+  if (provider?.auth.type === "apiKey") {
+    return { billingMode: "pay_as_you_go", billingAccountId, matchedPlan };
+  }
+  return { billingMode: "unknown", billingAccountId, matchedPlan };
+}
+
+function classifyProviderWindowKind(
+  window: NonNullable<ServerProvider["usageLimits"]>["windows"][number],
+): SubscriptionShareObservationInput["windowKind"] {
+  if (window.kind === "monthly") return "billing_cycle";
+  if (window.kind === "weekly") return "weekly";
+  const mins = window.windowDurationMins;
+  if (mins !== undefined) {
+    if (mins <= 360) return "five_hour";
+    if (mins <= 1_500) return "daily";
+    if (mins <= 10_500) return "weekly";
+  }
+  if (window.kind === "session") return "five_hour";
+  return "unknown";
+}
+
+interface IndexedRunRef {
+  readonly thread: FamilyThreadAccountingRecords["thread"];
+  readonly entry: FamilyThreadAccountingRecords;
+  readonly run: OrchestrationV2Run;
+  readonly isRootThread: boolean;
+}
+
+function inferStepKind(run: OrchestrationV2Run, isRootThread: boolean): CoordinatorStepKind {
+  if (run.coordinatorStepKind !== undefined) return run.coordinatorStepKind;
+  if (!isRootThread) return "delegate";
+  return "direct";
+}
+
+function inferTerminalState(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): TaskDurationMetrics["terminalState"] {
+  if (
+    runs.some(
+      (run) =>
+        run.status === "queued" ||
+        run.status === "preparing" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting",
+    )
+  ) {
+    return "running";
+  }
+  const latestRootOrAny = [...runs].sort(
+    (left, right) =>
+      DateTime.toEpochMillis(right.completedAt ?? right.requestedAt) -
+      DateTime.toEpochMillis(left.completedAt ?? left.requestedAt),
+  )[0];
+  if (!latestRootOrAny) return "completed";
+  if (latestRootOrAny.status === "failed") return "failed";
+  if (latestRootOrAny.status === "cancelled") return "cancelled";
+  if (latestRootOrAny.status === "interrupted") return "interrupted";
+  return "completed";
+}
+
+function priceTranscriptRecordPublicUsd(input: {
+  readonly record: UsageRecord;
+  readonly rateTable: RateTable;
+  readonly priceOverrides: RateTable;
+  readonly modelAliases: ReadonlyMap<string, string>;
+  readonly providerRateModel?: (provider: UsageProviderKind, model: string) => string | undefined;
+}): number | null {
+  const alias = input.modelAliases.get(input.record.model);
+  const model = alias ?? input.record.model;
+  const rateModel =
+    alias === undefined
+      ? (input.record.rateModel ?? input.providerRateModel?.(input.record.provider, model))
+      : undefined;
+  const priced = priceUsage(
+    input.rateTable,
+    {
+      provider: input.record.provider,
+      model,
+      ...(rateModel === undefined ? {} : { rateModel }),
+      totals: input.record.totals,
+      ...(input.record.cacheCreation1hTokens === undefined
+        ? {}
+        : { cacheCreation1hTokens: input.record.cacheCreation1hTokens }),
+      speed: input.record.speed,
+      reportedCostUsd: null,
+      timestampMs: input.record.timestampMs,
+    },
+    input.priceOverrides,
+  );
+  return priced.costSource === "unpriced" ? null : priced.costUsd;
+}
+
+function priceFallbackTokensPublicUsd(input: {
+  readonly usageProvider: string;
+  readonly model: string;
+  readonly tokens: RawTokenInput;
+  readonly timestampMs: number | null;
+  readonly rateTable: RateTable;
+  readonly priceOverrides: RateTable;
+  readonly modelAliases: ReadonlyMap<string, string>;
+  readonly providerRateModel?: (provider: UsageProviderKind, model: string) => string | undefined;
+}): number | null {
+  const cached = input.tokens.cachedInputTokens ?? 0;
+  const cacheWrite = input.tokens.cacheCreationTokens ?? 0;
+  const uncached =
+    input.tokens.totalInputTokens !== undefined
+      ? Math.max(
+          0,
+          input.tokens.totalInputTokens -
+            (input.tokens.inputIncludesCacheRead !== false ? cached : 0) -
+            (input.tokens.inputIncludesCacheWrite === true ? cacheWrite : 0),
+        )
+      : (input.tokens.uncachedInputTokens ?? 0);
+  const alias = input.modelAliases.get(input.model);
+  const model = alias ?? input.model;
+  const rateModel =
+    alias === undefined
+      ? input.providerRateModel?.(input.usageProvider as UsageProviderKind, model)
+      : undefined;
+  const priced = priceUsage(
+    input.rateTable,
+    {
+      provider: input.usageProvider,
+      model,
+      ...(rateModel === undefined ? {} : { rateModel }),
+      totals: {
+        uncachedInputTokens: uncached,
+        cachedInputTokens: cached,
+        cacheCreationTokens: cacheWrite,
+        outputTokens: input.tokens.outputTokens ?? 0,
+        reasoningTokens: input.tokens.reasoningTokens ?? 0,
+      },
+      speed: "standard",
+      reportedCostUsd: null,
+      ...(input.timestampMs === null ? {} : { timestampMs: input.timestampMs }),
+    },
+    input.priceOverrides,
+  );
+  return priced.costSource === "unpriced" ? null : priced.costUsd;
+}
+
+/**
+ * Matches native transcript usage records to specific run attempts within the thread family,
+ * backfills attempt model evidence, and aggregates top-level task ledgers plus billing-period actuals.
+ */
+export function buildFamilyTaskAccounting(
+  input: BuildFamilyTaskAccountingInput,
+): TaskAccountingSummary {
+  const { rootThreadId, familyThreads, settings, providers, nowMs } = input;
+  const providerByInstanceId = new Map<ProviderInstanceId, ServerProvider>(
+    providers.map((provider) => [provider.instanceId, provider] as const),
+  );
+  const rootEntry = familyThreads.find((entry) => entry.thread.id === rootThreadId);
+  const rawRootStrategy = rootEntry
+    ? resolveThreadCoordinatorStrategy(rootEntry.thread.coordinatorMode)
+    : null;
+  const rootStrategy: CoordinatorStrategy | null =
+    rawRootStrategy === "legacy" ? "background_split" : rawRootStrategy;
+  const billingPlansList = Object.values(settings.usageBillingPlans);
+
+  // Map child thread IDs to parent-level coordinatorTaskId when a legacy child run omits it.
+  const inferredTaskIdByThreadId = new Map<ThreadId, string>();
+  const runTaskIdByRunId = new Map<RunId, string>();
+  for (const entry of familyThreads) {
+    for (const run of entry.runs) {
+      if (run.coordinatorTaskId) {
+        runTaskIdByRunId.set(run.id, run.coordinatorTaskId);
+      }
+    }
+  }
+  for (const entry of familyThreads) {
+    for (const subagent of entry.subagents) {
+      if (!subagent.childThreadId) continue;
+      const taskId =
+        subagent.coordinatorTaskId ??
+        (subagent.runId ? runTaskIdByRunId.get(subagent.runId) : undefined);
+      if (taskId) {
+        inferredTaskIdByThreadId.set(subagent.childThreadId, taskId);
+      }
+    }
+  }
+
+  // Index native transcript records by `(usageProvider, sessionId)` and deduplicate identical keys.
+  const recordsBySession = new Map<string, Array<UsageRecord>>();
+  const globalSeenDedupe = new Set<string>();
+  for (const record of input.transcriptRecords) {
+    if (record.dedupeKey !== null) {
+      const dedupeKey = `${record.provider}\0${record.dedupeKey}`;
+      if (globalSeenDedupe.has(dedupeKey)) continue;
+      globalSeenDedupe.add(dedupeKey);
+    }
+    const key = `${record.provider}\0${record.sessionId}`;
+    const list = recordsBySession.get(key);
+    if (list) {
+      list.push(record);
+    } else {
+      recordsBySession.set(key, [record]);
+    }
+  }
+  for (const list of recordsBySession.values()) {
+    list.sort((left, right) => left.timestampMs - right.timestampMs);
+  }
+
+  // Assign each matched transcript record to its owning attempt on the same provider thread.
+  const matchedRecordsByAttemptId = new Map<string, Array<UsageRecord>>();
+  const lateUsageByAttemptId = new Map<
+    string,
+    { readonly model: string; readonly observedAt?: IsoDateTime | undefined }
+  >();
+
+  for (const entry of familyThreads) {
+    const attemptsById = new Map<string, OrchestrationV2RunAttempt>(
+      entry.attempts.map((attempt) => [attempt.id, attempt] as const),
+    );
+    const threadCreatedMs = DateTime.toEpochMillis(entry.thread.createdAt);
+
+    for (const providerThread of entry.providerThreads) {
+      const sessionId = providerThread.nativeThreadRef?.nativeId;
+      if (!sessionId) continue;
+      const usageProvider = usageProviderForDriver(providerThread.driver);
+      const sessionRecords = recordsBySession.get(`${usageProvider}\0${sessionId}`);
+      if (!sessionRecords || sessionRecords.length === 0) continue;
+
+      const turnsForThread = entry.providerTurns
+        .filter((turn) => turn.providerThreadId === providerThread.id && turn.runAttemptId !== null)
+        .map((turn) => {
+          const attempt = turn.runAttemptId ? attemptsById.get(turn.runAttemptId) : undefined;
+          const startMs = turn.startedAt
+            ? DateTime.toEpochMillis(turn.startedAt)
+            : attempt?.startedAt
+              ? DateTime.toEpochMillis(attempt.startedAt)
+              : threadCreatedMs;
+          const endMs = turn.completedAt
+            ? DateTime.toEpochMillis(turn.completedAt)
+            : attempt?.completedAt
+              ? DateTime.toEpochMillis(attempt.completedAt)
+              : nowMs;
+          return {
+            turn,
+            attemptId: turn.runAttemptId!,
+            startMs,
+            endMs,
+          };
+        })
+        .sort((left, right) => left.startMs - right.startMs);
+
+      if (turnsForThread.length === 0) continue;
+
+      for (const record of sessionRecords) {
+        if (record.timestampMs < threadCreatedMs - 5_000) continue;
+        // Prefer exact interval match with modest flush slack, then closest preceding turn.
+        let matched = turnsForThread.find(
+          (window) =>
+            record.timestampMs >= window.startMs - 2_000 &&
+            record.timestampMs <= window.endMs + 10_000,
+        );
+        if (matched === undefined) {
+          for (let index = turnsForThread.length - 1; index >= 0; index -= 1) {
+            const candidate = turnsForThread[index]!;
+            if (candidate.startMs <= record.timestampMs + 2_000) {
+              matched = candidate;
+              break;
+            }
+          }
+        }
+        if (matched === undefined) continue;
+
+        const bucket = matchedRecordsByAttemptId.get(matched.attemptId);
+        if (bucket) {
+          bucket.push(record);
+        } else {
+          matchedRecordsByAttemptId.set(matched.attemptId, [record]);
+        }
+
+        if (isNonSyntheticModel(record.model)) {
+          lateUsageByAttemptId.set(matched.attemptId, {
+            model: record.model,
+            observedAt: IsoDateTime.make(
+              DateTime.formatIso(DateTime.makeUnsafe(record.timestampMs)),
+            ),
+          });
+        }
+      }
+    }
+  }
+
+  // Group all family runs by top-level `coordinatorTaskId`. Legacy runs without a task ID remain
+  // cleanly separated under `thread:${rootThreadId}` (`coverageScope: "thread_level"`).
+  const legacyTaskId = `thread:${rootThreadId}`;
+  const runsByTaskId = new Map<string, Array<IndexedRunRef>>();
+  const coverageByTaskId = new Map<string, TaskAccountingCoverageScope>();
+
+  for (const entry of familyThreads) {
+    const isRootThread = entry.thread.id === rootThreadId;
+    for (const run of entry.runs) {
+      const explicitTaskId =
+        run.coordinatorTaskId ?? inferredTaskIdByThreadId.get(entry.thread.id) ?? null;
+      const taskId = explicitTaskId ?? legacyTaskId;
+      const coverage: TaskAccountingCoverageScope = explicitTaskId ? "task" : "thread_level";
+      const list = runsByTaskId.get(taskId);
+      const ref: IndexedRunRef = { thread: entry.thread, entry, run, isRootThread };
+      if (list) {
+        list.push(ref);
+      } else {
+        runsByTaskId.set(taskId, [ref]);
+        coverageByTaskId.set(taskId, coverage);
+      }
+    }
+  }
+
+  // Filter to requested taskId if specified.
+  const taskIdsToBuild = [...runsByTaskId.keys()].filter(
+    (taskId) => input.filterTaskId === undefined || taskId === input.filterTaskId,
+  );
+
+  const taskLedgers: Array<TaskAccountingLedger> = [];
+
+  for (const taskId of taskIdsToBuild) {
+    const taskRuns = runsByTaskId.get(taskId) ?? [];
+    if (taskRuns.length === 0) continue;
+
+    const coverageScope = coverageByTaskId.get(taskId) ?? "thread_level";
+    const routesUsed = new Set<CoordinatorExecutionRoute>();
+    const observations: Array<TaskUsageObservationInput> = [];
+    const timelineSpans: Array<TimelinePhaseSpanInput> = [];
+    const subscriptionShareMap = new Map<string, SubscriptionShareObservationInput>();
+    const childThreadIds = new Set<ThreadId>();
+    const modelSwitchKeys = new Set<string>();
+
+    let receivedAtMs: number | null = null;
+    let endedAtMs: number | null = null;
+    let reworkCount = 0;
+    let taskTitle: string | null = null;
+
+    // Sort runs chronologically so title and model switch counts are deterministic.
+    const orderedTaskRuns = [...taskRuns].sort(
+      (left, right) =>
+        DateTime.toEpochMillis(left.run.requestedAt) -
+        DateTime.toEpochMillis(right.run.requestedAt),
+    );
+
+    let previousModelKey: string | null = null;
+
+    for (const { thread, entry, run, isRootThread } of orderedTaskRuns) {
+      if (!isRootThread) {
+        childThreadIds.add(thread.id);
+      }
+      if (run.coordinatorRoute !== undefined) {
+        routesUsed.add(run.coordinatorRoute);
+      }
+      if (taskTitle === null && isRootThread && entry.messages) {
+        const triggerMessage = entry.messages.find(
+          (message) => message.runId === run.id && message.role === "user",
+        );
+        taskTitle = summarizeTitle(triggerMessage?.text) ?? summarizeTitle(thread.title);
+      }
+
+      const runRequestedMs = DateTime.toEpochMillis(run.requestedAt);
+      const runStartMs = DateTime.toEpochMillis(
+        run.workStartedAt ?? run.startedAt ?? run.requestedAt,
+      );
+      const runEndMs = run.completedAt ? DateTime.toEpochMillis(run.completedAt) : nowMs;
+      if (receivedAtMs === null || runRequestedMs < receivedAtMs) {
+        receivedAtMs = runRequestedMs;
+      }
+      if (run.completedAt !== null) {
+        const completedMs = DateTime.toEpochMillis(run.completedAt);
+        if (endedAtMs === null || completedMs > endedAtMs) {
+          endedAtMs = completedMs;
+        }
+      }
+
+      // Compute human-wait spans from runtime requests attached to nodes of this run.
+      const nodeRunIds = new Map(entry.nodes.map((node) => [node.id, node.runId] as const));
+      const waitSpans: Array<{
+        readonly start: number;
+        readonly end: number;
+        readonly id: string;
+      }> = [];
+      for (const request of entry.runtimeRequests) {
+        if (nodeRunIds.get(request.nodeId) !== run.id) continue;
+        const start = Math.max(runStartMs, DateTime.toEpochMillis(request.createdAt));
+        const end = Math.min(
+          runEndMs,
+          request.resolvedAt ? DateTime.toEpochMillis(request.resolvedAt) : nowMs,
+        );
+        if (end > start) {
+          waitSpans.push({ id: `wait:${request.id}`, start, end });
+          timelineSpans.push({
+            id: `wait:${request.id}`,
+            parentSpanId: `run:${run.id}`,
+            startedAtMs: start,
+            endedAtMs: end,
+            kind: "human_wait",
+          });
+        }
+      }
+
+      // Active model intervals for this run (excluding human wait windows).
+      waitSpans.sort((left, right) => left.start - right.start);
+      let cursor = runStartMs;
+      let segmentIndex = 0;
+      for (const wait of waitSpans) {
+        if (wait.start > cursor) {
+          timelineSpans.push({
+            id: `active:${run.id}:${segmentIndex++}`,
+            parentSpanId: `run:${run.id}`,
+            startedAtMs: cursor,
+            endedAtMs: wait.start,
+            kind: "active_model",
+          });
+        }
+        cursor = Math.max(cursor, wait.end);
+      }
+      if (cursor < runEndMs) {
+        timelineSpans.push({
+          id: `active:${run.id}:${segmentIndex}`,
+          parentSpanId: `run:${run.id}`,
+          startedAtMs: cursor,
+          endedAtMs: runEndMs,
+          kind: "active_model",
+        });
+      }
+
+      const runAttempts = entry.attempts
+        .filter((attempt) => attempt.runId === run.id)
+        .sort((left, right) => left.attemptOrdinal - right.attemptOrdinal);
+
+      if (runAttempts.length > 1) {
+        reworkCount += runAttempts.length - 1;
+      }
+
+      const evidenceList = collectRunAttemptEvidence({
+        run,
+        attempts: runAttempts,
+        providerTurns: entry.providerTurns,
+        lateUsageByAttemptId,
+        modelAliases: input.modelAliases,
+        providers,
+      });
+      const evidenceByAttemptId = new Map(
+        evidenceList.map((evidence) => [evidence.attemptId, evidence] as const),
+      );
+
+      for (const attempt of runAttempts) {
+        if (attempt.status === "failed" || attempt.status === "interrupted") {
+          reworkCount += 1;
+        }
+        const evidence = evidenceByAttemptId.get(attempt.id);
+        const dispatchedTarget =
+          evidence?.dispatchedTarget ?? attempt.dispatchedTarget ?? run.modelSelection;
+        const modelKey = `${dispatchedTarget.instanceId}:${dispatchedTarget.model}`;
+        if (previousModelKey !== null && previousModelKey !== modelKey) {
+          modelSwitchKeys.add(`${run.id}:${attempt.id}:${modelKey}`);
+        }
+        previousModelKey = modelKey;
+
+        const attemptStartMs = attempt.startedAt
+          ? DateTime.toEpochMillis(attempt.startedAt)
+          : runStartMs;
+        const attemptEndMs = attempt.completedAt
+          ? DateTime.toEpochMillis(attempt.completedAt)
+          : run.completedAt
+            ? DateTime.toEpochMillis(run.completedAt)
+            : null;
+        const stepKind = inferStepKind(run, isRootThread);
+        const matchedRecords = matchedRecordsByAttemptId.get(attempt.id) ?? [];
+
+        // Record short-window provider usage limits on subscription providers without multiplying monthly bills.
+        const provider = providerByInstanceId.get(dispatchedTarget.instanceId);
+        if (provider?.usageLimits) {
+          const matchedPlan = findMatchingPlanForInstance(
+            dispatchedTarget.instanceId,
+            billingPlansList,
+            attemptStartMs,
+          );
+          const accountId =
+            matchedPlan?.billingAccountId ??
+            provider.auth.email ??
+            `${dispatchedTarget.instanceId}`;
+          for (const window of provider.usageLimits.windows) {
+            const windowKind = classifyProviderWindowKind(window);
+            if (windowKind === "billing_cycle") continue;
+            const shareKey = `${accountId}\0${window.id}`;
+            if (!subscriptionShareMap.has(shareKey)) {
+              subscriptionShareMap.set(shareKey, {
+                billingAccountId: accountId,
+                planRecordId: matchedPlan?.planRecordId ?? null,
+                windowKind,
+                windowLabel: window.label,
+                observedWindowDeltaPercent: null,
+                attributableCycleShare: null,
+              });
+            }
+          }
+        }
+
+        if (matchedRecords.length > 0) {
+          // Aggregate deduplicated transcript records per observed model within this attempt.
+          const groupedByModel = new Map<
+            string,
+            {
+              readonly observedRaw: string | null;
+              readonly billingProvider: string | undefined;
+              uncachedInputTokens: number;
+              cachedInputTokens: number;
+              cacheCreationTokens: number;
+              cacheCreation1hTokens: number;
+              outputTokens: number;
+              reasoningTokens: number;
+              reportedCostUsd: number | null;
+              publicApiEquivalentUsd: number | null;
+              firstTimestampMs: number;
+              lastTimestampMs: number;
+              firstDedupeKey: string | null;
+            }
+          >();
+
+          for (const record of matchedRecords) {
+            const rawModel = isNonSyntheticModel(record.model) ? record.model.trim() : null;
+            const groupKey = `${rawModel ?? "__unknown__"}\0${record.billingProvider ?? ""}`;
+            const publicUsd = priceTranscriptRecordPublicUsd({
+              record,
+              rateTable: input.rateTable,
+              priceOverrides: input.priceOverrides,
+              modelAliases: input.modelAliases,
+              ...(input.providerRateModel === undefined
+                ? {}
+                : { providerRateModel: input.providerRateModel }),
+            });
+            const existing = groupedByModel.get(groupKey);
+            if (existing) {
+              existing.uncachedInputTokens += record.totals.uncachedInputTokens;
+              existing.cachedInputTokens += record.totals.cachedInputTokens;
+              existing.cacheCreationTokens += record.totals.cacheCreationTokens;
+              existing.cacheCreation1hTokens += record.cacheCreation1hTokens ?? 0;
+              existing.outputTokens += record.totals.outputTokens;
+              existing.reasoningTokens += record.totals.reasoningTokens;
+              if (record.reportedCostUsd !== null && Number.isFinite(record.reportedCostUsd)) {
+                existing.reportedCostUsd = (existing.reportedCostUsd ?? 0) + record.reportedCostUsd;
+              }
+              if (publicUsd !== null) {
+                existing.publicApiEquivalentUsd =
+                  (existing.publicApiEquivalentUsd ?? 0) + publicUsd;
+              }
+              existing.firstTimestampMs = Math.min(existing.firstTimestampMs, record.timestampMs);
+              existing.lastTimestampMs = Math.max(existing.lastTimestampMs, record.timestampMs);
+            } else {
+              groupedByModel.set(groupKey, {
+                observedRaw: rawModel,
+                billingProvider: record.billingProvider,
+                uncachedInputTokens: record.totals.uncachedInputTokens,
+                cachedInputTokens: record.totals.cachedInputTokens,
+                cacheCreationTokens: record.totals.cacheCreationTokens,
+                cacheCreation1hTokens: record.cacheCreation1hTokens ?? 0,
+                outputTokens: record.totals.outputTokens,
+                reasoningTokens: record.totals.reasoningTokens,
+                reportedCostUsd:
+                  record.reportedCostUsd !== null && Number.isFinite(record.reportedCostUsd)
+                    ? record.reportedCostUsd
+                    : null,
+                publicApiEquivalentUsd: publicUsd,
+                firstTimestampMs: record.timestampMs,
+                lastTimestampMs: record.timestampMs,
+                firstDedupeKey: record.dedupeKey,
+              });
+            }
+          }
+
+          let groupIndex = 0;
+          for (const group of groupedByModel.values()) {
+            const observedModel =
+              group.observedRaw !== null
+                ? (evidence?.observedModel ?? group.observedRaw)
+                : (evidence?.observedModel ?? null);
+            const billing = resolveAttemptBillingContext({
+              providerInstanceId: dispatchedTarget.instanceId,
+              model: observedModel ?? dispatchedTarget.model,
+              billingProvider: group.billingProvider,
+              timestampMs: group.firstTimestampMs,
+              settings,
+              providerByInstanceId,
+            });
+            const reportedCost: CurrencyAmount | null =
+              group.reportedCostUsd !== null
+                ? { currency: "USD" as CurrencyCode, amount: group.reportedCostUsd }
+                : null;
+            observations.push({
+              id: `${attempt.id}:tx:${groupIndex++}`,
+              ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
+              taskId,
+              parentTaskId: isRootThread ? null : taskId,
+              threadId: thread.id,
+              runId: run.id,
+              attemptId: attempt.id,
+              stageId: run.coordinatorStageId ?? null,
+              stepKind,
+              providerInstanceId: dispatchedTarget.instanceId,
+              dispatchedModel: dispatchedTarget.model,
+              observedModel,
+              observedRawModel: group.observedRaw ?? evidence?.observedRawModel ?? null,
+              observationSource:
+                group.observedRaw !== null
+                  ? evidence?.observationSource === "late_usage_backfill"
+                    ? "late_usage_backfill"
+                    : "provider_usage_record"
+                  : (evidence?.observationSource ?? "unknown"),
+              billingMode: billing.billingMode,
+              billingAccountId: billing.billingAccountId,
+              nativeRequestId: group.firstDedupeKey,
+              dedupeKey: `${attempt.id}:${group.observedRaw ?? "unknown"}:${group.billingProvider ?? ""}`,
+              tokens: {
+                uncachedInputTokens: group.uncachedInputTokens,
+                cachedInputTokens: group.cachedInputTokens,
+                cacheCreationTokens: group.cacheCreationTokens,
+                cacheCreation1hTokens: group.cacheCreation1hTokens,
+                outputTokens: group.outputTokens,
+                reasoningTokens: group.reasoningTokens,
+              },
+              reportedCost,
+              publicApiEquivalentUsd: group.publicApiEquivalentUsd,
+              startedAtMs: attemptStartMs,
+              completedAtMs: attemptEndMs ?? group.lastTimestampMs,
+              status: attempt.status,
+              ...(evidence === undefined ? {} : { evidence }),
+            });
+          }
+          continue;
+        }
+
+        // Fallback to runtime `providerTurn.turnTokenUsage` when native transcript records are absent.
+        // Still emits a 0-token attempt observation when neither source exists so failures/retries remain visible.
+        const attemptTurns = entry.providerTurns.filter((turn) => turn.runAttemptId === attempt.id);
+        let totalInput = 0;
+        let cachedInput = 0;
+        let cacheWrite = 0;
+        let outputTokens = 0;
+        let reasoningTokens = 0;
+        let hasTurnTokens = false;
+
+        for (const turn of attemptTurns) {
+          const usage = turn.turnTokenUsage;
+          if (!usage || usage.usageStatus === "unavailable") continue;
+          hasTurnTokens = true;
+          totalInput += usage.inputTokens ?? 0;
+          cachedInput += usage.cachedInputTokens ?? 0;
+          cacheWrite += usage.cacheCreationTokens ?? 0;
+          outputTokens += usage.outputTokens ?? 0;
+          reasoningTokens += usage.reasoningTokens ?? 0;
+        }
+
+        const fallbackTokens: RawTokenInput = hasTurnTokens
+          ? {
+              totalInputTokens: totalInput,
+              cachedInputTokens: cachedInput,
+              cacheCreationTokens: cacheWrite,
+              outputTokens,
+              reasoningTokens,
+              inputIncludesCacheRead: true,
+              inputIncludesCacheWrite: true,
+            }
+          : {};
+
+        const observedModel = evidence?.observedModel ?? null;
+        const billing = resolveAttemptBillingContext({
+          providerInstanceId: dispatchedTarget.instanceId,
+          model: observedModel ?? dispatchedTarget.model,
+          timestampMs: attemptStartMs,
+          settings,
+          providerByInstanceId,
+        });
+        const usageProvider = usageProviderForDriver(
+          provider?.driver ?? dispatchedTarget.instanceId,
+        );
+        const publicApiEquivalentUsd =
+          hasTurnTokens && (observedModel ?? dispatchedTarget.model).length > 0
+            ? priceFallbackTokensPublicUsd({
+                usageProvider,
+                model: observedModel ?? dispatchedTarget.model,
+                tokens: fallbackTokens,
+                timestampMs: attemptStartMs,
+                rateTable: input.rateTable,
+                priceOverrides: input.priceOverrides,
+                modelAliases: input.modelAliases,
+                ...(input.providerRateModel === undefined
+                  ? {}
+                  : { providerRateModel: input.providerRateModel }),
+              })
+            : null;
+
+        observations.push({
+          id: `${attempt.id}:turn`,
+          ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
+          taskId,
+          parentTaskId: isRootThread ? null : taskId,
+          threadId: thread.id,
+          runId: run.id,
+          attemptId: attempt.id,
+          stageId: run.coordinatorStageId ?? null,
+          stepKind,
+          providerInstanceId: dispatchedTarget.instanceId,
+          dispatchedModel: dispatchedTarget.model,
+          observedModel,
+          observedRawModel: evidence?.observedRawModel ?? null,
+          observationSource: evidence?.observationSource ?? "unknown",
+          billingMode: billing.billingMode,
+          billingAccountId: billing.billingAccountId,
+          nativeRequestId: null,
+          dedupeKey: `${attempt.id}:turn`,
+          tokens: fallbackTokens,
+          reportedCost: null,
+          publicApiEquivalentUsd,
+          startedAtMs: attemptStartMs,
+          completedAtMs: attemptEndMs,
+          status: attempt.status,
+          ...(evidence === undefined ? {} : { evidence }),
+        });
+      }
+    }
+
+    const terminalState = inferTerminalState(orderedTaskRuns.map((item) => item.run));
+    const ledger = buildTaskAccountingLedger({
+      taskId,
+      rootThreadId,
+      title:
+        taskTitle ??
+        (coverageScope === "thread_level" ? summarizeTitle(rootEntry?.thread.title) : null),
+      strategy: rootStrategy,
+      routesUsed: [...routesUsed],
+      coverageScope,
+      observations,
+      modelProfiles: settings.coordinatorModelProfiles,
+      billingPlans: billingPlansList,
+      subscriptionShares: [...subscriptionShareMap.values()],
+      receivedAtMs,
+      finalAcceptedAtMs:
+        terminalState === "completed" || terminalState === "accepted" ? endedAtMs : null,
+      endedAtMs: terminalState === "running" ? null : endedAtMs,
+      nowMs,
+      terminalState,
+      timelineSpans,
+      reworkCount,
+      firstPassAccepted:
+        terminalState === "completed" || terminalState === "accepted" ? reworkCount === 0 : null,
+      subtaskCount: childThreadIds.size,
+      modelSwitchCount: modelSwitchKeys.size,
+      extraRoutingCallCount: 0,
+    });
+    taskLedgers.push(ledger);
+  }
+
+  // Sort newest task first; keep legacy thread-level bucket at the end if present alongside tracked tasks.
+  taskLedgers.sort((left, right) => {
+    if (left.coverageScope !== right.coverageScope) {
+      return left.coverageScope === "task" ? -1 : 1;
+    }
+    const leftMs = left.duration.receivedAt ? Date.parse(left.duration.receivedAt) : 0;
+    const rightMs = right.duration.receivedAt ? Date.parse(right.duration.receivedAt) : 0;
+    return rightMs - leftMs;
+  });
+
+  const billingPeriodActuals = buildBillingPeriodActualLedger({
+    billingPlans: billingPlansList,
+    taskLedgers,
+  });
+
+  const overallCoverage: TaskAccountingCoverageScope = taskLedgers.some(
+    (ledger) => ledger.coverageScope === "task",
+  )
+    ? "task"
+    : "thread_level";
+
+  return {
+    coverageScope: overallCoverage,
+    tasks: taskLedgers,
+    billingPeriodActuals,
+  };
+}
+
+/**
+ * Builds Ledger 2 (Billing-Period Actual Spend) for environment-wide UsagePage views where
+ * individual thread/task ledgers are not scoped. Subscription fees count once per billing cycle
+ * and are kept strictly separate from public API-equivalent estimates.
+ */
+export function buildEnvironmentBillingPeriodActuals(input: {
+  readonly billingPlans: ReadonlyArray<BillingCyclePlanRecord>;
+  readonly buckets: ReadonlyArray<UsageBucket>;
+}): TaskAccountingSummary {
+  let publicApiEquivalentUsd = 0;
+  let hasPublicApiEquivalent = false;
+  for (const bucket of input.buckets) {
+    if (bucket.costSource !== "unpriced" && Number.isFinite(bucket.costUsd)) {
+      publicApiEquivalentUsd += bucket.costUsd;
+      hasPublicApiEquivalent = true;
+    }
+  }
+
+  const base = buildBillingPeriodActualLedger({
+    billingPlans: input.billingPlans,
+    taskLedgers: [],
+  });
+
+  return {
+    coverageScope: "thread_level",
+    tasks: [],
+    billingPeriodActuals: {
+      ...base,
+      publicApiEquivalentUsd: hasPublicApiEquivalent
+        ? Math.round(publicApiEquivalentUsd * 1_000_000) / 1_000_000
+        : base.publicApiEquivalentUsd,
+    },
+  };
+}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
+import { useGT } from "gt-react";
 import {
   AuthDiagnosticsReadScope,
   UsageDay,
@@ -16,6 +17,9 @@ import { useUiLanguage } from "../../i18n/useUiLanguage";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { Button } from "../ui/button";
 import { useThreadDetailsPreferences } from "./threadDetailsPreferences";
+import { TaskAccountingCard } from "../usage/TaskAccountingCard";
+
+type ThreadUsageViewMode = "entire" | "task" | "turn";
 
 const duration = (ms: number) =>
   `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
@@ -27,14 +31,15 @@ const tokenCount = (bucket: UsageBucket) =>
 
 export function ThreadUsageSummary({ threadRef }: { threadRef: ScopedThreadRef }) {
   const { text } = useUiLanguage();
+  const gt = useGT();
   const thread = useQuietThreadProjection(threadRef);
-  const [currentOnly, setCurrentOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<ThreadUsageViewMode>("entire");
   const collapsed = useThreadDetailsPreferences((state) => state.usageCollapsed);
   const canRead = useEnvironmentScope(threadRef.environmentId, AuthDiagnosticsReadScope);
   if (!thread) return null;
   const projection = thread.projection;
   const latestRun = projection.runs.at(-1)?.id ?? null;
-  const runId = currentOnly ? latestRun : null;
+  const runId = viewMode === "turn" ? latestRun : null;
   const active = projection.runs.some((run) => run.startedAt !== null && run.completedAt === null);
   const revision = JSON.stringify(
     projection.providerTurns.map((turn) => [turn.id, turn.status, turn.turnTokenUsage]),
@@ -47,7 +52,16 @@ export function ThreadUsageSummary({ threadRef }: { threadRef: ScopedThreadRef }
     untilDay: UsageDay.make(DateTime.formatIso(projection.thread.createdAt).slice(0, 10)),
     timeZone: "UTC",
     apiEquivalent: true,
+    includeTaskAccounting: true,
   };
+  const nextViewMode = (): ThreadUsageViewMode =>
+    viewMode === "entire" ? "task" : viewMode === "task" ? "turn" : "entire";
+  const viewModeLabel =
+    viewMode === "task"
+      ? gt("By task")
+      : viewMode === "turn"
+        ? text("This turn")
+        : text("Entire thread");
   return (
     <ThreadDetailsSection
       headingId="thread-session-usage"
@@ -55,8 +69,13 @@ export function ThreadUsageSummary({ threadRef }: { threadRef: ScopedThreadRef }
       collapsed={collapsed}
       onToggle={() => useThreadDetailsPreferences.getState().setUsageCollapsed(!collapsed)}
       actions={
-        <Button size="xs" variant="ghost" onClick={() => setCurrentOnly(!currentOnly)}>
-          {text(currentOnly ? "This turn" : "Entire thread")}
+        <Button
+          size="xs"
+          variant="ghost"
+          data-testid="thread-usage-mode-toggle"
+          onClick={() => setViewMode(nextViewMode())}
+        >
+          {viewModeLabel}
         </Button>
       }
     >
@@ -67,6 +86,7 @@ export function ThreadUsageSummary({ threadRef }: { threadRef: ScopedThreadRef }
             input={input}
             active={active}
             revision={revision}
+            viewMode={viewMode}
           />
         ) : (
           <p className="text-muted-foreground">{text("Usage permission required")}</p>
@@ -81,13 +101,17 @@ function PricedThreadUsage({
   input,
   active,
   revision,
+  viewMode,
 }: {
   environmentId: ScopedThreadRef["environmentId"];
   input: UsageSummaryInput;
   active: boolean;
   revision: string;
+  viewMode: ThreadUsageViewMode;
 }) {
   const { text } = useUiLanguage();
+  const gt = useGT();
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const atom = serverEnvironment.usageSummary({ environmentId, input });
   const refresh = useAtomRefresh(atom);
   const result = useAtomValue(atom);
@@ -113,6 +137,49 @@ function PricedThreadUsage({
         {text(result.waiting ? "Loading usage…" : "Thread usage unavailable on this server")}
       </p>
     );
+
+  if (viewMode === "task") {
+    const tasks = summary.taskAccounting?.tasks ?? [];
+    if (tasks.length === 0) {
+      return (
+        <p className="text-muted-foreground">
+          {gt("No top-level task accounting records yet for this thread.")}
+        </p>
+      );
+    }
+    const activeTask =
+      (selectedTaskId !== null
+        ? tasks.find((task) => task.taskId === selectedTaskId)
+        : undefined) ?? tasks[0]!;
+    return (
+      <div className="space-y-2" data-testid="thread-usage-task-view">
+        {tasks.length > 1 ? (
+          <div className="flex flex-wrap gap-1">
+            {tasks.map((task, index) => {
+              const selected = task.taskId === activeTask.taskId;
+              const label =
+                task.coverageScope === "thread_level"
+                  ? gt("Legacy history")
+                  : task.title
+                    ? task.title.slice(0, 24)
+                    : gt("Task {index}", { index: index + 1 });
+              return (
+                <Button
+                  key={task.taskId}
+                  size="xs"
+                  variant={selected ? "secondary" : "outline"}
+                  onClick={() => setSelectedTaskId(task.taskId)}
+                >
+                  {label}
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
+        <TaskAccountingCard ledger={activeTask} />
+      </div>
+    );
+  }
   const stats = summary.threadUsage!;
   const groups = new Map<
     string,

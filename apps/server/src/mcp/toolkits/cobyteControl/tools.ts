@@ -296,6 +296,43 @@ const CoByteSystemControlTool = Tool.make("cobyte_system_control", {
   success: HostActionOutcomeSchema,
 }).annotate(Tool.Destructive, true);
 
+const CoByteCoordinatorRouteTool = Tool.make("cobyte_coordinator_route", {
+  ...shared,
+  description:
+    "Coordinator auto-routing control for the active main session: record the chosen execution route (select_route), hand off a bounded stage to another tier model while keeping the resident main-chat model unchanged (handoff_stage), return execution to the resident main-chat model (return_to_main), or record/reuse an independent plan or delivery review outcome (record_review).",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["select_route", "handoff_stage", "return_to_main", "record_review"]),
+    route: Schema.optionalKey(
+      Schema.Literals(["direct", "model_relay", "background_split", "split_and_relay"]),
+    ),
+    rationale: Schema.optionalKey(Schema.String),
+    trigger: Schema.optionalKey(
+      Schema.Literals([
+        "initial_turn",
+        "new_branch",
+        "assumption_invalidated",
+        "check_failed",
+        "stage_completed",
+        "user_switch",
+      ]),
+    ),
+    stageId: Schema.optionalKey(Schema.String),
+    prompt: Schema.optionalKey(Schema.String),
+    providerInstanceId: Schema.optionalKey(Schema.String),
+    model: Schema.optionalKey(Schema.String),
+    referencedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+    reviewPhase: Schema.optionalKey(Schema.Literals(["plan", "delivery"])),
+    artifactVersion: Schema.optionalKey(Schema.String),
+    reviewStatus: Schema.optionalKey(
+      Schema.Literals(["pending", "passed", "changes_requested", "blocked"]),
+    ),
+    summary: Schema.optionalKey(Schema.String),
+    findings: Schema.optionalKey(Schema.Array(Schema.String)),
+    forceRerun: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: HostActionOutcomeSchema,
+}).annotate(Tool.Destructive, false);
+
 export const CoByteControlToolkit = Toolkit.make(
   CoByteConfigReadTool,
   CoBytePluginSetEnabledTool,
@@ -306,4 +343,5 @@ export const CoByteControlToolkit = Toolkit.make(
   CoBytePluginActionTool,
   CoByteUiControlTool,
   CoByteSystemControlTool,
+  CoByteCoordinatorRouteTool,
 );

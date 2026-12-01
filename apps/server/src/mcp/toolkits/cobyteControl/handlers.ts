@@ -1,9 +1,30 @@
-import { isTaskChildLineage, OrchestratorMcpFailure } from "@cobyte/contracts";
+import {
+  CommandId,
+  isCoordinatorEligibleThread,
+  isTaskChildLineage,
+  MessageId,
+  OrchestratorMcpFailure,
+  ProviderInstanceId,
+  resolveThreadCoordinatorStrategy,
+  type ModelSelection,
+  type ModelTargetOrigin,
+  type ThreadCoordinatorMode,
+} from "@cobyte/contracts";
+import { isReviewOnlyModelTarget } from "@cobyte/shared/coordinator";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import {
+  appendCoordinatorRouteDecision,
+  evaluateCoordinatorReviewAction,
+  verifyStageHandoffFiles,
+} from "../../../orchestration-v2/coordinatorRouting.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as HostControlService from "../../../plugins/HostControlService.ts";
 import * as PluginControlPlane from "../../../plugins/PluginControlPlane.ts";
 import type { ControlPlaneApprovalRequest } from "../../../plugins/PluginApprovalStore.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, type Caller } from "../../threadAccess.ts";
 import { CoByteControlToolkit } from "./tools.ts";
@@ -408,5 +429,333 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
         }),
       ),
     ),
+  ),
+  cobyte_coordinator_route: McpToolAccess.writes((params) =>
+    Effect.gen(function* () {
+      const caller = yield* readCaller();
+      yield* assertLiveCaller(caller);
+      if (caller.scope.thread === undefined || caller.caller === undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "cobyte_coordinator_route requires an active thread session.",
+        });
+      }
+      const threadId = caller.scope.thread.threadId;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const records = yield* threadManagement.getThreadRecords(threadId, ["runs"]).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: `Unable to load coordinator thread ${threadId}: ${String(error)}`,
+            }),
+        ),
+      );
+      const thread = records.thread;
+      if (!isCoordinatorEligibleThread(thread) || thread.coordinatorMode?.enabled !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "cobyte_coordinator_route is only available in an active coordinator main thread.",
+        });
+      }
+      const mode: ThreadCoordinatorMode = thread.coordinatorMode;
+      const activeStrategy = resolveThreadCoordinatorStrategy(mode);
+      const now = yield* DateTime.now;
+      const activeRun = ThreadManagementService.latestActiveRun(records);
+      const taskId =
+        mode.activeTaskId ??
+        activeRun?.coordinatorTaskId ??
+        (activeRun !== undefined ? `task:${activeRun.id}` : `task:${threadId}`);
+      const commandId = CommandId.make(
+        `coord-route:${threadId}:${params.action}:${DateTime.toEpochMillis(now)}`,
+      );
+
+      if (params.action === "select_route") {
+        if (params.route === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "select_route requires a route.",
+          });
+        }
+        if (
+          activeStrategy === "background_split" &&
+          (params.route === "model_relay" || params.route === "split_and_relay")
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Route "${params.route}" is not allowed under strategy "background_split". Keep the main session on its selected model and delegate subtasks via delegate_task.`,
+          });
+        }
+        const updatedMode: ThreadCoordinatorMode = {
+          ...appendCoordinatorRouteDecision({
+            mode: { ...mode, activeTaskId: taskId },
+            taskId,
+            route: params.route,
+            rationale: params.rationale ?? `Selected ${params.route} route.`,
+            source: "model_auto",
+            stageId: params.stageId,
+            planAuthorizedOnly: thread.interactionMode === "plan",
+            now,
+          }),
+          source: "model_auto",
+        };
+        yield* threadManagement
+          .dispatch({
+            type: "thread.coordinator-mode.set",
+            commandId,
+            threadId,
+            coordinatorMode: updatedMode,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Unable to record route selection: ${String(error)}`,
+                }),
+            ),
+          );
+        return {
+          status: "applied" as const,
+          applied: true,
+          data: {
+            taskId,
+            route: updatedMode.activeRoute,
+            policyVersion: updatedMode.policyVersion ?? 1,
+          },
+          message: `Recorded coordinator route "${params.route}" for task ${taskId}.`,
+        };
+      }
+
+      if (params.action === "handoff_stage" || params.action === "return_to_main") {
+        if (
+          params.action === "handoff_stage" &&
+          activeStrategy !== "auto" &&
+          activeStrategy !== "model_relay" &&
+          activeStrategy !== "split_and_relay"
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Stage handoff is not allowed under strategy "${activeStrategy}". Keep the main session on its selected model and use delegate_task for background split, or switch to Auto, Model relay, or Split + relay.`,
+          });
+        }
+        const prompt = params.prompt?.trim();
+        if (!prompt) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${params.action} requires a non-empty stage handoff prompt.`,
+          });
+        }
+        if (params.referencedFiles && params.referencedFiles.length > 0) {
+          const check = verifyStageHandoffFiles({
+            workspaceCwd: thread.worktreePath,
+            referencedFiles: params.referencedFiles,
+          });
+          if (!check.ok) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Stage handoff aborted because referenced files do not exist: ${check.missingFiles.join(", ")}`,
+            });
+          }
+        }
+        const residentMain = mode.residentMainModelSelection ?? thread.modelSelection;
+        let targetSelection: ModelSelection;
+        let expectedTargetSource: ModelTargetOrigin;
+        if (params.action === "return_to_main") {
+          targetSelection = residentMain;
+          expectedTargetSource = "follow_current";
+        } else if (params.providerInstanceId && params.model) {
+          const instanceId = ProviderInstanceId.make(params.providerInstanceId);
+          const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+          if (Option.isSome(settingsOption)) {
+            const settings = yield* settingsOption.value.getSettings.pipe(
+              Effect.orElseSucceed(() => undefined),
+            );
+            if (
+              settings !== undefined &&
+              isReviewOnlyModelTarget(
+                settings,
+                { instanceId, model: params.model },
+                new Set(mode.reviewSettings?.reviewOnlyInstanceIds ?? []),
+              )
+            ) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Model "${instanceId}/${params.model}" is reserved for independent review and cannot run a routine stage handoff.`,
+              });
+            }
+          }
+          targetSelection = { instanceId, model: params.model };
+          expectedTargetSource = "stage_relay";
+        } else {
+          const pinnedStage =
+            mode.tierModelOverrides?.L1 ?? mode.tierModelOverrides?.L2 ?? residentMain;
+          targetSelection = pinnedStage;
+          expectedTargetSource =
+            mode.tierModelOverrides?.L1 != null || mode.tierModelOverrides?.L2 != null
+              ? "thread_override"
+              : "follow_current";
+        }
+
+        const stageId =
+          params.stageId ??
+          (params.action === "return_to_main"
+            ? "main-verification"
+            : `stage-${DateTime.toEpochMillis(now)}`);
+        const route =
+          params.route ??
+          (mode.activeRoute === "split_and_relay" ? "split_and_relay" : "model_relay");
+        const updatedMode: ThreadCoordinatorMode = {
+          ...appendCoordinatorRouteDecision({
+            mode: {
+              ...mode,
+              activeTaskId: taskId,
+              residentMainModelSelection: residentMain,
+            },
+            taskId,
+            route,
+            rationale:
+              params.rationale ??
+              (params.action === "return_to_main"
+                ? "Returning stage deliverable to resident main-chat model."
+                : `Handing off stage "${stageId}" to ${targetSelection.instanceId}/${targetSelection.model}.`),
+            source: "model_auto",
+            stageId,
+            handoffModelSelection: targetSelection,
+            now,
+          }),
+          stageModelSelection: params.action === "return_to_main" ? null : targetSelection,
+          source: "model_auto",
+        };
+        yield* threadManagement
+          .dispatch({
+            type: "thread.coordinator-mode.set",
+            commandId: CommandId.make(`${commandId}:mode`),
+            threadId,
+            coordinatorMode: updatedMode,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Unable to update stage relay state: ${String(error)}`,
+                }),
+            ),
+          );
+        yield* threadManagement
+          .dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`${commandId}:dispatch`),
+            threadId,
+            messageId: MessageId.make(`stage:${DateTime.toEpochMillis(now)}`),
+            text: prompt,
+            attachments: [],
+            modelSelection: targetSelection,
+            coordinatorTaskId: taskId,
+            coordinatorStageId: stageId,
+            coordinatorRoute: route,
+            coordinatorStepKind: params.action === "return_to_main" ? "verify" : "relay",
+            expectedTarget: targetSelection,
+            expectedTargetSource,
+            dispatchMode: { type: "queue_after_active" },
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Unable to dispatch stage handoff turn: ${String(error)}`,
+                }),
+            ),
+          );
+        return {
+          status: "applied" as const,
+          applied: true,
+          data: {
+            taskId,
+            stageId,
+            route,
+            targetSelection,
+            residentMainModelSelection: residentMain,
+          },
+          message:
+            params.action === "return_to_main"
+              ? `Queued return handoff to resident main-chat model ${residentMain.instanceId}/${residentMain.model}.`
+              : `Queued stage "${stageId}" handoff to ${targetSelection.instanceId}/${targetSelection.model} (resident main-chat model unchanged).`,
+        };
+      }
+
+      if (params.action === "record_review") {
+        const phase = params.reviewPhase;
+        const artifactVersion = params.artifactVersion?.trim();
+        if (!phase || !artifactVersion) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "record_review requires reviewPhase and artifactVersion.",
+          });
+        }
+        const evaluated = evaluateCoordinatorReviewAction({
+          mode: { ...mode, activeTaskId: taskId },
+          taskId,
+          kind: phase,
+          artifactVersion,
+          status: params.reviewStatus ?? "passed",
+          verdictSummary: params.summary ?? `${phase} review completed.`,
+          blockingFindings: params.findings,
+          reviewerModelSelection:
+            params.providerInstanceId && params.model
+              ? {
+                  instanceId: ProviderInstanceId.make(params.providerInstanceId),
+                  model: params.model,
+                }
+              : undefined,
+          interactionMode: thread.interactionMode,
+          forceRerun: params.forceRerun,
+          now,
+        });
+        yield* threadManagement
+          .dispatch({
+            type: "thread.coordinator-mode.set",
+            commandId,
+            threadId,
+            coordinatorMode: { ...evaluated.updatedMode, source: "model_auto" },
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Unable to record review state: ${String(error)}`,
+                }),
+            ),
+          );
+        return {
+          status: "applied" as const,
+          applied: true,
+          data: {
+            taskId,
+            skipped: evaluated.skipped,
+            reused: evaluated.reused,
+            effectiveMode: evaluated.effectiveMode,
+            stopAfterPlanDelivery: evaluated.stopAfterPlanDelivery,
+            record: evaluated.record,
+          },
+          message: evaluated.skipped
+            ? `Skipped ${phase} review (mode is off).`
+            : evaluated.reused
+              ? `Reused passed ${phase} review for unchanged artifact version "${artifactVersion}".`
+              : `Recorded ${phase} review (${evaluated.record?.status ?? "passed"}) for artifact "${artifactVersion}".`,
+        };
+      }
+
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Unsupported coordinator route action "${String(params.action)}".`,
+      });
+    }),
   ),
 });

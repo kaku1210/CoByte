@@ -10,7 +10,11 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ThreadCoordinatorMode } from "./coordinator.ts";
+import {
+  AttemptModelEvidence,
+  CoordinatorExecutionRoute,
+  ThreadCoordinatorMode,
+} from "./coordinator.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   OrchestrationV2Actor,
@@ -102,6 +106,9 @@ export const FamilyCollaborationNode = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorMode)),
+  coordinatorTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  activeRoute: Schema.optional(Schema.NullOr(CoordinatorExecutionRoute)),
+  attemptEvidence: Schema.optional(Schema.Array(AttemptModelEvidence)),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   branch: Schema.NullOr(TrimmedNonEmptyString),
   usesSharedWorktree: Schema.Boolean,

@@ -58,12 +58,18 @@ import {
   SubtaskEscalationStatus,
 } from "./subtaskEscalation.ts";
 import {
+  AttemptModelEvidence,
   CoordinatorDelegationStrategy,
+  CoordinatorExecutionRoute,
+  CoordinatorReviewSettings,
   CoordinatorRoleTemplateId,
   CoordinatorSceneMode,
+  CoordinatorStrategy,
   CoordinatorTier,
   CoordinatorTierResolutionSource,
+  ModelTargetOrigin,
 } from "./coordinator.ts";
+import { ModelSelection } from "./modelSelection.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
@@ -268,6 +274,11 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
+  coordinatorTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
+  expectedTargetSource: Schema.optional(ModelTargetOrigin),
+  dispatchedTarget: Schema.optional(ModelSelection),
+  attemptEvidence: Schema.optional(Schema.Array(AttemptModelEvidence)),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
@@ -550,6 +561,8 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
+  coordinatorTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  attemptEvidence: Schema.optional(Schema.Array(AttemptModelEvidence)),
   requestedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
   completedAt: Schema.NullOr(IsoDateTime),
@@ -768,6 +781,12 @@ export const OrchestratorMcpCoordinatorCapabilities = Schema.Struct({
   mode: Schema.optional(CoordinatorSceneMode),
   preferDelegation: Schema.Boolean,
   delegationStrategy: CoordinatorDelegationStrategy,
+  strategy: Schema.optional(Schema.Union([CoordinatorStrategy, Schema.Literal("legacy")])),
+  activeRoute: Schema.optional(Schema.NullOr(CoordinatorExecutionRoute)),
+  policyVersion: Schema.optional(NonNegativeInt),
+  activeTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  reviewSettings: Schema.optional(CoordinatorReviewSettings),
+  reviewOnlyInstanceIds: Schema.optional(Schema.Array(ProviderInstanceId)),
   tiers: Schema.Struct({
     L0: OrchestratorMcpCoordinatorTierTarget,
     L1: OrchestratorMcpCoordinatorTierTarget,

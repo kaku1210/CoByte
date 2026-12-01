@@ -1,5 +1,8 @@
 import {
   CommandId,
+  type AttemptModelEvidence,
+  type CoordinatorExecutionRoute,
+  type ModelTargetOrigin,
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
@@ -79,9 +82,16 @@ import {
   isTaskChildLineage,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
+  resolveThreadCoordinatorStrategy,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@cobyte/contracts";
-import { resolveCoordinatorModels } from "@cobyte/shared/coordinator";
+import {
+  isReviewOnlyModelTarget,
+  resolveCoordinatorDelegationTarget,
+  resolveCoordinatorModels,
+  resolveReviewOnlyInstanceIds,
+} from "@cobyte/shared/coordinator";
+import { collectRunAttemptEvidence } from "@cobyte/shared/coordinatorEvidence";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@cobyte/shared/model";
 import { backgroundWorkHoldsCompletion } from "@cobyte/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@cobyte/shared/orchestrationV2ThreadError";
@@ -192,6 +202,8 @@ const THREAD_READ_RESULT_MAX_BYTES = 30_000;
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
+  readonly expectedTarget: ModelSelection;
+  readonly expectedTargetSource: ModelTargetOrigin;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
 }
 
@@ -1201,17 +1213,41 @@ function runExecutedModel(
     : (latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.model ?? null);
 }
 
+function latestVerifiedObservedModel(evidence: ReadonlyArray<AttemptModelEvidence>): string | null {
+  for (let i = evidence.length - 1; i >= 0; i -= 1) {
+    const observed = evidence[i]?.observedModel;
+    if (observed !== null && observed !== undefined && observed.length > 0) {
+      return observed;
+    }
+  }
+  return null;
+}
+
 function threadRun(
-  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
+  projection: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">,
   run: OrchestrationV2Run,
+  options?: {
+    readonly modelAliases?: Readonly<Record<string, string>> | undefined;
+    readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  },
 ): OrchestratorMcpThreadRun {
+  const attemptEvidence = collectRunAttemptEvidence({
+    run,
+    attempts: projection.attempts,
+    providerTurns: projection.providerTurns,
+    modelAliases: options?.modelAliases,
+    providers: options?.providers,
+  });
   return {
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
-    executedModel: runExecutedModel(projection, run),
+    executedModel:
+      latestVerifiedObservedModel(attemptEvidence) ?? runExecutedModel(projection, run),
+    ...(run.coordinatorTaskId === undefined ? {} : { coordinatorTaskId: run.coordinatorTaskId }),
+    ...(attemptEvidence.length === 0 ? {} : { attemptEvidence }),
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
     completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
@@ -1749,6 +1785,7 @@ const make = Effect.gen(function* () {
       const target = yield* threadManagement
         .getProjectThreadRecords(input, [
           "runs",
+          "attempts",
           "providerTurns",
           "runtimeRequests",
           "contextTransfers",
@@ -1758,16 +1795,24 @@ const make = Effect.gen(function* () {
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
-      threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
+      threadManagement.getProjectThreadRecords(input, ["runs", "attempts", "runtimeRequests"], {
         latestRunLimit: runLimit,
         runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         runtimeRequestStatuses: ["pending"],
       }),
       threadManagement.getRunCount(threadId),
     ]).pipe(Effect.mapError(threadManagementFailure));
+    const attemptIds = [
+      ...new Set([
+        ...records.runs.flatMap((run) =>
+          run.activeAttemptId === null ? [] : [run.activeAttemptId],
+        ),
+        ...records.attempts.map((attempt) => attempt.id),
+      ]),
+    ];
     const { providerTurns } = yield* threadManagement
       .getProjectThreadRecords(input, ["providerTurns"], {
-        providerTurnAttemptIds: records.runs.flatMap((run) => run.activeAttemptId ?? []),
+        providerTurnAttemptIds: attemptIds,
       })
       .pipe(Effect.mapError(threadManagementFailure));
     const target = { ...records, providerTurns, contextTransfers: [] };
@@ -1813,36 +1858,72 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
-  const resolveTargetRechecking = (
-    input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
-  ) => {
-    const instanceId =
-      input.target?.providerInstanceId ??
-      (input.target?.driverKind === undefined
-        ? input.parent.thread.modelSelection.instanceId
-        : undefined);
-    const resolved = resolveTarget({
-      ...input,
-      providers: withWorkspaceModels(input.providers, input.cwd),
-    });
-    if (instanceId === undefined) return resolved;
-    return resolved.pipe(
-      Effect.catchIf(
-        (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
-        () =>
-          (input.cwd === undefined
-            ? providerRegistry.refreshInstance(instanceId)
-            : providerRegistry
-                .refreshInstance(instanceId)
-                .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
-          ).pipe(
-            Effect.flatMap((providers) =>
-              resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }),
-            ),
-          ),
-      ),
-    );
-  };
+  const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")(
+    function* (input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined }) {
+      const initial = yield* Effect.result(
+        resolveTarget({
+          ...input,
+          providers: withWorkspaceModels(input.providers, input.cwd),
+        }),
+      );
+      if (initial._tag === "Success") return initial.success;
+      const err = initial.failure;
+      if (err.code !== "provider_unavailable" && err.code !== "model_unavailable") {
+        return yield* err;
+      }
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const coordinatorMode = input.parent.thread.coordinatorMode;
+      const coordinatorPinnedInstanceId =
+        input.useCoordinatorTierResolution === true &&
+        input.target?.providerInstanceId === undefined &&
+        input.target?.driverKind === undefined &&
+        input.target?.model === undefined &&
+        coordinatorMode?.enabled === true
+          ? (coordinatorMode.tierModelOverrides?.L1?.instanceId ??
+            coordinatorMode.tierModelOverrides?.L2?.instanceId ??
+            (settings !== undefined
+              ? (resolveCoordinatorModels({
+                  settings,
+                  providers: input.providers,
+                  projectId: input.parent.thread.projectId,
+                  templateId: coordinatorMode.templateId,
+                  tierModelOverrides: coordinatorMode.tierModelOverrides,
+                  rootModelSelection:
+                    coordinatorMode.residentMainModelSelection ??
+                    input.parent.thread.modelSelection,
+                }).tiers.L1.configuredModelSelection?.instanceId ??
+                resolveCoordinatorModels({
+                  settings,
+                  providers: input.providers,
+                  projectId: input.parent.thread.projectId,
+                  templateId: coordinatorMode.templateId,
+                  tierModelOverrides: coordinatorMode.tierModelOverrides,
+                  rootModelSelection:
+                    coordinatorMode.residentMainModelSelection ??
+                    input.parent.thread.modelSelection,
+                }).tiers.L2.configuredModelSelection?.instanceId)
+              : undefined))
+          : undefined;
+      const instanceId =
+        input.target?.providerInstanceId ??
+        coordinatorPinnedInstanceId ??
+        (input.target?.driverKind === undefined
+          ? input.parent.thread.modelSelection.instanceId
+          : undefined);
+      if (instanceId === undefined) return yield* err;
+      const refreshedProviders = yield* input.cwd === undefined
+        ? providerRegistry.refreshInstance(instanceId)
+        : providerRegistry
+            .refreshInstance(instanceId)
+            .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)));
+      return yield* resolveTarget({
+        ...input,
+        providers: withWorkspaceModels(refreshedProviders, input.cwd),
+      });
+    },
+  );
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
@@ -1850,17 +1931,108 @@ const make = Effect.gen(function* () {
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
+    /** Enables panel-aligned coordinator tier resolution when the caller omits explicit target fields. */
+    readonly useCoordinatorTierResolution?: boolean;
+    readonly role?: "execution" | "review";
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
+    const requestedModel = input.target?.model;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    );
+    const extraReviewOnly = new Set(
+      input.parent.thread.coordinatorMode?.reviewSettings?.reviewOnlyInstanceIds ?? [],
+    );
+    const reviewOnlyInstanceIds = resolveReviewOnlyInstanceIds(settings, extraReviewOnly);
+
+    // Panel-aligned coordinator target resolution when caller omits provider/driver/model.
+    if (
+      input.useCoordinatorTierResolution === true &&
+      requestedInstanceId === undefined &&
+      requestedDriver === undefined &&
+      requestedModel === undefined &&
+      input.parent.thread.coordinatorMode?.enabled === true &&
+      input.parent.thread.lineage !== undefined
+    ) {
+      const callerTier: "L0" | "L1" | null = isCoordinatorEligibleThread(input.parent.thread)
+        ? "L0"
+        : isSubCoordinatorEligibleThread(input.parent.thread)
+          ? "L1"
+          : null;
+      if (callerTier !== null) {
+        const coordinatorResolved = resolveCoordinatorDelegationTarget({
+          coordinatorMode: input.parent.thread.coordinatorMode,
+          settings,
+          providers: input.providers,
+          projectId: input.parent.thread.projectId,
+          rootModelSelection:
+            input.parent.thread.coordinatorMode.residentMainModelSelection ??
+            input.parent.thread.modelSelection,
+          callerTier,
+          role: input.role,
+          orchestrationCapableInstanceIds,
+        });
+        if (!coordinatorResolved.ok) {
+          const isProviderIssue = coordinatorResolved.reason.toLowerCase().includes("provider");
+          return yield* failure(
+            isProviderIssue ? "provider_unavailable" : "model_unavailable",
+            coordinatorResolved.reason,
+          );
+        }
+        if (coordinatorResolved.mode === "coordinator_resolved") {
+          const resolvedSelection = coordinatorResolved.modelSelection;
+          const resolvedProvider = input.providers.find(
+            (candidate) => candidate.instanceId === resolvedSelection.instanceId,
+          );
+          if (resolvedProvider === undefined) {
+            return yield* failure(
+              "provider_unavailable",
+              `Provider instance ${resolvedSelection.instanceId} is not registered.`,
+            );
+          }
+          const requestedOptions = yield* validateModelOptions(
+            resolvedProvider,
+            resolvedSelection.model,
+            input.target?.options,
+          );
+          let options = resolvedSelection.options;
+          if (requestedOptions !== undefined) {
+            const selections = new Map(
+              (requestedOptions.length === 0 ? [] : (options ?? [])).map((selection) => [
+                selection.id,
+                selection,
+              ]),
+            );
+            for (const selection of requestedOptions) {
+              selections.set(selection.id, selection);
+            }
+            options = [...selections.values()];
+          }
+          const finalSelection: ModelSelection = {
+            instanceId: resolvedSelection.instanceId,
+            model: resolvedSelection.model,
+            ...(options === undefined ? {} : { options }),
+          };
+          return {
+            modelSelection: finalSelection,
+            expectedTarget: coordinatorResolved.expectedTarget,
+            expectedTargetSource: coordinatorResolved.expectedSource,
+            supportedRuntimeModes: resolvedProvider.supportedRuntimeModes,
+          };
+        }
+      }
+    }
+
     let instanceId = requestedInstanceId;
 
     if (instanceId === undefined && requestedDriver !== undefined) {
       const candidates = input.providers.filter(
         (provider) =>
           provider.driver === requestedDriver &&
-          orchestrationCapableInstanceIds.has(provider.instanceId),
+          orchestrationCapableInstanceIds.has(provider.instanceId) &&
+          (input.role === "review" || !reviewOnlyInstanceIds.has(provider.instanceId)),
       );
       if (candidates.length === 0) {
         return yield* failure(
@@ -1926,7 +2098,6 @@ const make = Effect.gen(function* () {
     }
 
     const inheritedSelection = input.parent.thread.modelSelection;
-    const requestedModel = input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =
@@ -1939,6 +2110,16 @@ const make = Effect.gen(function* () {
       return yield* failure(
         "model_unavailable",
         `Provider ${instanceId} has no model available for inheritance.`,
+      );
+    }
+    if (
+      input.role !== "review" &&
+      settings !== undefined &&
+      isReviewOnlyModelTarget(settings, { instanceId, model }, reviewOnlyInstanceIds)
+    ) {
+      return yield* failure(
+        "invalid_request",
+        `Model "${instanceId}/${model}" is reserved for independent review and cannot run routine execution tasks.`,
       );
     }
     if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, model);
@@ -1971,8 +2152,21 @@ const make = Effect.gen(function* () {
       }
       options = [...selections.values()];
     }
+    const modelSelection: ModelSelection = {
+      instanceId,
+      model,
+      ...(options === undefined ? {} : { options }),
+    };
+    const isExplicit =
+      requestedInstanceId !== undefined ||
+      requestedDriver !== undefined ||
+      requestedModel !== undefined;
+    const expectedTargetSource: ModelTargetOrigin =
+      input.role === "review" ? "review_only" : isExplicit ? "user_explicit" : "legacy_inherit";
     return {
-      modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+      modelSelection,
+      expectedTarget: modelSelection,
+      expectedTargetSource,
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
   });
@@ -2032,6 +2226,7 @@ const make = Effect.gen(function* () {
         task.childThreadId,
         [
           "runs",
+          "attempts",
           "messages",
           "contextTransfers",
           "subagents",
@@ -2159,6 +2354,37 @@ const make = Effect.gen(function* () {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
+    const evidenceRuns =
+      followupRuns !== undefined && followupRuns.length > 0
+        ? followupRuns
+        : executionRun !== undefined
+          ? [executionRun]
+          : [];
+    const evidenceSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    const evidenceProviders = yield* loadProviders.pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider>),
+    );
+    const attemptEvidence = evidenceRuns.flatMap((run) =>
+      collectRunAttemptEvidence({
+        run,
+        attempts: childControls.attempts,
+        providerTurns: childControls.providerTurns,
+        modelAliases: evidenceSettings?.usageModelAliases,
+        providers: evidenceProviders,
+      }),
+    );
+    const coordinatorTaskId =
+      task.coordinatorTaskId ?? executionRun?.coordinatorTaskId ?? childRun?.coordinatorTaskId;
+    const expectedTarget =
+      task.expectedTarget ?? executionRun?.expectedTarget ?? childRun?.expectedTarget;
+    const expectedTargetSource =
+      task.expectedTargetSource ??
+      executionRun?.expectedTargetSource ??
+      childRun?.expectedTargetSource;
+    const dispatchedTarget =
+      task.dispatchedTarget ?? executionRun?.modelSelection ?? modelSelection;
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2173,8 +2399,15 @@ const make = Effect.gen(function* () {
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
-      executedModel: runExecutedModel(childControls, executionRun),
+      executedModel:
+        latestVerifiedObservedModel(attemptEvidence) ??
+        runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
+      ...(coordinatorTaskId === undefined ? {} : { coordinatorTaskId }),
+      ...(expectedTarget === undefined ? {} : { expectedTarget }),
+      ...(expectedTargetSource === undefined ? {} : { expectedTargetSource }),
+      dispatchedTarget,
+      ...(attemptEvidence.length === 0 ? {} : { attemptEvidence }),
       summary: derivedResult,
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
@@ -3022,19 +3255,41 @@ const make = Effect.gen(function* () {
         coordinatorOwner === undefined || callerTier === undefined
           ? undefined
           : (() => {
+              const ownerMode = coordinatorOwner.coordinatorMode;
+              const extraReviewOnly = new Set(
+                ownerMode?.reviewSettings?.reviewOnlyInstanceIds ?? [],
+              );
+              const reviewOnlyIds = [...resolveReviewOnlyInstanceIds(settings, extraReviewOnly)];
               const resolved = resolveCoordinatorModels({
                 settings,
                 providers,
                 projectId: coordinatorOwner.projectId,
-                templateId: coordinatorOwner.coordinatorMode?.templateId,
-                tierModelOverrides: coordinatorOwner.coordinatorMode?.tierModelOverrides,
-                rootModelSelection: coordinatorOwner.modelSelection,
+                templateId: ownerMode?.templateId,
+                tierModelOverrides: ownerMode?.tierModelOverrides,
+                rootModelSelection:
+                  ownerMode?.residentMainModelSelection ?? coordinatorOwner.modelSelection,
                 callerTier: resolveCallerTier,
+                allowReviewOnly: false,
+                extraReviewOnlyInstanceIds: extraReviewOnly,
                 orchestrationCapableInstanceIds,
               });
               return {
                 enabled: true,
                 callerTier,
+                strategy: resolveThreadCoordinatorStrategy(ownerMode),
+                ...(ownerMode?.activeRoute === undefined
+                  ? {}
+                  : { activeRoute: ownerMode.activeRoute }),
+                ...(ownerMode?.policyVersion === undefined
+                  ? {}
+                  : { policyVersion: ownerMode.policyVersion }),
+                ...(ownerMode?.activeTaskId === undefined
+                  ? {}
+                  : { activeTaskId: ownerMode.activeTaskId }),
+                ...(ownerMode?.reviewSettings === undefined
+                  ? {}
+                  : { reviewSettings: ownerMode.reviewSettings }),
+                ...(reviewOnlyIds.length === 0 ? {} : { reviewOnlyInstanceIds: reviewOnlyIds }),
                 templateId: resolved.template.id,
                 requestedTemplateId: resolved.requestedTemplateId,
                 templateName: resolved.template.name,
@@ -3240,6 +3495,7 @@ const make = Effect.gen(function* () {
             providers,
             cwd: yield* parentWorkspaceCwd(parent),
             skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+            useCoordinatorTierResolution: true,
           });
           const runtimeMode = yield* resolveRuntimeMode(
             parent.thread.runtimeMode,
@@ -3302,6 +3558,20 @@ const make = Effect.gen(function* () {
               startFromOrigin: false,
             };
           }
+          const parentCoordinatorMode = parent.thread.coordinatorMode;
+          const coordinatorTaskId =
+            parentCoordinatorMode?.activeTaskId ??
+            parentRun.coordinatorTaskId ??
+            (parentCoordinatorMode?.enabled === true ? `task:${parentRun.id}` : undefined);
+          const coordinatorStageId =
+            parentCoordinatorMode?.activeStageId ?? parentRun.coordinatorStageId;
+          const coordinatorRoute: CoordinatorExecutionRoute | undefined =
+            parentCoordinatorMode?.enabled === true
+              ? (parentCoordinatorMode.activeRoute ??
+                (resolveThreadCoordinatorStrategy(parentCoordinatorMode) === "split_and_relay"
+                  ? "split_and_relay"
+                  : "background_split"))
+              : parentRun.coordinatorRoute;
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
@@ -3324,6 +3594,12 @@ const make = Effect.gen(function* () {
               ...(options?.sourceAnchor === undefined
                 ? {}
                 : { sourceAnchor: options.sourceAnchor }),
+              ...(coordinatorTaskId === undefined ? {} : { coordinatorTaskId }),
+              ...(coordinatorStageId === undefined ? {} : { coordinatorStageId }),
+              ...(coordinatorRoute === undefined ? {} : { coordinatorRoute }),
+              coordinatorStepKind: "delegate",
+              expectedTarget: target.expectedTarget,
+              expectedTargetSource: target.expectedTargetSource,
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
@@ -4308,10 +4584,21 @@ const make = Effect.gen(function* () {
           input.itemId === undefined &&
           (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
       );
+      const readSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const readProviders = yield* loadProviders.pipe(
+        Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider>),
+      );
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit)
-        .map((run) => threadRun(target, run));
+        .map((run) =>
+          threadRun(target, run, {
+            modelAliases: readSettings?.usageModelAliases,
+            providers: readProviders,
+          }),
+        );
       const { items, start } = timelineItemsWithinBudget(
         { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
         timeline.items.map((row) => ({

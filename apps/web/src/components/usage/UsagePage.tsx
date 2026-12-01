@@ -83,6 +83,7 @@ import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
+import { BillingActualsSection } from "./BillingActualsSection";
 import {
   costTypeSegments,
   modelShare,
@@ -194,11 +195,14 @@ export function UsagePage() {
   };
   const [windowSelection, setWindowSelection] = useState(() => ({
     days: preferences.windowDays,
-    window: makeWindow(
-      preferences.windowDays,
-      undefined,
-      preferences.windowDays === 1 ? "hour" : "day",
-    ),
+    window: {
+      ...makeWindow(
+        preferences.windowDays,
+        undefined,
+        preferences.windowDays === 1 ? "hour" : "day",
+      ),
+      includeTaskAccounting: true,
+    },
   }));
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
@@ -247,7 +251,10 @@ export function UsagePage() {
     updatePreferences({ windowDays: days });
     setWindowSelection({
       days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+      window: {
+        ...makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+        includeTaskAccounting: true,
+      },
     });
   };
   const selectMetric = (nextMetric: UsageMetric) => {
@@ -318,7 +325,10 @@ export function UsagePage() {
       });
       return;
     }
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = {
+      ...makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day"),
+      includeTaskAccounting: true,
+    };
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
@@ -867,6 +877,8 @@ function UsageOverview({
           />
         </dl>
       </section>
+
+      <BillingActualsSection selectedEnvironments={selectedEnvironments} />
 
       {merged.totalTokens > 0 ? (
         <section

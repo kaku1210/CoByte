@@ -70,6 +70,7 @@ export * from "./preview.ts";
 export * from "./previewAutomation.ts";
 export * from "./previewCapture.ts";
 export * from "./usage.ts";
+export * from "./usageAccounting.ts";
 export * from "./usageEstimates.ts";
 export * from "./scheduledTask.ts";
 export * from "./milestones.ts";

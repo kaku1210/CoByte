@@ -36,11 +36,14 @@ import {
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
+  CoordinatorReviewSettings,
   CoordinatorRoleTemplateConfig,
   CoordinatorRoleTemplateId,
   CoordinatorRoleTemplatesMap,
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
 } from "./coordinator.ts";
+import { BillingCyclePlanRecord, CoordinatorModelProfile } from "./usageAccounting.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { DEFAULT_EXTERNAL_TUNNEL_SETTINGS, ExternalTunnelSettings } from "./externalTunnel.ts";
@@ -1697,6 +1700,18 @@ export const ServerSettings = Schema.Struct({
   defaultCoordinatorRoleTemplateId: CoordinatorRoleTemplateId.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID)),
   ),
+  /** Per-connection model tier classification, review-only flags, and channel-specific rate snapshots. */
+  coordinatorModelProfiles: Schema.Record(TrimmedNonEmptyString, CoordinatorModelProfile).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /** Default independent plan and delivery review modes for coordinator threads. */
+  coordinatorReviewDefaults: CoordinatorReviewSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_REVIEW_SETTINGS)),
+  ),
+  /** Billing-period subscription plan payment records for two-ledger actual spend accounting. */
+  usageBillingPlans: Schema.Record(TrimmedNonEmptyString, BillingCyclePlanRecord).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   externalTunnel: ExternalTunnelSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_EXTERNAL_TUNNEL_SETTINGS)),
   ),
@@ -2099,6 +2114,13 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(CoordinatorRoleTemplateId, Schema.NullOr(CoordinatorRoleTemplateConfig)),
   ),
   defaultCoordinatorRoleTemplateId: Schema.optionalKey(CoordinatorRoleTemplateId),
+  coordinatorModelProfiles: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(CoordinatorModelProfile)),
+  ),
+  coordinatorReviewDefaults: Schema.optionalKey(CoordinatorReviewSettings),
+  usageBillingPlans: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(BillingCyclePlanRecord)),
+  ),
   externalTunnel: Schema.optionalKey(ExternalTunnelSettings),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
