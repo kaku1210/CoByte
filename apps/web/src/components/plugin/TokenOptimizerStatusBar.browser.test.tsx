@@ -1,5 +1,6 @@
 import "~/index.css";
 
+import { EnvironmentId, ThreadId } from "@cobyte/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -83,19 +84,40 @@ function makeSummary(
 }
 
 describe("TokenOptimizerStatusBar", () => {
-  it("renders TTFT/Total/TPS/Cache metrics and opens Context X-Ray tab on click", async () => {
+  it("shows pending usage until counters arrive and opens Context X-Ray for that thread", async () => {
     using _store = pluginSlotStoreScope();
+    const threadRef = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("thread-browser-1"),
+    };
     await page.viewport(1024, 600);
-    await using _screen = await render(
+    const measured = makeSummary();
+    const pending = makeSummary({
+      isLiveRunning: true,
+      headlineTurn: {
+        ...measured.headlineTurn!,
+        status: "running",
+        completedAtMs: null,
+        effectiveTps: null,
+        tpsStatus: "streaming",
+        outputTokens: null,
+        cacheHitPct: null,
+        cacheStatus: "opaque",
+      },
+    });
+    const metrics = (summary: ThreadObservabilitySummary) => (
       <TokenOptimizerMetricsPill
-        threadId="thread-browser-1"
-        summary={makeSummary()}
+        threadRef={threadRef}
+        summary={summary}
         config={DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG}
-      />,
+      />
     );
-
+    await using screen = await render(metrics(pending));
     const pill = page.getByRole("button", { name: "Open Context X-Ray performance breakdown" });
-    await expect.element(pill).toBeVisible();
+    await expect.element(pill.getByText("Awaiting token usage")).toBeVisible();
+    expect(pill.element().textContent).not.toContain("94%");
+    await screen.rerender(metrics(measured));
+    await expect.element(pill.getByText("63.2 tok/s")).toBeVisible();
     expect(pill.element().textContent).toContain("1.2s");
     expect(pill.element().textContent).toContain("5.0s");
     expect(pill.element().textContent).toContain("63.2 tok/s");
@@ -104,11 +126,15 @@ describe("TokenOptimizerStatusBar", () => {
     await userEvent.click(pill);
     expect(getPluginSlotSnapshot().modalOpen).toBe(true);
     expect(getPluginSlotSnapshot().modalTab).toBe("xray");
-    expect(getPluginSlotSnapshot().activeThreadId).toBe("thread-browser-1");
+    expect(getPluginSlotSnapshot().activeThread).toEqual(threadRef);
   });
 
   it("renders gentle Watchdog warn banner and allows dismissing the current stall episode", async () => {
     using _store = pluginSlotStoreScope();
+    const threadRef = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("thread-browser-2"),
+    };
     await page.viewport(1024, 600);
     const stalledSummary = makeSummary({
       isLiveRunning: true,
@@ -125,11 +151,7 @@ describe("TokenOptimizerStatusBar", () => {
     });
 
     await using _screen = await render(
-      <TokenOptimizerWatchdogBanner
-        threadId="thread-browser-2"
-        environmentId={null}
-        summary={stalledSummary}
-      />,
+      <TokenOptimizerWatchdogBanner threadRef={threadRef} summary={stalledSummary} />,
     );
 
     const dismiss = page.getByRole("button", { name: "Dismiss watchdog alert" });
@@ -138,7 +160,7 @@ describe("TokenOptimizerStatusBar", () => {
 
     await userEvent.click(page.getByRole("button", { name: "X-Ray" }));
     expect(getPluginSlotSnapshot().modalTab).toBe("xray");
-    expect(getPluginSlotSnapshot().activeThreadId).toBe("thread-browser-2");
+    expect(getPluginSlotSnapshot().activeThread).toEqual(threadRef);
 
     await userEvent.click(dismiss);
     await expect.element(dismiss).not.toBeInTheDocument();

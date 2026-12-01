@@ -1,6 +1,15 @@
 import "~/index.css";
 
-import { EnvironmentId } from "@cobyte/contracts";
+import {
+  EnvironmentId,
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ThreadId,
+  type ScopedThreadRef,
+} from "@cobyte/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -8,9 +17,14 @@ import { useState, useSyncExternalStore } from "react";
 
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { act, render } from "../../../test/render";
+import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { ScrollArea } from "../ui/scroll-area";
 import { CoByteControlCenterModal } from "./CoByteControlCenterModal";
+import {
+  TokenOptimizerMetricsPill,
+  useTokenOptimizerObservability,
+} from "./TokenOptimizerStatusBar";
 import {
   applyUiControlCommand,
   getPluginSlotSnapshot,
@@ -24,6 +38,7 @@ const testState = vi.hoisted(() => {
   const nowListeners = new Set<() => void>();
   return {
     runCommand: vi.fn(),
+    readThread: vi.fn(),
     getNowMs: () => nowMs,
     setNowMs: (next: number) => {
       nowMs = next;
@@ -54,6 +69,11 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => testState.runCommand,
 }));
 
+vi.mock(import("../../state/threads"), async (original) => ({
+  ...(await original()),
+  useEnvironmentThread: testState.readThread,
+}));
+
 vi.mock("~/hooks/useNowSecond", () => ({
   useNowSecond: () =>
     useSyncExternalStore(testState.subscribeNow, testState.getNowMs, testState.getNowMs),
@@ -64,6 +84,7 @@ const MODAL_NAME = "CoByte Plugins & Data Importer";
 function pluginSlotStoreScope(): Disposable {
   resetPluginSlotStoreForTest();
   testState.runCommand.mockReset();
+  testState.readThread.mockReset().mockReturnValue({ data: Option.none() });
   testState.setNowMs(1_700_000_000_000);
   if (testPrimaryEnvironmentIdAtom.atom) {
     appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
@@ -145,6 +166,106 @@ function SettingsAndChatHarness({
 }
 
 describe("CoByteControlCenterModal", () => {
+  it("opens the remote thread metrics and refreshes its observer with the locally installed plugin", async () => {
+    using _scope = pluginSlotStoreScope();
+    const local = EnvironmentId.make("local");
+    const remote = EnvironmentId.make("remote");
+    const threadRef = { environmentId: remote, threadId: ThreadId.make("shared-id") };
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, local);
+    const projection = makeThreadProjectionFixture();
+    const remoteProjection = {
+      ...projection,
+      thread: { ...projection.thread, id: threadRef.threadId },
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("remote-turn"),
+          providerThreadId: ProviderThreadId.make("provider-thread"),
+          nodeId: NodeId.make("node"),
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "completed" as const,
+          startedAt: DateTime.makeUnsafe(0),
+          completedAt: DateTime.makeUnsafe(2000),
+          turnTokenUsage: {
+            usageScope: "main_agent" as const,
+            usageStatus: "complete" as const,
+            hasSubagents: false,
+            inputTokens: 100,
+            cachedInputTokens: 70,
+            outputTokens: 50,
+          },
+        },
+      ],
+    };
+    testState.readThread.mockImplementation((environmentId, threadId) => ({
+      data: Option.some(
+        environmentId === remote && threadId === threadRef.threadId ? remoteProjection : projection,
+      ),
+    }));
+    const summaryRequests: EnvironmentId[] = [];
+    testState.runCommand.mockImplementation(({ environmentId, input }) => {
+      if (input.method === "threadSummary") {
+        summaryRequests.push(environmentId);
+      }
+      const result =
+        input.method === "getState" && environmentId === local
+          ? { plugins: [{ id: "official.context-xray", trust: "builtin", status: "active" }] }
+          : {};
+      return Promise.resolve(AsyncResult.success({ revision: 1, result }));
+    });
+    function Metrics({ thread }: { thread: ScopedThreadRef }) {
+      const { config, summary } = useTokenOptimizerObservability(thread);
+      return <TokenOptimizerMetricsPill threadRef={thread} config={config} summary={summary} />;
+    }
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <Metrics thread={threadRef} />
+        <CoByteControlCenterModal host="chat" />
+      </AppAtomRegistryProvider>,
+    );
+    const pill = page.getByRole("button", { name: "Open Context X-Ray performance breakdown" });
+    await expect.element(pill.getByText("25.0 tok/s", { exact: true })).toBeVisible();
+    await userEvent.click(pill);
+    const modal = page.getByRole("dialog", { name: MODAL_NAME });
+    await expect.element(modal.getByText("70%", { exact: true }).first()).toBeVisible();
+    expect(summaryRequests).toEqual([remote]);
+    await userEvent.click(modal.getByRole("button", { name: "Refresh X-Ray" }));
+    await expect.poll(() => [...summaryRequests]).toEqual([remote, remote]);
+  });
+
+  it("keeps an installed but unverified X-Ray out of the install flow", async () => {
+    using _scope = pluginSlotStoreScope();
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, EnvironmentId.make("local"));
+    testState.runCommand.mockImplementation(({ input }) =>
+      Promise.resolve(
+        AsyncResult.success({
+          revision: 1,
+          result:
+            input.method === "getState"
+              ? {
+                  plugins: [
+                    { id: "official.context-xray", trust: "community", status: "disabled" },
+                  ],
+                }
+              : { signatureVerified: false, entries: [] },
+        }),
+      ),
+    );
+    openCoByteModal("xray", "chat");
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <CoByteControlCenterModal host="chat" />
+      </AppAtomRegistryProvider>,
+    );
+    await expect
+      .element(page.getByText("Context X-Ray is installed but unavailable.", { exact: false }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Install Context X-Ray" }))
+      .not.toBeInTheDocument();
+  });
+
   it("installs a missing Bot transport and uses the refreshed configuration revision to enable its channel", async () => {
     using _scope = pluginSlotStoreScope();
     appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, EnvironmentId.make("env-bot-setup"));
@@ -497,6 +618,7 @@ describe("CoByteControlCenterModal", () => {
         ["official.provider-pi", "Pi provider", "noarch"],
         ["official.speech-native", "Local Speech", "win32-x64"],
         ["builtin.legacy-importer", "Legacy Importer", "noarch"],
+        ["official.context-xray", "Context X-Ray", "noarch"],
       ] as const
     ).map(([id, name, platformLabel]) => ({
       id,
@@ -608,7 +730,7 @@ describe("CoByteControlCenterModal", () => {
     await expect.element(modal.getByText("Ed25519 verified")).toBeVisible();
 
     for (const entry of catalogEntries) {
-      const item = modal.getByText(entry.name, { exact: true });
+      const item = modal.getByText(entry.name, { exact: true }).last();
       await expect.element(item).toBeVisible();
       const row = page.elementLocator(item.element().closest("[data-cobyte-catalog-item]")!);
       await userEvent.click(row.getByRole("button", { name: "Install", exact: true }));

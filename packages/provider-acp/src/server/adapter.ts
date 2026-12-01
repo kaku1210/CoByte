@@ -86,6 +86,7 @@ import { mcpToolPresentation } from "@cobyte/provider-core/server/mcpToolPresent
 import * as McpProviderSessions from "@cobyte/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@cobyte/provider-core/server/mcpSession";
 import {
+  ACP_MCP_SERVER_NAME,
   applyAcpAgentTerminalUpdate,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   acpContentBlockDisplayText,
@@ -795,6 +796,9 @@ export interface AcpAdapterV2Flavor {
    * leaves usage semantics open, so this stays unset until proven live.
    */
   readonly reportsPerTurnPromptUsage?: boolean;
+  readonly extractPromptUsage?: (
+    result: EffectAcpSchema.PromptResponse,
+  ) => EffectAcpSchema.Usage | null | undefined;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
   /**
@@ -1175,7 +1179,7 @@ function acpMcpContext(
   return {
     servers: [
       {
-        name: "cobyte",
+        name: ACP_MCP_SERVER_NAME,
         command: self.command,
         args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
         env: [
@@ -1185,13 +1189,13 @@ function acpMcpContext(
         ],
       },
     ],
-    acpServers: [{ type: "acp", name: "cobyte", serverId: "cobyte" }],
+    acpServers: [{ type: "acp", name: ACP_MCP_SERVER_NAME, serverId: ACP_MCP_SERVER_NAME }],
     httpServers:
       mcpOverHttp === true
         ? [
             {
               type: "http",
-              name: "cobyte",
+              name: ACP_MCP_SERVER_NAME,
               url: session.endpoint,
               headers: [
                 { name: "Authorization", value: session.authorizationHeader },
@@ -9033,11 +9037,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           status,
           startedAt: context.startedAt,
           completedAt,
-          ...(status === "running" || status === "pending"
+          ...((status === "running" || status === "pending") && context.promptUsage === undefined
             ? {}
             : {
-                // The prompt tap only captures usage for flavors that declared
-                // per-turn counters, so undeclared agents stay unavailable here.
                 turnTokenUsage: acpPerTurnPromptUsage(
                   context.promptUsage,
                   context.subagents.size > 0,
@@ -10131,13 +10133,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           };
           return prompt(superseded, abandon).pipe(
+            Effect.map((result) => ({
+              result,
+              usage: flavor.extractPromptUsage
+                ? flavor.extractPromptUsage(result)
+                : flavor.reportsPerTurnPromptUsage
+                  ? result.usage
+                  : undefined,
+            })),
             // Settle the wire before the completion callback's permit so a settled-soft
             // Stop sees the native return. Capture usage only before finalize: a late
             // response must not flip a settled turn.
-            Effect.tap((result) =>
+            Effect.tap(({ usage }) =>
               Effect.suspend(() => {
-                if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
-                  context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
+                if (usage && !context.finalized) {
+                  context.promptUsage = addAcpUsage(context.promptUsage, usage);
                 }
                 return superseded()
                   ? Effect.void
@@ -10145,10 +10155,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }),
             ),
             Effect.tap(() => options.testHooks?.afterPromptWireSettled?.() ?? Effect.void),
-            Effect.flatMap((result) =>
+            Effect.flatMap(({ result, usage }) =>
               runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
+                  if (usage && !context.finalized && !context.interrupted) {
+                    yield* emitProviderEvent({
+                      type: "provider_turn.updated",
+                      driver,
+                      threadId: context.input.threadId,
+                      providerTurn: providerTurnPayload(context, "running", null),
+                    });
+                  }
                   // Record delivery only for this runtime: a replacement can reuse the session id.
                   // Grok cancels locally, refusals discard the prompt, and errors need a retry.
                   // Native compaction sends no prompt, and the compacted session needs the notes.

@@ -6,7 +6,12 @@ import {
   createEnvironmentRpcCommand,
   followStreamInEnvironment,
 } from "@cobyte/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId, type PluginsStreamEvent } from "@cobyte/contracts";
+import {
+  WS_METHODS,
+  type EnvironmentId,
+  type PluginsStreamEvent,
+  type ScopedThreadRef,
+} from "@cobyte/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
@@ -269,23 +274,19 @@ export function PluginTimelineCardHost({ rowId }: { readonly rowId: string }) {
  * Compact bottom status strip exposing live TTFT/TPS/Cache metrics, anti-stall Watchdog,
  * Egress Guard shield, Plugins, Legacy Import trigger, and AI UI notifications.
  */
-export function PluginStatusBarStrip({ threadId }: { readonly threadId: string }) {
+export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const { pendingApprovalCount, pendingDecisionGateCount, activeNotification } =
     usePluginSlotState();
-  const { environmentId, summary, config } = useTokenOptimizerObservability(threadId);
+  const { summary, config } = useTokenOptimizerObservability(threadRef);
   return (
     <div
       data-cobyte-slot="statusBarItem"
-      data-cobyte-thread-id={threadId}
+      data-cobyte-thread-id={threadRef.threadId}
       className="mt-1.5 flex flex-col gap-1 px-1 text-2xs text-muted-foreground"
     >
       <PluginControlBusBridge />
-      <TokenOptimizerWatchdogBanner
-        threadId={threadId}
-        environmentId={environmentId}
-        summary={summary}
-      />
+      <TokenOptimizerWatchdogBanner threadRef={threadRef} summary={summary} />
       {activeNotification ? (
         <div
           data-cobyte-ui-notification="true"
@@ -314,12 +315,12 @@ export function PluginStatusBarStrip({ threadId }: { readonly threadId: string }
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center">
-          <TokenOptimizerMetricsPill threadId={threadId} summary={summary} config={config} />
+          <TokenOptimizerMetricsPill threadRef={threadRef} summary={summary} config={config} />
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => openCoByteModal("plugins", "chat", threadId)}
+            onClick={() => openCoByteModal("plugins", "chat", threadRef)}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
           >
             <ShieldCheckIcon className="size-3 text-success" />
@@ -337,7 +338,7 @@ export function PluginStatusBarStrip({ threadId }: { readonly threadId: string }
           </button>
           <button
             type="button"
-            onClick={() => openCoByteModal("bots", "chat", threadId)}
+            onClick={() => openCoByteModal("bots", "chat", threadRef)}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
           >
             <BotIcon className="size-3 text-primary" />
@@ -355,7 +356,7 @@ export function PluginStatusBarStrip({ threadId }: { readonly threadId: string }
           </button>
           <button
             type="button"
-            onClick={() => openCoByteModal("import", "chat", threadId)}
+            onClick={() => openCoByteModal("import", "chat", threadRef)}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
           >
             <DownloadIcon className="size-3" />

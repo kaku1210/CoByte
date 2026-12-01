@@ -12,7 +12,9 @@ import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
+import { unknownRecord } from "@cobyte/provider-acp/server/clientPolicy";
 import {
+  ACP_MCP_SERVER_NAME,
   extractMcpToolCallIdentity,
   type AcpToolCallState,
 } from "@cobyte/provider-acp/server/runtimeModel";
@@ -55,8 +57,11 @@ export const ANTIGRAVITY_MILESTONE_PROGRESS_INSTRUCTIONS = `<milestone_progress_
 During long multi-step tasks, post a brief progress update (1-3 lines: what finished and what's next) using the \`send_to_user\` tool at major milestones, such as after completing a planned phase, finishing a \`git commit\`, resolving a blocker, or before starting a long test/build suite. Call \`send_to_user\` in parallel with your next tool call when possible. Skip progress updates on short tasks, and reserve full details for your final reply.
 </milestone_progress_updates>`;
 
-const COBYTE_MCP_SERVER_PATTERN = /^t3[-_ ]?code$/i;
-const ANTIGRAVITY_SEND_TO_USER_PROMPT_TITLE = `Run ${SEND_TO_USER_TOOL_NAME}?`;
+const ANTIGRAVITY_SEND_TO_USER_NAMES = new Set([
+  SEND_TO_USER_TOOL_NAME,
+  `mcp_${ACP_MCP_SERVER_NAME}_${SEND_TO_USER_TOOL_NAME}`,
+  `mcp__${ACP_MCP_SERVER_NAME}__${SEND_TO_USER_TOOL_NAME}`,
+]);
 
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
@@ -84,10 +89,7 @@ export function isAntigravityUserInputRequest(
   return request.toolCall.toolCallId.startsWith("interaction_");
 }
 
-/**
- * T3's `send_to_user` MCP tool only posts a mid-turn message to the user and cannot mutate files
- * or run commands, so Antigravity permission prompts for it can be auto-approved safely.
- */
+/** Antigravity can ask permission for a progress message using a bare title or a qualified MCP name. */
 export function isAntigravitySendToUserPermissionRequest(
   request: EffectAcpSchema.RequestPermissionRequest,
 ): boolean {
@@ -96,35 +98,39 @@ export function isAntigravitySendToUserPermissionRequest(
   if (toolCall.kind !== undefined && toolCall.kind !== null && toolCall.kind !== "other") {
     return false;
   }
-  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : undefined;
-  const toolCallState: AcpToolCallState = {
-    toolCallId: toolCall.toolCallId,
-    ...(title ? { title } : {}),
-    ...(toolCall.kind ? { kind: toolCall.kind } : {}),
-    data: {
-      ...(title ? { title } : {}),
-      ...(toolCall.rawInput !== undefined ? { rawInput: toolCall.rawInput } : {}),
-      ...(toolCall._meta !== undefined ? { meta: toolCall._meta } : {}),
-    },
-  };
-  const identity = extractMcpToolCallIdentity(toolCallState);
-  if (identity !== undefined) {
-    return (
-      COBYTE_MCP_SERVER_PATTERN.test(identity.server) && identity.tool === SEND_TO_USER_TOOL_NAME
-    );
+  const input = unknownRecord(toolCall.rawInput);
+  const meta = toolCall._meta;
+  const servers = [input?.server, input?.ServerName, meta?.serverId];
+  if (
+    meta?.is_mcp_tool_call === false ||
+    typeof input?.CommandLine === "string" ||
+    servers.some((server) => server != null && server !== ACP_MCP_SERVER_NAME)
+  ) {
+    return false;
   }
-  if (title !== ANTIGRAVITY_SEND_TO_USER_PROMPT_TITLE) return false;
-  const rawInputServer =
-    Predicate.isObject(toolCall.rawInput) && typeof toolCall.rawInput.server === "string"
-      ? toolCall.rawInput.server.trim()
-      : "";
-  if (rawInputServer.length > 0 && !COBYTE_MCP_SERVER_PATTERN.test(rawInputServer)) return false;
-  const metaServerId =
-    Predicate.isObject(toolCall._meta) && typeof toolCall._meta.serverId === "string"
-      ? toolCall._meta.serverId.trim()
-      : "";
-  if (metaServerId.length > 0 && !COBYTE_MCP_SERVER_PATTERN.test(metaServerId)) return false;
-  return true;
+
+  const title = toolCall.title?.trim().replace(/\?$/, "");
+  if (
+    title?.startsWith("MCP Tool ") &&
+    (input?.ServerName !== ACP_MCP_SERVER_NAME || input.ToolName !== SEND_TO_USER_TOOL_NAME)
+  ) {
+    return false;
+  }
+  const titleName = title?.replace(/^(?:Run(?:ning)?|MCP Tool) /, "");
+  const hasIdentity =
+    !!titleName ||
+    (meta?.serverId === ACP_MCP_SERVER_NAME && meta.toolName != null) ||
+    (meta?.is_mcp_tool_call === true &&
+      input?.server === ACP_MCP_SERVER_NAME &&
+      input.tool != null);
+  // A bare title is valid on older agents. Every explicit tool name must agree with it.
+  return (
+    hasIdentity &&
+    [titleName, input?.tool, input?.ToolName, meta?.toolName].every(
+      (name) =>
+        name == null || (typeof name === "string" && ANTIGRAVITY_SEND_TO_USER_NAMES.has(name)),
+    )
+  );
 }
 
 /** Copy truncated text so V8 cannot retain the original large string. */
@@ -447,9 +453,8 @@ function stripAntigravityToolSummary(value: unknown): unknown {
 }
 
 /**
- * agy adds its own `toolSummary` to MCP call arguments. T3 records its MCP results under the
- * arguments it received, so the summary is dropped before the shared adapter matches them.
- * Untitled updates cannot be identified and are stripped too; titled non-T3 calls keep it.
+ * agy adds its own `toolSummary` to MCP call arguments. CoByte records results against the
+ * original arguments. Strip the summary on CoByte calls and untitled updates before matching.
  */
 function withoutCoByteMcpToolSummary(
   update: Extract<

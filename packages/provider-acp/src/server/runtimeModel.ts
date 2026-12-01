@@ -1087,6 +1087,8 @@ export interface AcpMcpToolCallIdentity {
   readonly input?: Record<string, unknown>;
 }
 
+export const ACP_MCP_SERVER_NAME = "cobyte";
+
 const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?:\s+(.+?))?\s*$/u;
 
 function acpMcpFallbackInput(value: string | undefined): Record<string, unknown> | undefined {
@@ -1108,12 +1110,12 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
   return undefined;
 }
 
-// Known T3 inventory gates matches, so server-name separators can stay loose. Kiro titles "@cobyte/<tool>".
+// Only known tools match these provider-specific title formats.
 const COBYTE_MCP_TITLE_CALL =
-  /^(?:@|mcp[-_]{1,2})?t3[-_ ]?code[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
+  /^(?:@|mcp[-_]{1,2})?cobyte[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
 
 const COBYTE_MCP_TITLE_SUFFIX_CALL =
-  /^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?)(?: \(t3[-_ ]?code MCP Server\)(?::|$)|[-_.]t3[-_ ]?code$)/i;
+  /^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?)(?: \(cobyte MCP Server\)(?::|$)|[-_.]cobyte$)/i;
 
 /**
  * glm and Kimi use bare names. Kimi appends streamed JSON arguments. Require a
@@ -1167,7 +1169,8 @@ export function extractMcpToolCallIdentity(
     : undefined;
   const metaServerId = typeof meta?.serverId === "string" ? meta.serverId.trim() : "";
   const metaToolName = typeof meta?.toolName === "string" ? meta.toolName.trim() : "";
-  if (/^t3[-_ ]?code$/i.test(metaServerId) && metaToolName.length > 0) {
+  const hasCoByteServerId = metaServerId.toLowerCase() === ACP_MCP_SERVER_NAME;
+  if (hasCoByteServerId && metaToolName.length > 0) {
     for (const knownTool of COBYTE_MCP_TOOL_NAMES) {
       const boundary = metaToolName.length - knownTool.length - 1;
       if (
@@ -1176,15 +1179,15 @@ export function extractMcpToolCallIdentity(
           boundary >= 0 &&
           !/[A-Za-z0-9]/.test(metaToolName.charAt(boundary)))
       ) {
-        return { server: "cobyte", tool: knownTool };
+        return { server: ACP_MCP_SERVER_NAME, tool: knownTool };
       }
     }
   }
   const gooseExtension =
     typeof gooseToolCall?.extensionName === "string" ? gooseToolCall.extensionName.trim() : "";
   const assertsForeignOrigin =
-    (metaServerId.length > 0 && !/^t3[-_ ]?code$/i.test(metaServerId)) ||
-    (gooseExtension.length > 0 && !/^t3[-_ ]?code$/i.test(gooseExtension));
+    (metaServerId.length > 0 && !hasCoByteServerId) ||
+    (gooseExtension.length > 0 && gooseExtension.toLowerCase() !== ACP_MCP_SERVER_NAME);
   // goose metadata also tags built-ins; retain their command/file projections instead of classifying as MCP.
   if (assertsForeignOrigin) {
     if (metaServerId.length === 0 || metaToolName.length === 0) return undefined;
@@ -1201,7 +1204,11 @@ export function extractMcpToolCallIdentity(
     const deviceTool = COBYTE_MCP_TITLE_CALL.exec(devicePath.slice("xd://".length))?.groups?.tool;
     if (deviceTool !== undefined && COBYTE_MCP_TOOL_NAMES.has(deviceTool)) {
       const input = acpMcpFallbackInput(rawInput.content);
-      return { server: "cobyte", tool: deviceTool, ...(input === undefined ? {} : { input }) };
+      return {
+        server: ACP_MCP_SERVER_NAME,
+        tool: deviceTool,
+        ...(input === undefined ? {} : { input }),
+      };
     }
   }
   const candidates = [
@@ -1217,12 +1224,12 @@ export function extractMcpToolCallIdentity(
     if (
       qualified?.[1] &&
       qualified[2] &&
-      /^editor_t3_?code_[0-9a-f]{8}$/.test(qualified[1]) &&
+      /^editor_cobyte_[0-9a-f]{8}$/.test(qualified[1]) &&
       COBYTE_MCP_TOOL_NAMES.has(qualified[2])
     ) {
-      return { server: "cobyte", tool: qualified[2] };
+      return { server: ACP_MCP_SERVER_NAME, tool: qualified[2] };
     }
-    if (qualified?.[1] && qualified[2] && !/^t3[-_ ]?code$/i.test(qualified[1]))
+    if (qualified?.[1] && qualified[2] && qualified[1].toLowerCase() !== ACP_MCP_SERVER_NAME)
       return { server: qualified[1], tool: qualified[2] };
     const name = ANTIGRAVITY_TOOL_TITLE.exec(trimmed)?.groups?.name ?? trimmed;
     const match =
@@ -1231,7 +1238,7 @@ export function extractMcpToolCallIdentity(
       COBYTE_MCP_BARE_TITLE_CALL.exec(name);
     const candidateTool = match?.groups?.tool;
     if (candidateTool !== undefined && COBYTE_MCP_TOOL_NAMES.has(candidateTool)) {
-      return { server: "cobyte", tool: candidateTool };
+      return { server: ACP_MCP_SERVER_NAME, tool: candidateTool };
     }
   }
   const commands = [
@@ -1244,7 +1251,11 @@ export function extractMcpToolCallIdentity(
     const match = ACP_MCP_FALLBACK_CALL.exec(command);
     if (match?.[1] !== undefined) {
       const input = acpMcpFallbackInput(match[2]);
-      return { server: "cobyte", tool: match[1], ...(input === undefined ? {} : { input }) };
+      return {
+        server: ACP_MCP_SERVER_NAME,
+        tool: match[1],
+        ...(input === undefined ? {} : { input }),
+      };
     }
   }
   return undefined;

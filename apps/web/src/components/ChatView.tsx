@@ -4263,7 +4263,9 @@ export default function ChatView(props: ChatViewProps) {
                         </div>
                       </ComposerSurface.Shell>
                       {/* cobyte-seam:ui-slots-v01 */}
-                      {!embedded ? <PluginStatusBarStrip threadId={activeThread.id} /> : null}
+                      {!embedded && activeThreadRef ? (
+                        <PluginStatusBarStrip threadRef={activeThreadRef} />
+                      ) : null}
                       {/* end-cobyte-seam:ui-slots-v01 */}
                       {isDraftHeroState && composerBannerItems.length > 0 ? (
                         // Out of flow, like the headline, so a notice never moves the centered composer.

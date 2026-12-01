@@ -6632,6 +6632,9 @@
   "960de866851d1986": "nativo",
   "3aa2438bb1b1f536": "opaco",
   "9c21694ebc31b22e": "Abrir detalhes de desempenho do Context X-Ray",
+  "5919251e37f4269a": "O Context X-Ray está instalado, mas indisponível. Consulte o status em “Plugins e Egress Guard”.",
+  "d70420ef1b5ec668": "Nenhuma versão compatível e verificada do Context X-Ray está disponível.",
+  "55415b0a9cf77da6": "Aguardando a contagem de tokens",
   "40ca2e7c0047091c": [
     "Watchdog: sem saída há ",
     {

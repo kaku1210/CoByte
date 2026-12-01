@@ -56,6 +56,15 @@ export interface WatchdogAssessment {
   readonly criticalAfterSec: number;
 }
 
+export function isAwaitingTurnUsage(turn: TurnXRayRow | null): boolean {
+  return (
+    turn !== null &&
+    (turn.status === "running" || turn.status === "pending") &&
+    turn.outputTokens === null &&
+    turn.cacheStatus === "opaque"
+  );
+}
+
 export interface ThreadObservabilitySummary {
   readonly hasTurns: boolean;
   readonly isLiveRunning: boolean;
@@ -510,6 +519,14 @@ export function computeThreadObservability(input: {
       contextUsedTokens = liveUsage.usedTokens;
       contextMaxTokens = liveUsage.maxTokens ?? null;
     }
+  }
+  // ACP usage_update carries context occupancy on the provider thread, independently of per-turn counters.
+  if (contextUsedTokens === null) {
+    const context = projection.providerThreads.find(
+      (thread) => thread.id === activeProviderThreadId,
+    )?.contextUsage;
+    contextUsedTokens = context?.usedTokens ?? null;
+    contextMaxTokens = context?.maxTokens ?? null;
   }
   const contextUsedPct =
     contextUsedTokens !== null && contextMaxTokens !== null && contextMaxTokens > 0

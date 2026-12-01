@@ -6636,6 +6636,9 @@
   "960de866851d1986": "native",
   "3aa2438bb1b1f536": "opaque",
   "9c21694ebc31b22e": "Open Context X-Ray performance breakdown",
+  "5919251e37f4269a": "Context X-Ray is installed but unavailable. Check its status in Plugins & Egress Guard.",
+  "d70420ef1b5ec668": "No verified compatible release of Context X-Ray is available.",
+  "55415b0a9cf77da6": "Awaiting token usage",
   "40ca2e7c0047091c": [
     "Watchdog: silent for ",
     {

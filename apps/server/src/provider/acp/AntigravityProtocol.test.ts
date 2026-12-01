@@ -840,7 +840,7 @@ describe("isAntigravitySendToUserPermissionRequest", () => {
     toolCall: { toolCallId: "call-1", ...toolCall },
   });
 
-  it("matches T3 send_to_user prompts across Antigravity title and MCP metadata shapes", () => {
+  it("matches CoByte send_to_user prompts across Antigravity title and MCP metadata shapes", () => {
     expect(
       isAntigravitySendToUserPermissionRequest(
         permissionFor({ title: "Run send_to_user?", kind: "other" }),
@@ -849,6 +849,11 @@ describe("isAntigravitySendToUserPermissionRequest", () => {
     expect(
       isAntigravitySendToUserPermissionRequest(
         permissionFor({ title: "Running send_to_user", kind: "other" }),
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravitySendToUserPermissionRequest(
+        permissionFor({ title: "Run mcp_cobyte_send_to_user?", kind: "other" }),
       ),
     ).toBe(true);
     expect(
@@ -906,5 +911,38 @@ describe("isAntigravitySendToUserPermissionRequest", () => {
         permissionFor({ title: "mcp__other__send_to_user", kind: "other" }),
       ),
     ).toBe(false);
+  });
+
+  it.each([
+    { title: "Run send_to_user?", rawInput: { server: "other" } },
+    { title: "Run send_to_user?", _meta: { is_mcp_tool_call: false } },
+    {
+      title: "Run mcp_cobyte_send_to_user?",
+      rawInput: { ServerName: "cobyte", ToolName: "html_render" },
+    },
+    { title: "Running send_to_user", rawInput: { ServerName: "other", ToolName: "send_to_user" } },
+    { title: "Run mcp_cobyte_send_to_user?", _meta: { serverId: "other" } },
+    { title: "Run send_to_user?", _meta: { toolName: "mcp__other__send_to_user" } },
+    { title: "Run send_to_user?", rawInput: { CommandLine: "echo hello" } },
+    {
+      title: "Run mcp_other_send_to_user?",
+      rawInput: { ServerName: "cobyte", ToolName: "send_to_user" },
+    },
+    { title: "Run send_to_user?", _meta: { serverId: "cobyte", toolName: "html_render" } },
+    { title: "mcp__t3code__send_to_user" },
+  ])("keeps conflicting progress-message requests subject to policy", (call) => {
+    expect(isAntigravitySendToUserPermissionRequest(permissionFor(call))).toBe(false);
+  });
+
+  it("recognizes progress messages reported by an explicit MCP wrapper or server metadata", () => {
+    for (const call of [
+      {
+        title: "MCP Tool send_to_user?",
+        rawInput: { ServerName: "cobyte", ToolName: "send_to_user" },
+      },
+      { _meta: { serverId: "cobyte", toolName: "mcp__cobyte__send_to_user" } },
+    ]) {
+      expect(isAntigravitySendToUserPermissionRequest(permissionFor(call))).toBe(true);
+    }
   });
 });

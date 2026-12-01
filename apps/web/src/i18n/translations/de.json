@@ -6632,6 +6632,9 @@
   "960de866851d1986": "nativ",
   "3aa2438bb1b1f536": "opak",
   "9c21694ebc31b22e": "Context X-Ray Leistungsdetails öffnen",
+  "5919251e37f4269a": "Context X-Ray ist installiert, aber nicht verfügbar. Prüfe den Status unter „Plugins & Egress Guard“.",
+  "d70420ef1b5ec668": "Es ist keine verifizierte, kompatible Version von Context X-Ray verfügbar.",
+  "55415b0a9cf77da6": "Token-Nutzung ausstehend",
   "40ca2e7c0047091c": [
     "Watchdog: seit ",
     {
