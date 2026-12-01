@@ -3917,6 +3917,71 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
+  // Restores the resident main-chat model after a stage-relay run finishes, fails, cancels, or is
+  // interrupted without chaining another relay or explicit `return_to_main` verification run.
+  const restoreResidentMainAfterStageRelay = Effect.fn(
+    "Orchestrator.restoreResidentMainAfterStageRelay",
+  )(function* (threadId: ThreadId, endedRun?: OrchestrationV2Run) {
+    if (endedRun !== undefined && endedRun.coordinatorStepKind !== "relay") return;
+    const projection = yield* readCommandProjection(threadId);
+    if (
+      projection.thread.archivedAt !== null ||
+      projection.thread.deletedAt !== null ||
+      projection.runs.some(isActiveRun)
+    ) {
+      return;
+    }
+    const mode = projection.thread.coordinatorMode;
+    if (mode === undefined || mode === null) return;
+    const queued = nextQueuedRun(projection);
+    if (
+      queued !== undefined &&
+      (queued.coordinatorStepKind === "relay" || queued.coordinatorStepKind === "verify")
+    ) {
+      return;
+    }
+    const residentMain = mode.residentMainModelSelection ?? null;
+    const hasStageSelection =
+      mode.stageModelSelection !== null && mode.stageModelSelection !== undefined;
+    const needsModelRestore =
+      residentMain !== null &&
+      (hasStageSelection || endedRun?.coordinatorStepKind === "relay") &&
+      (!modelSelectionsEqual(projection.thread.modelSelection, residentMain) ||
+        projection.thread.providerInstanceId !== residentMain.instanceId);
+    if (!hasStageSelection && !needsModelRestore) return;
+
+    const now = yield* DateTime.now;
+    const nextCoordinatorMode: ThreadCoordinatorMode = hasStageSelection
+      ? { ...mode, stageModelSelection: null }
+      : mode;
+    const restoredThread: OrchestrationV2AppThread = {
+      ...projection.thread,
+      ...(needsModelRestore && residentMain !== null
+        ? {
+            providerInstanceId: residentMain.instanceId,
+            modelSelection: residentMain,
+          }
+        : {}),
+      coordinatorMode: nextCoordinatorMode,
+      updatedAt: now,
+    };
+    const eventType =
+      needsModelRestore && residentMain !== null
+        ? projection.thread.providerInstanceId === residentMain.instanceId
+          ? ("thread.model-selection-updated" as const)
+          : ("thread.provider-switched" as const)
+        : ("thread.coordinator-mode-updated" as const);
+    yield* writeSystemEvents([
+      {
+        type: eventType,
+        threadId,
+        providerInstanceId: restoredThread.providerInstanceId,
+        occurredAt: now,
+        payload: restoredThread,
+      },
+    ]);
+  });
+
   // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
     startNextQueuedRunOnce(...args).pipe(
@@ -6285,6 +6350,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             providerInstanceId: command.modelSelection.instanceId,
             modelSelection: command.modelSelection,
+            ...(thread.coordinatorMode !== undefined && thread.coordinatorMode !== null
+              ? {
+                  coordinatorMode: {
+                    ...thread.coordinatorMode,
+                    residentMainModelSelection: command.modelSelection,
+                  },
+                }
+              : {}),
             updatedAt: now,
           };
       }
@@ -9791,6 +9864,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
       projection.thread.providerInstanceId !== modelSelection.instanceId
     ) {
+      const nextCoordinatorMode =
+        command.createdBy === "user" &&
+        command.coordinatorStepKind !== "relay" &&
+        projection.thread.coordinatorMode !== undefined &&
+        projection.thread.coordinatorMode !== null
+          ? {
+              ...projection.thread.coordinatorMode,
+              residentMainModelSelection: modelSelection,
+            }
+          : projection.thread.coordinatorMode;
       yield* emit(
         events,
         command,
@@ -9806,6 +9889,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...projection.thread,
           providerInstanceId: modelSelection.instanceId,
           modelSelection,
+          ...(nextCoordinatorMode === undefined ? {} : { coordinatorMode: nextCoordinatorMode }),
           updatedAt: now,
         },
       });
@@ -18724,6 +18808,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* mapDispatchError(command)(
         requeueUnreadSteers(command.threadId).pipe(
+          Effect.andThen(restoreResidentMainAfterStageRelay(command.threadId)),
           Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
         ),
       );
@@ -19241,6 +19326,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 requeueUnreadSteers(threadId, [run.id]).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("Failed to read unread steers", { threadId, cause }),
+                  ),
+                ),
+              ),
+              Effect.andThen(
+                restoreResidentMainAfterStageRelay(threadId, run).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to restore resident main model after stage relay", {
+                      threadId,
+                      runId: run.id,
+                      cause,
+                    }),
                   ),
                 ),
               ),

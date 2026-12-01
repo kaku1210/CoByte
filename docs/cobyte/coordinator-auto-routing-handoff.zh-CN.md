@@ -106,6 +106,7 @@ vp test run apps/web/src/reactCompilerCoverage.test.ts
 
 - **零上下文预算回归**：`cobyte_coordinator_route` 位于按需加载的 `CoByteControlToolkit`，`COBYTE_ORCHESTRATION_SECTIONS` 未改动，`orchestratorMcp.ts` 仅扩展输出字段。
 - **杜绝“面板选了便宜模型、实际悄悄跑贵模型”**：省略 `target` 时服务端按面板固定档位解析，不可用直接报错，绝不静默回退到昂贵主模型。
+- **常驻主会话模型强保护**：在 `background_split`（以及 `off`/`legacy`）策略下，服务端硬拒绝 `cobyte_coordinator_route(handoff_stage)` 与接力路线切换，确保主会话绝不换模型；在 `auto` / `model_relay` / `split_and_relay` 下，若阶段接力轮次结束、报错、取消或中断且未续接下一阶段或调用 `return_to_main`，`Orchestrator.restoreResidentMainAfterStageRelay` 会自动将 `thread.modelSelection` 恢复为 `residentMainModelSelection` 并清空 `stageModelSelection`（用户主动在输入框改选模型时会同步更新 `residentMainModelSelection`）。
 - **`review_only` 模型严格隔离**：标记为仅限复核的模型禁止参与常规执行与阶段接力。
 - **诚实的模型证据**：仅请求回显（`provider_request_echo`）不会被当成已验证的实际执行模型；保留原始模型 ID 与规范名；所有失败与重试尝试均保留；延迟用量日志可回填并标注 `backfilled`。
 - **两本账与防重复计费**：互斥 Token 通道（推理仅作明细不重复计入）；5 小时/周等短周期额度绝不直接乘以月费；未提供显式汇率快照时不混加多币种；账期订阅费按账期仅计一次且与 API 估值严格隔离。

@@ -5,6 +5,7 @@ import {
   MessageId,
   OrchestratorMcpFailure,
   ProviderInstanceId,
+  resolveThreadCoordinatorStrategy,
   type ModelSelection,
   type ModelTargetOrigin,
   type ThreadCoordinatorMode,
@@ -459,6 +460,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
         });
       }
       const mode: ThreadCoordinatorMode = thread.coordinatorMode;
+      const activeStrategy = resolveThreadCoordinatorStrategy(mode);
       const now = yield* DateTime.now;
       const activeRun = ThreadManagementService.latestActiveRun(records);
       const taskId =
@@ -474,6 +476,15 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "select_route requires a route.",
+          });
+        }
+        if (
+          activeStrategy === "background_split" &&
+          (params.route === "model_relay" || params.route === "split_and_relay")
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Route "${params.route}" is not allowed under strategy "background_split". Keep the main session on its selected model and delegate subtasks via delegate_task.`,
           });
         }
         const updatedMode: ThreadCoordinatorMode = {
@@ -518,6 +529,17 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       }
 
       if (params.action === "handoff_stage" || params.action === "return_to_main") {
+        if (
+          params.action === "handoff_stage" &&
+          activeStrategy !== "auto" &&
+          activeStrategy !== "model_relay" &&
+          activeStrategy !== "split_and_relay"
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Stage handoff is not allowed under strategy "${activeStrategy}". Keep the main session on its selected model and use delegate_task for background split, or switch to Auto, Model relay, or Split + relay.`,
+          });
+        }
         const prompt = params.prompt?.trim();
         if (!prompt) {
           return yield* new OrchestratorMcpFailure({
