@@ -363,11 +363,14 @@ async function inspectContent(
   platform: HygienePlatform,
   violations: PackagedArtifactViolation[],
 ) {
-  // macOS passkey validation uses the public suffix list, which contains a "clerk" label.
-  const brandedContent =
-    platform === "mac"
-      ? /statsig|s\0t\0a\0t\0s\0i\0g|@clerk[+\/]|clerk\.accounts\.dev|clerk(?:Session|LoadFailure)/i
-      : /statsig|clerk|s\0t\0a\0t\0s\0i\0g|c\0l\0e\0r\0k/i;
+  // macOS passkey validation uses the public suffix list, and the bundled legacy importer's
+  // denylist intentionally excludes legacy "clerk" folders from migration.
+  const allowBareClerkLiteral =
+    platform === "mac" ||
+    location === "resources:bundled-plugins/builtin.legacy-importer/dist/importer.cjs";
+  const brandedContent = allowBareClerkLiteral
+    ? /statsig|s\0t\0a\0t\0s\0i\0g|@clerk[+\/]|clerk\.accounts\.dev|clerk(?:Session|LoadFailure)/i
+    : /statsig|clerk|s\0t\0a\0t\0s\0i\0g|c\0l\0e\0r\0k/i;
   let tail = "";
   for await (const chunk of NodeFS.createReadStream(filePath)) {
     const bytes = tail + (chunk as Buffer).toString("latin1");

@@ -159,7 +159,7 @@ describe("packaged-artifact-hygiene", () => {
   );
 
   it.effect(
-    "passes clean Windows packaged resources with single playwright-core and 4 bundled plugins",
+    "passes clean Windows packaged resources with single playwright-core and 5 bundled plugins",
     () =>
       Effect.gen(function* () {
         const root = yield* makeTempDir("cobyte-clean-win-");
@@ -181,6 +181,10 @@ describe("packaged-artifact-hygiene", () => {
           await createPackage(serverSrc, NodePath.join(resourcesDir, "server.asar"));
         });
         yield* seedBundledPlugins(resourcesDir);
+        yield* writeFile(
+          NodePath.join(resourcesDir, "bundled-plugins/builtin.legacy-importer/dist/importer.cjs"),
+          'const LEGACY_IMPORT_DENYLIST = new Set(["clerk", "anonymous-id"]); module.exports = { LEGACY_IMPORT_DENYLIST };',
+        );
 
         const summary = yield* assertCleanPackagedArtifacts({
           resourcesDir,
