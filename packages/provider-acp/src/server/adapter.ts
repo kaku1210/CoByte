@@ -86,6 +86,7 @@ import { mcpToolPresentation } from "@cobyte/provider-core/server/mcpToolPresent
 import * as McpProviderSessions from "@cobyte/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@cobyte/provider-core/server/mcpSession";
 import {
+  ACP_MCP_SERVER_NAME,
   applyAcpAgentTerminalUpdate,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   acpContentBlockDisplayText,
@@ -1178,7 +1179,7 @@ function acpMcpContext(
   return {
     servers: [
       {
-        name: "cobyte",
+        name: ACP_MCP_SERVER_NAME,
         command: self.command,
         args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
         env: [
@@ -1188,13 +1189,13 @@ function acpMcpContext(
         ],
       },
     ],
-    acpServers: [{ type: "acp", name: "cobyte", serverId: "cobyte" }],
+    acpServers: [{ type: "acp", name: ACP_MCP_SERVER_NAME, serverId: ACP_MCP_SERVER_NAME }],
     httpServers:
       mcpOverHttp === true
         ? [
             {
               type: "http",
-              name: "cobyte",
+              name: ACP_MCP_SERVER_NAME,
               url: session.endpoint,
               headers: [
                 { name: "Authorization", value: session.authorizationHeader },

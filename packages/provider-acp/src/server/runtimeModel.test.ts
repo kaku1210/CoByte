@@ -1496,6 +1496,7 @@ describe("extractMcpToolCallIdentity", () => {
       'mcp__cobyte__delegate_task: {"mode":"async"}',
       'cobyte__delegate_task: {"mode":"async"}',
       "delegate_task_cobyte",
+      "delegate_task (CoByte MCP Server): starting",
       "cobyte/delegate_task",
       "delegate_task",
       'delegate_task: {"mode":"async"}',

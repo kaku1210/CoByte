@@ -168,7 +168,7 @@ describe("AntigravityAdapterV2 flavor", () => {
     });
   });
 
-  it("auto-approves T3 send_to_user permission prompts without weakening other tools", () => {
+  it("auto-approves CoByte send_to_user permission prompts without weakening other tools", () => {
     const approvalPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
       runtimeMode: "approval-required",
       interactionMode: "default",
