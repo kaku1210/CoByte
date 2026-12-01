@@ -4,7 +4,15 @@
   X-Content-Type-Options: nosniff
   Cache-Control: no-store
 
+/module
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts
+
 /module.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts
+
+/remote/module
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts
 

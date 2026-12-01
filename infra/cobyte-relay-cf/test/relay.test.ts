@@ -1,0 +1,445 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
+import { buildPagesHeaders, framePolicy } from "../../../apps/remote/headers.mjs";
+import worker, { RelayHub } from "../src/index.ts";
+import { APP_CSP, FRAME_CSP, extractEdgePeerIp, sha256Base64Url } from "../src/security.ts";
+import { YamuxClientSession } from "../src/yamux.ts";
+
+const { describe, it } = NodeTest;
+const assert = NodeAssert.default;
+
+const HEADER_SIZE = 12;
+const TYPE_DATA = 0x0;
+const TYPE_WINDOW_UPDATE = 0x1;
+const TYPE_GO_AWAY = 0x3;
+const FLAG_SYN = 0x1;
+const FLAG_FIN = 0x4;
+const FLAG_RST = 0x8;
+
+function encodeFrame(
+  type: number,
+  flags: number,
+  streamId: number,
+  length: number,
+  payload?: Uint8Array,
+): ArrayBuffer {
+  const bytes = new Uint8Array(HEADER_SIZE + (payload?.byteLength ?? 0));
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, 0);
+  view.setUint8(1, type);
+  view.setUint16(2, flags, false);
+  view.setUint32(4, streamId >>> 0, false);
+  view.setUint32(8, length >>> 0, false);
+  if (payload) {
+    bytes.set(payload, HEADER_SIZE);
+  }
+  return bytes.buffer;
+}
+
+function parseHeaders(packet: Uint8Array): Array<{
+  type: number;
+  flags: number;
+  streamId: number;
+  length: number;
+}> {
+  const headers: Array<{ type: number; flags: number; streamId: number; length: number }> = [];
+  let offset = 0;
+  while (offset + HEADER_SIZE <= packet.byteLength) {
+    const view = new DataView(packet.buffer, packet.byteOffset + offset, HEADER_SIZE);
+    const type = view.getUint8(1);
+    const flags = view.getUint16(2, false);
+    const streamId = view.getUint32(4, false);
+    const length = view.getUint32(8, false);
+    headers.push({ type, flags, streamId, length });
+    offset += HEADER_SIZE + (type === TYPE_DATA ? length : 0);
+  }
+  return headers;
+}
+
+class MockSocket {
+  readonly sent: Array<Uint8Array> = [];
+  readonly closedWith: Array<{ code?: number; reason?: string }> = [];
+  private attachment: unknown = null;
+  onSend?: (bytes: Uint8Array) => void;
+
+  send(data: ArrayBuffer | ArrayBufferView | string): void {
+    const bytes =
+      typeof data === "string"
+        ? new TextEncoder().encode(data)
+        : data instanceof ArrayBuffer
+          ? new Uint8Array(data.slice(0))
+          : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+    this.sent.push(bytes);
+    this.onSend?.(bytes);
+  }
+
+  close(code?: number, reason?: string): void {
+    this.closedWith.push({
+      ...(code !== undefined ? { code } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+
+  serializeAttachment(value: unknown): void {
+    this.attachment = structuredClone(value);
+  }
+
+  deserializeAttachment(): unknown {
+    return this.attachment;
+  }
+}
+
+class MockStorage {
+  readonly map = new Map<string, unknown>();
+  alarmAt: number | null = null;
+
+  async list<T>(options?: { prefix?: string; limit?: number }): Promise<Map<string, T>> {
+    const out = new Map<string, T>();
+    const prefix = options?.prefix ?? "";
+    const limit = options?.limit ?? Infinity;
+    for (const [k, v] of this.map) {
+      if (k.startsWith(prefix)) {
+        out.set(k, v as T);
+        if (out.size >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  async put(key: string, value: unknown): Promise<void> {
+    this.map.set(key, structuredClone(value));
+  }
+
+  async delete(keys: string | Array<string>): Promise<void> {
+    if (Array.isArray(keys)) {
+      for (const k of keys) this.map.delete(k);
+    } else {
+      this.map.delete(keys);
+    }
+  }
+
+  async getAlarm(): Promise<number | null> {
+    return this.alarmAt;
+  }
+
+  async setAlarm(time: number): Promise<void> {
+    this.alarmAt = time;
+  }
+
+  async deleteAlarm(): Promise<void> {
+    this.alarmAt = null;
+  }
+}
+
+function createMockDurableObjectState(storage: MockStorage, sockets: Array<MockSocket> = []) {
+  return {
+    storage,
+    getWebSockets: () => sockets,
+    acceptWebSocket: (ws: MockSocket) => {
+      sockets.push(ws);
+    },
+  };
+}
+
+describe("cobyte-relay-cf security and static CSP routing", () => {
+  it("ignores caller-supplied X-Forwarded-For and falls back to unknown-peer", () => {
+    const spoofed = new Request("https://relay.example.com/v1/remote/exchange", {
+      headers: { "X-Forwarded-For": "203.0.113.9, 198.51.100.1" },
+    });
+    assert.equal(extractEdgePeerIp(spoofed), "unknown-peer");
+
+    const edge = new Request("https://relay.example.com/v1/remote/exchange", {
+      headers: {
+        "CF-Connecting-IP": "198.51.100.42",
+        "X-Forwarded-For": "203.0.113.9",
+      },
+    });
+    assert.equal(extractEdgePeerIp(edge), "198.51.100.42");
+  });
+
+  it("applies FRAME_CSP to both .html and canonical /module static paths", async () => {
+    const env = {
+      RELAY_HUB: {} as never,
+      ASSETS: {
+        fetch: async () =>
+          new Response("<!doctype html><script></script>", {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          }),
+      },
+    };
+
+    for (const path of ["/module", "/module.html", "/remote/module", "/remote/module.html"]) {
+      const response = await worker.fetch!(
+        new Request(`https://relay.example.com${path}`),
+        env as never,
+        {} as never,
+      );
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("Content-Security-Policy"), FRAME_CSP);
+    }
+
+    const appResponse = await worker.fetch!(
+      new Request("https://relay.example.com/"),
+      env as never,
+      {} as never,
+    );
+    assert.equal(appResponse.headers.get("Content-Security-Policy"), APP_CSP);
+
+    const pagesHeaders = buildPagesHeaders();
+    for (const path of ["/module", "/module.html", "/remote/module", "/remote/module.html"]) {
+      assert.ok(
+        pagesHeaders.includes(
+          `${path}\n  ! Content-Security-Policy\n  Content-Security-Policy: ${framePolicy}`,
+        ),
+      );
+    }
+  });
+});
+
+describe("YamuxClientSession protocol invariants", () => {
+  it("keeps read side alive and credits receive windows after local half-close (FIN)", async () => {
+    const socket = new MockSocket();
+    const session = new YamuxClientSession(socket as unknown as WebSocket);
+    const stream = session.openStream();
+    await stream.write(new TextEncoder().encode("req"));
+    stream.close();
+
+    // Send 140 KiB (> 128 KiB window update threshold) after local FIN.
+    const payload = new Uint8Array(140 * 1024).fill(0x41);
+    session.onBinaryMessage(encodeFrame(TYPE_DATA, 0, stream.id, payload.byteLength, payload));
+    const received = await stream.read();
+    assert.equal(received?.byteLength, payload.byteLength);
+
+    // Must have sent a WindowUpdate crediting the consumed bytes even while locally closed.
+    const sentUpdates = socket.sent
+      .flatMap(parseHeaders)
+      .filter((h) => h.type === TYPE_WINDOW_UPDATE && h.streamId === stream.id && h.flags === 0);
+    assert.ok(sentUpdates.some((u) => u.length === payload.byteLength));
+
+    session.onBinaryMessage(encodeFrame(TYPE_WINDOW_UPDATE, FLAG_FIN, stream.id, 0));
+    assert.equal(await stream.read(), null);
+  });
+
+  it("emits FIN followed by RST on reset() and rejects peer-initiated WindowUpdate(SYN)", async () => {
+    const socket = new MockSocket();
+    const session = new YamuxClientSession(socket as unknown as WebSocket);
+    const stream = session.openStream();
+    await stream.write(new Uint8Array([1, 2, 3]));
+    socket.sent.length = 0;
+
+    stream.reset("cancelled");
+    const resetHeaders = socket.sent.flatMap(parseHeaders);
+    assert.equal(resetHeaders.length, 2);
+    assert.equal(resetHeaders[0]?.flags, FLAG_FIN);
+    assert.equal(resetHeaders[1]?.flags, FLAG_RST);
+
+    // Peer-initiated SYN on even stream ID 2 must be rejected with RST.
+    socket.sent.length = 0;
+    session.onBinaryMessage(encodeFrame(TYPE_WINDOW_UPDATE, FLAG_SYN, 2, 0));
+    const reply = socket.sent.flatMap(parseHeaders);
+    assert.equal(reply.length, 1);
+    assert.equal(reply[0]?.type, TYPE_WINDOW_UPDATE);
+    assert.equal(reply[0]?.flags, FLAG_RST);
+    assert.equal(reply[0]?.streamId, 2);
+  });
+
+  it("drains active streams on normal GoAway before closing socket and closes immediately on error GoAway", async () => {
+    const socket = new MockSocket();
+    let closedCount = 0;
+    const session = new YamuxClientSession(socket as unknown as WebSocket, {
+      onClosed: () => {
+        closedCount += 1;
+      },
+    });
+    const stream = session.openStream();
+    await stream.write(new Uint8Array([9]));
+
+    session.onBinaryMessage(encodeFrame(TYPE_GO_AWAY, 0, 0, 0));
+    assert.equal(session.isDraining(), true);
+    assert.equal(session.isClosed(), false);
+    assert.throws(() => session.openStream());
+    assert.equal(socket.closedWith.length, 0);
+
+    // Finish active stream cleanly -> triggers clean socket close.
+    const replyBytes = new TextEncoder().encode("ok");
+    session.onBinaryMessage(
+      encodeFrame(TYPE_DATA, FLAG_FIN, stream.id, replyBytes.byteLength, replyBytes),
+    );
+    assert.deepEqual(await stream.read(), replyBytes);
+    stream.close();
+    assert.equal(session.isClosed(), true);
+    assert.equal(closedCount, 1);
+    assert.equal(socket.closedWith[0]?.code, 1000);
+
+    // Error GoAway closes immediately even with an active stream.
+    const errSocket = new MockSocket();
+    const errSession = new YamuxClientSession(errSocket as unknown as WebSocket);
+    const errStream = errSession.openStream();
+    await errStream.write(new Uint8Array([1]));
+    errSession.onBinaryMessage(encodeFrame(TYPE_GO_AWAY, 0, 0, 1));
+    assert.equal(errSession.isClosed(), true);
+    assert.equal(errSocket.closedWith[0]?.code, 1002);
+  });
+
+  it("rejects declared DATA lengths exceeding remaining receive window as soon as the header completes", async () => {
+    const socket = new MockSocket();
+    const session = new YamuxClientSession(socket as unknown as WebSocket);
+    const stream = session.openStream();
+    await stream.write(new Uint8Array([1]));
+
+    // Send 12-byte header byte-by-byte declaring 300 KiB (> 256 KiB initial receive window) without sending payload.
+    const oversizedHeader = new Uint8Array(encodeFrame(TYPE_DATA, 0, stream.id, 300 * 1024));
+    for (let i = 0; i < oversizedHeader.byteLength; i += 1) {
+      session.onBinaryMessage(oversizedHeader.slice(i, i + 1).buffer);
+    }
+
+    assert.equal(session.isClosed(), true);
+    assert.equal(socket.closedWith[0]?.code, 1002);
+  });
+});
+
+describe("RelayHub durability, resource bounds, and response semantics", () => {
+  it("persists anonymous failure-breaker windows across hibernation and prunes them via alarm", async () => {
+    const storage = new MockStorage();
+    const env = { RELAY_HUB: {} as never };
+    const hub1 = new RelayHub(createMockDurableObjectState(storage) as never, env);
+
+    for (let i = 0; i < 7; i += 1) {
+      const res = await hub1.fetch(
+        new Request("https://relay.example.com/v1/remote/exchange", {
+          method: "POST",
+          headers: {
+            "X-CoByte-Edge-Peer": "198.51.100.7",
+            Authorization: "Bearer unknown-route-token-0123456789abcdef",
+          },
+          body: new Uint8Array([1]),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    // 8th failure triggers 429 and persists hashed breaker entry.
+    const eighth = await hub1.fetch(
+      new Request("https://relay.example.com/v1/remote/exchange", {
+        method: "POST",
+        headers: {
+          "X-CoByte-Edge-Peer": "198.51.100.7",
+          Authorization: "Bearer unknown-route-token-0123456789abcdef",
+        },
+        body: new Uint8Array([1]),
+      }),
+    );
+    assert.equal(eighth.status, 429);
+    assert.equal(eighth.headers.get("Retry-After"), "60");
+    assert.equal(storage.map.size, 1);
+    const storedKey = Array.from(storage.map.keys())[0]!;
+    assert.ok(storedKey.startsWith("breaker:"));
+    assert.ok(!storedKey.includes("198.51.100.7"));
+
+    // Brand-new instance simulating wakeup after hibernation must keep denying the peer.
+    const hub2 = new RelayHub(createMockDurableObjectState(storage) as never, env);
+    const afterWake = await hub2.fetch(
+      new Request("https://relay.example.com/v1/remote/exchange", {
+        method: "POST",
+        headers: {
+          "X-CoByte-Edge-Peer": "198.51.100.7",
+          Authorization: "Bearer unknown-route-token-0123456789abcdef",
+        },
+        body: new Uint8Array([1]),
+      }),
+    );
+    assert.equal(afterWake.status, 429);
+
+    // Expire stored window and run alarm() -> entry and alarm are cleaned up.
+    storage.map.set(storedKey, { count: 8, end: 1 });
+    const hub3 = new RelayHub(createMockDurableObjectState(storage) as never, env);
+    await hub3.alarm();
+    assert.equal(storage.map.size, 0);
+    assert.equal(storage.alarmAt, null);
+  });
+
+  it("returns null body for valid 204 responses, releases slots on aborted uploads, and closes sockets reciprocally", async () => {
+    const routeToken = "valid-route-token-0123456789abcdefghijklmnopqrstuvwxyz";
+    const routeDigest = await sha256Base64Url(routeToken);
+    const socket = new MockSocket();
+    socket.serializeAttachment({
+      route: routeDigest,
+      nextStreamId: 1,
+      lastActivityAt: 1_800_000_000_000,
+      pendingPingId: null,
+      pendingPingAt: null,
+    });
+
+    const storage = new MockStorage();
+    const hub = new RelayHub(createMockDurableObjectState(storage, [socket]) as never, {
+      RELAY_HUB: {} as never,
+    });
+
+    // Respond with HTTP 204 No Content as soon as the host socket receives a yamux stream request.
+    socket.onSend = (packet) => {
+      const headers = parseHeaders(packet);
+      const dataHeader = headers.find((h) => h.type === TYPE_DATA);
+      if (!dataHeader) return;
+      const reply = new TextEncoder().encode(
+        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+      );
+      queueMicrotask(() => {
+        hub.webSocketMessage(
+          socket as unknown as WebSocket,
+          encodeFrame(TYPE_DATA, FLAG_FIN, dataHeader.streamId, reply.byteLength, reply),
+        );
+      });
+    };
+
+    const res204 = await hub.fetch(
+      new Request("https://relay.example.com/v1/remote/exchange", {
+        method: "POST",
+        headers: {
+          "X-CoByte-Edge-Peer": "198.51.100.8",
+          Authorization: `Bearer ${routeToken}`,
+          "Content-Length": "4",
+        },
+        body: new Uint8Array([1, 2, 3, 4]),
+      }),
+    );
+    assert.equal(res204.status, 204);
+    assert.equal(res204.body, null);
+
+    // Aborted slow upload must return 408 and cancel the active body reader cleanly.
+    const abortController = new AbortController();
+    let cancelledStream = false;
+    let pulls = 0;
+    const stalledBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) {
+          controller.enqueue(new Uint8Array([1]));
+          return;
+        }
+        queueMicrotask(() => abortController.abort());
+        return new Promise<void>(() => {});
+      },
+      cancel() {
+        cancelledStream = true;
+      },
+    });
+    const stalledReq = new Request("https://relay.example.com/v1/remote/exchange", {
+      method: "POST",
+      headers: {
+        "X-CoByte-Edge-Peer": "198.51.100.9",
+        Authorization: `Bearer ${routeToken}`,
+      },
+      body: stalledBody,
+      duplex: "half",
+      signal: abortController.signal,
+    } as RequestInit);
+    const abortedRes = await hub.fetch(stalledReq);
+    assert.equal(abortedRes.status, 408);
+    assert.equal(cancelledStream, true);
+
+    // Reciprocal close maps reserved code 1005 to 1000.
+    hub.webSocketClose(socket as unknown as WebSocket, 1005, "gone", false);
+    assert.equal(socket.closedWith.at(-1)?.code, 1000);
+  });
+});

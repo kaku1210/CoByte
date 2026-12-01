@@ -20,6 +20,11 @@ const maxHeaders = 8192;
 /** yamux-js requires complete frames, while a WebSocket byte stream can split any header or payload. */
 class YamuxFrames extends NodeStream.Transform {
   private pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  private readonly onRemoteReset: (streamId: number) => void;
+  constructor(onRemoteReset: (streamId: number) => void) {
+    super();
+    this.onRemoteReset = onRemoteReset;
+  }
   override _transform(
     chunk: Buffer,
     _encoding: BufferEncoding,
@@ -29,12 +34,18 @@ class YamuxFrames extends NodeStream.Transform {
     let offset = 0;
     while (buf.length - offset >= 12) {
       const type = buf[offset + 1]!;
+      const flags = buf.readUInt16BE(offset + 2);
+      const streamId = buf.readUInt32BE(offset + 4);
       const size = type === 0 ? buf.readUInt32BE(offset + 8) : 0;
       if (buf[offset] !== 0 || type > 3 || size > maxBody)
         return done(new Error("Invalid relay frame"));
       const end = offset + 12 + size;
       if (end > buf.length) break;
       this.push(buf.subarray(offset, end));
+      // yamux-js drops reset streams from its map without emitting 'close'/'end'/'error'; notify listeners immediately.
+      if (streamId !== 0 && (flags & 0x8) !== 0) {
+        this.onRemoteReset(streamId);
+      }
       offset = end;
     }
     this.pending = buf.subarray(offset);
@@ -81,11 +92,21 @@ async function write(stream: Stream, bytes: string | Buffer) {
     stream.write(bytes, (error?: Error | null) => (error ? reject(error) : resolve())),
   );
 }
-async function handleStream(stream: Stream, gateway: RemoteGateway, signal: AbortSignal) {
+async function handleStream(
+  stream: Stream,
+  gateway: RemoteGateway,
+  signal: AbortSignal,
+  resetHandlers: Map<number, () => void>,
+) {
   const disconnected = new AbortController();
   const close = () => {
     disconnected.abort();
   };
+  const streamId = stream.ID();
+  resetHandlers.set(streamId, () => {
+    disconnected.abort();
+    stream.destroy();
+  });
   stream.once("close", close).once("end", close).on("error", close);
   const abort = () => stream.destroy();
   signal.addEventListener("abort", abort, { once: true });
@@ -135,6 +156,7 @@ async function handleStream(stream: Stream, gateway: RemoteGateway, signal: Abor
     }
   } finally {
     clearTimeout(timer);
+    resetHandlers.delete(streamId);
     signal.removeEventListener("abort", abort);
     disconnected.abort();
     stream.close();
@@ -180,11 +202,21 @@ async function dial(options: RelayOptions, gateway: RemoteGateway, signal: Abort
   void closed.then(() => signal.removeEventListener("abort", stop));
   await NodeEvents.EventEmitter.once(socket, "open", { signal });
   const transport = createWebSocketStream(socket);
-  const frames = new YamuxFrames();
+  const resetHandlers = new Map<number, () => void>();
+  const frames = new YamuxFrames((streamId) => {
+    const handler = resetHandlers.get(streamId);
+    if (handler) {
+      handler();
+    } else {
+      queueMicrotask(() => resetHandlers.get(streamId)?.());
+    }
+  });
   const live = new AbortController();
   const mux = new Server(
     (stream) => {
-      void handleStream(stream as Stream, gateway, live.signal).catch(() => stream.destroy());
+      void handleStream(stream as Stream, gateway, live.signal, resetHandlers).catch(() =>
+        stream.destroy(),
+      );
     },
     {
       acceptBacklog: 64,

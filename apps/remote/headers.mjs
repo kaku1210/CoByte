@@ -19,7 +19,15 @@ export function buildPagesHeaders(apiOrigin = "") {
     "  X-Content-Type-Options: nosniff",
     "  Cache-Control: no-store",
     "",
+    "/module",
+    "  ! Content-Security-Policy",
+    `  Content-Security-Policy: ${framePolicy}`,
+    "",
     "/module.html",
+    "  ! Content-Security-Policy",
+    `  Content-Security-Policy: ${framePolicy}`,
+    "",
+    "/remote/module",
     "  ! Content-Security-Policy",
     `  Content-Security-Policy: ${framePolicy}`,
     "",
@@ -32,11 +40,14 @@ export function buildPagesHeaders(apiOrigin = "") {
 
 /** @param {string} path @param {import("node:http").ServerResponse} response @param {string} [apiOrigin] */
 export function setHeaders(path, response, apiOrigin = "") {
+  const isFrame =
+    path === "/module" ||
+    path === "/module.html" ||
+    path === "/remote/module" ||
+    path === "/remote/module.html";
   response.setHeader(
     "Content-Security-Policy",
-    path === "/module.html" || path === "/remote/module.html"
-      ? framePolicy
-      : buildDocumentPolicy(apiOrigin),
+    isFrame ? framePolicy : buildDocumentPolicy(apiOrigin),
   );
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("X-Content-Type-Options", "nosniff");

@@ -22,7 +22,12 @@ export { RelayHub };
 const HUB_INSTANCE_NAME = "cobyte-relay-v1";
 
 function isStaticFramePath(pathname: string): boolean {
-  return pathname === "/module.html" || pathname === "/remote/module.html";
+  return (
+    pathname === "/module.html" ||
+    pathname === "/module" ||
+    pathname === "/remote/module.html" ||
+    pathname === "/remote/module"
+  );
 }
 
 async function serveStaticAsset(request: Request, url: URL, env: RelayEnv): Promise<Response> {
@@ -53,7 +58,7 @@ async function serveStaticAsset(request: Request, url: URL, env: RelayEnv): Prom
 function forwardToHub(request: Request, env: RelayEnv): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set(INTERNAL_PEER_HEADER, extractEdgePeerIp(request));
-  const forwarded = new Request(request, { headers });
+  const forwarded = new Request(request, { headers, signal: request.signal });
   const stub = env.RELAY_HUB.get(env.RELAY_HUB.idFromName(HUB_INSTANCE_NAME));
   return stub.fetch(forwarded);
 }

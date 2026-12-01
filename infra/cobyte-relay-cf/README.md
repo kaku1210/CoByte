@@ -3,9 +3,9 @@
 A zero-VPS, zero-knowledge, zero-telemetry Cloudflare Workers + Durable Objects relay with **1:1 wire protocol parity** with the Go relay ([`infra/cobyte-relay`](../cobyte-relay/)).
 
 - **No VPS required**: runs on a free Cloudflare Workers account using SQLite-backed Durable Objects (`new_sqlite_classes`) and the WebSocket Hibernation API.
-- **Zero disk persistence**: all active host routes, concurrency counters, and 60-second failure windows live strictly in volatile Durable Object memory. No KV, D1, R2, or Durable Object key-value/SQLite tables are ever written.
+- **Minimal ephemeral state (zero payload/route persistence)**: active host routes and concurrency counters live in memory (with ephemeral live WebSocket hibernation attachments that disappear on close). No KV, D1, or R2 is used, and routes, tokens, keys, and payloads are never written to `ctx.storage`. Durable Object storage holds only alarm timestamps and 60-second anonymous SHA-256 failure-breaker windows so abuse protection survives hibernation and prunes automatically on expiry.
 - **Zero telemetry**: `[observability] enabled = false` in [`wrangler.toml`](./wrangler.toml), no payload logging, no analytics SDKs, and no third-party auth providers.
-- **End-to-end encrypted blind pipe**: acts as a pure yamux v0 client over binary WebSocket (`/v1/host/connect`) and forwards opaque encrypted envelopes for `POST /v1/remote/exchange` and `POST /v1/remote/events`.
+- **End-to-end encrypted application payloads, visible transport metadata**: acts as a yamux v0 client over binary WebSocket (`/v1/host/connect`) and forwards E2EE envelopes on `POST /v1/remote/exchange` and `POST /v1/remote/events`. Application content remains encrypted end to end, while routing and envelope metadata (route bearer, edge peer IP, path, HTTP status, pairing hello device ID/public keys, and compact request device ID/timestamp) remain visible to the relay.
 
 ## One-Click Deploy to Cloudflare
 
@@ -81,14 +81,14 @@ See the complete guide in [docs/cobyte/cloudflare-self-hosting.md](../../docs/co
 
 ## Protocol Parity With `infra/cobyte-relay`
 
-| Capability | `infra/cobyte-relay` (Go) | `infra/cobyte-relay-cf` (Workers + DO) |
-| --- | --- | --- |
-| Host tunnel endpoint | `GET /v1/host/connect` (binary WS, yamux client) | `GET /v1/host/connect` (binary WS, yamux v0 client) |
-| Host authentication | Constant-time SHA-256 `Authorization: Bearer` + strict 43-char `X-CoByte-Route` + empty `Origin` | Identical (`crypto.subtle.timingSafeEqual` + strict base64url check) |
-| Client endpoints | `POST /v1/remote/exchange` & `POST /v1/remote/events` | Identical (plus optional opt-in CORS via `ALLOWED_ORIGINS`) |
-| Fixed upstream envelope | `POST <path> HTTP/1.1`, `Host: remote-gateway`, `Content-Type: application/octet-stream`, `Connection: close` | Identical (strips cookies, credentials, redirects, arbitrary headers) |
-| Streaming SSE | Unbuffered HTTP/1.1 chunked forwarding (`text/event-stream`) | Unbuffered streaming `ChunkedBodyDecoder` + yamux flow control |
-| Limits & circuit breaker | 2 MiB body, 32 hosts, 32/host, 8/IP, 6/device, 8 failures / 60s (`4096` offender cap) | Identical |
-| Health check | `GET /healthz` → `ok\n` (no route/occupancy leaks) | Identical |
-| Static PWA & CSP | Optional `--static-dir` with `appPolicy` + `framePolicy` for `module.html` | Optional `[assets]` (`run_worker_first = true`) with identical CSP |
-| Disk persistence & telemetry | Zero disk state, zero telemetry | Zero `ctx.storage` data writes, `[observability] enabled = false` |
+| Capability               | `infra/cobyte-relay` (Go)                                                                                     | `infra/cobyte-relay-cf` (Workers + DO)                                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host tunnel endpoint     | `GET /v1/host/connect` (binary WS, yamux client)                                                              | `GET /v1/host/connect` (binary WS, yamux v0 client)                                                                                         |
+| Host authentication      | Constant-time SHA-256 `Authorization: Bearer` + strict 43-char `X-CoByte-Route` + empty `Origin`              | Identical (`crypto.subtle.timingSafeEqual` + strict base64url check)                                                                        |
+| Client endpoints         | `POST /v1/remote/exchange` & `POST /v1/remote/events`                                                         | Identical (plus optional opt-in CORS via `ALLOWED_ORIGINS`)                                                                                 |
+| Fixed upstream envelope  | `POST <path> HTTP/1.1`, `Host: remote-gateway`, `Content-Type: application/octet-stream`, `Connection: close` | Identical (strips cookies, credentials, redirects, arbitrary headers)                                                                       |
+| Streaming SSE            | Unbuffered HTTP/1.1 chunked forwarding (`text/event-stream`)                                                  | Unbuffered streaming `ChunkedBodyDecoder` + yamux flow control                                                                              |
+| Limits & circuit breaker | 2 MiB body, 32 hosts, 32/host, 8/IP, 6/device, 8 failures / 60s (`4096` offender cap)                         | Identical                                                                                                                                   |
+| Health check             | `GET /healthz` → `ok\n` (no route/occupancy leaks)                                                            | Identical                                                                                                                                   |
+| Static PWA & CSP         | Optional `--static-dir` with `appPolicy` + `framePolicy` for `module.html`                                    | Optional `[assets]` (`run_worker_first = true`) with identical CSP on `/module` and `/module.html`                                          |
+| Persistence & telemetry  | Zero disk state, zero telemetry                                                                               | Zero route/key/payload persistence (only alarm timestamps & 60s hashed breaker windows in `ctx.storage`), `[observability] enabled = false` |

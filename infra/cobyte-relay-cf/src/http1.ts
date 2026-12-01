@@ -29,12 +29,7 @@ function concatBytes(
 function findHeaderEnd(bytes: Uint8Array, startAt: number): number {
   const from = Math.max(0, startAt);
   for (let i = from; i <= bytes.byteLength - 4; i += 1) {
-    if (
-      bytes[i] === CR &&
-      bytes[i + 1] === LF &&
-      bytes[i + 2] === CR &&
-      bytes[i + 3] === LF
-    ) {
+    if (bytes[i] === CR && bytes[i + 1] === LF && bytes[i + 2] === CR && bytes[i + 3] === LF) {
       return i;
     }
   }
@@ -265,47 +260,41 @@ class ChunkedBodyDecoder {
   }
 }
 
+export class BufferBudgetExceededError extends Error {
+  constructor() {
+    super("Relay aggregate buffer budget exceeded");
+    this.name = "BufferBudgetExceededError";
+  }
+}
+
 export async function readBoundedBody(
   stream: YamuxStream,
   head: ParsedResponseHead,
   maxBytes: number,
   signal: AbortSignal,
+  reserveBytes?: (bytes: number) => boolean,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (head.contentLength !== null && head.contentLength > maxBytes) {
     throw new Error("Response body exceeds limit");
   }
 
-  const parts: Array<Uint8Array<ArrayBuffer>> = [];
-  let total = 0;
-
-  const append = (part: Uint8Array<ArrayBuffer>) => {
-    if (part.byteLength === 0) return;
-    total += part.byteLength;
-    if (total > maxBytes) {
-      throw new Error("Response body exceeds limit");
-    }
-    parts.push(part);
-  };
-
-  if (head.chunked) {
-    const decoder = new ChunkedBodyDecoder();
-    for (const part of decoder.push(head.leftover, maxBytes)) {
-      append(part);
-    }
-    while (!decoder.isDone()) {
-      const chunk = await stream.read(signal);
-      if (chunk === null) break;
-      for (const part of decoder.push(chunk, maxBytes)) {
-        append(part);
-      }
-    }
-    decoder.finish();
-  } else if (head.contentLength !== null) {
+  if (head.contentLength !== null) {
     const expected = head.contentLength;
+    if (expected === 0) {
+      if (head.leftover.byteLength > 0) {
+        throw new Error("Host sent more bytes than Content-Length");
+      }
+      return new Uint8Array(0);
+    }
     if (head.leftover.byteLength > expected) {
       throw new Error("Host sent more bytes than Content-Length");
     }
-    append(head.leftover);
+    if (reserveBytes && !reserveBytes(expected)) {
+      throw new BufferBudgetExceededError();
+    }
+    const target = new Uint8Array(expected);
+    target.set(head.leftover, 0);
+    let total = head.leftover.byteLength;
     while (total < expected) {
       const chunk = await stream.read(signal);
       if (chunk === null) {
@@ -314,19 +303,56 @@ export async function readBoundedBody(
       if (total + chunk.byteLength > expected) {
         throw new Error("Host sent more bytes than Content-Length");
       }
-      append(chunk);
+      target.set(chunk, total);
+      total += chunk.byteLength;
     }
+    return target;
+  }
+
+  const parts: Array<Uint8Array<ArrayBuffer>> = [];
+  let total = 0;
+
+  const append = (part: Uint8Array<ArrayBuffer>): number => {
+    if (part.byteLength === 0) return total;
+    const nextTotal = total + part.byteLength;
+    if (nextTotal > maxBytes) {
+      throw new Error("Response body exceeds limit");
+    }
+    if (reserveBytes && !reserveBytes(part.byteLength)) {
+      throw new BufferBudgetExceededError();
+    }
+    total = nextTotal;
+    parts.push(part);
+    return total;
+  };
+
+  if (head.chunked) {
+    const decoder = new ChunkedBodyDecoder();
+    for (const part of decoder.push(head.leftover, maxBytes)) {
+      total = append(part);
+    }
+    while (!decoder.isDone()) {
+      const chunk = await stream.read(signal);
+      if (chunk === null) break;
+      for (const part of decoder.push(chunk, maxBytes)) {
+        total = append(part);
+      }
+    }
+    decoder.finish();
   } else {
-    append(head.leftover);
+    total = append(head.leftover);
     while (true) {
       const chunk = await stream.read(signal);
       if (chunk === null) break;
-      append(chunk);
+      total = append(chunk);
     }
   }
 
   if (parts.length === 0) return new Uint8Array(0);
   if (parts.length === 1) return parts[0]!;
+  if (reserveBytes && !reserveBytes(total)) {
+    throw new BufferBudgetExceededError();
+  }
   const result = new Uint8Array(total);
   let cursor = 0;
   for (const part of parts) {

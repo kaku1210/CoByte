@@ -174,10 +174,6 @@ export function isSafeStaticPath(pathname: string): boolean {
 export function extractEdgePeerIp(request: Request): string {
   const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
   if (cfIp) return cfIp;
-  const forwarded = request.headers.get("X-Forwarded-For");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  return "127.0.0.1";
+  // Never trust caller-controlled X-Forwarded-For; group requests without platform-authenticated IP into one bounded bucket.
+  return "unknown-peer";
 }

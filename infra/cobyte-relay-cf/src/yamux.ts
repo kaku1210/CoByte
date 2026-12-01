@@ -56,7 +56,12 @@ function writeHeader(
   view.setUint32(8, length >>> 0, false);
 }
 
-function buildControlFrame(type: number, flags: number, streamId: number, length: number): Uint8Array {
+function buildControlFrame(
+  type: number,
+  flags: number,
+  streamId: number,
+  length: number,
+): Uint8Array {
   const frame = new Uint8Array(HEADER_SIZE);
   writeHeader(frame, 0, type, flags, streamId, length);
   return frame;
@@ -124,10 +129,18 @@ export class YamuxStream {
     if (this.queue.length > 0) {
       const chunk = this.queue.shift()!;
       this.ackConsumed(chunk.byteLength);
+      if (this.localClosed && this.remoteClosed && this.queue.length === 0) {
+        this.session.detachStream(this.id);
+      }
       return chunk;
     }
     if (this.error) throw this.error;
-    if (this.remoteClosed) return null;
+    if (this.remoteClosed) {
+      if (this.localClosed) {
+        this.session.detachStream(this.id);
+      }
+      return null;
+    }
     if (signal?.aborted) throw new Error("Yamux stream read aborted");
     if (this.readWaiter !== null) {
       throw new Error("Concurrent read on yamux stream is not supported");
@@ -154,23 +167,40 @@ export class YamuxStream {
     if (!this.error && !this.synPending) {
       this.session.sendFrameBestEffort(TYPE_WINDOW_UPDATE, FLAG_FIN, this.id, 0);
     }
-    this.session.detachStream(this.id);
     this.rejectWindowWaiters(new Error("Yamux stream closed"));
+    // Keep the read side registered until remote FIN/RST arrives so half-closed replies still stream in.
+    if (this.remoteClosed && this.queue.length === 0) {
+      this.session.detachStream(this.id);
+    }
   }
 
   reset(reason: string = "Yamux stream reset"): void {
     const alreadyFailed = this.error !== null;
+    const wasLocalClosed = this.localClosed;
     this.localClosed = true;
     this.remoteClosed = true;
     if (!alreadyFailed) {
       this.error = new Error(reason);
     }
     if (!alreadyFailed && !this.synPending) {
-      this.session.sendFrameBestEffort(TYPE_WINDOW_UPDATE, FLAG_RST, this.id, 0);
+      // Emit FIN followed by RST so yamux-js (which ignores RST for 'end'/'close' events) aborts immediately.
+      if (!wasLocalClosed) {
+        const frames = new Uint8Array(HEADER_SIZE * 2);
+        writeHeader(frames, 0, TYPE_WINDOW_UPDATE, FLAG_FIN, this.id, 0);
+        writeHeader(frames, HEADER_SIZE, TYPE_WINDOW_UPDATE, FLAG_RST, this.id, 0);
+        this.session.sendRawBestEffort(frames);
+      } else {
+        this.session.sendFrameBestEffort(TYPE_WINDOW_UPDATE, FLAG_RST, this.id, 0);
+      }
     }
     this.queue.length = 0;
     this.session.detachStream(this.id);
     this.failWaiters(this.error!);
+  }
+
+  /** @internal */
+  remainingRecvWindow(): number {
+    return this.recvWindow;
   }
 
   /** @internal */
@@ -236,12 +266,8 @@ export class YamuxStream {
 
   private ackConsumed(bytes: number): void {
     this.unackedRecv += bytes;
-    if (
-      this.unackedRecv >= WINDOW_UPDATE_THRESHOLD &&
-      !this.remoteClosed &&
-      !this.localClosed &&
-      this.error === null
-    ) {
+    // Credit receive window even after local FIN (half-closed) until remote FIN/RST closes the read side.
+    if (this.unackedRecv >= WINDOW_UPDATE_THRESHOLD && !this.remoteClosed && this.error === null) {
       const delta = this.unackedRecv;
       this.unackedRecv = 0;
       this.recvWindow += delta;
@@ -256,6 +282,9 @@ export class YamuxStream {
       this.readWaiter = null;
       waiter.cleanup();
       waiter.resolve(null);
+    }
+    if (this.localClosed && this.queue.length === 0) {
+      this.session.detachStream(this.id);
     }
   }
 
@@ -312,7 +341,12 @@ export class YamuxClientSession {
   private readonly hooks: YamuxSessionHooks;
   private readonly streams = new Map<number, YamuxStream>();
   private nextStreamId: number;
-  private pending: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+  private readonly pendingChunks: Array<Uint8Array<ArrayBuffer>> = [];
+  private pendingHeadOffset = 0;
+  private pendingBytes = 0;
+  private readonly headerScratch = new Uint8Array(HEADER_SIZE);
+  private readonly headerView = new DataView(this.headerScratch.buffer);
+  private draining = false;
   private closed = false;
 
   constructor(socket: WebSocket, hooks: YamuxSessionHooks = {}) {
@@ -326,9 +360,13 @@ export class YamuxClientSession {
     return this.closed;
   }
 
+  isDraining(): boolean {
+    return this.draining || this.closed;
+  }
+
   openStream(): YamuxStream {
-    if (this.closed) {
-      throw new Error("Yamux session is closed");
+    if (this.closed || this.draining) {
+      throw new Error("Yamux session is closed or draining");
     }
     if (this.nextStreamId > MAX_CLIENT_STREAM_ID) {
       this.close(GO_AWAY_NORMAL, "Stream ID space exhausted");
@@ -347,28 +385,90 @@ export class YamuxClientSession {
     return this.sendFrameBestEffort(TYPE_PING, FLAG_SYN, 0, opaque >>> 0);
   }
 
+  private peekHeader(): void {
+    let copied = 0;
+    let chunkIdx = 0;
+    let offset = this.pendingHeadOffset;
+    while (copied < HEADER_SIZE) {
+      const chunk = this.pendingChunks[chunkIdx]!;
+      const available = chunk.byteLength - offset;
+      const take = Math.min(HEADER_SIZE - copied, available);
+      this.headerScratch.set(chunk.subarray(offset, offset + take), copied);
+      copied += take;
+      offset += take;
+      if (offset === chunk.byteLength) {
+        chunkIdx += 1;
+        offset = 0;
+      }
+    }
+  }
+
+  private consumeBytes(count: number): Uint8Array<ArrayBuffer> {
+    if (count === 0) return new Uint8Array(0);
+    const first = this.pendingChunks[0]!;
+    if (first.byteLength - this.pendingHeadOffset >= count) {
+      const slice = first.slice(this.pendingHeadOffset, this.pendingHeadOffset + count);
+      this.pendingHeadOffset += count;
+      this.pendingBytes -= count;
+      if (this.pendingHeadOffset === first.byteLength) {
+        this.pendingChunks.shift();
+        this.pendingHeadOffset = 0;
+      }
+      return slice;
+    }
+    const out = new Uint8Array(count);
+    let written = 0;
+    while (written < count) {
+      const chunk = this.pendingChunks[0]!;
+      const available = chunk.byteLength - this.pendingHeadOffset;
+      const take = Math.min(count - written, available);
+      out.set(chunk.subarray(this.pendingHeadOffset, this.pendingHeadOffset + take), written);
+      written += take;
+      this.pendingHeadOffset += take;
+      this.pendingBytes -= take;
+      if (this.pendingHeadOffset === chunk.byteLength) {
+        this.pendingChunks.shift();
+        this.pendingHeadOffset = 0;
+      }
+    }
+    return out;
+  }
+
+  private discardBytes(count: number): void {
+    let remaining = count;
+    while (remaining > 0) {
+      const chunk = this.pendingChunks[0]!;
+      const available = chunk.byteLength - this.pendingHeadOffset;
+      if (available <= remaining) {
+        remaining -= available;
+        this.pendingBytes -= available;
+        this.pendingChunks.shift();
+        this.pendingHeadOffset = 0;
+      } else {
+        this.pendingHeadOffset += remaining;
+        this.pendingBytes -= remaining;
+        remaining = 0;
+      }
+    }
+  }
+
   onBinaryMessage(message: ArrayBuffer): void {
     if (this.closed) return;
     this.hooks.onActivity?.();
 
     const incoming = new Uint8Array(message);
-    let buffer: Uint8Array<ArrayBuffer>;
-    if (this.pending.byteLength > 0) {
-      buffer = new Uint8Array(this.pending.byteLength + incoming.byteLength);
-      buffer.set(this.pending, 0);
-      buffer.set(incoming, this.pending.byteLength);
-    } else {
-      buffer = incoming;
+    if (incoming.byteLength > 0) {
+      this.pendingChunks.push(incoming);
+      this.pendingBytes += incoming.byteLength;
     }
 
-    let offset = 0;
-    while (buffer.byteLength - offset >= HEADER_SIZE) {
-      const view = new DataView(buffer.buffer, buffer.byteOffset + offset, HEADER_SIZE);
-      const version = view.getUint8(0);
-      const type = view.getUint8(1);
-      const flags = view.getUint16(2, false);
-      const streamId = view.getUint32(4, false);
-      const length = view.getUint32(8, false);
+    while (this.pendingBytes >= HEADER_SIZE) {
+      this.peekHeader();
+      const version = this.headerView.getUint8(0);
+      const type = this.headerView.getUint8(1);
+      const flags = this.headerView.getUint16(2, false);
+      const streamId = this.headerView.getUint32(4, false);
+      const length = this.headerView.getUint32(8, false);
 
       if (version !== YAMUX_VERSION || type > TYPE_GO_AWAY) {
         this.close(GO_AWAY_PROTOCOL_ERROR, "Invalid yamux frame header");
@@ -376,30 +476,43 @@ export class YamuxClientSession {
       }
 
       if (type === TYPE_DATA) {
+        if (streamId === 0) {
+          this.close(GO_AWAY_PROTOCOL_ERROR, "Invalid stream ID 0 on data frame");
+          return;
+        }
         if (length > MAX_RECV_FRAME) {
           this.close(GO_AWAY_PROTOCOL_ERROR, "Yamux frame exceeds maximum size");
           return;
         }
-        const frameEnd = offset + HEADER_SIZE + length;
-        if (frameEnd > buffer.byteLength) break;
-        const payload = buffer.slice(offset + HEADER_SIZE, frameEnd);
-        offset = frameEnd;
+        // Validate declared DATA frame length against the stream's remaining window as soon as the header completes.
+        const targetStream = this.streams.get(streamId);
+        if (targetStream && length > targetStream.remainingRecvWindow()) {
+          targetStream.reset("Yamux receive window exceeded");
+          this.close(GO_AWAY_PROTOCOL_ERROR, "Yamux stream receive window exceeded");
+          return;
+        }
+        if (this.pendingBytes < HEADER_SIZE + length) {
+          break;
+        }
+        this.discardBytes(HEADER_SIZE);
+        const payload = this.consumeBytes(length);
         this.handleDataFrame(streamId, flags, payload);
       } else {
-        offset += HEADER_SIZE;
+        this.discardBytes(HEADER_SIZE);
         this.handleControlFrame(type, flags, streamId, length);
       }
 
       if (this.closed) return;
     }
-
-    this.pending = offset < buffer.byteLength ? buffer.slice(offset) : new Uint8Array(0);
   }
 
   handleTransportClosed(reason: string = "Host WebSocket disconnected"): void {
     if (this.closed) return;
     this.closed = true;
-    this.pending = new Uint8Array(0);
+    this.draining = true;
+    this.pendingChunks.length = 0;
+    this.pendingHeadOffset = 0;
+    this.pendingBytes = 0;
     const active = Array.from(this.streams.values());
     this.streams.clear();
     for (const stream of active) {
@@ -431,6 +544,18 @@ export class YamuxClientSession {
   }
 
   /** @internal */
+  sendRawBestEffort(bytes: Uint8Array): boolean {
+    if (this.closed) return false;
+    try {
+      this.socket.send(bytes);
+      return true;
+    } catch {
+      this.handleTransportClosed("Failed to write to host WebSocket");
+      return false;
+    }
+  }
+
+  /** @internal */
   sendFrameBestEffort(type: number, flags: number, streamId: number, length: number): boolean {
     if (this.closed) return false;
     try {
@@ -445,17 +570,21 @@ export class YamuxClientSession {
   /** @internal */
   detachStream(streamId: number): void {
     this.streams.delete(streamId);
+    if (this.draining && !this.closed && this.streams.size === 0) {
+      this.finalizeTransportClose(1000, "Host GoAway drained");
+    }
   }
 
-  private handleDataFrame(
-    streamId: number,
-    flags: number,
-    payload: Uint8Array<ArrayBuffer>,
-  ): void {
-    if (streamId === 0) {
-      this.close(GO_AWAY_PROTOCOL_ERROR, "Invalid stream ID 0 on data frame");
-      return;
+  private finalizeTransportClose(wsCode: number, reason: string): void {
+    this.handleTransportClosed(reason);
+    try {
+      this.socket.close(wsCode, reason);
+    } catch {
+      // Socket may already be closed.
     }
+  }
+
+  private handleDataFrame(streamId: number, flags: number, payload: Uint8Array<ArrayBuffer>): void {
     const stream = this.streams.get(streamId);
     if (!stream) {
       if ((flags & (FLAG_FIN | FLAG_RST)) === 0) {
@@ -476,7 +605,15 @@ export class YamuxClientSession {
       return;
     }
     if (type === TYPE_GO_AWAY) {
-      this.handleTransportClosed("Host sent GoAway");
+      if (length === GO_AWAY_NORMAL) {
+        // Stop accepting new streams, let in-flight exchanges finish, then close the WebSocket cleanly.
+        this.draining = true;
+        if (this.streams.size === 0) {
+          this.finalizeTransportClose(1000, "Host sent normal GoAway");
+        }
+      } else {
+        this.finalizeTransportClose(1002, `Host sent error GoAway (${length})`);
+      }
       return;
     }
     if (type === TYPE_WINDOW_UPDATE) {
@@ -485,7 +622,13 @@ export class YamuxClientSession {
         return;
       }
       const stream = this.streams.get(streamId);
-      if (!stream) return;
+      if (!stream) {
+        // Explicitly reject unsupported peer-initiated SYN streams so the peer does not hang waiting.
+        if ((flags & FLAG_SYN) !== 0) {
+          this.sendFrameBestEffort(TYPE_WINDOW_UPDATE, FLAG_RST, streamId, 0);
+        }
+        return;
+      }
       stream.onRemoteWindowUpdate(length, flags);
     }
   }
