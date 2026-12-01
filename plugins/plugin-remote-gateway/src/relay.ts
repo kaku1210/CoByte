@@ -8,11 +8,19 @@ import { Server, type Stream } from "yamux-js";
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
 import { RemoteError, type RemoteGateway } from "./index.ts";
 
+export interface RelayTunnelState {
+  readonly state: "connecting" | "connected" | "reconnecting" | "disconnected" | "error";
+  readonly url: string;
+  readonly lastError?: string;
+  readonly connectedAt?: number;
+}
+
 export interface RelayOptions {
   url: string;
   hostToken: string;
   routeToken: string;
   authorizeEgress: (url: string) => Promise<void>;
+  onStateChange?: (state: RelayTunnelState) => void;
 }
 const maxBody = 512 * 1024;
 const maxHeaders = 8192;
@@ -213,18 +221,52 @@ export async function connectRelay(
   gateway: RemoteGateway,
   signal: AbortSignal,
 ) {
-  const first = await dial(options, gateway, signal);
+  const report = (
+    state: RelayTunnelState["state"],
+    extra?: { readonly lastError?: string; readonly connectedAt?: number },
+  ) => {
+    options.onStateChange?.({
+      state,
+      url: options.url,
+      ...(extra?.lastError !== undefined ? { lastError: extra.lastError } : {}),
+      ...(extra?.connectedAt !== undefined ? { connectedAt: extra.connectedAt } : {}),
+    });
+  };
+  const onAbort = () => report("disconnected");
+  signal.addEventListener("abort", onAbort, { once: true });
+  report("connecting");
+  let first: { closed: Promise<void> };
+  try {
+    first = await dial(options, gateway, signal);
+  } catch (error) {
+    signal.removeEventListener("abort", onAbort);
+    if (!signal.aborted) {
+      report("error", { lastError: error instanceof Error ? error.message : String(error) });
+    }
+    throw error;
+  }
+  // @effect-diagnostics-next-line globalDate:off -- Wall-clock timestamp for local operator telemetry.
+  report("connected", { connectedAt: Date.now() });
   void (async () => {
     let connection = first;
     while (!signal.aborted) {
       await connection.closed;
+      if (signal.aborted) break;
+      report("reconnecting");
       let backoff = 1000;
       while (!signal.aborted) {
         await NodeTimersPromises.setTimeout(backoff, undefined, { signal });
         try {
           connection = await dial(options, gateway, signal);
+          // @effect-diagnostics-next-line globalDate:off -- Wall-clock timestamp for local operator telemetry.
+          report("connected", { connectedAt: Date.now() });
           break;
-        } catch {
+        } catch (error) {
+          if (!signal.aborted) {
+            report("reconnecting", {
+              lastError: error instanceof Error ? error.message : String(error),
+            });
+          }
           backoff = Math.min(30_000, backoff * 2);
         }
       }

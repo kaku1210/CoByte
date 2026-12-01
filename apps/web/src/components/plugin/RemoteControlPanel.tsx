@@ -4,16 +4,45 @@ import {
   RemoteControlStatus,
   remoteControlEndpoint,
   type RemoteControlAction,
+  type RemoteControlRelayStatus,
 } from "@cobyte/contracts";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 import { useNowSecond } from "~/hooks/useNowSecond";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { QRCodeSvg } from "../ui/qr-code";
 
 const decodeStatus = Schema.decodeUnknownSync(RemoteControlStatus);
 const decodeInvitation = Schema.decodeUnknownSync(RemoteControlInvitation);
+
+function relayBadgeVariant(
+  relay: RemoteControlRelayStatus,
+): "success" | "warning" | "error" | "outline" {
+  switch (relay.state) {
+    case "connected":
+      return "success";
+    case "connecting":
+    case "reconnecting":
+      return "warning";
+    case "error":
+      return "error";
+    case "disabled":
+    case "disconnected":
+      return "outline";
+  }
+}
+
+async function copyPairingText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function postLocalControl(
   action: RemoteControlAction,
@@ -49,6 +78,11 @@ export function RemoteControlPanel() {
   const [failed, setFailed] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [missingOrigin, setMissingOrigin] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [relayConfigOpen, setRelayConfigOpen] = useState(false);
+  const [relayUrlDraft, setRelayUrlDraft] = useState("");
+  const [relayHostTokenDraft, setRelayHostTokenDraft] = useState("");
+  const [relayConfigSaved, setRelayConfigSaved] = useState(false);
   const read = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
 
@@ -123,24 +157,88 @@ export function RemoteControlPanel() {
         url.hash = offer.fragment;
         setInvitation(url.href);
       } else {
-        setStatus(decodeStatus(data));
+        const nextStatus = decodeStatus(data);
+        setStatus(nextStatus);
         if (action.action === "pause" || action.action === "confirm") setInvitation("");
+        if (action.action === "configure-relay") {
+          setRelayHostTokenDraft("");
+          setRelayConfigSaved(true);
+        }
       }
     } catch {
       if (!controller.signal.aborted) setFailed(true);
-    } finally {
-      if (mutation.current === controller) {
-        if (!controller.signal.aborted) setBusy(false);
-        mutation.current = null;
-      }
+    }
+    if (mutation.current === controller) {
+      if (!controller.signal.aborted) setBusy(false);
+      mutation.current = null;
     }
   };
 
+  const openRelayConfig = () => {
+    setRelayUrlDraft(status?.relay?.url ?? "");
+    setRelayHostTokenDraft("");
+    setRelayConfigSaved(false);
+    setRelayConfigOpen((prev) => !prev);
+  };
+
+  const saveRelayConfig = () => {
+    setRelayConfigSaved(false);
+    const trimmedUrl = relayUrlDraft.trim();
+    const trimmedToken = relayHostTokenDraft.trim();
+    void run({
+      action: "configure-relay",
+      relayUrl: trimmedUrl.length > 0 ? trimmedUrl : null,
+      ...(trimmedToken.length > 0 ? { hostToken: trimmedToken } : {}),
+    });
+  };
+
+  const clearRelayConfig = () => {
+    setRelayUrlDraft("");
+    setRelayHostTokenDraft("");
+    setRelayConfigSaved(false);
+    void run({ action: "configure-relay", relayUrl: null, clearHostToken: true });
+  };
+
+  const handleCopyInvitation = async () => {
+    if (!invitation) return;
+    const copied = await copyPairingText(invitation);
+    if (copied) {
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2_000);
+    }
+  };
+
+  const relayStatus = status?.relay;
+  const relayStateLabel =
+    relayStatus?.state === "connected"
+      ? gt("Relay connected")
+      : relayStatus?.state === "connecting"
+        ? gt("Relay connecting…")
+        : relayStatus?.state === "reconnecting"
+          ? gt("Relay reconnecting…")
+          : relayStatus?.state === "error"
+            ? gt("Relay error")
+            : relayStatus?.configured
+              ? gt("Relay configured")
+              : gt("Direct mode");
+
   return (
     <section className="flex flex-col gap-2" aria-label={gt("Remote access")}>
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium">{gt("Remote access")}</h3>
-        <div className="flex gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-xs font-medium">{gt("Remote access")}</h3>
+          {relayStatus ? (
+            <Badge size="sm" variant={relayBadgeVariant(relayStatus)}>
+              {relayStateLabel}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {status ? (
+            <Button size="xs" variant="ghost" disabled={busy} onClick={openRelayConfig}>
+              {relayConfigOpen ? gt("Hide relay settings") : gt("Configure relay")}
+            </Button>
+          ) : null}
           {status?.enabled && (
             <Button
               size="xs"
@@ -161,6 +259,72 @@ export function RemoteControlPanel() {
           </Button>
         </div>
       </div>
+      {relayStatus?.url ? (
+        <p className="truncate font-mono text-2xs text-muted-foreground">{relayStatus.url}</p>
+      ) : null}
+      {relayStatus?.lastError ? (
+        <p className="text-xs text-destructive">{relayStatus.lastError}</p>
+      ) : null}
+      {relayConfigOpen ? (
+        <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
+          <p className="text-2xs text-muted-foreground">
+            {gt(
+              "Connect this host to a self-hosted cobyte-relay server so your remote PC CoByte Desktop or mobile browser can pair over zero-knowledge E2EE.",
+            )}
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-2xs font-medium text-foreground">{gt("Relay WSS URL")}</span>
+              <Input
+                size="sm"
+                value={relayUrlDraft}
+                onChange={(event) => setRelayUrlDraft(event.target.value)}
+                placeholder="wss://relay.example.com"
+                disabled={busy}
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-2xs font-medium text-foreground">
+                {relayStatus?.hasHostToken
+                  ? gt("Operator host token (saved)")
+                  : gt("Operator host token")}
+              </span>
+              <Input
+                size="sm"
+                type="password"
+                value={relayHostTokenDraft}
+                onChange={(event) => setRelayHostTokenDraft(event.target.value)}
+                placeholder={
+                  relayStatus?.hasHostToken
+                    ? gt("Leave blank to keep saved token")
+                    : gt("32–256 character secret token")
+                }
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-2xs text-muted-foreground">
+              {relayConfigSaved
+                ? gt("Relay settings saved securely.")
+                : gt("Stored in the host secret store; never exposed in pairing links.")}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {relayStatus?.configured || relayStatus?.hasHostToken ? (
+                <Button size="xs" variant="ghost" disabled={busy} onClick={clearRelayConfig}>
+                  {gt("Clear relay")}
+                </Button>
+              ) : null}
+              <Button size="xs" variant="outline" disabled={busy} onClick={saveRelayConfig}>
+                {gt("Save relay")}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {(failed || unavailable) && (
         <p role="alert" className="text-xs text-destructive">
           {gt("Remote access request failed.")}
@@ -174,13 +338,18 @@ export function RemoteControlPanel() {
       {invitation && (
         <div className="flex flex-col items-start gap-2">
           <QRCodeSvg value={invitation} size={176} title={gt("Pair device")} />
-          <input
-            aria-label={gt("Pairing link")}
-            readOnly
-            value={invitation}
-            onFocus={(event) => event.currentTarget.select()}
-            className="w-full text-xs"
-          />
+          <div className="flex w-full items-center gap-2">
+            <input
+              aria-label={gt("Pairing link")}
+              readOnly
+              value={invitation}
+              onFocus={(event) => event.currentTarget.select()}
+              className="w-full text-xs"
+            />
+            <Button size="xs" variant="outline" onClick={() => void handleCopyInvitation()}>
+              {copiedLink ? gt("Copied") : gt("Copy link")}
+            </Button>
+          </div>
         </div>
       )}
       {status?.enabled && status.devices.length === 0 && (

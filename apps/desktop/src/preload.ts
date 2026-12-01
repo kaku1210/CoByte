@@ -6,6 +6,7 @@ import type {
   DesktopPreviewPointerEvent,
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
+  DesktopRelayConnectorEvent,
   DesktopSnapShotEvent,
 } from "@cobyte/contracts";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
@@ -588,6 +589,44 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.on(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
       return () =>
         ipcRenderer.removeListener(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
+    },
+  },
+  relayConnector: {
+    listConnections: () => ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_LIST_CHANNEL),
+    beginPairing: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_PAIR_BEGIN_CHANNEL, input),
+    confirmPairing: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_PAIR_CONFIRM_CHANNEL, input),
+    cancelPairing: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_PAIR_CANCEL_CHANNEL, input),
+    reconnect: (input) => ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_RECONNECT_CHANNEL, input),
+    disconnect: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_DISCONNECT_CHANNEL, input),
+    removeConnection: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_REMOVE_CHANNEL, input),
+    syncShell: (input) => ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_SYNC_SHELL_CHANNEL, input),
+    syncThread: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_SYNC_THREAD_CHANNEL, input),
+    startThreadStream: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_STREAM_START_CHANNEL, input),
+    stopThreadStream: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_STREAM_STOP_CHANNEL, input),
+    sendMessage: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_SEND_MESSAGE_CHANNEL, input),
+    createThread: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_CREATE_THREAD_CHANNEL, input),
+    respondApproval: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_RESPOND_APPROVAL_CHANNEL, input),
+    respondQuestion: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_RESPOND_QUESTION_CHANNEL, input),
+    onEvent: (listener) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        listener(payload as DesktopRelayConnectorEvent);
+      };
+      ipcRenderer.on(IpcChannels.RELAY_CONNECTOR_EVENT_CHANNEL, wrappedListener);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.RELAY_CONNECTOR_EVENT_CHANNEL, wrappedListener);
     },
   },
 } satisfies DesktopBridge);

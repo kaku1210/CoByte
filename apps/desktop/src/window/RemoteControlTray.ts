@@ -82,6 +82,18 @@ export const installRemoteControlTray = Effect.gen(function* () {
           click: () => act({ action: "pause" }),
         },
       ];
+      if (status.enabled && status.relay?.configured) {
+        const relayLabel =
+          status.relay.state === "connected"
+            ? m(msg("Relay connected"))
+            : status.relay.state === "reconnecting"
+              ? m(msg("Relay reconnecting"))
+              : m(msg("Relay disconnected"));
+        items.push({
+          label: status.relay.url ? `${relayLabel} · ${status.relay.url}` : relayLabel,
+          enabled: false,
+        });
+      }
       for (const device of status.devices) {
         const activity =
           device.state === "pending"

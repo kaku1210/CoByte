@@ -1,0 +1,712 @@
+import type {
+  DesktopRelayCard,
+  DesktopRelayConnectionSummary,
+  DesktopRelayShellSnapshot,
+  DesktopRelayThreadSnapshot,
+} from "@cobyte/contracts";
+import { T, useGT } from "gt-react";
+import {
+  MessageSquarePlusIcon,
+  RadioIcon,
+  RefreshCwIcon,
+  SendIcon,
+  ShieldCheckIcon,
+} from "lucide-react";
+import { type KeyboardEvent, useEffect, useState } from "react";
+
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { ScrollArea } from "../ui/scroll-area";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Textarea } from "../ui/textarea";
+
+function readErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
+}
+
+function QuestionCard({
+  card,
+  disabled,
+  onSubmit,
+}: {
+  readonly card: DesktopRelayCard;
+  readonly disabled: boolean;
+  readonly onSubmit: (requestId: string, answers: Record<string, string>) => void;
+}) {
+  const gt = useGT();
+  const questions = card.questions ?? [];
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+
+  const allAnswered =
+    questions.length > 0 &&
+    questions.every((question) => (answers[question.id] ?? "").trim().length > 0);
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+      <div className="font-medium text-foreground">{card.text}</div>
+      {questions.map((question) => (
+        <div key={question.id} className="flex flex-col gap-1.5">
+          <span className="text-muted-foreground">{question.text}</span>
+          {question.options.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {question.options.map((option) => (
+                <Button
+                  key={option}
+                  type="button"
+                  size="xs"
+                  variant={answers[question.id] === option ? "default" : "outline"}
+                  disabled={disabled}
+                  onClick={() =>
+                    setAnswers((prev) => ({
+                      ...prev,
+                      [question.id]: option,
+                    }))
+                  }
+                >
+                  {option}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          <Input
+            size="sm"
+            value={answers[question.id] ?? ""}
+            onChange={(event) =>
+              setAnswers((prev) => ({
+                ...prev,
+                [question.id]: event.target.value,
+              }))
+            }
+            placeholder={gt("Type your answer…")}
+            disabled={disabled}
+          />
+        </div>
+      ))}
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          size="xs"
+          variant="default"
+          disabled={disabled || !allAnswered}
+          onClick={() => onSubmit(card.id, answers)}
+        >
+          {gt("Submit answer")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function CoByteRelayWorkspaceDialog({
+  connection,
+  open,
+  onOpenChange,
+}: {
+  readonly connection: DesktopRelayConnectionSummary | null;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  const gt = useGT();
+  const relayConnector = window.desktopBridge?.relayConnector;
+  const connectionId = connection?.connectionId ?? null;
+  const isReadOnly = connection?.access === "read";
+
+  const [shellState, setShellState] = useState<{
+    readonly key: string;
+    readonly shell: DesktopRelayShellSnapshot | null;
+    readonly error: string | null;
+  } | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("all");
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [threadState, setThreadState] = useState<{
+    readonly key: string;
+    readonly thread: DesktopRelayThreadSnapshot | null;
+    readonly error: string | null;
+  } | null>(null);
+  const [draft, setDraft] = useState("");
+  const [creatingThread, setCreatingThread] = useState(false);
+  const [newThreadTitle, setNewThreadTitle] = useState("");
+  const [refreshingShell, setRefreshingShell] = useState(false);
+  const [refreshingThread, setRefreshingThread] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const shellKey = open && connectionId ? connectionId : null;
+  const shell = shellKey !== null && shellState?.key === shellKey ? shellState.shell : null;
+  const effectiveThreadId =
+    selectedThreadId && (shell?.threads.some((item) => item.id === selectedThreadId) ?? true)
+      ? selectedThreadId
+      : (shell?.threads[0]?.id ?? null);
+  const threadKey =
+    open && connectionId && effectiveThreadId ? `${connectionId}:${effectiveThreadId}` : null;
+  const thread = threadKey !== null && threadState?.key === threadKey ? threadState.thread : null;
+  const loadingShell = refreshingShell || (shellKey !== null && shellState?.key !== shellKey);
+  const loadingThread = refreshingThread || (threadKey !== null && threadState?.key !== threadKey);
+  const errorMessage =
+    actionError ??
+    (shellKey !== null && shellState?.key === shellKey ? shellState.error : null) ??
+    (threadKey !== null && threadState?.key === threadKey ? threadState.error : null);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Synchronize initial shell snapshot with the main-process relay connector when the dialog opens.
+  useEffect(() => {
+    if (!shellKey || !connectionId || !relayConnector) return;
+    let active = true;
+    void relayConnector
+      .syncShell({ connectionId, force: true })
+      .then((nextShell) => {
+        if (!active) return;
+        setShellState({ key: shellKey, shell: nextShell, error: null });
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setShellState({
+          key: shellKey,
+          shell: null,
+          error: readErrorMessage(error, gt("Could not load remote threads.")),
+        });
+      });
+
+    return () => {
+      active = false;
+      void relayConnector.stopThreadStream({ connectionId }).catch(() => undefined);
+    };
+  }, [shellKey, connectionId, relayConnector, gt]);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Subscribe to live IPC shell and thread updates pushed by the main-process relay connector.
+  useEffect(() => {
+    if (!shellKey || !connectionId || !relayConnector) return;
+    return relayConnector.onEvent((event) => {
+      if (event.type === "shell-updated" && event.connectionId === connectionId) {
+        setShellState({ key: shellKey, shell: event.shell, error: null });
+      } else if (
+        event.type === "thread-updated" &&
+        event.connectionId === connectionId &&
+        event.threadId === effectiveThreadId &&
+        threadKey !== null
+      ) {
+        setThreadState({ key: threadKey, thread: event.thread, error: null });
+      }
+    });
+  }, [shellKey, threadKey, connectionId, relayConnector, effectiveThreadId]);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Fetch the selected remote thread history whenever selection changes.
+  useEffect(() => {
+    if (!threadKey || !connectionId || !effectiveThreadId || !relayConnector) return;
+    let active = true;
+    void relayConnector
+      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .then((nextThread) => {
+        if (!active) return;
+        setThreadState({ key: threadKey, thread: nextThread, error: null });
+        if (nextThread.running) {
+          void relayConnector
+            .startThreadStream({ connectionId, threadId: effectiveThreadId })
+            .catch(() => undefined);
+        } else {
+          void relayConnector.stopThreadStream({ connectionId }).catch(() => undefined);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setThreadState({
+          key: threadKey,
+          thread: null,
+          error: readErrorMessage(error, gt("Could not load remote conversation.")),
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [threadKey, connectionId, effectiveThreadId, relayConnector, gt]);
+
+  const handleRefresh = async () => {
+    if (!shellKey || !connectionId || !relayConnector) return;
+    setActionError(null);
+    setRefreshingShell(true);
+    const shellResult = await relayConnector
+      .syncShell({ connectionId, force: true })
+      .then((value) => ({ ok: true as const, value }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setRefreshingShell(false);
+    if (!shellResult.ok) {
+      setActionError(readErrorMessage(shellResult.error, gt("Could not refresh remote host.")));
+      return;
+    }
+    setShellState({ key: shellKey, shell: shellResult.value, error: null });
+    if (effectiveThreadId && threadKey) {
+      setRefreshingThread(true);
+      const threadResult = await relayConnector
+        .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+        .then((value) => ({ ok: true as const, value }))
+        .catch((error: unknown) => ({ ok: false as const, error }));
+      setRefreshingThread(false);
+      if (threadResult.ok) {
+        setThreadState({ key: threadKey, thread: threadResult.value, error: null });
+      } else {
+        setActionError(
+          readErrorMessage(threadResult.error, gt("Could not load remote conversation.")),
+        );
+      }
+    }
+  };
+
+  const handleLoadOlder = async () => {
+    if (
+      !threadKey ||
+      !connectionId ||
+      !effectiveThreadId ||
+      !thread?.historyCursor ||
+      !relayConnector
+    ) {
+      return;
+    }
+    setRefreshingThread(true);
+    setActionError(null);
+    const result = await relayConnector
+      .syncThread({
+        connectionId,
+        threadId: effectiveThreadId,
+        historyCursor: thread.historyCursor,
+      })
+      .then((value) => ({ ok: true as const, value }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setRefreshingThread(false);
+    if (result.ok) {
+      setThreadState({ key: threadKey, thread: result.value, error: null });
+    } else {
+      setActionError(readErrorMessage(result.error, gt("Could not load older messages.")));
+    }
+  };
+
+  const handleSendMessage = async () => {
+    const trimmed = draft.trim();
+    if (
+      !threadKey ||
+      !connectionId ||
+      !effectiveThreadId ||
+      !trimmed ||
+      !relayConnector ||
+      isReadOnly
+    ) {
+      return;
+    }
+    setSending(true);
+    setActionError(null);
+    const result = await relayConnector
+      .sendMessage({ connectionId, threadId: effectiveThreadId, text: trimmed })
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setSending(false);
+    if (!result.ok) {
+      setActionError(readErrorMessage(result.error, gt("Could not send message.")));
+      return;
+    }
+    setDraft("");
+    const refreshed = await relayConnector
+      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .catch(() => null);
+    if (refreshed) {
+      setThreadState({ key: threadKey, thread: refreshed, error: null });
+      if (refreshed.running) {
+        void relayConnector
+          .startThreadStream({ connectionId, threadId: effectiveThreadId })
+          .catch(() => undefined);
+      }
+    }
+  };
+
+  const handleCreateThread = async () => {
+    if (!shellKey || !connectionId || !relayConnector || isReadOnly) return;
+    const projectId =
+      selectedProjectId !== "all" ? selectedProjectId : (shell?.projects[0]?.id ?? null);
+    if (!projectId) return;
+    setSending(true);
+    setActionError(null);
+    const result = await relayConnector
+      .createThread({
+        connectionId,
+        projectId,
+        ...(newThreadTitle.trim().length > 0 ? { title: newThreadTitle.trim() } : {}),
+      })
+      .then((value) => ({ ok: true as const, value }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setSending(false);
+    if (!result.ok) {
+      setActionError(readErrorMessage(result.error, gt("Could not create remote thread.")));
+      return;
+    }
+    setCreatingThread(false);
+    setNewThreadTitle("");
+    const nextShell = await relayConnector
+      .syncShell({ connectionId, force: true })
+      .catch(() => null);
+    if (nextShell) setShellState({ key: shellKey, shell: nextShell, error: null });
+    setSelectedThreadId(result.value.threadId);
+  };
+
+  const handleApproval = async (requestId: string, decision: "allow" | "deny") => {
+    if (!threadKey || !connectionId || !effectiveThreadId || !relayConnector || isReadOnly) return;
+    setSending(true);
+    setActionError(null);
+    const result = await relayConnector
+      .respondApproval({ connectionId, threadId: effectiveThreadId, requestId, decision })
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setSending(false);
+    if (!result.ok) {
+      setActionError(readErrorMessage(result.error, gt("Could not submit approval decision.")));
+      return;
+    }
+    const nextThread = await relayConnector
+      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .catch(() => null);
+    if (nextThread) setThreadState({ key: threadKey, thread: nextThread, error: null });
+  };
+
+  const handleQuestion = async (requestId: string, answers: Record<string, string>) => {
+    if (!threadKey || !connectionId || !effectiveThreadId || !relayConnector || isReadOnly) return;
+    setSending(true);
+    setActionError(null);
+    const result = await relayConnector
+      .respondQuestion({ connectionId, threadId: effectiveThreadId, requestId, answers })
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setSending(false);
+    if (!result.ok) {
+      setActionError(readErrorMessage(result.error, gt("Could not submit answer.")));
+      return;
+    }
+    const nextThread = await relayConnector
+      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .catch(() => null);
+    if (nextThread) setThreadState({ key: threadKey, thread: nextThread, error: null });
+  };
+
+  const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void handleSendMessage();
+    }
+  };
+
+  const projects = shell?.projects ?? [];
+  const allThreads = shell?.threads ?? [];
+  const visibleThreads =
+    selectedProjectId === "all"
+      ? allThreads
+      : allThreads.filter((item) => item.projectId === selectedProjectId);
+  const selectedThreadMeta = allThreads.find((item) => item.id === effectiveThreadId) ?? null;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup className="max-h-[85dvh] sm:max-w-4xl">
+        <DialogHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+            <div className="min-w-0">
+              <DialogTitle>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="truncate">{connection?.label ?? gt("Remote CoByte Host")}</span>
+                  <Badge size="sm" variant="success">
+                    <ShieldCheckIcon className="size-3" />
+                    <T>E2EE</T>
+                  </Badge>
+                  {connection?.access ? (
+                    <Badge size="sm" variant="outline">
+                      {connection.access === "read" ? gt("Read only") : gt("Conversation")}
+                    </Badge>
+                  ) : null}
+                </span>
+              </DialogTitle>
+              <DialogDescription>
+                <span className="block truncate font-mono text-xs">
+                  {connection?.endpointOrigin ?? ""}
+                </span>
+              </DialogDescription>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={loadingShell || loadingThread}
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCwIcon className="size-3" />
+              {gt("Refresh")}
+            </Button>
+          </div>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-3">
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
+            <div className="grid min-h-[26rem] gap-3 sm:grid-cols-[15rem_minmax(0,1fr)]">
+              <div className="flex min-h-0 flex-col gap-2 rounded-lg border border-border/70 p-2.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <Select
+                    value={selectedProjectId}
+                    onValueChange={(value) => {
+                      if (typeof value === "string") setSelectedProjectId(value);
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="min-w-0 flex-1"
+                      aria-label={gt("Filter by project")}
+                    >
+                      <SelectValue>
+                        {selectedProjectId === "all"
+                          ? gt("All projects")
+                          : (projects.find((project) => project.id === selectedProjectId)?.title ??
+                            gt("All projects"))}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false}>
+                      <SelectItem hideIndicator value="all">
+                        {gt("All projects")}
+                      </SelectItem>
+                      {projects.map((project) => (
+                        <SelectItem hideIndicator key={project.id} value={project.id}>
+                          {project.title}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {!isReadOnly && projects.length > 0 ? (
+                    <Button
+                      size="icon-xs"
+                      variant="outline"
+                      aria-label={gt("New remote thread")}
+                      onClick={() => setCreatingThread((prev) => !prev)}
+                    >
+                      <MessageSquarePlusIcon className="size-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+                {creatingThread ? (
+                  <div className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-muted/20 p-2">
+                    <Input
+                      size="sm"
+                      value={newThreadTitle}
+                      onChange={(event) => setNewThreadTitle(event.target.value)}
+                      placeholder={gt("Thread title (optional)")}
+                      disabled={sending}
+                    />
+                    <div className="flex justify-end gap-1">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={sending}
+                        onClick={() => setCreatingThread(false)}
+                      >
+                        <T>Cancel</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="default"
+                        disabled={sending}
+                        onClick={() => void handleCreateThread()}
+                      >
+                        {gt("Create")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+                <ScrollArea className="max-h-[22rem] flex-1">
+                  <div className="flex flex-col gap-1">
+                    {visibleThreads.length === 0 ? (
+                      <p className="px-2 py-4 text-xs text-muted-foreground">
+                        {loadingShell ? gt("Loading threads…") : gt("No remote threads yet.")}
+                      </p>
+                    ) : (
+                      visibleThreads.map((item) => {
+                        const active = item.id === effectiveThreadId;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={
+                              active
+                                ? "flex items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-2 text-left text-xs font-medium text-foreground"
+                                : "flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+                            }
+                            onClick={() => {
+                              setActionError(null);
+                              setSelectedThreadId(item.id);
+                            }}
+                          >
+                            <span className="min-w-0 truncate">{item.title || item.id}</span>
+                            {item.running ? (
+                              <span
+                                role="status"
+                                aria-label={gt("Running")}
+                                className="size-2 shrink-0 rounded-full bg-success"
+                              />
+                            ) : null}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </ScrollArea>
+              </div>
+
+              <div className="flex min-h-0 flex-col gap-2 rounded-lg border border-border/70 p-3">
+                <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2">
+                  <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                    {selectedThreadMeta?.title ?? gt("Select a remote thread")}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {connection?.streamingThreadId &&
+                    connection.streamingThreadId === effectiveThreadId ? (
+                      <Badge size="sm" variant="info">
+                        <RadioIcon className="size-3" />
+                        {gt("Live stream")}
+                      </Badge>
+                    ) : null}
+                    {thread?.historyCursor ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={loadingThread}
+                        onClick={() => void handleLoadOlder()}
+                      >
+                        {gt("Load older")}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <ScrollArea className="max-h-[18rem] flex-1">
+                  <div className="flex flex-col gap-2 pr-2">
+                    {!effectiveThreadId ? (
+                      <p className="py-8 text-center text-xs text-muted-foreground">
+                        {gt("Choose a thread on the left to inspect or send encrypted messages.")}
+                      </p>
+                    ) : loadingThread && !thread ? (
+                      <p className="py-8 text-center text-xs text-muted-foreground">
+                        {gt("Loading encrypted messages…")}
+                      </p>
+                    ) : thread && thread.messages.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-muted-foreground">
+                        {gt("No messages in this thread yet.")}
+                      </p>
+                    ) : (
+                      thread?.messages.map((message) => (
+                        <div
+                          key={message.id}
+                          className={
+                            message.role === "user"
+                              ? "ml-8 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs text-foreground"
+                              : "mr-4 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs text-foreground"
+                          }
+                        >
+                          <div className="mb-1 text-2xs font-medium uppercase text-muted-foreground">
+                            {message.role === "user" ? gt("You") : message.role}
+                          </div>
+                          <p className="whitespace-pre-wrap break-words">{message.text}</p>
+                          {message.attachments && message.attachments.length > 0 ? (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {message.attachments.map((attachment) => (
+                                <Badge key={attachment.id} size="sm" variant="outline">
+                                  {attachment.name ?? attachment.mimeType}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))
+                    )}
+
+                    {thread?.cards.map((card) =>
+                      card.kind === "approval" ? (
+                        <div
+                          key={card.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/8 p-3 text-xs"
+                        >
+                          <span className="min-w-0 flex-1 text-foreground">{card.text}</span>
+                          {!isReadOnly ? (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={sending}
+                                onClick={() => void handleApproval(card.id, "deny")}
+                              >
+                                {gt("Deny")}
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="default"
+                                disabled={sending}
+                                onClick={() => void handleApproval(card.id, "allow")}
+                              >
+                                {gt("Allow")}
+                              </Button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <QuestionCard
+                          key={card.id}
+                          card={card}
+                          disabled={sending || isReadOnly}
+                          onSubmit={(requestId, answers) => void handleQuestion(requestId, answers)}
+                        />
+                      ),
+                    )}
+                  </div>
+                </ScrollArea>
+
+                {effectiveThreadId ? (
+                  isReadOnly ? (
+                    <p className="text-xs text-muted-foreground">
+                      {gt(
+                        "This pairing has read-only access. Re-pair with Conversation access to send messages.",
+                      )}
+                    </p>
+                  ) : (
+                    <div className="flex items-end gap-2 pt-1">
+                      <Textarea
+                        size="sm"
+                        rows={2}
+                        value={draft}
+                        onChange={(event) => setDraft(event.target.value)}
+                        onKeyDown={handleComposerKeyDown}
+                        placeholder={gt("Send an E2EE message to this remote CoByte host…")}
+                        disabled={sending || connection?.phase !== "connected"}
+                      />
+                      <Button
+                        size="sm"
+                        variant="default"
+                        disabled={
+                          sending || connection?.phase !== "connected" || draft.trim().length === 0
+                        }
+                        onClick={() => void handleSendMessage()}
+                      >
+                        <SendIcon className="size-3.5" />
+                        {gt("Send")}
+                      </Button>
+                    </div>
+                  )
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}

@@ -15,6 +15,7 @@
     "@cobyte/contracts": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/ssh": "workspace:*",
+    "@cobyte/surface-bridge": "workspace:*",
     "@cobyte/tailscale": "workspace:*",
     "@crowecawcaw/xa11y": "0.15.4",
     "@effect/platform-node": "catalog:",

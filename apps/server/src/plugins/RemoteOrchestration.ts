@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
   MessageId,
+  ProjectId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
@@ -107,6 +108,11 @@ export function makeRemoteOrchestration(
   events: OrchestrationEventStore["Service"],
   projects: ProjectStoreV2["Service"],
   attachmentsDir: string,
+  hostInfo?: () => Promise<{
+    readonly environmentId: string;
+    readonly label: string;
+    readonly serverVersion?: string;
+  }>,
 ) {
   const dispatch = async (op: string, input: unknown, context: { signal: AbortSignal }) => {
     const params = record(input);
@@ -150,6 +156,55 @@ export function makeRemoteOrchestration(
       }
       const snapshot = await run(orchestrator.getShellSnapshot());
       return { seq, projects: catalog, threads: snapshot.threads.map(shellRow) };
+    }
+
+    if (op === "thread.create") {
+      const projectId = ProjectId.make(field(params.projectId));
+      const rawId = field(params.commandId);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId))
+        throw new Error("Invalid command ID.");
+      const commandId = CommandId.make(rawId);
+      const shells = await run(projects.listShells());
+      const project = shells.find((entry) => entry.id === projectId);
+      if (!project) throw new Error("Unknown project.");
+      let modelSelection = project.defaultModelSelection;
+      if (!modelSelection) {
+        const snapshot = await run(orchestrator.getShellSnapshot());
+        const existingThread = snapshot.threads.find((entry) => entry.projectId === projectId);
+        modelSelection = existingThread?.modelSelection ?? null;
+      }
+      if (!modelSelection) throw new Error("Project has no default model configured on the host.");
+      const threadId = ThreadId.make(`remote-${rawId}`);
+      const title =
+        typeof params.title === "string" && params.title.trim().length > 0
+          ? field(params.title.trim(), 200)
+          : "New thread";
+      const creationSource = params.source === "web" ? "web" : "mobile";
+      const created = await run(
+        orchestrator
+          .dispatch({
+            type: "thread.create",
+            commandId,
+            threadId,
+            projectId,
+            title,
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource,
+          })
+          .pipe(
+            Effect.provideService(DispatchModeLimit, {
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+            }),
+            Effect.map((result) => ({ threadId, seq: result.sequence })),
+          ),
+      );
+      return created;
     }
 
     const threadId = ThreadId.make(field(params.threadId));
@@ -247,7 +302,7 @@ export function makeRemoteOrchestration(
       return send({
         type: "message.dispatch",
         createdBy: "user",
-        creationSource: "mobile",
+        creationSource: params.source === "web" ? "web" : "mobile",
         commandId,
         threadId,
         messageId: MessageId.make(rawId),
@@ -338,5 +393,5 @@ export function makeRemoteOrchestration(
       revision: JSON.stringify([attachmentId, stat.size, stat.mtimeMs, stat.ctimeMs]),
     };
   }
-  return { dispatch, stream, readMedia };
+  return { dispatch, stream, readMedia, ...(hostInfo ? { hostInfo } : {}) };
 }

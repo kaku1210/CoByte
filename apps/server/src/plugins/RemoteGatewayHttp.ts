@@ -16,7 +16,9 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Response from "effect/http/HttpServerResponse";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
+import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -25,6 +27,29 @@ import { PluginControlPlane } from "./PluginControlPlane.ts";
 import { checkLoopbackOriginAndProxy } from "./PluginWebhookHttp.ts";
 import { makeRemoteOrchestration } from "./RemoteOrchestration.ts";
 import { RemoteThumbnailCache } from "./RemoteThumbnailCache.ts";
+
+const RELAY_URL_SECRET_NAME = "remote-gateway-relay-url";
+const RELAY_HOST_TOKEN_SECRET_NAME = "remote-gateway-relay-host-token";
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
+
+function normalizeRelayWebSocketUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) throw new Error("Invalid secure relay URL.");
+  const url = new URL(trimmed);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (
+    (url.protocol !== "wss:" && !(loopback && url.protocol === "ws:")) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !["/", "/v1/host/connect"].includes(url.pathname)
+  ) {
+    throw new Error("Invalid secure relay URL.");
+  }
+  return url.origin;
+}
 
 const headers = {
   "Cache-Control": "no-store, no-transform",
@@ -68,11 +93,75 @@ const routes = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth;
   const plane = yield* PluginControlPlane;
   const config = yield* ServerConfig;
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment);
+  const serverIdentity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
+  const secretStore = yield* Effect.serviceOption(ServerSecretStore);
+  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+
+  const readSecretString = async (name: string): Promise<string | undefined> => {
+    if (Option.isNone(secretStore)) return undefined;
+    const raw = await run(
+      secretStore.value.get(name).pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    if (Option.isNone(raw) || raw.value.byteLength === 0) return undefined;
+    try {
+      const value = textDecoder.decode(raw.value).trim();
+      return value.length > 0 ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const writeSecretString = async (name: string, value: string | null) => {
+    if (Option.isNone(secretStore)) {
+      throw new Error("Server secret store unavailable.");
+    }
+    if (value === null || value.trim().length === 0) {
+      await run(secretStore.value.remove(name));
+      return;
+    }
+    await run(secretStore.value.set(name, textEncoder.encode(value.trim())));
+  };
+
+  const resolveHostInfo = async () => {
+    if (Option.isSome(serverEnvironment)) {
+      const descriptor = await run(serverEnvironment.value.getDescriptor);
+      return {
+        environmentId: descriptor.environmentId,
+        label: descriptor.label,
+        serverVersion: descriptor.serverVersion,
+      };
+    }
+    if (Option.isSome(serverIdentity)) {
+      const environmentId = await run(serverIdentity.value.getEnvironmentId);
+      return { environmentId, label: "CoByte Host" };
+    }
+    return { environmentId: "local", label: "CoByte Host" };
+  };
+
+  const resolveRelayConfig = async () => {
+    const storedUrl = await readSecretString(RELAY_URL_SECRET_NAME);
+    const storedToken = await readSecretString(RELAY_HOST_TOKEN_SECRET_NAME);
+    const envUrl = process.env.COBYTE_REMOTE_RELAY_URL?.trim() || undefined;
+    const envToken = process.env.COBYTE_RELAY_HOST_TOKEN?.trim() || undefined;
+    return {
+      url: storedUrl ?? envUrl,
+      hostToken: storedToken ?? envToken,
+      source:
+        storedUrl || storedToken
+          ? ("stored" as const)
+          : envUrl || envToken
+            ? ("env" as const)
+            : ("none" as const),
+    };
+  };
+
   const adapter = makeRemoteOrchestration(
     yield* OrchestratorV2,
     yield* OrchestrationEventStore,
     yield* ProjectStore.ProjectStoreV2,
     config.attachmentsDir,
+    resolveHostInfo,
   );
   const thumbnails = new RemoteThumbnailCache(
     NodePath.join(config.providerStatusCacheDir, "thumbs"),
@@ -80,7 +169,6 @@ const routes = Effect.gen(function* () {
   let current: RemoteGateway | undefined;
   let epoch = 0;
   let routeToken = "";
-  const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const audit = (event: string, deviceId?: string) =>
     run(
       plane.approvals.recordAudit({
@@ -89,7 +177,58 @@ const routes = Effect.gen(function* () {
         ...(deviceId ? { deviceId } : {}),
       }),
     );
-  const off = () => ({ enabled: false, devices: [] });
+
+  const buildStatus = async () => {
+    const baseStatus = current?.status() ?? { enabled: false, devices: [] };
+    const relayConfig = await resolveRelayConfig();
+    const tunnel = "relayState" in baseStatus ? baseStatus.relayState : undefined;
+    const host = await resolveHostInfo().catch(() => undefined);
+    const relayState = !baseStatus.enabled
+      ? "disabled"
+      : (tunnel?.state ?? (relayConfig.url ? "disconnected" : "disabled"));
+    return {
+      enabled: baseStatus.enabled,
+      devices: baseStatus.devices,
+      relay: {
+        configured: Boolean(relayConfig.url),
+        hasHostToken: Boolean(relayConfig.hostToken),
+        url: relayConfig.url ?? null,
+        state: relayState,
+        connected: relayState === "connected",
+        ...(tunnel?.lastError ? { lastError: tunnel.lastError } : {}),
+      },
+      ...(host
+        ? {
+            host: {
+              environmentId: host.environmentId,
+              label: host.label,
+            },
+          }
+        : {}),
+    };
+  };
+
+  const startRelayTunnel = async (gateway: RemoteGateway, relayUrl: string, hostToken: string) => {
+    routeToken = NodeCrypto.randomBytes(32).toString("base64url");
+    await gateway.startRelay({
+      url: relayUrl,
+      hostToken,
+      routeToken,
+      authorizeEgress: async (url) => {
+        if (
+          !plane.kernel.egress.evaluateRequest({
+            pluginId: "builtin.remote-gateway",
+            url,
+            method: "GET",
+          }).allowed
+        ) {
+          await audit("remote.relay.blocked");
+          throw new Error("Relay denied by host policy.");
+        }
+      },
+    });
+  };
+
   const pause = async () => {
     epoch++;
     const gateway = current;
@@ -120,14 +259,52 @@ const routes = Effect.gen(function* () {
   async function control(body: unknown, base: string) {
     if (!body || typeof body !== "object" || !("action" in body))
       throw new Error("Invalid action.");
-    if (body.action === "status") return current?.status() ?? off();
+    if (body.action === "status") return buildStatus();
+    if (body.action === "configure-relay") {
+      const recordBody = body as Record<string, unknown>;
+      const rawUrl = recordBody.relayUrl;
+      const nextUrl =
+        rawUrl === null || rawUrl === ""
+          ? null
+          : typeof rawUrl === "string"
+            ? normalizeRelayWebSocketUrl(rawUrl)
+            : (() => {
+                throw new Error("Invalid relay URL.");
+              })();
+      await writeSecretString(RELAY_URL_SECRET_NAME, nextUrl);
+      if (recordBody.clearHostToken === true) {
+        await writeSecretString(RELAY_HOST_TOKEN_SECRET_NAME, null);
+      } else if (
+        typeof recordBody.hostToken === "string" &&
+        recordBody.hostToken.trim().length > 0
+      ) {
+        const token = recordBody.hostToken.trim();
+        if (token.length < 32 || token.length > 256 || /\s/u.test(token)) {
+          throw new Error("Relay host token must be 32-256 non-whitespace characters.");
+        }
+        await writeSecretString(RELAY_HOST_TOKEN_SECRET_NAME, token);
+      }
+      await audit("remote.relay.configured");
+      const gateway = current;
+      if (gateway) {
+        const relayConfig = await resolveRelayConfig();
+        if (relayConfig.url) {
+          if (!relayConfig.hostToken) throw new Error("Relay host token required.");
+          await startRelayTunnel(gateway, relayConfig.url, relayConfig.hostToken);
+        } else {
+          routeToken = "";
+          gateway.stopRelay();
+        }
+      }
+      return buildStatus();
+    }
     if (body.action === "pause") {
       await pause();
       await setPlugin(false);
-      return off();
+      return buildStatus();
     }
     if (body.action === "enable") {
-      if (current) return current.status();
+      if (current) return buildStatus();
       const generation = ++epoch;
       const { RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
       if (generation !== epoch) throw new Error("Superseded.");
@@ -144,31 +321,13 @@ const routes = Effect.gen(function* () {
       try {
         await audit("remote.enabled");
         if (current !== gateway) throw new Error("Superseded.");
-        const relayUrl = process.env.COBYTE_REMOTE_RELAY_URL;
-        if (relayUrl) {
-          const hostToken = process.env.COBYTE_RELAY_HOST_TOKEN;
-          if (!hostToken) throw new Error("Relay host token required.");
-          routeToken = NodeCrypto.randomBytes(32).toString("base64url");
-          await gateway.startRelay({
-            url: relayUrl,
-            hostToken,
-            routeToken,
-            authorizeEgress: async (url) => {
-              if (
-                !plane.kernel.egress.evaluateRequest({
-                  pluginId: "builtin.remote-gateway",
-                  url,
-                  method: "GET",
-                }).allowed
-              ) {
-                await audit("remote.relay.blocked");
-                throw new Error("Relay denied by host policy.");
-              }
-            },
-          });
+        const relayConfig = await resolveRelayConfig();
+        if (relayConfig.url) {
+          if (!relayConfig.hostToken) throw new Error("Relay host token required.");
+          await startRelayTunnel(gateway, relayConfig.url, relayConfig.hostToken);
         }
         if (current !== gateway) throw new Error("Superseded.");
-        return gateway.status();
+        return buildStatus();
       } catch (error) {
         if (current === gateway) {
           await pause();
@@ -181,6 +340,8 @@ const routes = Effect.gen(function* () {
     if (!gateway) throw new Error("Remote access is disabled.");
     if (body.action === "invite") {
       const invite = await gateway.invite();
+      const host = await resolveHostInfo().catch(() => undefined);
+      const relayConfig = await resolveRelayConfig();
       const fragment = new URLSearchParams({
         code: invite.code,
         hostKey: invite.hostKey,
@@ -188,7 +349,9 @@ const routes = Effect.gen(function* () {
         expiresAt: String(invite.expiresAt),
       });
       if (routeToken) fragment.set("routeToken", routeToken);
-      const relay = process.env.COBYTE_REMOTE_RELAY_URL;
+      if (host?.label) fragment.set("hostLabel", host.label);
+      if (host?.environmentId) fragment.set("environmentId", host.environmentId);
+      const relay = relayConfig.url;
       const clientUrl = new URL(
         process.env.COBYTE_REMOTE_CLIENT_URL ??
           (relay
@@ -224,7 +387,7 @@ const routes = Effect.gen(function* () {
         "access" in body && body.access === "read" ? "read" : "chat",
       );
     else throw new Error("Invalid action.");
-    return gateway.status();
+    return buildStatus();
   }
 
   const admin = HttpRouter.add(

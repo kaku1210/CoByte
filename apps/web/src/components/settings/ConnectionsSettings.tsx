@@ -151,6 +151,8 @@ import {
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import { CoByteRelayConnectionsSection } from "./CoByteRelayConnectionsSection";
+import { RemoteControlPanel } from "../plugin/RemoteControlPanel";
 import {
   type ConnectDeviceRevokeRequest,
   RevokeConnectDeviceDialog,
@@ -1447,6 +1449,14 @@ function ConnectionsSettingsContent({
             ) : null}
           </SettingsSection>
 
+          {isPrimaryAccess && desktopBridge ? (
+            <SettingsSection id="cobyte-relay-host" title={gt("CoByte Relay host gateway")}>
+              <div className={ITEM_ROW_CLASSNAME}>
+                <RemoteControlPanel />
+              </div>
+            </SettingsSection>
+          ) : null}
+
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
               id="authorized-clients"
@@ -1919,6 +1929,7 @@ function ConnectionsSettingsContent({
           </>
         )}
       </SettingsSection>
+      <CoByteRelayConnectionsSection />
       {hasCloudPublicConfig() ? (
         <RemoveCoByteConnectEnvironmentDialog
           environmentLabel={pendingCoByteConnectRemoval?.label ?? null}

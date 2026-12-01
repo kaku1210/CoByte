@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./client": "./src/client.ts",
     "./remote": "./src/remote.ts",
     "./transport": "./src/transport.ts"
   },

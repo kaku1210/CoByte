@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type { DesktopRelayBridge } from "./desktopRelay.ts";
 import type { DesktopUpdateCenterBridge } from "./desktopUpdateCenter.ts";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
@@ -1293,6 +1294,8 @@ export interface DesktopBridge {
     onRequest: (listener: (request: DesktopAppActivationRequest) => void) => () => void;
   };
   preview: DesktopPreviewBridge;
+  /** Bidirectional E2EE/PoP connector for remote CoByte hosts over `cobyte-relay`. */
+  readonly relayConnector?: DesktopRelayBridge;
   /** On-device dictation through macOS 26 SpeechAnalyzer; absent in older desktop builds. */
   appleSpeech?: {
     supportedLocales: () => Promise<readonly string[]>;
