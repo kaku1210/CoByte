@@ -16,7 +16,7 @@
   - Declarative plugin config: `~/.cobyte/userdata/plugins.yml`
   - Default local plugin folder: `~/.cobyte/plugins/`
   - Approval queue & hash-chained audit logs: `~/.cobyte/userdata/plugin-approvals.json`, `~/.cobyte/userdata/logs/control-plane-audit.jsonl`
-- **Never mutate, delete, or clean `~/.bytedock/`, `~/.t3/`, `~/.t3-plus/`, or sibling legacy repos (`bytedock-repo`, `t3code`)**. Legacy data migration must go strictly through the read-only importer (`apps/server/src/plugins/LegacyWorkspaceImporter.ts`) copying into `~/.cobyte/`.
+- **Never mutate, delete, or clean `~/.bytedock/`, `~/.t3/`, `~/.t3-plus/`, or sibling legacy repos (`bytedock-repo`, `t3code`)**. Legacy data migration must go strictly through the signed read-only importer (`plugins/plugin-legacy-importer/importer.ts`, loaded by `apps/server/src/plugins/LegacyWorkspaceImporter.ts`) copying into `~/.cobyte/`.
 
 ## 3. Core Seams & Zero-Telemetry Gates (Required Before Push)
 
@@ -161,7 +161,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, and
 
 ## Where Code Lives
 
-- `apps/server` — WebSocket server, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers (`ProviderDriverRegistry`: 4 core built-ins `claudeAgent`/`codex`/`antigravity`/`acpRegistry` + transitional drivers), checkpointing, storage retention (`StorageRetentionService`), plugins & MCP control plane. Read [02_effect-services.md](docs/internals/02_effect-services.md).
+- `apps/server` — WebSocket server, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers (`ProviderDriverRegistry`: 4 core built-ins `claudeAgent`/`codex`/`antigravity`/`acpRegistry` + installed official driver plugins), checkpointing, storage retention (`StorageRetentionService`), plugins & MCP control plane. Read [02_effect-services.md](docs/internals/02_effect-services.md).
 - `apps/web` — React/Vite UI wrapped by `apps/desktop` (Electron). Legacy React Native `apps/mobile` and `apps/marketing` were pruned in Wave 1; lightweight Remote Web/PWA planning lives in `docs/cobyte/10-*` and `12-*`.
 - `packages/contracts` — Effect/Schema wire contracts and lightweight derived helpers.
 - `packages/shared` — Shared runtime utilities (subpath exports, no barrel).

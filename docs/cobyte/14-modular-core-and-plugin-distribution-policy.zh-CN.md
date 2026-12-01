@@ -126,3 +126,13 @@ CoByte 的所有架构、打包与功能决策必须严格服从以下层级（�
   - **并行线 B · 移动端 Phase 1（`feat/cobyte-remote-mvp`）**：按 [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) 与 [12-pc-and-mobile-joint-integration-plan.md](./12-pc-and-mobile-joint-integration-plan.md) 同步推进全平台轻网页/PWA 闭环（`infra/cobyte-relay` 纯 Go 中转 + `plugins/plugin-remote-gateway` 按需插件 + `apps/remote` Preact ≤ 120 KB Core + `packages/surface-bridge`）；对 `packages/contracts` 仅做 `import type`。
 - **第三期（移动端 Phase 1 真机验收通过 + Wave 3 核心打包验收完成后）**：
   - **移动端 Phase 2（`mobile-shell/`）**：套 Capacitor 极薄原生壳（Secure Enclave / StrongBox 硬件私钥、APNs/FCM 推送、锁屏快捷回复、灵动岛、桌面小组件），避免前期与桌面发包抢重构建链。
+
+## 构建与签名官方插件目录
+
+在目标平台安装仓库依赖后，执行 `vp run dist:plugins:build`。文档查看器、本地转写、七个 Provider、六个 Bot 渠道、旧数据迁移器和 Context X-Ray 会分别输出至 `release/plugins/`。本地转写和 Cursor 的归档按平台区分。每个发行版本使用独立的干净目录，签名前核对归档。
+
+执行 `node scripts/sign-plugin-catalog.ts release/plugins <HTTPS 下载地址前缀> <Ed25519 私钥文件>` 后，在发布时将归档上传到该前缀。目录签名覆盖归档和解包文件树的摘要。桌面构建从 `release/plugins/` 或 `COBYTE_PLUGIN_REGISTRY_DIR` 指定目录读取已签名目录与公钥，将这两个文件随包分发。私钥应保存在源码与分发目录之外。
+
+隔离验收使用 `--local-test` 替代私钥路径，生成一次性测试密钥。运行测试服务器时可用 `COBYTE_PLUGIN_ARCHIVE_MIRROR` 指向本地归档，签名和摘要校验仍然有效。正式分发使用发行私钥和已上传的 HTTPS 归档。
+
+六个 Bot 渠道沿用原配置 ID。停用期间可由宿主保存密钥和白名单。每个渠道使用独立的签名传输插件，停用或卸载时关闭该渠道的连接、轮询和 Webhook 处理器。
