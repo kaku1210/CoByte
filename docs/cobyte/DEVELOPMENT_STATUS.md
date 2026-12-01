@@ -87,6 +87,18 @@ Adds an opt-in host gateway (`builtin.remote-gateway` / `@cobyte/plugin-remote-g
 - Three-surface synchronization verified over real HTTP + SQLite Orchestrator-v2 (concurrent mobile `commandId` idempotency, desktop WS + web + mobile convergence, approval & question finalization). Baseline A/B comparison against `5922b4a` confirmed 0 newly introduced regressions in desktop render metrics or `test:perf:v2-wire`.
 - Live mobile device, public VPS/4G, native tray click, and 30-minute soak sign-off remain pending. See the [pairing guide](./remote-client.md) and [Remote Phase 1 OpenSpec tasks](../../openspec/changes/cobyte-remote-mvp-phase1/tasks.md).
 
+### Combined Phase 2 Windows x64 NSIS acceptance · 2026-12-01
+
+Built on consolidated `develop`/`main` (`343868c`) combining Wave 3 (18 signed on-demand plugins) and Remote Phase 1 MVP (`apps/remote` PWA, `builtin.remote-gateway`, and `sharp` win32-x64 libvips thumbnail runtime):
+
+| Payload               |      Wave 1–2 |           Combined Phase 2 |              Reduction |
+| --------------------- | ------------: | -------------------------: | ---------------------: |
+| NSIS installer        | 203,913,735 B | 154,651,886 B (147.49 MiB) |  49,261,849 B (24.16%) |
+| Extracted application | 679,949,395 B | 513,384,772 B (489.60 MiB) | 166,564,623 B (24.50%) |
+
+- Artifact: `release/phase2-combined-x64/CoByte-0.1.0-plus.20261201.1-x64.exe` (SHA-256 `A36A173E8E425D457CB85144477E10D4D2AAD962C0F20E37D898EBE47E5DEF0C`, built alongside `release/plugins/` containing 18 signed `.tgz` archives + `registry.json` + `registry-public.pem`).
+- Built-in payload validator passed (`83 files, 12 sidecar natives`), `resources/` scan across all 66 files (including both ASARs, ASCII + UTF-16LE) reported **0 Statsig / 0 Clerk** hits, and `node scripts/verify-offline-bundled.mjs` passed against the extracted installer (4 prebuilt bundled plugins active offline, 18 signed catalog entries verified, `official.doc-pdf` signed install/verify/disable/enable/restart/uninstall round-trip passed).
+
 ## 5. Open Items & Roadmap
 
 ### P0 · First Public `v0.1.0` Release Readiness
