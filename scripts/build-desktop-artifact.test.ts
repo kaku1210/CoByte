@@ -560,8 +560,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
-          owner: "pingdotgg",
-          repo: "cobyte",
+          owner: "kaku1210",
+          repo: "CoByte",
           releaseType: "release",
         },
       ]);
@@ -589,7 +589,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "kaku1210/CoByte",
       );
       assert.deepStrictEqual(config.publish, [
-        { provider: "github", owner: "kaku1210", repo: "cobyte", releaseType: "release" },
+        { provider: "github", owner: "kaku1210", repo: "CoByte", releaseType: "release" },
       ]);
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
@@ -606,11 +606,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
       );
 
-      assert.nestedPropertyVal(
-        linux,
-        "linux.desktop.entry.StartupWMClass",
-        "dev.cobyte.desktopplus",
-      );
+      assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "dev.cobyte.desktop");
     }),
   );
 
@@ -1556,7 +1552,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "dev.cobyte.desktopplus",
+      appId: "dev.cobyte.desktop",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/cobyte.provisionprofile",
@@ -1579,7 +1575,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.dev.cobyte.desktopplus</string>");
+    assert.include(entitlements, "<string>ABC1234567.dev.cobyte.desktop</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
@@ -1652,7 +1648,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
     assert.match(
       entitlements,
-      /<key>keychain-access-groups<\/key>\s*<array>\s*<string>ABC1234567\.com\.cobyte\.cobyte\.webauthn<\/string>\s*<\/array>/u,
+      /<key>keychain-access-groups<\/key>\s*<array>\s*<string>ABC1234567\.dev\.cobyte\.desktop\.webauthn<\/string>\s*<\/array>/u,
     );
     assert.match(
       entitlements,
