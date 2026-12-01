@@ -23,13 +23,57 @@ const PACKAGE_ENTRY_CANDIDATES = [
   ["..", "Packages", "Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe", "claude.exe"],
 ] as const;
 
+const WINDOWS_PE_MAGIC_M = 0x4d;
+const WINDOWS_PE_MAGIC_Z = 0x5a;
+const MISSING_NATIVE_STUB_MARKERS = [
+  "claude native binary not installed",
+  "@anthropic-ai/claude-code/install.cjs",
+] as const;
+
 export type ExecutableFileCheck = (filePath: string) => boolean;
+type MissingNativeStubCheck = (filePath: string) => boolean;
 
 function isExistingFile(filePath: string): boolean {
   try {
     return NodeFS.statSync(filePath).isFile();
   } catch {
     return false;
+  }
+}
+
+/**
+ * `@anthropic-ai/claude-code` ships a POSIX shell stub at `bin/claude.exe` until
+ * postinstall replaces it with the platform optionalDependency's PE binary.
+ */
+export function isWindowsClaudeMissingNativeStub(filePath: string): boolean {
+  if (NodePath.win32.extname(filePath).toLowerCase() !== ".exe") {
+    return false;
+  }
+  let fd: number | undefined;
+  try {
+    const stat = NodeFS.statSync(filePath);
+    if (!stat.isFile()) return false;
+    const probeLength = Math.min(stat.size, 512);
+    if (probeLength === 0) return true;
+    fd = NodeFS.openSync(filePath, "r");
+    const header = Buffer.alloc(probeLength);
+    const bytesRead = NodeFS.readSync(fd, header, 0, probeLength, 0);
+    // Valid Windows PE executables always begin with the MZ DOS header.
+    if (bytesRead >= 2 && header[0] === WINDOWS_PE_MAGIC_M && header[1] === WINDOWS_PE_MAGIC_Z) {
+      return false;
+    }
+    const text = header.subarray(0, bytesRead).toString("utf8");
+    return MISSING_NATIVE_STUB_MARKERS.some((marker) => text.includes(marker));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {
+        // Ignore descriptor close errors after probing.
+      }
+    }
   }
 }
 
@@ -40,37 +84,189 @@ export const ClaudeExecutableFileCheck = Context.Reference<ExecutableFileCheck>(
   },
 );
 
-/** On Windows the SDK skips shell and PATH/PATHEXT lookup: bare names and .cmd shims fail. */
-export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecutablePath")(
-  function* (binaryPath: string, environment: NodeJS.ProcessEnv): Effect.fn.Return<string> {
+export const ClaudeMissingNativeStubCheck = Context.Reference<MissingNativeStubCheck>(
+  "server/provider/Drivers/ClaudeMissingNativeStubCheck",
+  {
+    defaultValue: () => isWindowsClaudeMissingNativeStub,
+  },
+);
+
+interface ClaudeExecutableResolution {
+  readonly sdkExecutablePath: string;
+  readonly cliExecutablePath: string;
+  readonly brokenNpmStubPath: string | undefined;
+  readonly fellBackOnPath: boolean;
+}
+
+function normalizeWin32Dir(directory: string): string {
+  return NodePath.win32
+    .resolve(directory)
+    .replace(/[\\/]+$/, "")
+    .toLowerCase();
+}
+
+function environmentWithoutPathDirs(
+  environment: NodeJS.ProcessEnv,
+  excludedDirs: ReadonlySet<string>,
+): { readonly env: NodeJS.ProcessEnv; readonly removedAny: boolean } {
+  let removedAny = false;
+  const next: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(environment)) {
+    if (key.toUpperCase() === "PATH" && typeof value === "string") {
+      const kept = value.split(";").filter((entry) => {
+        const trimmed = entry.trim().replace(/^"+|"+$/g, "");
+        if (!trimmed) return false;
+        const excluded = excludedDirs.has(normalizeWin32Dir(trimmed));
+        if (excluded) removedAny = true;
+        return !excluded;
+      });
+      next[key] = kept.join(";");
+    } else {
+      next[key] = value;
+    }
+  }
+  return { env: next, removedAny };
+}
+
+/**
+ * Resolves the Windows Claude executable for both the SDK and CLI callers, skipping
+ * broken npm missing-native-binary placeholder stubs when another valid `claude` exists on PATH.
+ */
+export const inspectClaudeExecutableResolution = Effect.fn("inspectClaudeExecutableResolution")(
+  function* (
+    binaryPath: string,
+    environment: NodeJS.ProcessEnv,
+  ): Effect.fn.Return<ClaudeExecutableResolution> {
     const platform = yield* HostProcess.Platform;
     if (platform !== "win32") {
-      return binaryPath;
+      return {
+        sdkExecutablePath: binaryPath,
+        cliExecutablePath: binaryPath,
+        brokenNpmStubPath: undefined,
+        fellBackOnPath: false,
+      };
     }
 
     const resolveExecutable = yield* SpawnExecutableResolution;
     const isFile = yield* ClaudeExecutableFileCheck;
-    const resolved =
-      (yield* Effect.promise(async () => resolveExecutable(binaryPath, platform, environment))) ??
-      binaryPath;
-    const extension = NodePath.win32.extname(resolved).toLowerCase();
-    if (!WINDOWS_SHIM_EXTENSIONS.has(extension)) {
-      return resolved;
-    }
+    const isMissingNativeStub = yield* ClaudeMissingNativeStubCheck;
+    const isBareCommand = !binaryPath.includes("/") && !binaryPath.includes("\\");
+    const excludedDirs = new Set<string>();
+    let searchEnv = environment;
+    let firstBrokenStubPath: string | undefined;
 
-    const shimDirectory = NodePath.win32.dirname(resolved);
-    for (const entrySegments of PACKAGE_ENTRY_CANDIDATES) {
-      const candidate = NodePath.win32.join(shimDirectory, ...entrySegments);
-      if (isFile(candidate)) {
-        return candidate;
+    while (true) {
+      const resolved = yield* Effect.promise(async () =>
+        resolveExecutable(binaryPath, platform, searchEnv),
+      );
+      if (!resolved) {
+        break;
       }
+
+      const resolvedDirKey = normalizeWin32Dir(NodePath.win32.dirname(resolved));
+      if (excludedDirs.has(resolvedDirKey)) {
+        break;
+      }
+
+      const extension = NodePath.win32.extname(resolved).toLowerCase();
+      if (!WINDOWS_SHIM_EXTENSIONS.has(extension)) {
+        if (isMissingNativeStub(resolved)) {
+          firstBrokenStubPath ??= resolved;
+          if (isBareCommand) {
+            excludedDirs.add(resolvedDirKey);
+            const filtered = environmentWithoutPathDirs(environment, excludedDirs);
+            if (filtered.removedAny) {
+              searchEnv = filtered.env;
+              continue;
+            }
+          }
+          break;
+        }
+        const fellBackOnPath = firstBrokenStubPath !== undefined;
+        if (fellBackOnPath) {
+          yield* Effect.logWarning(
+            "Skipped broken Windows Claude CLI missing-native-binary stub and fell back to another executable on PATH.",
+            { brokenNpmStubPath: firstBrokenStubPath, fallbackExecutablePath: resolved },
+          );
+        }
+        return {
+          sdkExecutablePath: resolved,
+          cliExecutablePath: fellBackOnPath ? resolved : binaryPath,
+          brokenNpmStubPath: firstBrokenStubPath,
+          fellBackOnPath,
+        };
+      }
+
+      const shimDirectory = NodePath.win32.dirname(resolved);
+      let shimHitBrokenStub = false;
+      for (const entrySegments of PACKAGE_ENTRY_CANDIDATES) {
+        const candidate = NodePath.win32.join(shimDirectory, ...entrySegments);
+        if (isMissingNativeStub(candidate)) {
+          firstBrokenStubPath ??= candidate;
+          shimHitBrokenStub = true;
+          continue;
+        }
+        if (isFile(candidate)) {
+          const fellBackOnPath = firstBrokenStubPath !== undefined;
+          const cliExecutablePath = fellBackOnPath
+            ? NodePath.win32.extname(candidate).toLowerCase() === ".exe"
+              ? candidate
+              : resolved
+            : binaryPath;
+          if (fellBackOnPath) {
+            yield* Effect.logWarning(
+              "Skipped broken Windows Claude CLI missing-native-binary stub and fell back to another executable on PATH.",
+              { brokenNpmStubPath: firstBrokenStubPath, fallbackExecutablePath: candidate },
+            );
+          }
+          return {
+            sdkExecutablePath: candidate,
+            cliExecutablePath,
+            brokenNpmStubPath: firstBrokenStubPath,
+            fellBackOnPath,
+          };
+        }
+      }
+
+      if (shimHitBrokenStub && isBareCommand) {
+        excludedDirs.add(resolvedDirKey);
+        const filtered = environmentWithoutPathDirs(environment, excludedDirs);
+        if (filtered.removedAny) {
+          searchEnv = filtered.env;
+          continue;
+        }
+        break;
+      }
+
+      if (!shimHitBrokenStub) {
+        yield* Effect.logWarning(
+          "Claude launcher shim resolved but no known package entry was found next to it; the Claude Agent SDK cannot spawn launcher scripts directly.",
+          { binaryPath, resolvedShimPath: resolved },
+        );
+      }
+      break;
     }
 
-    yield* Effect.logWarning(
-      "Claude launcher shim resolved but no known package entry was found next to it; the Claude Agent SDK cannot spawn launcher scripts directly.",
-      { binaryPath, resolvedShimPath: resolved },
-    );
-    return binaryPath;
+    return {
+      sdkExecutablePath: binaryPath,
+      cliExecutablePath: binaryPath,
+      brokenNpmStubPath: firstBrokenStubPath,
+      fellBackOnPath: false,
+    };
+  },
+);
+
+/** On Windows the SDK skips shell and PATH/PATHEXT lookup: bare names and .cmd shims fail. */
+export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecutablePath")(
+  function* (binaryPath: string, environment: NodeJS.ProcessEnv): Effect.fn.Return<string> {
+    return (yield* inspectClaudeExecutableResolution(binaryPath, environment)).sdkExecutablePath;
+  },
+);
+
+/** Resolves a CLI executable path for direct spawning, falling back past broken Windows npm stubs. */
+export const resolveClaudeCliExecutablePath = Effect.fn("resolveClaudeCliExecutablePath")(
+  function* (binaryPath: string, environment: NodeJS.ProcessEnv): Effect.fn.Return<string> {
+    return (yield* inspectClaudeExecutableResolution(binaryPath, environment)).cliExecutablePath;
   },
 );
 

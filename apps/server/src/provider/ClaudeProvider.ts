@@ -47,7 +47,10 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@cobyte/provider-core/server/snapshotProbe";
-import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
+import {
+  inspectClaudeExecutableResolution,
+  resolveClaudeSdkExecutablePath,
+} from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
   hasClaudeManagedMcpConfig,
@@ -624,9 +627,14 @@ const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
   args: ReadonlyArray<string>,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
+  executableOverride?: string,
 ) {
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
-  const spawnCommand = yield* resolveSpawnCommand(claudeSettings.binaryPath, args, {
+  const commandBinaryPath =
+    executableOverride ??
+    (yield* inspectClaudeExecutableResolution(claudeSettings.binaryPath, claudeEnvironment))
+      .cliExecutablePath;
+  const spawnCommand = yield* resolveSpawnCommand(commandBinaryPath, args, {
     env: claudeEnvironment,
   });
   const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
@@ -634,7 +642,7 @@ const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
     shell: spawnCommand.shell,
     ...(cwd ? { cwd } : {}),
   });
-  return yield* spawnAndCollect(claudeSettings.binaryPath, command);
+  return yield* spawnAndCollect(commandBinaryPath, command);
 });
 
 export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnapshot")(function* (
@@ -703,11 +711,42 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
+  const probeEnvironment = providerProbeEnvironment(resolvedEnvironment);
+  const claudeProbeEnvironment = yield* makeClaudeEnvironment(claudeSettings, probeEnvironment);
+  const executableResolution = yield* inspectClaudeExecutableResolution(
+    claudeSettings.binaryPath,
+    claudeProbeEnvironment,
+  );
+  if (
+    executableResolution.brokenNpmStubPath !== undefined &&
+    !executableResolution.fellBackOnPath
+  ) {
+    yield* Effect.logWarning(
+      "Claude Agent CLI resolved to a broken npm missing-native-binary placeholder stub with no working fallback on PATH.",
+      { brokenNpmStubPath: executableResolution.brokenNpmStubPath },
+    );
+    return buildServerProvider({
+      presentation: CLAUDE_PRESENTATION,
+      enabled: claudeSettings.enabled,
+      checkedAt,
+      models: allModels,
+      probe: {
+        installed: true,
+        version: null,
+        status: "error",
+        auth: { status: "unknown" },
+        message:
+          "Claude Agent CLI native binary is missing from the npm installation (@anthropic-ai/claude-code). Reinstall it with `npm install -g @anthropic-ai/claude-code` or switch to the native installer.",
+      },
+    });
+  }
+
   const versionProbe = yield* runClaudeCommand(
     claudeSettings,
     ["--version"],
-    providerProbeEnvironment(resolvedEnvironment),
+    probeEnvironment,
     cwd,
+    executableResolution.cliExecutablePath,
   ).pipe(
     Effect.timeoutOption(
       resolveProviderProbeTimeoutMs("claude", CLAUDE_VERSION_CHECK_TIMEOUT_MS, resolvedEnvironment),

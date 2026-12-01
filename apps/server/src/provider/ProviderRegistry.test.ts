@@ -45,7 +45,7 @@ import {
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@cobyte/shared/HostProcess";
-import { WindowsShellEnvironment } from "@cobyte/shared/shell";
+import { SpawnExecutableResolution, WindowsShellEnvironment } from "@cobyte/shared/shell";
 import { deepMerge } from "@cobyte/shared/Struct";
 import { createModelCapabilities } from "@cobyte/shared/model";
 import { applyServerSettingsPatch } from "@cobyte/shared/serverSettings";
@@ -57,6 +57,10 @@ import {
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import { checkClaudeProviderStatus } from "./ClaudeProvider.ts";
+import {
+  ClaudeExecutableFileCheck,
+  ClaudeMissingNativeStubCheck,
+} from "./Drivers/ClaudeExecutable.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -5326,6 +5330,86 @@ it.layer(
           }),
         ),
       ),
+    );
+
+    it.effect(
+      "reports an actionable error when a Windows npm missing-native-binary stub has no fallback",
+      () =>
+        Effect.gen(function* () {
+          const npmDir = "C:\\Users\\dev\\AppData\\Roaming\\npm";
+          const npmShim = `${npmDir}\\claude.cmd`;
+          const stubExe = `${npmDir}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`;
+          const status = yield* checkClaudeProviderStatus(defaultClaudeSettings, undefined, {
+            PATH: npmDir,
+          }).pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(SpawnExecutableResolution, async (_cmd, _platform, env) =>
+              (env.PATH ?? "").split(";").includes(npmDir) ? npmShim : undefined,
+            ),
+            Effect.provideService(ClaudeExecutableFileCheck, (filePath) => filePath === stubExe),
+            Effect.provideService(ClaudeMissingNativeStubCheck, (filePath) => filePath === stubExe),
+          );
+          assert.strictEqual(status.status, "error");
+          assert.strictEqual(status.installed, true);
+          assert.include(status.message ?? "", "@anthropic-ai/claude-code");
+        }).pipe(
+          Effect.provide(
+            layerMockSpawner(() => {
+              throw new Error("Should not spawn broken missing-native placeholder stub");
+            }),
+          ),
+        ),
+    );
+
+    it.effect(
+      "falls back to a working claude.exe later on PATH when a Windows npm stub is broken",
+      () =>
+        Effect.gen(function* () {
+          const npmDir = "C:\\Users\\dev\\AppData\\Roaming\\npm";
+          const localDir = "C:\\Users\\dev\\.local\\bin";
+          const npmShim = `${npmDir}\\claude.cmd`;
+          const stubExe = `${npmDir}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`;
+          const localExe = `${localDir}\\claude.exe`;
+          const status = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities({
+              tokenSource: "ANTHROPIC_AUTH_TOKEN",
+              apiKeySource: "none",
+              apiProvider: "firstParty",
+            }),
+            {
+              PATH: `${npmDir};${localDir}`,
+              ANTHROPIC_BASE_URL: "https://proxy.example/api",
+            },
+          ).pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(SpawnExecutableResolution, async (cmd, _platform, env) => {
+              if (cmd === localExe) return localExe;
+              const entries = (env.PATH ?? "").split(";").filter(Boolean);
+              if (entries.includes(npmDir)) return npmShim;
+              if (entries.includes(localDir)) return localExe;
+              return undefined;
+            }),
+            Effect.provideService(
+              ClaudeExecutableFileCheck,
+              (filePath) => filePath === stubExe || filePath === localExe,
+            ),
+            Effect.provideService(ClaudeMissingNativeStubCheck, (filePath) => filePath === stubExe),
+          );
+          assert.strictEqual(status.status, "ready");
+          assert.strictEqual(status.version, "2.1.322");
+          assert.strictEqual(status.auth.status, "authenticated");
+          assert.strictEqual(status.auth.type, "customEndpoint");
+        }).pipe(
+          Effect.provide(
+            layerMockSpawner((args) => {
+              const joined = args.join(" ");
+              if (joined === "--version")
+                return { stdout: "2.1.322 (Claude Code)\n", stderr: "", code: 0 };
+              throw new Error(`Unexpected args: ${joined}`);
+            }),
+          ),
+        ),
     );
   });
 });

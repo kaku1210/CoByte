@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { resolveClaudeCliExecutablePath } from "./ClaudeExecutable.ts";
 import { resolveClaudeHomePath } from "./ClaudeHome.ts";
 
 const NATIVE_RELEASES = "https://downloads.claude.ai/claude-code-releases";
@@ -107,9 +108,18 @@ export const makeClaudeMaintenanceResolution = Effect.fn("ClaudeMaintenance.make
     ProviderMaintenanceResolverServices | HttpClient.HttpClient
   >();
   const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
-    resolveProviderMaintenanceCapabilitiesEffect(update, options).pipe(
-      Effect.provideContext(services),
-    ),
+    Effect.gen(function* () {
+      const binaryPath = options?.binaryPath?.trim() ?? "";
+      const effectiveBinaryPath =
+        binaryPath.length > 0 && options?.env
+          ? yield* resolveClaudeCliExecutablePath(binaryPath, options.env)
+          : options?.binaryPath;
+      const resolvedOptions =
+        effectiveBinaryPath === undefined
+          ? options
+          : { ...options, binaryPath: effectiveBinaryPath };
+      return yield* resolveProviderMaintenanceCapabilitiesEffect(update, resolvedOptions);
+    }).pipe(Effect.provideContext(services)),
   );
   const resolve: typeof resolveInstallation = (refreshOptions) =>
     resolveInstallation(refreshOptions).pipe(
