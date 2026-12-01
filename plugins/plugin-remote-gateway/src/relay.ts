@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- WS and yamux expose Node duplex streams with bounded handshake timeouts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
+import type * as NodeNet from "node:net";
 import * as NodeStream from "node:stream";
 import * as NodeTimersPromises from "node:timers/promises";
 import WebSocket, { createWebSocketStream } from "ws";
@@ -20,6 +21,7 @@ export interface RelayOptions {
   hostToken: string;
   routeToken: string;
   authorizeEgress: (url: string) => Promise<void>;
+  lookup?: NodeNet.LookupFunction;
   onStateChange?: (state: RelayTunnelState) => void;
 }
 const maxBody = 512 * 1024;
@@ -193,6 +195,7 @@ async function dial(options: RelayOptions, gateway: RemoteGateway, signal: Abort
     followRedirects: false,
     handshakeTimeout: 8_000,
     maxPayload: maxBody + 12,
+    ...(options.lookup ? { lookup: options.lookup } : {}),
     headers: {
       Authorization: "Bearer " + options.hostToken,
       "X-CoByte-Route": NodeCrypto.createHash("sha256")

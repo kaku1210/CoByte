@@ -339,10 +339,20 @@ export function CoByteRelayConnectionsSection() {
     );
     if (confirmed !== true) return;
     setBusyId(connection.connectionId);
-    await relayConnector
+    const result = await relayConnector
       .removeConnection({ connectionId: connection.connectionId })
-      .catch(() => undefined);
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
     setBusyId(null);
+    if (!result.ok) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Remove relay connection"),
+          description: readRelayError(result.error, gt("Connection error")),
+        }),
+      );
+    }
   };
 
   const workspaceConnection =
@@ -459,8 +469,7 @@ export function CoByteRelayConnectionsSection() {
                             {gt("Disconnect")}
                           </Button>
                         </>
-                      ) : connection.phase !== "awaiting-confirmation" &&
-                        connection.phase !== "revoked" ? (
+                      ) : connection.phase !== "awaiting-confirmation" ? (
                         <Button
                           size="xs"
                           variant="outline"

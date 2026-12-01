@@ -21,7 +21,6 @@ import {
   exportRemoteSession,
   importRemoteSession,
   parseRemoteInvitation,
-  type RemoteAccessLevel,
   type SerializedRemoteSession,
 } from "@cobyte/surface-bridge/remote";
 import { fromLenientJson } from "@cobyte/shared/schemaJson";
@@ -33,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -50,26 +50,85 @@ const EncryptedRelayVaultDocumentJson = fromLenientJson(EncryptedRelayVaultDocum
 const decodeEncryptedVault = Schema.decodeEffect(EncryptedRelayVaultDocumentJson);
 const encodeEncryptedVault = Schema.encodeEffect(EncryptedRelayVaultDocumentJson);
 
-interface PersistedRelayConnectionRecord {
-  readonly connectionId: string;
-  readonly endpointOrigin: string;
-  readonly routeToken: string;
-  readonly label: string;
-  readonly environmentId: string | null;
-  readonly serverVersion: string | null;
-  readonly access: RemoteAccessLevel | null;
-  readonly session: SerializedRemoteSession;
-}
+const RemoteJsonWebKeySchema = Schema.Struct({
+  alg: Schema.optionalKey(Schema.String),
+  crv: Schema.optionalKey(Schema.String),
+  d: Schema.optionalKey(Schema.String),
+  dp: Schema.optionalKey(Schema.String),
+  dq: Schema.optionalKey(Schema.String),
+  e: Schema.optionalKey(Schema.String),
+  ext: Schema.optionalKey(Schema.Boolean),
+  k: Schema.optionalKey(Schema.String),
+  key_ops: Schema.optionalKey(Schema.Array(Schema.String)),
+  kty: Schema.optionalKey(Schema.String),
+  n: Schema.optionalKey(Schema.String),
+  p: Schema.optionalKey(Schema.String),
+  q: Schema.optionalKey(Schema.String),
+  qi: Schema.optionalKey(Schema.String),
+  use: Schema.optionalKey(Schema.String),
+  x: Schema.optionalKey(Schema.String),
+  y: Schema.optionalKey(Schema.String),
+});
 
-interface PersistedRelayVault {
-  readonly version: 1;
-  readonly connections: ReadonlyArray<PersistedRelayConnectionRecord>;
-}
+const SerializedRemoteSessionSchema = Schema.Struct({
+  deviceId: Schema.String,
+  signingKey: Schema.String,
+  writeKeyJwk: RemoteJsonWebKeySchema,
+  readKeyJwk: RemoteJsonWebKeySchema,
+  identityJwk: RemoteJsonWebKeySchema,
+});
+const SerializedRemoteSessionJson = Schema.fromJsonString(SerializedRemoteSessionSchema);
+const encodeSerializedSession = Schema.encodeEffect(SerializedRemoteSessionJson);
+const decodeSerializedSession = Schema.decodeEffect(SerializedRemoteSessionJson);
+
+const PersistedRelayAccessSchema = Schema.NullOr(Schema.Literals(["read", "chat"]));
+
+const PersistedRelayConnectionRecordV2Schema = Schema.Struct({
+  connectionId: Schema.String,
+  endpointOrigin: Schema.String,
+  routeToken: Schema.String,
+  label: Schema.String,
+  environmentId: Schema.NullOr(Schema.String),
+  serverVersion: Schema.NullOr(Schema.String),
+  access: PersistedRelayAccessSchema,
+  encryptedSession: Schema.String,
+});
+type PersistedRelayConnectionRecordV2 = typeof PersistedRelayConnectionRecordV2Schema.Type;
+
+const PersistedRelayConnectionRecordV1Schema = Schema.Struct({
+  connectionId: Schema.String,
+  endpointOrigin: Schema.String,
+  routeToken: Schema.String,
+  label: Schema.String,
+  environmentId: Schema.NullOr(Schema.String),
+  serverVersion: Schema.NullOr(Schema.String),
+  access: PersistedRelayAccessSchema,
+  session: SerializedRemoteSessionSchema,
+});
+
+const PersistedRelayVaultV2Schema = Schema.Struct({
+  version: Schema.Literal(2),
+  connections: Schema.Array(PersistedRelayConnectionRecordV2Schema),
+});
+type PersistedRelayVaultV2 = typeof PersistedRelayVaultV2Schema.Type;
+
+const PersistedRelayVaultAnySchema = Schema.Union([
+  PersistedRelayVaultV2Schema,
+  Schema.Struct({
+    version: Schema.Literal(1),
+    connections: Schema.Array(PersistedRelayConnectionRecordV1Schema),
+  }),
+]);
+const encodePersistedVaultV2 = Schema.encodeEffect(
+  Schema.fromJsonString(PersistedRelayVaultV2Schema),
+);
+const decodePersistedVaultAny = Schema.decodeEffect(fromLenientJson(PersistedRelayVaultAnySchema));
 
 interface ManagedRelayConnection {
   readonly connector: RelayClientConnector;
   persisted: boolean;
-  serializedSession?: SerializedRemoteSession;
+  /** OS safeStorage ciphertext of the SerializedRemoteSession JSON; never plaintext JWKs in memory. */
+  encryptedSession?: string;
   pendingPairing: boolean;
 }
 
@@ -229,12 +288,6 @@ function normalizeThreadSnapshot(thread: {
   };
 }
 
-function isPersistedVault(value: unknown): value is PersistedRelayVault {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return record.version === 1 && Array.isArray(record.connections);
-}
-
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -247,9 +300,10 @@ export const make = Effect.gen(function* () {
   const runPromise = Effect.runPromiseWith(runtimeContext);
 
   const vaultPath = path.join(environment.stateDir, "relay-connections.json");
+  const vaultMutex = yield* Semaphore.make(1);
   const entries = new Map<string, ManagedRelayConnection>();
   let loaded = false;
-  let loadInFlight: Promise<void> | undefined;
+  let vaultUnreadableDetail: string | null = null;
 
   const publishEvent = (event: DesktopRelayConnectorEvent) => {
     if (typeof electronWindow.sendAll !== "function") return;
@@ -268,6 +322,8 @@ export const make = Effect.gen(function* () {
   );
 
   const handleConnectorEvent = (entry: ManagedRelayConnection, event: RelayClientEvent) => {
+    const connectionId = entry.connector.getSnapshot().connectionId;
+    if (entries.get(connectionId) !== entry) return;
     switch (event.type) {
       case "state":
         publishEvent({ type: "connection-updated", connection: toSummary(entry) });
@@ -299,14 +355,88 @@ export const make = Effect.gen(function* () {
     return safeStorage.isEncryptionAvailable.pipe(Effect.orElseSucceed(() => false));
   });
 
-  const persistVault = Effect.fn("desktop.relayConnector.persistVault")(function* () {
+  const encryptSerializedSession = Effect.fn("desktop.relayConnector.encryptSession")(function* (
+    session: SerializedRemoteSession,
+  ) {
+    const encoded = yield* encodeSerializedSession({
+      deviceId: session.deviceId,
+      signingKey: session.signingKey,
+      writeKeyJwk: session.writeKeyJwk,
+      readKeyJwk: session.readKeyJwk,
+      identityJwk: session.identityJwk,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "encrypt-session",
+            detail: "Failed to encode exported relay session keys.",
+            cause,
+          }),
+      ),
+    );
+    const cipherBytes = yield* safeStorage.encryptString(encoded).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "encrypt-session",
+            detail: "Failed to encrypt relay session keys using OS secure storage.",
+            cause,
+          }),
+      ),
+    );
+    return Base64.encode(cipherBytes);
+  });
+
+  const decryptSerializedSession = Effect.fn("desktop.relayConnector.decryptSession")(function* (
+    encryptedSession: string,
+  ) {
+    const bytes = yield* Effect.fromResult(Base64.decode(encryptedSession)).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "decrypt-session",
+            detail: "Saved relay session ciphertext is corrupted.",
+            cause,
+          }),
+      ),
+    );
+    const plaintext = yield* safeStorage.decryptString(bytes).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "decrypt-session",
+            detail: "Failed to decrypt saved relay session keys.",
+            cause,
+          }),
+      ),
+    );
+    const decoded = yield* decodeSerializedSession(plaintext).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "decrypt-session",
+            detail: "Saved relay session payload is invalid.",
+            cause,
+          }),
+      ),
+    );
+    return decoded as SerializedRemoteSession;
+  });
+
+  const persistVaultLocked = Effect.fn("desktop.relayConnector.persistVault")(function* () {
+    if (vaultUnreadableDetail !== null) {
+      return yield* new DesktopRelayConnectorError({
+        operation: "persist-vault",
+        detail: `Refusing to overwrite unreadable relay vault: ${vaultUnreadableDetail}`,
+      });
+    }
     const encryptionReady = yield* canUseSafeStorage;
     if (!encryptionReady) {
       return false;
     }
-    const persistedRecords: Array<PersistedRelayConnectionRecord> = [];
+    const persistedRecords: Array<PersistedRelayConnectionRecordV2> = [];
     for (const entry of entries.values()) {
-      if (entry.pendingPairing || !entry.serializedSession) continue;
+      if (entry.pendingPairing || !entry.encryptedSession) continue;
       const snapshot = entry.connector.getSnapshot();
       if (!snapshot.endpointOrigin) continue;
       persistedRecords.push({
@@ -317,11 +447,21 @@ export const make = Effect.gen(function* () {
         environmentId: snapshot.environmentId,
         serverVersion: snapshot.serverVersion,
         access: snapshot.access,
-        session: entry.serializedSession,
+        encryptedSession: entry.encryptedSession,
       });
     }
-    const payload: PersistedRelayVault = { version: 1, connections: persistedRecords };
-    const encryptedBytes = yield* safeStorage.encryptString(JSON.stringify(payload)).pipe(
+    const payload: PersistedRelayVaultV2 = { version: 2, connections: persistedRecords };
+    const serializedPayload = yield* encodePersistedVaultV2(payload).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "persist-vault",
+            detail: "Failed to serialize saved relay connections.",
+            cause,
+          }),
+      ),
+    );
+    const encryptedBytes = yield* safeStorage.encryptString(serializedPayload).pipe(
       Effect.mapError(
         (cause) =>
           new DesktopRelayConnectorError({
@@ -381,105 +521,129 @@ export const make = Effect.gen(function* () {
       );
     }).pipe(Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)));
     for (const entry of entries.values()) {
-      if (!entry.pendingPairing && entry.serializedSession) {
+      if (!entry.pendingPairing && entry.encryptedSession) {
         entry.persisted = true;
       }
     }
     return true;
   });
 
-  const loadVaultOnce = async () => {
+  const loadVaultLocked = Effect.fn("desktop.relayConnector.loadVault")(function* () {
     if (loaded) return;
-    if (loadInFlight) {
-      await loadInFlight;
+    const rawResult = yield* fileSystem.readFileString(vaultPath).pipe(
+      Effect.map((content) => ({ found: true as const, content })),
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Effect.succeed({ found: false as const, content: "" }),
+      ),
+      Effect.result,
+    );
+    if (rawResult._tag === "Failure") {
+      vaultUnreadableDetail = toErrorDetail(
+        rawResult.failure,
+        "Could not read existing relay connections vault.",
+      );
       return;
     }
-    loadInFlight = (async () => {
-      try {
-        const ready = await runPromise(canUseSafeStorage);
-        if (!ready) {
-          loaded = true;
-          return;
-        }
-        const raw = await runPromise(
-          fileSystem
-            .readFileString(vaultPath)
-            .pipe(Effect.catch(() => Effect.succeed<string | null>(null))),
-        );
-        if (!raw) {
-          loaded = true;
-          return;
-        }
-        const decodedDoc = await runPromise(decodeEncryptedVault(raw).pipe(Effect.option));
-        if (Option.isNone(decodedDoc)) {
-          loaded = true;
-          return;
-        }
-        const bytesOpt = await runPromise(
-          Effect.fromResult(Base64.decode(decodedDoc.value.encryptedVault)).pipe(Effect.option),
-        );
-        if (Option.isNone(bytesOpt)) {
-          loaded = true;
-          return;
-        }
-        const plaintext = await runPromise(
-          safeStorage.decryptString(bytesOpt.value).pipe(Effect.option),
-        );
-        if (Option.isNone(plaintext)) {
-          loaded = true;
-          return;
-        }
-        const parsed: unknown = JSON.parse(plaintext.value);
-        if (!isPersistedVault(parsed)) {
-          loaded = true;
-          return;
-        }
-        for (const record of parsed.connections) {
-          if (entries.has(record.connectionId)) continue;
-          try {
-            // Re-import saved keys as non-extractable runtime CryptoKeys.
-            const runtimeSession = await importRemoteSession(record.session, {
-              extractable: false,
-            });
-            let managed: ManagedRelayConnection;
-            const connector = new RelayClientConnector({
-              connectionId: record.connectionId,
-              label: record.label,
-              onEvent: (event) => handleConnectorEvent(managed, event),
-            });
-            managed = {
-              connector,
-              persisted: true,
-              serializedSession: record.session,
-              pendingPairing: false,
-            };
-            entries.set(record.connectionId, managed);
-            void connector
-              .restoreSession({
-                connectionId: record.connectionId,
-                endpointOrigin: record.endpointOrigin,
-                routeToken: record.routeToken,
-                session: runtimeSession,
-                label: record.label,
-                environmentId: record.environmentId,
-                serverVersion: record.serverVersion,
-                access: record.access,
-                autoConnect: true,
-              })
-              .catch(() => undefined);
-          } catch {
-            // Skip corrupted individual records without blocking other saved hosts.
-          }
-        }
-        loaded = true;
-      } finally {
-        loadInFlight = undefined;
-      }
-    })();
-    await loadInFlight;
-  };
+    if (!rawResult.success.found || rawResult.success.content.trim().length === 0) {
+      vaultUnreadableDetail = null;
+      loaded = true;
+      return;
+    }
 
-  const ensureLoaded = Effect.promise(() => loadVaultOnce());
+    const ready = yield* canUseSafeStorage;
+    if (!ready) {
+      vaultUnreadableDetail =
+        "OS secure storage is currently unavailable; existing saved relay connections cannot be decrypted.";
+      return;
+    }
+
+    const decodedDoc = yield* decodeEncryptedVault(rawResult.success.content).pipe(Effect.option);
+    if (Option.isNone(decodedDoc)) {
+      vaultUnreadableDetail = "Existing relay connections vault is corrupted.";
+      return;
+    }
+    const bytesOpt = yield* Effect.fromResult(Base64.decode(decodedDoc.value.encryptedVault)).pipe(
+      Effect.option,
+    );
+    if (Option.isNone(bytesOpt)) {
+      vaultUnreadableDetail = "Existing relay connections vault has invalid base64 payload.";
+      return;
+    }
+    const plaintextOpt = yield* safeStorage.decryptString(bytesOpt.value).pipe(Effect.option);
+    if (Option.isNone(plaintextOpt)) {
+      vaultUnreadableDetail = "Failed to decrypt saved relay connections vault via OS safeStorage.";
+      return;
+    }
+    const parsedVault = yield* decodePersistedVaultAny(plaintextOpt.value).pipe(Effect.option);
+    if (Option.isNone(parsedVault)) {
+      vaultUnreadableDetail = "Saved relay connections vault schema could not be decoded.";
+      return;
+    }
+
+    vaultUnreadableDetail = null;
+    for (const record of parsedVault.value.connections) {
+      if (entries.has(record.connectionId)) continue;
+      let encryptedSession: string;
+      let runtimeSession: Awaited<ReturnType<typeof importRemoteSession>>;
+      if ("encryptedSession" in record) {
+        const decryptedOpt = yield* decryptSerializedSession(record.encryptedSession).pipe(
+          Effect.option,
+        );
+        if (Option.isNone(decryptedOpt)) continue;
+        encryptedSession = record.encryptedSession;
+        const imported = yield* Effect.tryPromise({
+          try: () => importRemoteSession(decryptedOpt.value, { extractable: false }),
+          catch: () => undefined,
+        }).pipe(Effect.option);
+        if (Option.isNone(imported)) continue;
+        runtimeSession = imported.value;
+      } else {
+        const reEncryptedOpt = yield* encryptSerializedSession(
+          record.session as SerializedRemoteSession,
+        ).pipe(Effect.option);
+        if (Option.isNone(reEncryptedOpt)) continue;
+        encryptedSession = reEncryptedOpt.value;
+        const imported = yield* Effect.tryPromise({
+          try: () =>
+            importRemoteSession(record.session as SerializedRemoteSession, { extractable: false }),
+          catch: () => undefined,
+        }).pipe(Effect.option);
+        if (Option.isNone(imported)) continue;
+        runtimeSession = imported.value;
+      }
+
+      let managed: ManagedRelayConnection;
+      const connector = new RelayClientConnector({
+        connectionId: record.connectionId,
+        label: record.label,
+        onEvent: (event) => handleConnectorEvent(managed, event),
+      });
+      managed = {
+        connector,
+        persisted: true,
+        encryptedSession,
+        pendingPairing: false,
+      };
+      entries.set(record.connectionId, managed);
+      void connector
+        .restoreSession({
+          connectionId: record.connectionId,
+          endpointOrigin: record.endpointOrigin,
+          routeToken: record.routeToken,
+          session: runtimeSession,
+          label: record.label,
+          environmentId: record.environmentId,
+          serverVersion: record.serverVersion,
+          access: record.access,
+          autoConnect: true,
+        })
+        .catch(() => undefined);
+    }
+    loaded = true;
+  });
+
+  const ensureLoaded = vaultMutex.withPermits(1)(loadVaultLocked());
 
   const requireEntry = Effect.fn("desktop.relayConnector.requireEntry")(function* (
     connectionId: string,
@@ -554,7 +718,18 @@ export const make = Effect.gen(function* () {
               cause,
             }),
         });
-        managed.serializedSession = exported;
+        // Encrypt exported JWK material immediately and re-lock runtime CryptoKeys to non-extractable.
+        managed.encryptedSession = yield* encryptSerializedSession(exported);
+        const lockedSession = yield* Effect.tryPromise({
+          try: () => importRemoteSession(exported, { extractable: false }),
+          catch: (cause) =>
+            new DesktopRelayConnectorError({
+              operation: "begin-pairing",
+              detail: toErrorDetail(cause, "Failed to lock runtime E2EE keys as non-extractable."),
+              cause,
+            }),
+        });
+        connector.replaceSession(lockedSession);
       }
       entries.set(result.connectionId, managed);
       const summary = toSummary(managed);
@@ -577,17 +752,11 @@ export const make = Effect.gen(function* () {
           }),
       });
       entry.pendingPairing = false;
-      // Persist encrypted credentials via OS safeStorage and re-lock in-memory keys to non-extractable.
-      if (entry.serializedSession) {
-        const persisted = yield* persistVault().pipe(Effect.orElseSucceed(() => false));
+      if (entry.encryptedSession) {
+        const persisted = yield* vaultMutex
+          .withPermits(1)(persistVaultLocked())
+          .pipe(Effect.orElseSucceed(() => false));
         entry.persisted = persisted;
-        const lockedSession = yield* Effect.tryPromise({
-          try: () => importRemoteSession(entry.serializedSession!, { extractable: false }),
-          catch: () => undefined,
-        }).pipe(Effect.option);
-        if (Option.isSome(lockedSession)) {
-          entry.connector.replaceSession(lockedSession.value);
-        }
       }
       const summary = toSummary(entry);
       publishEvent({ type: "connection-updated", connection: summary });
@@ -625,13 +794,33 @@ export const make = Effect.gen(function* () {
     }),
     removeConnection: Effect.fn("desktop.relayConnector.removeConnection")(
       function* (connectionId) {
-        yield* ensureLoaded;
-        const entry = entries.get(connectionId);
-        if (!entry) return;
-        entry.connector.destroy();
-        entries.delete(connectionId);
-        yield* persistVault().pipe(Effect.ignore);
-        publishEvent({ type: "connection-removed", connectionId });
+        yield* vaultMutex.withPermits(1)(
+          Effect.gen(function* () {
+            yield* loadVaultLocked();
+            const entry = entries.get(connectionId);
+            if (!entry) return;
+            entries.delete(connectionId);
+            if (entry.persisted) {
+              const persisted = yield* persistVaultLocked().pipe(
+                Effect.tapError(() =>
+                  Effect.sync(() => {
+                    entries.set(connectionId, entry);
+                  }),
+                ),
+              );
+              if (!persisted) {
+                entries.set(connectionId, entry);
+                return yield* new DesktopRelayConnectorError({
+                  operation: "remove-connection",
+                  detail:
+                    "OS secure storage is unavailable; cannot durably remove the saved relay connection.",
+                });
+              }
+            }
+            entry.connector.destroy();
+            publishEvent({ type: "connection-removed", connectionId });
+          }),
+        );
       },
     ),
     syncShell: Effect.fn("desktop.relayConnector.syncShell")(function* (input) {
@@ -702,6 +891,7 @@ export const make = Effect.gen(function* () {
           entry.connector.createThread(input.projectId, {
             ...(input.title !== undefined ? { title: input.title } : {}),
             ...(input.initialText !== undefined ? { initialText: input.initialText } : {}),
+            ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
           }),
         catch: (cause) =>
           new DesktopRelayConnectorError({
@@ -714,7 +904,13 @@ export const make = Effect.gen(function* () {
     respondApproval: Effect.fn("desktop.relayConnector.respondApproval")(function* (input) {
       const entry = yield* requireEntry(input.connectionId, "respond-approval");
       return yield* Effect.tryPromise({
-        try: () => entry.connector.respondApproval(input.threadId, input.requestId, input.decision),
+        try: () =>
+          entry.connector.respondApproval(
+            input.threadId,
+            input.requestId,
+            input.decision,
+            input.commandId,
+          ),
         catch: (cause) =>
           new DesktopRelayConnectorError({
             operation: "respond-approval",
@@ -726,7 +922,13 @@ export const make = Effect.gen(function* () {
     respondQuestion: Effect.fn("desktop.relayConnector.respondQuestion")(function* (input) {
       const entry = yield* requireEntry(input.connectionId, "respond-question");
       return yield* Effect.tryPromise({
-        try: () => entry.connector.respondQuestion(input.threadId, input.requestId, input.answers),
+        try: () =>
+          entry.connector.respondQuestion(
+            input.threadId,
+            input.requestId,
+            input.answers,
+            input.commandId,
+          ),
         catch: (cause) =>
           new DesktopRelayConnectorError({
             operation: "respond-question",
@@ -738,4 +940,4 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.scoped(DesktopRelayConnector, make);
+export const layer = Layer.effect(DesktopRelayConnector, make);

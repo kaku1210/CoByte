@@ -1,8 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- The host owns relay configuration and serves its local PWA build.
 import * as NodeCrypto from "node:crypto";
+import * as NodeDns from "node:dns";
 import * as NodeFSP from "node:fs/promises";
+import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import { AuthAccessWriteScope } from "@cobyte/contracts";
+import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type { RemoteGateway } from "@cobyte/plugin-remote-gateway";
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
 import * as ByteSize from "effect/ByteSize";
@@ -29,9 +32,11 @@ import { makeRemoteOrchestration } from "./RemoteOrchestration.ts";
 import { RemoteThumbnailCache } from "./RemoteThumbnailCache.ts";
 
 const RELAY_URL_SECRET_NAME = "remote-gateway-relay-url";
-const RELAY_HOST_TOKEN_SECRET_NAME = "remote-gateway-relay-host-token";
+const LEGACY_RELAY_HOST_TOKEN_SECRET_NAME = "remote-gateway-relay-host-token";
+const RELAY_KEYRING_SERVICE = "cobyte-remote-relay";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const testRelayKeyring = new Map<string, string>();
 
 function normalizeRelayWebSocketUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -49,6 +54,67 @@ function normalizeRelayWebSocketUrl(raw: string): string {
     throw new Error("Invalid secure relay URL.");
   }
   return url.origin;
+}
+
+function tryNormalizeRelayWebSocketUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return normalizeRelayWebSocketUrl(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function validateRelayHostToken(raw: string): string {
+  const token = raw.trim();
+  if (token.length < 32 || token.length > 256 || /\s/u.test(token)) {
+    throw new Error("Relay host token must be 32-256 non-whitespace characters.");
+  }
+  return token;
+}
+
+function relayKeyringAccount(environmentId: string, origin: string): string {
+  const digest = NodeCrypto.createHash("sha256")
+    .update(`${environmentId}\0${origin}`)
+    .digest("base64url");
+  return `host-token:${digest}`;
+}
+
+async function readKeyringToken(account: string): Promise<string | undefined> {
+  if (process.env.VITEST !== undefined) {
+    return testRelayKeyring.get(account);
+  }
+  try {
+    const { AsyncEntry } = await import("@napi-rs/keyring");
+    const value = await new AsyncEntry(RELAY_KEYRING_SERVICE, account).getPassword();
+    return value && value.trim().length > 0 ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeKeyringToken(account: string, token: string | null): Promise<void> {
+  if (process.env.VITEST !== undefined) {
+    if (token === null) {
+      testRelayKeyring.delete(account);
+    } else {
+      testRelayKeyring.set(account, token);
+    }
+    return;
+  }
+  try {
+    const { AsyncEntry } = await import("@napi-rs/keyring");
+    const entry = new AsyncEntry(RELAY_KEYRING_SERVICE, account);
+    if (token === null) {
+      await entry.deletePassword().catch(() => undefined);
+      return;
+    }
+    await entry.setPassword(token);
+  } catch {
+    throw new Error(
+      "OS credential store is unavailable. Configure COBYTE_RELAY_HOST_TOKEN via your environment instead of writing plaintext credentials to disk.",
+    );
+  }
 }
 
 const headers = {
@@ -140,19 +206,60 @@ const routes = Effect.gen(function* () {
   };
 
   const resolveRelayConfig = async () => {
-    const storedUrl = await readSecretString(RELAY_URL_SECRET_NAME);
-    const storedToken = await readSecretString(RELAY_HOST_TOKEN_SECRET_NAME);
-    const envUrl = process.env.COBYTE_REMOTE_RELAY_URL?.trim() || undefined;
+    const host = await resolveHostInfo().catch(() => ({
+      environmentId: "local",
+      label: "CoByte Host",
+    }));
+    const storedUrlRaw = await readSecretString(RELAY_URL_SECRET_NAME);
+    const storedUrl = tryNormalizeRelayWebSocketUrl(storedUrlRaw);
+    const envUrl = tryNormalizeRelayWebSocketUrl(process.env.COBYTE_REMOTE_RELAY_URL);
     const envToken = process.env.COBYTE_RELAY_HOST_TOKEN?.trim() || undefined;
+
+    // Migrate any legacy plaintext host token out of ServerSecretStore into OS keyring bound to its stored origin.
+    const legacyPlaintextToken = await readSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME);
+    if (legacyPlaintextToken) {
+      if (storedUrl) {
+        try {
+          await writeKeyringToken(
+            relayKeyringAccount(host.environmentId, storedUrl),
+            legacyPlaintextToken,
+          );
+          await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null);
+        } catch {
+          // Leave migration retryable if keyring is locked; do not silently destroy user credential.
+        }
+      } else {
+        await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null).catch(() => undefined);
+      }
+    }
+
+    if (storedUrl) {
+      const account = relayKeyringAccount(host.environmentId, storedUrl);
+      const storedToken = await readKeyringToken(account);
+      // Only reuse the process environment token if it was configured for this exact same normalized origin.
+      const boundEnvToken = envUrl && envUrl === storedUrl ? envToken : undefined;
+      return {
+        url: storedUrl,
+        hostToken: storedToken ?? boundEnvToken,
+        source: "stored" as const,
+        environmentId: host.environmentId,
+      };
+    }
+
+    if (envUrl) {
+      return {
+        url: envUrl,
+        hostToken: envToken,
+        source: "env" as const,
+        environmentId: host.environmentId,
+      };
+    }
+
     return {
-      url: storedUrl ?? envUrl,
-      hostToken: storedToken ?? envToken,
-      source:
-        storedUrl || storedToken
-          ? ("stored" as const)
-          : envUrl || envToken
-            ? ("env" as const)
-            : ("none" as const),
+      url: undefined,
+      hostToken: undefined,
+      source: "none" as const,
+      environmentId: host.environmentId,
     };
   };
 
@@ -169,6 +276,7 @@ const routes = Effect.gen(function* () {
   let current: RemoteGateway | undefined;
   let epoch = 0;
   let routeToken = "";
+  let activeRelay: { readonly url: string; readonly hostToken: string } | null = null;
   const audit = (event: string, deviceId?: string) =>
     run(
       plane.approvals.recordAudit({
@@ -208,12 +316,66 @@ const routes = Effect.gen(function* () {
     };
   };
 
-  const startRelayTunnel = async (gateway: RemoteGateway, relayUrl: string, hostToken: string) => {
-    routeToken = NodeCrypto.randomBytes(32).toString("base64url");
+  const makeValidatedLookup = (): NodeNet.LookupFunction => (hostname, options, callback) => {
+    const wantAll = typeof options === "object" && options !== null && options.all === true;
+    const requestedFamily =
+      typeof options === "number"
+        ? options
+        : typeof options === "object" && options !== null && typeof options.family === "number"
+          ? options.family
+          : 0;
+    NodeDns.lookup(hostname, { all: true, verbatim: true }, (err, addresses) => {
+      if (err) {
+        callback(err, wantAll ? [] : "", 0);
+        return;
+      }
+      const verdict = verifyResolvedAddresses(hostname, addresses, plane.kernel.egress.getPolicy());
+      if (!verdict.allowed) {
+        void audit("remote.relay.blocked").catch(() => undefined);
+        const denied = new Error(
+          `Relay DNS resolution denied by host egress policy (${verdict.reason}).`,
+        ) as NodeJS.ErrnoException;
+        denied.code = "EACCES";
+        callback(denied, wantAll ? [] : "", 0);
+        return;
+      }
+      const filtered =
+        requestedFamily === 4 || requestedFamily === 6
+          ? addresses.filter((addr) => addr.family === requestedFamily)
+          : addresses;
+      if (filtered.length === 0) {
+        const notFound = new Error(
+          `No matching address family resolved for ${hostname}.`,
+        ) as NodeJS.ErrnoException;
+        notFound.code = "ENOTFOUND";
+        callback(notFound, wantAll ? [] : "", 0);
+        return;
+      }
+      if (wantAll) {
+        callback(null, filtered);
+        return;
+      }
+      const first = filtered[0]!;
+      callback(null, first.address, first.family);
+    });
+  };
+
+  const startRelayTunnel = async (
+    gateway: RemoteGateway,
+    relayUrl: string,
+    hostToken: string,
+    options?: { readonly preserveRouteToken?: boolean; readonly replaceAfterDial?: boolean },
+  ) => {
+    const nextRouteToken =
+      options?.preserveRouteToken && routeToken
+        ? routeToken
+        : NodeCrypto.randomBytes(32).toString("base64url");
     await gateway.startRelay({
       url: relayUrl,
       hostToken,
-      routeToken,
+      routeToken: nextRouteToken,
+      replaceAfterDial: options?.replaceAfterDial === true,
+      lookup: makeValidatedLookup(),
       authorizeEgress: async (url) => {
         if (
           !plane.kernel.egress.evaluateRequest({
@@ -227,6 +389,8 @@ const routes = Effect.gen(function* () {
         }
       },
     });
+    routeToken = nextRouteToken;
+    activeRelay = { url: relayUrl, hostToken };
   };
 
   const pause = async () => {
@@ -234,6 +398,7 @@ const routes = Effect.gen(function* () {
     const gateway = current;
     current = undefined;
     routeToken = "";
+    activeRelay = null;
     if (gateway) await gateway.pause();
   };
   const id = "builtin.remote-gateway";
@@ -271,31 +436,93 @@ const routes = Effect.gen(function* () {
             : (() => {
                 throw new Error("Invalid relay URL.");
               })();
-      await writeSecretString(RELAY_URL_SECRET_NAME, nextUrl);
-      if (recordBody.clearHostToken === true) {
-        await writeSecretString(RELAY_HOST_TOKEN_SECRET_NAME, null);
-      } else if (
-        typeof recordBody.hostToken === "string" &&
-        recordBody.hostToken.trim().length > 0
-      ) {
-        const token = recordBody.hostToken.trim();
-        if (token.length < 32 || token.length > 256 || /\s/u.test(token)) {
-          throw new Error("Relay host token must be 32-256 non-whitespace characters.");
-        }
-        await writeSecretString(RELAY_HOST_TOKEN_SECRET_NAME, token);
+      const suppliedToken =
+        typeof recordBody.hostToken === "string" && recordBody.hostToken.trim().length > 0
+          ? validateRelayHostToken(recordBody.hostToken)
+          : null;
+      const clearHostToken = recordBody.clearHostToken === true;
+      if (clearHostToken && suppliedToken !== null) {
+        throw new Error("Cannot both set and clear the relay host token.");
       }
-      await audit("remote.relay.configured");
+
+      const previousConfig = await resolveRelayConfig();
+      const previousUrl = previousConfig.url ?? null;
+      const originChanged = nextUrl !== previousUrl;
+
+      // Never carry an existing operator token across relay origins.
+      if (nextUrl !== null && originChanged && suppliedToken === null) {
+        const envUrl = tryNormalizeRelayWebSocketUrl(process.env.COBYTE_REMOTE_RELAY_URL);
+        const envToken = process.env.COBYTE_RELAY_HOST_TOKEN?.trim() || undefined;
+        const account = relayKeyringAccount(previousConfig.environmentId, nextUrl);
+        const existingForNextOrigin =
+          (await readKeyringToken(account)) ?? (envUrl === nextUrl ? envToken : undefined);
+        if (!existingForNextOrigin) {
+          throw new Error("A host token is required when switching to a different relay URL.");
+        }
+      }
+
+      // Validate the effective post-save token before writing anything when gateway is already enabled.
+      const envUrl = tryNormalizeRelayWebSocketUrl(process.env.COBYTE_REMOTE_RELAY_URL);
+      const envToken = process.env.COBYTE_RELAY_HOST_TOKEN?.trim() || undefined;
+      const targetAccount =
+        nextUrl !== null ? relayKeyringAccount(previousConfig.environmentId, nextUrl) : null;
+      const effectiveToken =
+        nextUrl === null
+          ? undefined
+          : clearHostToken
+            ? envUrl === nextUrl
+              ? envToken
+              : undefined
+            : (suppliedToken ??
+              (targetAccount ? await readKeyringToken(targetAccount) : undefined) ??
+              (envUrl === nextUrl ? envToken : undefined));
+
+      if (current && nextUrl !== null && !effectiveToken) {
+        throw new Error("Relay host token required.");
+      }
+
+      // If the gateway is already active and switching to a new relay origin, dial before committing the new URL.
       const gateway = current;
-      if (gateway) {
-        const relayConfig = await resolveRelayConfig();
-        if (relayConfig.url) {
-          if (!relayConfig.hostToken) throw new Error("Relay host token required.");
-          await startRelayTunnel(gateway, relayConfig.url, relayConfig.hostToken);
-        } else {
+      if (gateway && nextUrl !== null && effectiveToken) {
+        const unchanged =
+          activeRelay !== null &&
+          activeRelay.url === nextUrl &&
+          activeRelay.hostToken === effectiveToken;
+        if (!unchanged) {
+          const sameOrigin = activeRelay !== null && activeRelay.url === nextUrl;
+          await startRelayTunnel(gateway, nextUrl, effectiveToken, {
+            preserveRouteToken: sameOrigin,
+            replaceAfterDial: !sameOrigin && activeRelay !== null,
+          });
+        }
+      }
+
+      // Commit token to OS keyring first, then persist normalized relay origin metadata.
+      if (nextUrl === null) {
+        if (previousUrl) {
+          await writeKeyringToken(
+            relayKeyringAccount(previousConfig.environmentId, previousUrl),
+            null,
+          );
+        }
+        await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null).catch(() => undefined);
+        await writeSecretString(RELAY_URL_SECRET_NAME, null);
+        if (gateway) {
           routeToken = "";
+          activeRelay = null;
           gateway.stopRelay();
         }
+      } else {
+        if (clearHostToken && targetAccount) {
+          await writeKeyringToken(targetAccount, null);
+        } else if (suppliedToken !== null && targetAccount) {
+          await writeKeyringToken(targetAccount, suppliedToken);
+        }
+        await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null).catch(() => undefined);
+        await writeSecretString(RELAY_URL_SECRET_NAME, nextUrl);
       }
+
+      await audit("remote.relay.configured");
       return buildStatus();
     }
     if (body.action === "pause") {

@@ -166,24 +166,47 @@ export class RemoteGateway {
     if (!this.lifecycle || !this.signing) throw new RemoteError(403, "Remote access paused");
     return { signal: this.lifecycle.signal, signing: this.signing };
   }
-  async startRelay(options: RelayOptions) {
+  async startRelay(options: RelayOptions & { readonly replaceAfterDial?: boolean }) {
     const { signal } = this.active();
-    this.tunnel?.abort();
+    const previous = this.tunnel;
+    const previousState = this.relayState;
     const controller = new AbortController();
-    this.tunnel = controller;
-    await connectRelay(
-      {
-        ...options,
-        onStateChange: (state) => {
-          if (this.tunnel === controller) {
-            this.relayState = state;
-          }
-          options.onStateChange?.(state);
+    if (!options.replaceAfterDial) {
+      previous?.abort();
+      this.tunnel = controller;
+    }
+    let latestState: RelayTunnelState | undefined;
+    try {
+      await connectRelay(
+        {
+          ...options,
+          onStateChange: (state) => {
+            latestState = state;
+            if (this.tunnel === controller) {
+              this.relayState = state;
+              options.onStateChange?.(state);
+            }
+          },
         },
-      },
-      this,
-      AbortSignal.any([signal, controller.signal]),
-    );
+        this,
+        AbortSignal.any([signal, controller.signal]),
+      );
+      if (options.replaceAfterDial) {
+        this.tunnel = controller;
+        this.relayState = latestState;
+        previous?.abort();
+        if (latestState) {
+          options.onStateChange?.(latestState);
+        }
+      }
+    } catch (error) {
+      controller.abort();
+      if (options.replaceAfterDial) {
+        this.tunnel = previous;
+        this.relayState = previousState;
+      }
+      throw error;
+    }
   }
   async invite(): Promise<RemoteInvite> {
     const { signal, signing } = this.active();

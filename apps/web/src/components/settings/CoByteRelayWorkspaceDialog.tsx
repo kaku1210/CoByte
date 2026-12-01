@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useState } from "react";
 
+import { randomUUID } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -125,23 +126,37 @@ export function CoByteRelayWorkspaceDialog({
     readonly shell: DesktopRelayShellSnapshot | null;
     readonly error: string | null;
   } | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("all");
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [selectedProjectByConnection, setSelectedProjectByConnection] = useState<
+    Record<string, string>
+  >({});
+  const [selectedThreadByConnection, setSelectedThreadByConnection] = useState<
+    Record<string, string>
+  >({});
   const [threadState, setThreadState] = useState<{
     readonly key: string;
     readonly thread: DesktopRelayThreadSnapshot | null;
     readonly error: string | null;
   } | null>(null);
-  const [draft, setDraft] = useState("");
-  const [creatingThread, setCreatingThread] = useState(false);
-  const [newThreadTitle, setNewThreadTitle] = useState("");
+  const [draftsByThread, setDraftsByThread] = useState<
+    Record<string, { readonly text: string; readonly commandId: string }>
+  >({});
+  const [createFormsByConnection, setCreateFormsByConnection] = useState<
+    Record<string, { readonly open: boolean; readonly title: string; readonly commandId: string }>
+  >({});
   const [refreshingShell, setRefreshingShell] = useState(false);
   const [refreshingThread, setRefreshingThread] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [sendingKey, setSendingKey] = useState<string | null>(null);
+  const [actionErrorState, setActionErrorState] = useState<{
+    readonly key: string;
+    readonly message: string;
+  } | null>(null);
 
   const shellKey = open && connectionId ? connectionId : null;
   const shell = shellKey !== null && shellState?.key === shellKey ? shellState.shell : null;
+  const selectedProjectId =
+    connectionId !== null ? (selectedProjectByConnection[connectionId] ?? "all") : "all";
+  const selectedThreadId =
+    connectionId !== null ? (selectedThreadByConnection[connectionId] ?? null) : null;
   const effectiveThreadId =
     selectedThreadId && (shell?.threads.some((item) => item.id === selectedThreadId) ?? true)
       ? selectedThreadId
@@ -149,12 +164,70 @@ export function CoByteRelayWorkspaceDialog({
   const threadKey =
     open && connectionId && effectiveThreadId ? `${connectionId}:${effectiveThreadId}` : null;
   const thread = threadKey !== null && threadState?.key === threadKey ? threadState.thread : null;
+  const activeDraft = threadKey !== null ? (draftsByThread[threadKey] ?? null) : null;
+  const draft = activeDraft?.text ?? "";
+  const activeCreateForm =
+    connectionId !== null ? (createFormsByConnection[connectionId] ?? null) : null;
+  const creatingThread = activeCreateForm?.open === true;
+  const newThreadTitle = activeCreateForm?.title ?? "";
+  const activeScopeKey = threadKey ?? shellKey;
+  const sending = activeScopeKey !== null && sendingKey === activeScopeKey;
+  const actionError =
+    actionErrorState !== null &&
+    (actionErrorState.key === threadKey || actionErrorState.key === shellKey)
+      ? actionErrorState.message
+      : null;
   const loadingShell = refreshingShell || (shellKey !== null && shellState?.key !== shellKey);
   const loadingThread = refreshingThread || (threadKey !== null && threadState?.key !== threadKey);
   const errorMessage =
     actionError ??
     (shellKey !== null && shellState?.key === shellKey ? shellState.error : null) ??
     (threadKey !== null && threadState?.key === threadKey ? threadState.error : null);
+
+  const setDraftForCurrentThread = (nextText: string) => {
+    if (!threadKey) return;
+    setDraftsByThread((prev) => {
+      const existing = prev[threadKey];
+      return {
+        ...prev,
+        [threadKey]: {
+          text: nextText,
+          commandId: existing?.commandId ?? randomUUID(),
+        },
+      };
+    });
+  };
+
+  const toggleCreateForm = () => {
+    if (!connectionId) return;
+    setCreateFormsByConnection((prev) => {
+      const existing = prev[connectionId];
+      const nextOpen = !(existing?.open === true);
+      return {
+        ...prev,
+        [connectionId]: {
+          open: nextOpen,
+          title: nextOpen ? (existing?.title ?? "") : "",
+          commandId: nextOpen ? (existing?.commandId ?? randomUUID()) : randomUUID(),
+        },
+      };
+    });
+  };
+
+  const setNewThreadTitleForConnection = (nextTitle: string) => {
+    if (!connectionId) return;
+    setCreateFormsByConnection((prev) => {
+      const existing = prev[connectionId];
+      return {
+        ...prev,
+        [connectionId]: {
+          open: true,
+          title: nextTitle,
+          commandId: existing?.commandId ?? randomUUID(),
+        },
+      };
+    });
+  };
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Synchronize initial shell snapshot with the main-process relay connector when the dialog opens.
   useEffect(() => {
@@ -231,7 +304,10 @@ export function CoByteRelayWorkspaceDialog({
 
   const handleRefresh = async () => {
     if (!shellKey || !connectionId || !relayConnector) return;
-    setActionError(null);
+    const targetShellKey = shellKey;
+    const targetThreadKey = threadKey;
+    const targetThreadId = effectiveThreadId;
+    setActionErrorState(null);
     setRefreshingShell(true);
     const shellResult = await relayConnector
       .syncShell({ connectionId, force: true })
@@ -239,23 +315,27 @@ export function CoByteRelayWorkspaceDialog({
       .catch((error: unknown) => ({ ok: false as const, error }));
     setRefreshingShell(false);
     if (!shellResult.ok) {
-      setActionError(readErrorMessage(shellResult.error, gt("Could not refresh remote host.")));
+      setActionErrorState({
+        key: targetShellKey,
+        message: readErrorMessage(shellResult.error, gt("Could not refresh remote host.")),
+      });
       return;
     }
-    setShellState({ key: shellKey, shell: shellResult.value, error: null });
-    if (effectiveThreadId && threadKey) {
+    setShellState({ key: targetShellKey, shell: shellResult.value, error: null });
+    if (targetThreadId && targetThreadKey) {
       setRefreshingThread(true);
       const threadResult = await relayConnector
-        .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+        .syncThread({ connectionId, threadId: targetThreadId, force: true })
         .then((value) => ({ ok: true as const, value }))
         .catch((error: unknown) => ({ ok: false as const, error }));
       setRefreshingThread(false);
       if (threadResult.ok) {
-        setThreadState({ key: threadKey, thread: threadResult.value, error: null });
+        setThreadState({ key: targetThreadKey, thread: threadResult.value, error: null });
       } else {
-        setActionError(
-          readErrorMessage(threadResult.error, gt("Could not load remote conversation.")),
-        );
+        setActionErrorState({
+          key: targetThreadKey,
+          message: readErrorMessage(threadResult.error, gt("Could not load remote conversation.")),
+        });
       }
     }
   };
@@ -270,8 +350,9 @@ export function CoByteRelayWorkspaceDialog({
     ) {
       return;
     }
+    const targetThreadKey = threadKey;
     setRefreshingThread(true);
-    setActionError(null);
+    setActionErrorState(null);
     const result = await relayConnector
       .syncThread({
         connectionId,
@@ -282,9 +363,12 @@ export function CoByteRelayWorkspaceDialog({
       .catch((error: unknown) => ({ ok: false as const, error }));
     setRefreshingThread(false);
     if (result.ok) {
-      setThreadState({ key: threadKey, thread: result.value, error: null });
+      setThreadState({ key: targetThreadKey, thread: result.value, error: null });
     } else {
-      setActionError(readErrorMessage(result.error, gt("Could not load older messages.")));
+      setActionErrorState({
+        key: targetThreadKey,
+        message: readErrorMessage(result.error, gt("Could not load older messages.")),
+      });
     }
   };
 
@@ -300,26 +384,50 @@ export function CoByteRelayWorkspaceDialog({
     ) {
       return;
     }
-    setSending(true);
-    setActionError(null);
+    const targetConnectionId = connectionId;
+    const targetThreadId = effectiveThreadId;
+    const targetThreadKey = threadKey;
+    const commandId = activeDraft?.commandId ?? randomUUID();
+    setDraftsByThread((prev) => ({
+      ...prev,
+      [targetThreadKey]: { text: prev[targetThreadKey]?.text ?? draft, commandId },
+    }));
+    setSendingKey(targetThreadKey);
+    setActionErrorState(null);
     const result = await relayConnector
-      .sendMessage({ connectionId, threadId: effectiveThreadId, text: trimmed })
-      .then(() => ({ ok: true as const }))
+      .sendMessage({
+        connectionId: targetConnectionId,
+        threadId: targetThreadId,
+        text: trimmed,
+        commandId,
+      })
+      .then((value) => ({ ok: true as const, value }))
       .catch((error: unknown) => ({ ok: false as const, error }));
-    setSending(false);
+    setSendingKey((current) => (current === targetThreadKey ? null : current));
     if (!result.ok) {
-      setActionError(readErrorMessage(result.error, gt("Could not send message.")));
+      setActionErrorState({
+        key: targetThreadKey,
+        message: readErrorMessage(result.error, gt("Could not send message.")),
+      });
       return;
     }
-    setDraft("");
+    setDraftsByThread((prev) => {
+      if (prev[targetThreadKey]?.commandId !== commandId) return prev;
+      const next = { ...prev };
+      delete next[targetThreadKey];
+      return next;
+    });
+    if (result.value.queued) {
+      return;
+    }
     const refreshed = await relayConnector
-      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .syncThread({ connectionId: targetConnectionId, threadId: targetThreadId, force: true })
       .catch(() => null);
     if (refreshed) {
-      setThreadState({ key: threadKey, thread: refreshed, error: null });
+      setThreadState({ key: targetThreadKey, thread: refreshed, error: null });
       if (refreshed.running) {
         void relayConnector
-          .startThreadStream({ connectionId, threadId: effectiveThreadId })
+          .startThreadStream({ connectionId: targetConnectionId, threadId: targetThreadId })
           .catch(() => undefined);
       }
     }
@@ -330,66 +438,108 @@ export function CoByteRelayWorkspaceDialog({
     const projectId =
       selectedProjectId !== "all" ? selectedProjectId : (shell?.projects[0]?.id ?? null);
     if (!projectId) return;
-    setSending(true);
-    setActionError(null);
+    const targetConnectionId = connectionId;
+    const targetShellKey = shellKey;
+    const commandId = activeCreateForm?.commandId ?? randomUUID();
+    const title = newThreadTitle.trim();
+    setSendingKey(targetShellKey);
+    setActionErrorState(null);
     const result = await relayConnector
       .createThread({
-        connectionId,
+        connectionId: targetConnectionId,
         projectId,
-        ...(newThreadTitle.trim().length > 0 ? { title: newThreadTitle.trim() } : {}),
+        commandId,
+        ...(title.length > 0 ? { title } : {}),
       })
       .then((value) => ({ ok: true as const, value }))
       .catch((error: unknown) => ({ ok: false as const, error }));
-    setSending(false);
+    setSendingKey((current) => (current === targetShellKey ? null : current));
     if (!result.ok) {
-      setActionError(readErrorMessage(result.error, gt("Could not create remote thread.")));
+      setActionErrorState({
+        key: targetShellKey,
+        message: readErrorMessage(result.error, gt("Could not create remote thread.")),
+      });
       return;
     }
-    setCreatingThread(false);
-    setNewThreadTitle("");
+    setCreateFormsByConnection((prev) => {
+      if (prev[targetConnectionId]?.commandId !== commandId) return prev;
+      const next = { ...prev };
+      delete next[targetConnectionId];
+      return next;
+    });
+    if (result.value.queued) {
+      return;
+    }
     const nextShell = await relayConnector
-      .syncShell({ connectionId, force: true })
+      .syncShell({ connectionId: targetConnectionId, force: true })
       .catch(() => null);
-    if (nextShell) setShellState({ key: shellKey, shell: nextShell, error: null });
-    setSelectedThreadId(result.value.threadId);
+    if (nextShell) setShellState({ key: targetShellKey, shell: nextShell, error: null });
+    setSelectedThreadByConnection((prev) => ({
+      ...prev,
+      [targetConnectionId]: result.value.threadId,
+    }));
   };
 
   const handleApproval = async (requestId: string, decision: "allow" | "deny") => {
     if (!threadKey || !connectionId || !effectiveThreadId || !relayConnector || isReadOnly) return;
-    setSending(true);
-    setActionError(null);
+    const targetConnectionId = connectionId;
+    const targetThreadId = effectiveThreadId;
+    const targetThreadKey = threadKey;
+    setSendingKey(targetThreadKey);
+    setActionErrorState(null);
     const result = await relayConnector
-      .respondApproval({ connectionId, threadId: effectiveThreadId, requestId, decision })
-      .then(() => ({ ok: true as const }))
+      .respondApproval({
+        connectionId: targetConnectionId,
+        threadId: targetThreadId,
+        requestId,
+        decision,
+      })
+      .then((value) => ({ ok: true as const, value }))
       .catch((error: unknown) => ({ ok: false as const, error }));
-    setSending(false);
+    setSendingKey((current) => (current === targetThreadKey ? null : current));
     if (!result.ok) {
-      setActionError(readErrorMessage(result.error, gt("Could not submit approval decision.")));
+      setActionErrorState({
+        key: targetThreadKey,
+        message: readErrorMessage(result.error, gt("Could not submit approval decision.")),
+      });
       return;
     }
+    if (result.value.queued) return;
     const nextThread = await relayConnector
-      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .syncThread({ connectionId: targetConnectionId, threadId: targetThreadId, force: true })
       .catch(() => null);
-    if (nextThread) setThreadState({ key: threadKey, thread: nextThread, error: null });
+    if (nextThread) setThreadState({ key: targetThreadKey, thread: nextThread, error: null });
   };
 
   const handleQuestion = async (requestId: string, answers: Record<string, string>) => {
     if (!threadKey || !connectionId || !effectiveThreadId || !relayConnector || isReadOnly) return;
-    setSending(true);
-    setActionError(null);
+    const targetConnectionId = connectionId;
+    const targetThreadId = effectiveThreadId;
+    const targetThreadKey = threadKey;
+    setSendingKey(targetThreadKey);
+    setActionErrorState(null);
     const result = await relayConnector
-      .respondQuestion({ connectionId, threadId: effectiveThreadId, requestId, answers })
-      .then(() => ({ ok: true as const }))
+      .respondQuestion({
+        connectionId: targetConnectionId,
+        threadId: targetThreadId,
+        requestId,
+        answers,
+      })
+      .then((value) => ({ ok: true as const, value }))
       .catch((error: unknown) => ({ ok: false as const, error }));
-    setSending(false);
+    setSendingKey((current) => (current === targetThreadKey ? null : current));
     if (!result.ok) {
-      setActionError(readErrorMessage(result.error, gt("Could not submit answer.")));
+      setActionErrorState({
+        key: targetThreadKey,
+        message: readErrorMessage(result.error, gt("Could not submit answer.")),
+      });
       return;
     }
+    if (result.value.queued) return;
     const nextThread = await relayConnector
-      .syncThread({ connectionId, threadId: effectiveThreadId, force: true })
+      .syncThread({ connectionId: targetConnectionId, threadId: targetThreadId, force: true })
       .catch(() => null);
-    if (nextThread) setThreadState({ key: threadKey, thread: nextThread, error: null });
+    if (nextThread) setThreadState({ key: targetThreadKey, thread: nextThread, error: null });
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -458,7 +608,12 @@ export function CoByteRelayWorkspaceDialog({
                   <Select
                     value={selectedProjectId}
                     onValueChange={(value) => {
-                      if (typeof value === "string") setSelectedProjectId(value);
+                      if (typeof value === "string" && connectionId) {
+                        setSelectedProjectByConnection((prev) => ({
+                          ...prev,
+                          [connectionId]: value,
+                        }));
+                      }
                     }}
                   >
                     <SelectTrigger
@@ -489,7 +644,7 @@ export function CoByteRelayWorkspaceDialog({
                       size="icon-xs"
                       variant="outline"
                       aria-label={gt("New remote thread")}
-                      onClick={() => setCreatingThread((prev) => !prev)}
+                      onClick={toggleCreateForm}
                     >
                       <MessageSquarePlusIcon className="size-3.5" />
                     </Button>
@@ -500,7 +655,7 @@ export function CoByteRelayWorkspaceDialog({
                     <Input
                       size="sm"
                       value={newThreadTitle}
-                      onChange={(event) => setNewThreadTitle(event.target.value)}
+                      onChange={(event) => setNewThreadTitleForConnection(event.target.value)}
                       placeholder={gt("Thread title (optional)")}
                       disabled={sending}
                     />
@@ -509,7 +664,7 @@ export function CoByteRelayWorkspaceDialog({
                         size="xs"
                         variant="ghost"
                         disabled={sending}
-                        onClick={() => setCreatingThread(false)}
+                        onClick={toggleCreateForm}
                       >
                         <T>Cancel</T>
                       </Button>
@@ -543,8 +698,13 @@ export function CoByteRelayWorkspaceDialog({
                                 : "flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                             }
                             onClick={() => {
-                              setActionError(null);
-                              setSelectedThreadId(item.id);
+                              setActionErrorState(null);
+                              if (connectionId) {
+                                setSelectedThreadByConnection((prev) => ({
+                                  ...prev,
+                                  [connectionId]: item.id,
+                                }));
+                              }
                             }}
                           >
                             <span className="min-w-0 truncate">{item.title || item.id}</span>
@@ -683,7 +843,7 @@ export function CoByteRelayWorkspaceDialog({
                         size="sm"
                         rows={2}
                         value={draft}
-                        onChange={(event) => setDraft(event.target.value)}
+                        onChange={(event) => setDraftForCurrentThread(event.target.value)}
                         onKeyDown={handleComposerKeyDown}
                         placeholder={gt("Send an E2EE message to this remote CoByte host…")}
                         disabled={sending || connection?.phase !== "connected"}

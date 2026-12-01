@@ -160,12 +160,15 @@ export const DesktopRelayCreateThreadInputSchema = Schema.Struct({
   projectId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   initialText: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32_768))),
+  commandId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
 });
 export type DesktopRelayCreateThreadInput = typeof DesktopRelayCreateThreadInputSchema.Type;
 
 export const DesktopRelayCreateThreadResultSchema = Schema.Struct({
   threadId: Schema.String,
   seq: Schema.Number,
+  queued: Schema.optionalKey(Schema.Boolean),
+  commandId: Schema.optionalKey(Schema.String),
 });
 export type DesktopRelayCreateThreadResult = typeof DesktopRelayCreateThreadResultSchema.Type;
 
@@ -174,6 +177,7 @@ export const DesktopRelayRespondApprovalInputSchema = Schema.Struct({
   threadId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   requestId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   decision: Schema.Literals(["allow", "deny"]),
+  commandId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
 });
 export type DesktopRelayRespondApprovalInput = typeof DesktopRelayRespondApprovalInputSchema.Type;
 
@@ -182,11 +186,14 @@ export const DesktopRelayRespondQuestionInputSchema = Schema.Struct({
   threadId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   requestId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
   answers: Schema.Record(Schema.String, Schema.String),
+  commandId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
 });
 export type DesktopRelayRespondQuestionInput = typeof DesktopRelayRespondQuestionInputSchema.Type;
 
 export const DesktopRelayCommandResultSchema = Schema.Struct({
   seq: Schema.Number,
+  queued: Schema.optionalKey(Schema.Boolean),
+  commandId: Schema.optionalKey(Schema.String),
 });
 export type DesktopRelayCommandResult = typeof DesktopRelayCommandResultSchema.Type;
 

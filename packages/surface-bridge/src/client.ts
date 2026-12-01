@@ -131,9 +131,12 @@ const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_OUTBOX_ITEMS = 100;
 const MAX_SSE_BUFFER_BYTES = 1024 * 1024;
 
-function isTransientRelayError(error: unknown): boolean {
+function isTransientRelayError(error: unknown, manuallyAborted = false): boolean {
+  if (manuallyAborted) return false;
   if (error instanceof RelayHttpError) {
-    return error.status === 408 || error.status === 429 || error.status >= 500;
+    return (
+      error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500
+    );
   }
   return !(error instanceof Error && error.name === "AbortError");
 }
@@ -174,8 +177,11 @@ export class RelayClientConnector {
 
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private connectionAbort = new AbortController();
+  private sessionGeneration = 0;
   private streamController: AbortController | undefined;
   private streamingThreadId: string | null = null;
+  private desiredThreadId: string | null = null;
   private heartbeatInFlight = false;
   private flushingOutbox = false;
 
@@ -292,6 +298,13 @@ export class RelayClientConnector {
     });
   }
 
+  private resetConnectionGeneration(): number {
+    this.sessionGeneration += 1;
+    this.connectionAbort.abort();
+    this.connectionAbort = new AbortController();
+    return this.sessionGeneration;
+  }
+
   /** Step 1 of E2EE/PoP pairing: derive shared session keys, send hello, and return 6-digit SAS. */
   async beginPairing(
     invitation: ParsedRemoteInvitation,
@@ -301,6 +314,7 @@ export class RelayClientConnector {
     if (invitation.invite.expiresAt <= Date.now()) {
       throw new Error("Pairing link has expired. Generate a new link on the host.");
     }
+    this.resetConnectionGeneration();
     this.clearTimers();
     this.stopThreadStream();
     this.endpointOrigin = this.validateOrigin(invitation.endpointOrigin);
@@ -320,11 +334,11 @@ export class RelayClientConnector {
         extractable: options?.extractable === true,
       });
       this.session = pair.session;
-      this.connectionId = pair.session.deviceId;
       this.sas = pair.sas;
 
       const signal = AbortSignal.any([
         this.lifecycle.signal,
+        this.connectionAbort.signal,
         AbortSignal.timeout(this.requestTimeoutMs),
       ]);
       const response = await this.postRaw(
@@ -380,7 +394,7 @@ export class RelayClientConnector {
         this.setPhase("awaiting-confirmation", message);
         throw new RelayHttpError(409, message);
       }
-      if (error instanceof RelayHttpError && (error.status === 401 || error.status === 403)) {
+      if (error instanceof RelayHttpError && error.status === 403) {
         this.setPhase("revoked", "Pairing was rejected or expired on the host.");
       } else {
         this.setPhase("awaiting-confirmation", errorMessage(error));
@@ -403,12 +417,15 @@ export class RelayClientConnector {
   /** Restore a previously paired session (e.g. from OS safeStorage) and optionally reconnect. */
   async restoreSession(input: RelayRestoreInput): Promise<RelayClientSnapshot> {
     if (this.lifecycle.signal.aborted) throw new Error("Connector is closed.");
+    this.resetConnectionGeneration();
     this.clearTimers();
     this.stopThreadStream();
     this.endpointOrigin = this.validateOrigin(input.endpointOrigin);
     this.routeToken = input.routeToken;
     this.session = input.session;
-    this.connectionId = input.connectionId ?? input.session.deviceId;
+    if (input.connectionId) {
+      this.connectionId = input.connectionId;
+    }
     if (input.label?.trim()) this.label = input.label.trim();
     this.environmentId = input.environmentId ?? null;
     this.serverVersion = input.serverVersion ?? null;
@@ -430,27 +447,47 @@ export class RelayClientConnector {
     if (!this.session || !this.endpointOrigin) {
       throw new Error("No paired relay session available.");
     }
+    const generation = this.resetConnectionGeneration();
     this.clearTimers();
+    this.teardownActiveStream();
     this.setPhase(this.reconnectAttempt > 0 ? "reconnecting" : "connecting");
 
     try {
       await this.heartbeat();
+      if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
+        return this.getSnapshot();
+      }
       this.reconnectAttempt = 0;
       this.lastSeen = Date.now();
       this.setPhase("connected");
       await this.refreshHostInfo().catch(() => undefined);
+      if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
+        return this.getSnapshot();
+      }
       await this.syncShell().catch(() => undefined);
+      if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
+        return this.getSnapshot();
+      }
       await this.flushOutbox().catch(() => undefined);
+      if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
+        return this.getSnapshot();
+      }
+      if (this.desiredThreadId) {
+        void this.openThreadStream(this.desiredThreadId).catch(() => undefined);
+      }
       this.scheduleHeartbeat();
       return this.getSnapshot();
     } catch (error) {
-      this.handleTransportFailure(error, "hb");
+      if (generation === this.sessionGeneration) {
+        this.handleTransportFailure(error, "hb", generation);
+      }
       return this.getSnapshot();
     }
   }
 
   /** Pause background heartbeats and live streams while preserving the paired credentials. */
   disconnect(): void {
+    this.resetConnectionGeneration();
     this.clearTimers();
     this.stopThreadStream();
     this.reconnectAttempt = 0;
@@ -461,6 +498,7 @@ export class RelayClientConnector {
 
   /** Permanently shut down timers, streams, and in-flight requests for this connector. */
   destroy(): void {
+    this.resetConnectionGeneration();
     this.clearTimers();
     this.stopThreadStream();
     this.lifecycle.abort();
@@ -485,21 +523,28 @@ export class RelayClientConnector {
     if (!allowUnpaired && (this.phase === "revoked" || this.phase === "awaiting-confirmation")) {
       throw new Error("Remote relay session is not active.");
     }
+    const generation = this.sessionGeneration;
     const freshProof = options?.freshProof !== false;
     const wire = await sealRequest(session, op, params);
     const body = encodeRemoteRequest(wire);
     const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs);
-    const signal = options?.signal
-      ? AbortSignal.any([this.lifecycle.signal, options.signal, timeoutSignal])
-      : AbortSignal.any([this.lifecycle.signal, timeoutSignal]);
+    const signals = [this.lifecycle.signal, this.connectionAbort.signal, timeoutSignal];
+    if (options?.signal) signals.push(options.signal);
+    const signal = AbortSignal.any(signals);
 
     const response = await this.postRaw("exchange", body, "application/octet-stream", signal);
+    if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
+      const staleError = new Error("Connection state changed before reply arrived.");
+      staleError.name = "AbortError";
+      throw staleError;
+    }
     if (!response.ok) {
       // Retry once with a fresh nonce in case an interrupted transport retried an old request.
       if (response.status === 401 && !allowUnpaired && freshProof) {
         return this.call<T>(op, params, { ...options, freshProof: false });
       }
-      if (!allowUnpaired && (response.status === 401 || (op === "hb" && response.status === 403))) {
+      // Reserve terminal revocation for explicit authenticated host 403 rejection (CF relay returns 401 while host is offline/draining).
+      if (!allowUnpaired && op === "hb" && response.status === 403) {
         this.markRevoked(
           "Remote host revoked access or paused remote gateway. Pair this device again.",
         );
@@ -510,8 +555,13 @@ export class RelayClientConnector {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const reply = decodeRemoteReply(bytes);
     const decoded = (await openReply(session, wire, reply)) as T;
+    if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
+      const staleError = new Error("Connection state changed before reply was processed.");
+      staleError.name = "AbortError";
+      throw staleError;
+    }
     this.lastSeen = Date.now();
-    if (!allowUnpaired && this.phase !== "connected") {
+    if (!allowUnpaired && this.phase !== "connected" && this.phase !== "disconnected") {
       this.reconnectAttempt = 0;
       this.setPhase("connected");
     }
@@ -623,7 +673,12 @@ export class RelayClientConnector {
       text: trimmed,
       source: "web",
     };
-    return this.dispatchWrite<RelayCommandReply>("message.send", commandId, params);
+    const fallbackSeq = this.threads.get(threadId)?.seq ?? this.shell.seq;
+    return this.dispatchWrite<RelayCommandReply>("message.send", commandId, params, {
+      seq: fallbackSeq,
+      queued: true,
+      commandId,
+    });
   }
 
   async createThread(
@@ -635,15 +690,29 @@ export class RelayClientConnector {
     },
   ): Promise<RelayThreadCreateReply> {
     const commandId = options?.commandId ?? crypto.randomUUID();
-    const reply = await this.call<RelayThreadCreateReply>("thread.create", {
+    const params: Record<string, unknown> = {
       projectId,
       commandId,
+      source: "web",
       ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
-    });
+    };
+    const reply = await this.dispatchWrite<RelayThreadCreateReply>(
+      "thread.create",
+      commandId,
+      params,
+      {
+        threadId: `remote-${commandId}`,
+        seq: this.shell.seq,
+        queued: true,
+        commandId,
+      },
+    );
     if (options?.initialText?.trim()) {
       await this.sendMessage(reply.threadId, options.initialText.trim());
     }
-    await this.syncShell().catch(() => undefined);
+    if (!reply.queued) {
+      await this.syncShell().catch(() => undefined);
+    }
     return reply;
   }
 
@@ -653,12 +722,18 @@ export class RelayClientConnector {
     decision: "allow" | "deny",
     commandId: string = crypto.randomUUID(),
   ): Promise<RelayCommandReply> {
-    return this.dispatchWrite<RelayCommandReply>("approval.respond", commandId, {
-      threadId,
-      requestId,
-      decision,
+    const fallbackSeq = this.threads.get(threadId)?.seq ?? this.shell.seq;
+    return this.dispatchWrite<RelayCommandReply>(
+      "approval.respond",
       commandId,
-    });
+      {
+        threadId,
+        requestId,
+        decision,
+        commandId,
+      },
+      { seq: fallbackSeq, queued: true, commandId },
+    );
   }
 
   async respondQuestion(
@@ -667,12 +742,18 @@ export class RelayClientConnector {
     answers: Record<string, string>,
     commandId: string = crypto.randomUUID(),
   ): Promise<RelayCommandReply> {
-    return this.dispatchWrite<RelayCommandReply>("question.respond", commandId, {
-      threadId,
-      requestId,
-      answers,
+    const fallbackSeq = this.threads.get(threadId)?.seq ?? this.shell.seq;
+    return this.dispatchWrite<RelayCommandReply>(
+      "question.respond",
       commandId,
-    });
+      {
+        threadId,
+        requestId,
+        answers,
+        commandId,
+      },
+      { seq: fallbackSeq, queued: true, commandId },
+    );
   }
 
   async fetchMediaThumb(attachmentId: string): Promise<RelayMediaChunk> {
@@ -687,17 +768,23 @@ export class RelayClientConnector {
   async openThreadStream(threadId: string, afterSequence?: number): Promise<void> {
     const session = this.session;
     if (!session) throw new Error("Pair with the remote host first.");
+    this.desiredThreadId = threadId;
     if (this.streamingThreadId === threadId && this.streamController) {
       return;
     }
-    this.stopThreadStream();
+    this.teardownActiveStream();
+    const generation = this.sessionGeneration;
     const controller = new AbortController();
     this.streamController = controller;
     this.streamingThreadId = threadId;
     this.emitState();
 
     const seq = afterSequence ?? this.threads.get(threadId)?.seq ?? 0;
-    const signal = AbortSignal.any([this.lifecycle.signal, controller.signal]);
+    const signal = AbortSignal.any([
+      this.lifecycle.signal,
+      this.connectionAbort.signal,
+      controller.signal,
+    ]);
 
     void (async () => {
       try {
@@ -712,7 +799,7 @@ export class RelayClientConnector {
           signal,
         );
         if (!response.ok || !response.body) {
-          if (response.status === 401 || response.status === 403) {
+          if (response.status === 403 && generation === this.sessionGeneration) {
             this.markRevoked("Remote host closed the active stream.");
           }
           throw new RelayHttpError(response.status);
@@ -759,23 +846,35 @@ export class RelayClientConnector {
           await reader.cancel().catch(() => {});
         }
       } catch (error) {
-        if (!signal.aborted && isTransientRelayError(error)) {
-          this.handleTransportFailure(error, "stream.thread");
+        if (
+          !signal.aborted &&
+          generation === this.sessionGeneration &&
+          isTransientRelayError(error)
+        ) {
+          this.handleTransportFailure(error, "stream.thread", generation);
         }
       } finally {
         if (this.streamController === controller) {
           this.streamController = undefined;
           this.streamingThreadId = null;
           this.emitState();
-          if (this.phase === "connected") {
-            await this.syncThread(threadId).catch(() => undefined);
+          if (generation === this.sessionGeneration && this.phase === "connected") {
+            const synced = await this.syncThread(threadId).catch(() => null);
+            if (
+              generation === this.sessionGeneration &&
+              this.phase === "connected" &&
+              this.desiredThreadId === threadId &&
+              synced?.running
+            ) {
+              void this.openThreadStream(threadId, synced.seq).catch(() => undefined);
+            }
           }
         }
       }
     })();
   }
 
-  stopThreadStream(): void {
+  private teardownActiveStream(): void {
     if (this.streamController) {
       this.streamController.abort();
       this.streamController = undefined;
@@ -786,33 +885,42 @@ export class RelayClientConnector {
     }
   }
 
-  private async dispatchWrite<T>(
+  stopThreadStream(): void {
+    this.desiredThreadId = null;
+    this.teardownActiveStream();
+  }
+
+  private async dispatchWrite<T extends { seq: number; queued?: boolean; commandId?: string }>(
     op: RelayWriteOp,
     commandId: string,
     params: Record<string, unknown>,
+    queuedFallback: T,
   ): Promise<T> {
-    if (this.outbox.length >= MAX_OUTBOX_ITEMS) {
-      throw new Error("Pending outbox queue is full. Reconnect before sending more messages.");
-    }
     const existingIndex = this.outbox.findIndex((item) => item.commandId === commandId);
     if (existingIndex === -1) {
+      if (this.outbox.length >= MAX_OUTBOX_ITEMS) {
+        throw new Error("Pending outbox queue is full. Reconnect before sending more messages.");
+      }
       this.outbox.push({ commandId, op, params, createdAt: Date.now() });
       this.emitState();
     }
 
+    const generation = this.sessionGeneration;
     try {
       const reply = await this.call<T>(op, params);
       this.removeOutboxItem(commandId);
       if (typeof params.threadId === "string") {
         await this.syncThread(params.threadId).catch(() => undefined);
       }
-      return reply;
+      return { ...reply, queued: false, commandId };
     } catch (error) {
-      if (isTransientRelayError(error)) {
-        this.handleTransportFailure(error, op);
-      } else {
-        this.removeOutboxItem(commandId);
+      const manuallyAborted =
+        generation !== this.sessionGeneration || this.lifecycle.signal.aborted;
+      if (isTransientRelayError(error, manuallyAborted)) {
+        this.handleTransportFailure(error, op, generation);
+        return queuedFallback;
       }
+      this.removeOutboxItem(commandId);
       throw error;
     }
   }
@@ -828,20 +936,31 @@ export class RelayClientConnector {
   private async flushOutbox(): Promise<void> {
     if (this.flushingOutbox || this.phase !== "connected") return;
     this.flushingOutbox = true;
+    const generation = this.sessionGeneration;
     try {
       const pending = this.outbox.slice();
       for (const item of pending) {
-        if (item.stopped || this.phase !== "connected" || this.lifecycle.signal.aborted) break;
+        if (
+          generation !== this.sessionGeneration ||
+          this.phase !== "connected" ||
+          this.lifecycle.signal.aborted
+        ) {
+          break;
+        }
+        if (item.stopped) continue;
         try {
           await this.call(item.op, item.params);
           this.removeOutboxItem(item.commandId);
         } catch (error) {
-          if (isTransientRelayError(error)) {
-            this.handleTransportFailure(error, item.op);
+          const manuallyAborted =
+            generation !== this.sessionGeneration || this.lifecycle.signal.aborted;
+          if (isTransientRelayError(error, manuallyAborted)) {
+            this.handleTransportFailure(error, item.op, generation);
             return;
           }
-          item.stopped = true;
-          item.lastError = errorMessage(error);
+          // Isolate permanent non-transient failures so subsequent queued writes are not blocked forever.
+          this.removeOutboxItem(item.commandId);
+          this.lastError = errorMessage(error);
           this.emitState();
         }
       }
@@ -873,19 +992,27 @@ export class RelayClientConnector {
     if (this.heartbeatInFlight || this.lifecycle.signal.aborted || this.phase !== "connected") {
       return;
     }
+    const generation = this.sessionGeneration;
     this.heartbeatInFlight = true;
     try {
       await this.flushOutbox();
+      if (generation !== this.sessionGeneration || this.phase !== "connected") return;
       const beat = await this.heartbeat();
+      if (generation !== this.sessionGeneration || this.phase !== "connected") return;
       if (beat.seq !== this.shell.seq) {
         await this.syncShell();
-        if (this.streamingThreadId) {
-          await this.syncThread(this.streamingThreadId).catch(() => undefined);
+        const activeThread = this.streamingThreadId ?? this.desiredThreadId;
+        if (activeThread && generation === this.sessionGeneration) {
+          await this.syncThread(activeThread).catch(() => undefined);
         }
       }
-      this.scheduleHeartbeat();
+      if (generation === this.sessionGeneration && this.phase === "connected") {
+        this.scheduleHeartbeat();
+      }
     } catch (error) {
-      this.handleTransportFailure(error, "hb");
+      if (generation === this.sessionGeneration) {
+        this.handleTransportFailure(error, "hb", generation);
+      }
     } finally {
       this.heartbeatInFlight = false;
     }
@@ -897,27 +1024,30 @@ export class RelayClientConnector {
     this.setPhase("revoked", reason);
   }
 
-  private handleTransportFailure(error: unknown, op: string): void {
+  private handleTransportFailure(error: unknown, op: string, generation?: number): void {
     if (
       this.lifecycle.signal.aborted ||
+      (generation !== undefined && generation !== this.sessionGeneration) ||
       this.phase === "revoked" ||
       this.phase === "disconnected"
     ) {
       return;
     }
-    if (
-      error instanceof RelayHttpError &&
-      (error.status === 401 || (op === "hb" && error.status === 403))
-    ) {
-      this.markRevoked("Remote host access is unavailable. Pair this device again.");
+    // Only authenticated host 403 rejection on heartbeat/stream marks revocation; 401 may indicate a temporarily offline/draining host on a blind relay.
+    if (error instanceof RelayHttpError && op === "hb" && error.status === 403) {
+      this.markRevoked("Remote host access was revoked or paused. Pair this device again.");
       return;
     }
     this.clearTimers();
-    this.stopThreadStream();
+    this.teardownActiveStream();
     this.reconnectAttempt += 1;
     const exponent = Math.min(this.reconnectAttempt - 1, 6);
     const delay = Math.min(this.maxReconnectDelayMs, INITIAL_RECONNECT_DELAY_MS * 2 ** exponent);
-    this.setPhase("reconnecting", errorMessage(error));
+    const detail =
+      error instanceof RelayHttpError && error.status === 401
+        ? "Host is currently unreachable or rejected authorization; retrying…"
+        : errorMessage(error);
+    this.setPhase("reconnecting", detail);
     this.reconnectTimer = setTimeout(() => {
       void this.reconnect();
     }, delay);

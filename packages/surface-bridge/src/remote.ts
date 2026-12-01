@@ -6,7 +6,25 @@ import {
 } from "@cobyte/plugin-ui-renderer/moduleProtocol";
 
 export type RemoteCryptoKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
-export type RemoteJsonWebKey = JsonWebKey;
+export interface RemoteJsonWebKey {
+  alg?: string;
+  crv?: string;
+  d?: string;
+  dp?: string;
+  dq?: string;
+  e?: string;
+  ext?: boolean;
+  k?: string;
+  key_ops?: string[];
+  kty?: string;
+  n?: string;
+  p?: string;
+  q?: string;
+  qi?: string;
+  use?: string;
+  x?: string;
+  y?: string;
+}
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const curve = { namedCurve: "P-256" };
@@ -119,10 +137,14 @@ export interface RelayHeartbeatReply {
 }
 export interface RelayCommandReply {
   seq: number;
+  queued?: boolean;
+  commandId?: string;
 }
 export interface RelayThreadCreateReply {
   threadId: string;
   seq: number;
+  queued?: boolean;
+  commandId?: string;
 }
 export interface RelayMediaChunk {
   data: string;
