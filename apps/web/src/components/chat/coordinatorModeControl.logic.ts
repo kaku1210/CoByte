@@ -171,10 +171,16 @@ export function buildCoordinatorToggleMode(input: {
     ...(normalizedOverrides
       ? { tierModelOverrides: normalizedOverrides }
       : { tierModelOverrides: undefined }),
-    ...(input.enabled && (input.currentMode?.residentMainModelSelection ?? input.rootModelSelection)
+    ...(input.enabled && (input.rootModelSelection ?? input.currentMode?.residentMainModelSelection)
       ? {
           residentMainModelSelection:
-            input.currentMode?.residentMainModelSelection ?? input.rootModelSelection ?? undefined,
+            input.currentMode?.stageModelSelection != null
+              ? (input.currentMode.residentMainModelSelection ??
+                input.rootModelSelection ??
+                undefined)
+              : (input.rootModelSelection ??
+                input.currentMode?.residentMainModelSelection ??
+                undefined),
         }
       : {}),
     ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
@@ -200,10 +206,16 @@ export function buildCoordinatorStrategyChangeMode(input: {
     ...(normalizedOverrides
       ? { tierModelOverrides: normalizedOverrides }
       : { tierModelOverrides: undefined }),
-    ...(enabled && (input.currentMode?.residentMainModelSelection ?? input.rootModelSelection)
+    ...(enabled && (input.rootModelSelection ?? input.currentMode?.residentMainModelSelection)
       ? {
           residentMainModelSelection:
-            input.currentMode?.residentMainModelSelection ?? input.rootModelSelection ?? undefined,
+            input.currentMode?.stageModelSelection != null
+              ? (input.currentMode.residentMainModelSelection ??
+                input.rootModelSelection ??
+                undefined)
+              : (input.rootModelSelection ??
+                input.currentMode?.residentMainModelSelection ??
+                undefined),
         }
       : {}),
     ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
@@ -383,9 +395,12 @@ export function resolveCoordinatorControlState(input: {
   const isLegacy = isLegacyThreadCoordinatorMode(input.coordinatorMode);
   const activeRoute = enabled ? (input.coordinatorMode?.activeRoute ?? null) : null;
   const switchReceipt = input.coordinatorMode?.switchReceipt ?? null;
-  const residentMainModelSelection =
-    input.coordinatorMode?.residentMainModelSelection ?? input.rootModelSelection ?? null;
   const stageModelSelection = input.coordinatorMode?.stageModelSelection ?? null;
+  // Preserve stored residentMainModelSelection only while a stage relay temporarily overrides the thread model.
+  const residentMainModelSelection =
+    stageModelSelection !== null
+      ? (input.coordinatorMode?.residentMainModelSelection ?? input.rootModelSelection ?? null)
+      : (input.rootModelSelection ?? input.coordinatorMode?.residentMainModelSelection ?? null);
   const reviewSettings: CoordinatorReviewSettings = resolveEffectiveThreadReviewSettings(
     input.coordinatorMode,
     input.settings,

@@ -347,7 +347,7 @@ describe("resolveCoordinatorReviewTarget (strict zero-fallback)", () => {
     },
   };
 
-  it("resolves text-only FableAI for single_turn and rejects workspace agent without falling back", () => {
+  it("resolves both text generators and text-generation-capable providers for single_turn while blocking unsupported providers", () => {
     const ok = resolveCoordinatorReviewTarget({
       method: "single_turn",
       settings: baseSettings,
@@ -363,8 +363,8 @@ describe("resolveCoordinatorReviewTarget (strict zero-fallback)", () => {
       expect(ok.enforcedAccessMode).toBe("isolated_packet_only");
     }
 
-    // Binding single-pass to a coding agent must block with unsupported_isolation (zero fallback).
-    const mismatched = resolveCoordinatorReviewTarget({
+    // Configured providers that support text generation (e.g. Codex/Claude/Antigravity) are allowed for single-pass review.
+    const providerSinglePass = resolveCoordinatorReviewTarget({
       method: "single_turn",
       settings: {
         ...baseSettings,
@@ -374,6 +374,35 @@ describe("resolveCoordinatorReviewTarget (strict zero-fallback)", () => {
         },
       },
       providers: baseProviders,
+      projectId: null,
+      rootModelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+    });
+    expect(providerSinglePass.ok).toBe(true);
+    if (providerSinglePass.ok && providerSinglePass.method === "single_turn") {
+      expect(providerSinglePass.transportKind).toBe("provider_text_generation");
+      expect(providerSinglePass.resolvedBinding.instanceId).toBe(CODEX_ID);
+      expect(providerSinglePass.resolvedBinding.model).toBe("gpt-5.4");
+      expect(providerSinglePass.enforcedAccessMode).toBe("isolated_packet_only");
+    }
+
+    // Providers without text generation capability (e.g. Kiro/fx) must still block with unsupported_isolation (zero fallback).
+    const noTextGenId = ProviderInstanceId.make("kiro-agent");
+    const mismatched = resolveCoordinatorReviewTarget({
+      method: "single_turn",
+      settings: {
+        ...baseSettings,
+        coordinatorReviewDefaults: {
+          ...baseSettings.coordinatorReviewDefaults,
+          singleTurnModelSelection: createModelSelection(noTextGenId, "kiro-default"),
+        },
+      },
+      providers: [
+        ...baseProviders,
+        makeProvider("kiro-agent", ["kiro-default"], {
+          driver: ProviderDriverKind.make("kiro"),
+          supportsTextGeneration: false,
+        }),
+      ],
       projectId: null,
       rootModelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
     });

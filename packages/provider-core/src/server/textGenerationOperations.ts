@@ -32,6 +32,39 @@ import {
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
+export const SinglePassReviewFindingOutput = Schema.Struct({
+  severity: Schema.Literals(["blocking", "major", "minor", "info"]),
+  affected_criterion: Schema.String,
+  evidence: Schema.String,
+  effect: Schema.String,
+  corrective_action: Schema.String,
+  verification_criterion: Schema.String,
+});
+
+export const SinglePassReviewInspectedDependencyOutput = Schema.Struct({
+  reference: Schema.String,
+  observed_version: Schema.String,
+});
+
+export const SinglePassReviewOutput = Schema.Struct({
+  review_id: Schema.String,
+  attempt_id: Schema.String,
+  stage: Schema.String,
+  artifact: Schema.String,
+  content_fingerprint: Schema.String,
+  method: Schema.String,
+  verdict: Schema.Literals(["pass", "changes_required", "needs_evidence"]),
+  summary: Schema.String,
+  covered_criteria: Schema.Array(Schema.String),
+  findings: Schema.Array(SinglePassReviewFindingOutput),
+  missing_or_unverified: Schema.Array(Schema.String),
+  inspected_dependencies: Schema.Array(SinglePassReviewInspectedDependencyOutput),
+});
+
+export const encodeSinglePassReviewOutput = Schema.encodeEffect(
+  Schema.fromJsonString(SinglePassReviewOutput),
+);
+
 export type Operation = keyof ProviderTextGeneration;
 
 export interface Request<S extends Schema.Top> {
@@ -354,6 +387,31 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
       return yield* generatedContinuationSummary(generated);
     });
 
+  const generateSinglePassReview: NonNullable<ProviderTextGeneration["generateSinglePassReview"]> =
+    Effect.fn(`${name}.generateSinglePassReview`)(function* (input) {
+      const generated = yield* run({
+        operation: "generateSinglePassReview",
+        cwd: input.cwd,
+        prompt: input.prompt,
+        outputSchema: SinglePassReviewOutput,
+        modelSelection: input.modelSelection,
+      });
+      const text = yield* encodeSinglePassReviewOutput(generated).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation: "generateSinglePassReview",
+              detail: `${name} returned a single-pass review payload that could not be serialized.`,
+              cause,
+            }),
+        ),
+      );
+      return {
+        text,
+        observedModel: input.modelSelection.model,
+      };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -364,5 +422,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateContinuationSummary,
     generateTranscriptionPostProcessing,
     generatePromptSuggestion,
+    generateSinglePassReview,
   } satisfies ProviderTextGeneration;
 }

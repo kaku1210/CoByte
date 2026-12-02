@@ -174,6 +174,18 @@ export interface ContinuationSummaryGenerationResult {
   readonly nextConcreteSteps: string;
 }
 
+export interface SinglePassReviewGenerationInput {
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly modelSelection: ModelSelection;
+  readonly projectId?: ProjectId | null | undefined;
+}
+
+export interface SinglePassReviewGenerationResult {
+  readonly text: string;
+  readonly observedModel: string | null;
+}
+
 export interface ProviderTextGeneration {
   readonly generatePromptSuggestion: (
     input: PromptSuggestionGenerationInput,
@@ -210,4 +222,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly generateSinglePassReview?: (
+    input: SinglePassReviewGenerationInput,
+  ) => Effect.Effect<SinglePassReviewGenerationResult, TextGenerationError>;
 }

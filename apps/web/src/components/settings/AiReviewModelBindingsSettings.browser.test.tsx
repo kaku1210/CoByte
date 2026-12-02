@@ -50,13 +50,16 @@ vi.mock(import("./settingsLayout"), async (original) => ({
   ),
   SettingsSection: ({
     title,
+    headerAction,
     children,
   }: {
     readonly title?: ReactNode;
+    readonly headerAction?: ReactNode;
     readonly children: ReactNode;
   }) => (
     <section>
       {title ? <h2>{title}</h2> : null}
+      {headerAction}
       {children}
     </section>
   ),
@@ -219,18 +222,31 @@ describe("AiReviewModelBindingsSettings", () => {
     await expect.element(singlePickerWrap).toHaveTextContent("Not configured");
     await expect.element(deepPickerWrap).toHaveTextContent("Not configured");
 
-    // 1. Bind single-pass review to isolated text generator FableAI / gpt-5.4-mini.
+    // 1. Bind single-pass review to configured provider Codex Main / gpt-5.4 (no separate text generator required).
     const singleButton = singlePickerWrap.getByRole("button", { name: "Single-pass review model" });
     await userEvent.click(singleButton);
-    await userEvent.click(page.getByRole("option", { name: /GPT-5\.4 Mini/ }));
+    await userEvent.click(page.getByRole("option", { name: /GPT-5\.4(?! Mini)/ }));
 
     expect(updates).toHaveLength(1);
     expect(updates[0]!.defaults.singleTurnModelSelection).toMatchObject({
-      instanceId: FABLE_ID,
-      model: "gpt-5.4-mini",
+      instanceId: CODEX_ID,
+      model: "gpt-5.4",
     });
     expect(updates[0]!.defaults.deepReviewModelSelection ?? null).toBeNull();
     expect(updates[0]!.mainModel).toBe("codex-main/gpt-5.4");
+
+    // 1b. Switch single-pass review to text generator FableAI / gpt-5.4-mini as well.
+    await userEvent.click(singleButton);
+    await userEvent.click(page.getByRole("button", { name: /FableAI/i }).first());
+    await userEvent.click(page.getByRole("option", { name: /GPT-5\.4 Mini/ }));
+
+    expect(updates).toHaveLength(2);
+    expect(updates[1]!.defaults.singleTurnModelSelection).toMatchObject({
+      instanceId: FABLE_ID,
+      model: "gpt-5.4-mini",
+    });
+    expect(updates[1]!.defaults.deepReviewModelSelection ?? null).toBeNull();
+    expect(updates[1]!.mainModel).toBe("codex-main/gpt-5.4");
 
     // 2. Bind deep review to workspace-capable Claude Reviewer / claude-opus-4-6.
     const deepButton = deepPickerWrap.getByRole("button", { name: "Deep review model" });
@@ -238,22 +254,22 @@ describe("AiReviewModelBindingsSettings", () => {
     await userEvent.click(page.getByRole("button", { name: /Claude/i }).first());
     await userEvent.click(page.getByRole("option", { name: /Claude Opus 4\.6/ }));
 
-    expect(updates).toHaveLength(2);
-    expect(updates[1]!.defaults.singleTurnModelSelection).toMatchObject({
+    expect(updates).toHaveLength(3);
+    expect(updates[2]!.defaults.singleTurnModelSelection).toMatchObject({
       instanceId: FABLE_ID,
       model: "gpt-5.4-mini",
     });
-    expect(updates[1]!.defaults.deepReviewModelSelection).toMatchObject({
+    expect(updates[2]!.defaults.deepReviewModelSelection).toMatchObject({
       instanceId: CLAUDE_ID,
       model: "claude-opus-4-6",
     });
-    expect(updates[1]!.mainModel).toBe("codex-main/gpt-5.4");
+    expect(updates[2]!.mainModel).toBe("codex-main/gpt-5.4");
 
     // 3. Clearing single-pass binding clears ONLY singleTurnModelSelection, keeping deepReviewModelSelection & main model intact.
     await userEvent.click(page.getByRole("button", { name: "Clear single-pass review model" }));
-    expect(updates).toHaveLength(3);
-    expect(updates[2]!.defaults.singleTurnModelSelection).toBeNull();
-    expect(updates[2]!.defaults.deepReviewModelSelection).toMatchObject({
+    expect(updates).toHaveLength(4);
+    expect(updates[3]!.defaults.singleTurnModelSelection).toBeNull();
+    expect(updates[3]!.defaults.deepReviewModelSelection).toMatchObject({
       instanceId: CLAUDE_ID,
       model: "claude-opus-4-6",
     });
@@ -262,8 +278,8 @@ describe("AiReviewModelBindingsSettings", () => {
       .toHaveTextContent("codex-main/gpt-5.4");
   });
 
-  it("warns when a single-pass binding points to a non-isolated coding-agent provider instead of a text generator", async () => {
-    await using _screen = await render(
+  it("warns only when a single-pass binding points to a provider that does not support text generation", async () => {
+    await using screen = await render(
       <Harness
         initialDefaults={{
           ...DEFAULT_COORDINATOR_REVIEW_SETTINGS,
@@ -272,10 +288,54 @@ describe("AiReviewModelBindingsSettings", () => {
       />,
     );
 
+    expect(
+      document.body.textContent?.includes(
+        "Single-pass review requires a provider or text generator that supports text generation.",
+      ),
+    ).toBe(false);
+
+    // Claude Reviewer in this test fixture has supportsTextGeneration: false.
+    await screen.rerender(
+      <StrictMode>
+        <GTProvider locale="en" translations={{ en: {} }}>
+          <UiLanguageContext.Provider value="en">
+            <AiReviewModelBindingsSettingsView
+              environmentId={null}
+              hasServerTargets={true}
+              settings={{
+                ...DEFAULT_UNIFIED_SETTINGS,
+                coordinatorReviewDefaults: {
+                  ...DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+                  singleTurnModelSelection: createModelSelection(CLAUDE_ID, "claude-opus-4-6"),
+                },
+              }}
+              mixedReviewDefaults={false}
+              readOnly={false}
+              textGenerationProviders={[CLAUDE_PROVIDER]}
+              textGenerationEntries={providerInstanceEntriesFor(
+                [CLAUDE_PROVIDER],
+                DEFAULT_UNIFIED_SETTINGS,
+                null,
+              )}
+              deepReviewProviders={[CLAUDE_PROVIDER]}
+              deepReviewEntries={providerInstanceEntriesFor(
+                [CLAUDE_PROVIDER],
+                DEFAULT_UNIFIED_SETTINGS,
+                null,
+              )}
+              singlePassDisabledReason={() => null}
+              deepReviewDisabledReason={() => null}
+              onUpdateReviewDefaults={() => {}}
+            />
+          </UiLanguageContext.Provider>
+        </GTProvider>
+      </StrictMode>,
+    );
+
     await expect
       .element(
         page.getByText(
-          "Single-pass review requires an isolated text-only connection configured under Providers → Text generators.",
+          "Single-pass review requires a provider or text generator that supports text generation.",
         ),
       )
       .toBeVisible();

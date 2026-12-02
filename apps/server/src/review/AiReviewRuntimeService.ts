@@ -83,6 +83,7 @@ export interface SinglePassReviewTransport {
   readonly runIsolated: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly model: string;
+    readonly modelSelection?: ModelSelection | undefined;
     readonly prompt: string;
   }) => Effect.Effect<TextGeneratorObservedResult, TextGeneratorRequestError>;
 }
@@ -1307,6 +1308,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         input.singlePassTransport.runIsolated({
           instanceId: targetResolution.resolvedBinding.instanceId,
           model: targetResolution.resolvedBinding.model,
+          modelSelection: targetResolution.resolvedBinding,
           prompt: packet,
         }),
       );

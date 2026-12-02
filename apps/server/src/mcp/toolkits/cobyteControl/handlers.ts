@@ -29,6 +29,7 @@ import {
   resolveCoordinatorReviewTarget,
   resolveReviewOnlyInstanceIds,
 } from "@cobyte/shared/coordinator";
+import { createModelSelection } from "@cobyte/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -51,6 +52,8 @@ import {
   recordFullIdentityReviewOutcome,
 } from "../../../review/AiReviewRuntimeService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as TextGeneration from "../../../textGeneration/TextGeneration.ts";
+import { TextGeneratorRequestError } from "../../../textGeneration/textGeneratorDrivers.ts";
 import * as TextGenerators from "../../../textGeneration/TextGenerators.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, type Caller } from "../../threadAccess.ts";
@@ -529,6 +532,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           ProviderAdapterRegistry.ProviderAdapterRegistryV2,
         );
         const textGeneratorsOption = yield* Effect.serviceOption(TextGenerators.TextGenerators);
+        const textGenerationOption = yield* Effect.serviceOption(TextGeneration.TextGeneration);
         const { mode: reviewModeBase, taskId: reviewTaskId } = ensureReviewThreadCoordinatorMode({
           thread,
           activeRun,
@@ -782,11 +786,57 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             forceRerun: params.forceRerun,
             clientLocale: params.clientLocale,
             now,
-            singlePassTransport: Option.isSome(textGeneratorsOption)
-              ? {
-                  runIsolated: (req) => textGeneratorsOption.value.generateSinglePassIsolated(req),
-                }
-              : undefined,
+            singlePassTransport:
+              Option.isSome(textGeneratorsOption) || Option.isSome(textGenerationOption)
+                ? {
+                    runIsolated: (req) => {
+                      const isTextGenerator = Object.hasOwn(
+                        settings.textGenerators,
+                        req.instanceId,
+                      );
+                      if (isTextGenerator && Option.isSome(textGeneratorsOption)) {
+                        return textGeneratorsOption.value.generateSinglePassIsolated(req);
+                      }
+                      if (
+                        Option.isSome(textGenerationOption) &&
+                        textGenerationOption.value.generateSinglePassReview
+                      ) {
+                        return textGenerationOption.value
+                          .generateSinglePassReview({
+                            cwd: workspaceCwd ?? process.cwd(),
+                            prompt: req.prompt,
+                            modelSelection:
+                              req.modelSelection ?? createModelSelection(req.instanceId, req.model),
+                            projectId: thread.projectId,
+                          })
+                          .pipe(
+                            Effect.map((result) => ({
+                              text: result.text,
+                              observedModel: result.observedModel,
+                              providerRequestId: null,
+                              finishReason: "stop",
+                              usage: null,
+                            })),
+                            Effect.mapError(
+                              (error) =>
+                                new TextGeneratorRequestError({
+                                  detail: error.detail,
+                                  cause: error,
+                                }),
+                            ),
+                          );
+                      }
+                      if (Option.isSome(textGeneratorsOption)) {
+                        return textGeneratorsOption.value.generateSinglePassIsolated(req);
+                      }
+                      return Effect.fail(
+                        new TextGeneratorRequestError({
+                          detail: `No single-pass review runner is available for "${req.instanceId}".`,
+                        }),
+                      );
+                    },
+                  }
+                : undefined,
             deepDispatcher: {
               dispatchDeep: Effect.fn("dispatchDeep")(function* (req) {
                 const delegateCmdId = CommandId.make(`${commandId}:deep:${req.attemptId}`);

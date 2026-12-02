@@ -292,8 +292,23 @@ function makeUpdateState(input: {
   };
 }
 
+const DEFAULT_POST_UPDATE_VERIFY_RETRY_DELAY_MS = 1_500;
+
+function hasTransientPostUpdateVerificationTimeout(
+  providers: ReadonlyArray<ServerProvider>,
+): boolean {
+  return providers.some(
+    (provider) =>
+      provider.status === "error" && !provider.version && /timed out/i.test(provider.message ?? ""),
+  );
+}
+
 /** @public */
-export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
+export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* (options?: {
+  readonly postUpdateVerifyRetryDelayMs?: number;
+}) {
+  const postUpdateVerifyRetryDelayMs =
+    options?.postUpdateVerifyRetryDelayMs ?? DEFAULT_POST_UPDATE_VERIFY_RETRY_DELAY_MS;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const manifestService = yield* ModelManifest.ModelManifest;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -596,13 +611,31 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             yield* invalidateLatestProviderVersion(verified).pipe(
               Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
             );
-            const { verifiedProviders } = yield* verifyFromRefresh(
+            let { verifiedProviders } = yield* verifyFromRefresh(
               providerRegistry.refreshAfterUpdate(provider, instanceId),
               provider,
               verified,
               instanceId,
               "post-update",
             );
+            // A freshly swapped Windows binary can hit a one-off Defender/cold-start probe timeout.
+            if (hasTransientPostUpdateVerificationTimeout(verifiedProviders)) {
+              yield* Effect.logWarning(
+                "Post-update provider version probe timed out; retrying verification once.",
+                { provider, instanceId },
+              );
+              if (postUpdateVerifyRetryDelayMs > 0) {
+                yield* Effect.sleep(`${postUpdateVerifyRetryDelayMs} millis`);
+              }
+              yield* setRunningMessage("Retrying version verification");
+              verifiedProviders = (yield* verifyFromRefresh(
+                providerRegistry.refreshAfterUpdate(provider, instanceId),
+                provider,
+                verified,
+                instanceId,
+                "post-update",
+              )).verifiedProviders;
+            }
             // Cursor about probes can fail transiently; missing versions alone do not imply failure.
             const couldNotVerify =
               verifiedProviders.length === 0 ||

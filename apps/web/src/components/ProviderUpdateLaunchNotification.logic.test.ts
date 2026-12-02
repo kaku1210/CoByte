@@ -442,4 +442,56 @@ describe("getProviderUpdateRunToastView", () => {
       description: "Mac Studio · Claude: npm exited with code 1.\nLaptop · Codex: WebSocket closed",
     });
   });
+
+  it("distinguishes unverified post-update timeouts from outdated unchanged providers in the sidebar pill", () => {
+    const timedOutClaude: ServerProvider = {
+      ...provider({
+        driver: driver("claudeAgent"),
+        version: null,
+        updateState: {
+          status: "unchanged",
+          startedAt: checkedAt,
+          finishedAt: laterCheckedAt,
+          message: "Update command completed, but CoByte could not verify the provider version.",
+          output: null,
+        },
+      }),
+      status: "error",
+    };
+    expect(
+      getProviderUpdateSidebarPillView([timedOutClaude], {
+        visibleAfterIso: sessionStartedAt,
+      }),
+    ).toMatchObject({
+      tone: "warning",
+      title: "Claude update needs verification",
+      description:
+        "The update finished, but CoByte could not verify Claude yet. Refresh provider status to confirm.",
+    });
+
+    const genuinelyOutdatedClaude: ServerProvider = {
+      ...provider({
+        driver: driver("claudeAgent"),
+        version: "2.1.322",
+        advisoryStatus: "behind_latest",
+        updateState: {
+          status: "unchanged",
+          startedAt: checkedAt,
+          finishedAt: laterCheckedAt,
+          message:
+            "Update command completed, but CoByte still detects an outdated provider version.",
+          output: null,
+        },
+      }),
+      status: "ready",
+    };
+    expect(
+      getProviderUpdateSidebarPillView([genuinelyOutdatedClaude], {
+        visibleAfterIso: sessionStartedAt,
+      }),
+    ).toMatchObject({
+      tone: "warning",
+      title: "Claude still needs an update",
+    });
+  });
 });

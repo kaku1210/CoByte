@@ -35,6 +35,8 @@ export type {
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
+  SinglePassReviewGenerationInput,
+  SinglePassReviewGenerationResult,
   SubtaskSummaryGenerationInput,
   SubtaskSummaryGenerationResult,
   ThreadTitleGenerationInput,
@@ -181,6 +183,102 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
+  const resolveStrictInstanceTarget = Effect.fn("TextGeneration.resolveStrictInstanceTarget")(
+    function* (
+      operation: "generateContinuationSummary" | "generateSinglePassReview",
+      targetLabel: string,
+      selection: ModelSelection,
+      projectId: ProjectId | null | undefined,
+    ) {
+      const instance = yield* registry.getInstance(selection.instanceId);
+      if (instance === undefined) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${targetLabel} '${selection.instanceId}' is not registered.`,
+        });
+      }
+      const snapshot = yield* instance.snapshot.getSnapshot;
+      if (!snapshot.enabled) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${targetLabel} '${selection.instanceId}' is disabled.`,
+        });
+      }
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: `Could not read provider settings for ${targetLabel.toLowerCase()}.`,
+              cause,
+            }),
+        ),
+      );
+      if (
+        projectId != null &&
+        !resolveProjectProviderInstanceEnabled(settings, projectId, selection.instanceId)
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${targetLabel} '${selection.instanceId}' is disabled for this project.`,
+        });
+      }
+      if (!snapshot.installed || snapshot.auth.status === "unauthenticated") {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${targetLabel} '${selection.instanceId}' is not installed or authenticated.`,
+        });
+      }
+      if (snapshot.status === "error" || !isProviderAvailable(snapshot)) {
+        return yield* new TextGenerationError({
+          operation,
+          detail:
+            snapshot.message ??
+            snapshot.unavailableReason ??
+            `${targetLabel} '${selection.instanceId}' is currently unavailable.`,
+        });
+      }
+      if (!isProviderTextGenerationCapable(snapshot)) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${targetLabel} '${selection.instanceId}' does not support text generation.`,
+        });
+      }
+      const instanceConfig = settings.providerInstances[selection.instanceId]?.config;
+      const configuredCustomModels =
+        instanceConfig !== null &&
+        typeof instanceConfig === "object" &&
+        "customModels" in instanceConfig
+          ? readCustomModelEntries(
+              (instanceConfig as { readonly customModels?: unknown }).customModels,
+            )
+          : [];
+      const modelInfo = snapshot.models.find((candidate) => candidate.slug === selection.model);
+      const isConfiguredCustomModel = configuredCustomModels.some(
+        (entry) => entry.slug === selection.model,
+      );
+      if (modelInfo === undefined && !isConfiguredCustomModel) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Model '${selection.model}' is not available on '${selection.instanceId}'.`,
+        });
+      }
+      if (modelInfo?.supportsTextGeneration === false) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Model '${selection.model}' on '${selection.instanceId}' does not support text generation.`,
+        });
+      }
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      if (exhaustedUsageWindow(snapshot, now, selection.model)) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${targetLabel} '${selection.instanceId}/${selection.model}' has exhausted its usage window.`,
+        });
+      }
+      return instance;
+    },
+  );
   return TextGeneration.of({
     generatePromptSuggestion: Effect.fn("TextGeneration.generatePromptSuggestion")(
       function* (input) {
@@ -253,96 +351,46 @@ export const make = Effect.gen(function* () {
             textGenerator,
           ).generateContinuationSummary(input);
         }
-        const instance = yield* registry.getInstance(selection.instanceId);
-        if (instance === undefined) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `External compaction target '${selection.instanceId}' is not registered.`,
-          });
-        }
-        const snapshot = yield* instance.snapshot.getSnapshot;
-        if (!snapshot.enabled) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `External compaction target '${selection.instanceId}' is disabled.`,
-          });
-        }
-        const settings = yield* serverSettings.getSettings.pipe(
-          Effect.mapError(
-            (cause) =>
-              new TextGenerationError({
-                operation: "generateContinuationSummary",
-                detail: "Could not read provider settings for external compaction.",
-                cause,
-              }),
-          ),
+        const instance = yield* resolveStrictInstanceTarget(
+          "generateContinuationSummary",
+          "External compaction target",
+          selection,
+          input.projectId,
         );
-        if (
-          input.projectId != null &&
-          !resolveProjectProviderInstanceEnabled(settings, input.projectId, selection.instanceId)
-        ) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `External compaction target '${selection.instanceId}' is disabled for this project.`,
-          });
-        }
-        if (!snapshot.installed || snapshot.auth.status === "unauthenticated") {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `External compaction target '${selection.instanceId}' is not installed or authenticated.`,
-          });
-        }
-        if (snapshot.status === "error" || !isProviderAvailable(snapshot)) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail:
-              snapshot.message ??
-              snapshot.unavailableReason ??
-              `External compaction target '${selection.instanceId}' is currently unavailable.`,
-          });
-        }
-        if (!isProviderTextGenerationCapable(snapshot)) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `External compaction target '${selection.instanceId}' does not support text generation.`,
-          });
-        }
-        const instanceConfig = settings.providerInstances[selection.instanceId]?.config;
-        const configuredCustomModels =
-          instanceConfig !== null &&
-          typeof instanceConfig === "object" &&
-          "customModels" in instanceConfig
-            ? readCustomModelEntries(
-                (instanceConfig as { readonly customModels?: unknown }).customModels,
-              )
-            : [];
-        const modelInfo = snapshot.models.find((candidate) => candidate.slug === selection.model);
-        const isConfiguredCustomModel = configuredCustomModels.some(
-          (entry) => entry.slug === selection.model,
-        );
-        if (modelInfo === undefined && !isConfiguredCustomModel) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `Model '${selection.model}' is not available on '${selection.instanceId}'.`,
-          });
-        }
-        if (modelInfo?.supportsTextGeneration === false) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `Model '${selection.model}' on '${selection.instanceId}' does not support text generation.`,
-          });
-        }
-        const now = DateTime.toEpochMillis(yield* DateTime.now);
-        if (exhaustedUsageWindow(snapshot, now, selection.model)) {
-          return yield* new TextGenerationError({
-            operation: "generateContinuationSummary",
-            detail: `External compaction target '${selection.instanceId}/${selection.model}' has exhausted its usage window.`,
-          });
-        }
         return yield* installationGate.execute(
           selection.instanceId,
           instance.textGeneration.generateContinuationSummary(input),
         );
+      },
+    ),
+    // Single-pass review runs strictly on the explicit target with zero silent fallback.
+    generateSinglePassReview: Effect.fn("TextGeneration.generateSinglePassReview")(
+      function* (input) {
+        const selection = input.modelSelection;
+        const textGenerator = yield* textGenerators.runner(selection.instanceId);
+        if (textGenerator !== undefined) {
+          const singlePass = TextGenerationOperations.fromRunner(
+            "TextGenerator",
+            textGenerator,
+          ).generateSinglePassReview;
+          if (singlePass) {
+            return yield* singlePass(input);
+          }
+        }
+        const instance = yield* resolveStrictInstanceTarget(
+          "generateSinglePassReview",
+          "Single-pass review target",
+          selection,
+          input.projectId,
+        );
+        const runSinglePass = instance.textGeneration.generateSinglePassReview;
+        if (!runSinglePass) {
+          return yield* new TextGenerationError({
+            operation: "generateSinglePassReview",
+            detail: `Single-pass review target '${selection.instanceId}' does not support single-pass review generation.`,
+          });
+        }
+        return yield* installationGate.execute(selection.instanceId, runSinglePass(input));
       },
     ),
     generateTranscriptionPostProcessing: Effect.fn(

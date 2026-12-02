@@ -153,7 +153,7 @@ export function computeReviewContentFingerprint(manifest: ReviewContentManifest)
 }
 
 export interface ReviewBindingRevisionInput {
-  readonly transportKind: "text_generator" | "workspace_agent";
+  readonly transportKind: "text_generator" | "provider_text_generation" | "workspace_agent";
   readonly providerInstanceId: string;
   readonly model: string;
   readonly driverKind?: string | undefined;

@@ -1711,3 +1711,80 @@ it.effect("refuses incompatible latest versions and unapproved or unpinnable tar
     ),
   );
 });
+
+it.effect("retries post-update verification once after a transient version probe timeout", () => {
+  let refreshCalls = 0;
+  const manifest: ModelManifest.ModelManifestData = {
+    version: 1,
+    currentModels: {},
+    compatibility: [
+      {
+        driver: CODEX_DRIVER,
+        coByteRange: ">=0.0.42",
+        ranges: [],
+      },
+    ],
+  };
+  return Effect.gen(function* () {
+    const { registry, providersRef } = yield* makeRegistry(baseProvider);
+    const updater = yield* Layer.build(
+      Layer.effect(
+        ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+        ProviderMaintenanceRunner.make({ postUpdateVerifyRetryDelayMs: 0 }),
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProviderRegistry.ProviderRegistry, {
+              ...registry,
+              refreshAfterUpdate: () =>
+                Effect.gen(function* () {
+                  refreshCalls += 1;
+                  if (refreshCalls === 1) {
+                    return yield* Ref.updateAndGet(providersRef, (providers) =>
+                      providers.map((provider) => ({
+                        ...provider,
+                        status: "error" as const,
+                        version: null,
+                        message:
+                          "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+                      })),
+                    );
+                  }
+                  return yield* Ref.updateAndGet(providersRef, (providers) =>
+                    providers.map((provider) => ({
+                      ...provider,
+                      status: "ready" as const,
+                      version: "2.1.334",
+                      message: undefined,
+                    })),
+                  );
+                }),
+            }),
+            Layer.succeed(ModelManifest.ModelManifest, {
+              current: Effect.succeed(manifest),
+              refresh: Effect.succeed(manifest),
+              forceRefresh: Effect.succeed(manifest),
+              refreshOnDemand: Effect.succeed(manifest),
+              refreshInBackground: Effect.void,
+            }),
+            ProviderLatestVersions.layer,
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      ),
+    ).pipe(Effect.map(Context.get(ProviderMaintenanceRunner.ProviderMaintenanceRunner)));
+
+    const result = yield* updater.updateProvider(CODEX_DRIVER);
+    assert.strictEqual(refreshCalls, 2);
+    assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+    assert.strictEqual(result.providers[0]?.version, "2.1.334");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerNonWindowsPlatform,
+        layerLatestVersionHttpClient("2.1.334"),
+        layerMockSpawner(() => ({ stdout: "updated" })),
+      ),
+    ),
+  );
+});
