@@ -308,35 +308,51 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                     }),
                 });
                 const savedOptions = input.modelSelection.options;
-                if (savedOptions?.length) {
+                const isExternalCompaction = input.operation === "generateContinuationSummary";
+                if (savedOptions?.length || isExternalCompaction) {
                   const thinking = antigravityThinkingConfig(yield* runtime.getConfigOptions);
-                  const selected = savedOptions.find((option) => option.id === thinking?.id)?.value;
-                  if (
-                    thinking !== undefined &&
-                    typeof selected === "string" &&
-                    selected !== thinking.currentValue &&
-                    collectSessionConfigOptionValues(thinking).includes(selected)
-                  ) {
-                    yield* runtime.setConfigOption(thinking.id, selected).pipe(
-                      Effect.catchTags({
-                        AcpRequestError: (error) =>
-                          error.code === -32602
-                            ? Effect.logDebug("Antigravity rejected the saved thinking level", {
-                                optionId: thinking.id,
-                                value: selected,
-                              })
-                            : Effect.fail(error),
-                      }),
-                      Effect.mapError(
-                        (cause) =>
-                          new TextGenerationError({
-                            operation: input.operation,
-                            detail:
-                              "Could not apply the Antigravity thinking level for text generation.",
-                            cause,
-                          }),
-                      ),
+                  if (thinking !== undefined) {
+                    const availableValues = collectSessionConfigOptionValues(thinking);
+                    const explicitOption = savedOptions?.find(
+                      (option) =>
+                        option.id === thinking.id ||
+                        option.id === "thought_level" ||
+                        option.id === "thinking_level",
                     );
+                    const selected =
+                      typeof explicitOption?.value === "string"
+                        ? explicitOption.value
+                        : isExternalCompaction
+                          ? ["low", "minimal", "none"].find((candidate) =>
+                              availableValues.includes(candidate),
+                            )
+                          : undefined;
+                    if (
+                      typeof selected === "string" &&
+                      selected !== thinking.currentValue &&
+                      availableValues.includes(selected)
+                    ) {
+                      yield* runtime.setConfigOption(thinking.id, selected).pipe(
+                        Effect.catchTags({
+                          AcpRequestError: (error) =>
+                            error.code === -32602
+                              ? Effect.logDebug("Antigravity rejected the saved thinking level", {
+                                  optionId: thinking.id,
+                                  value: selected,
+                                })
+                              : Effect.fail(error),
+                        }),
+                        Effect.mapError(
+                          (cause) =>
+                            new TextGenerationError({
+                              operation: input.operation,
+                              detail:
+                                "Could not apply the Antigravity thinking level for text generation.",
+                              cause,
+                            }),
+                        ),
+                      );
+                    }
                   }
                 }
                 const prompt = runtime.prompt({

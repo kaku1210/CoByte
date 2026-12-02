@@ -1795,4 +1795,101 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         });
       }),
   );
+
+  effectIt.effect(
+    "reuses isolated_packet_only single-pass verdict (providerCalls=0) even when the reviewer returns non-empty inspected_dependencies, while still missing when dependencyVersions changes",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-02T11:45:00.000Z");
+        let persistedMode = applyReviewPolicyUpdate({
+          thread: {
+            id: ThreadId.make("thread:review-single-pass-cache-reuse"),
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: undefined,
+          },
+          deliveryReview: "single_turn",
+        });
+        let providerCallCount = 0;
+        const singlePassTransport = {
+          runIsolated: () => {
+            providerCallCount += 1;
+            return Effect.succeed({
+              text: JSON.stringify({
+                verdict: "pass",
+                summary: "Packet evidence satisfies acceptance criteria.",
+                findings: [],
+                covered_criteria: ["cache reuse verified"],
+                missing_or_unverified: [],
+                inspected_dependencies: [
+                  {
+                    reference: "docs/design.md",
+                    observed_version: "file not inspected (packet-only)",
+                  },
+                ],
+              }),
+              observedModel: "gpt-5.4-mini",
+              providerRequestId: `req-reuse-${providerCallCount}`,
+              finishReason: "stop",
+              usage: null,
+            });
+          },
+        };
+        const baseInput = {
+          thread: {
+            id: ThreadId.make("thread:review-single-pass-cache-reuse"),
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default" as const,
+            worktreePath: null,
+            coordinatorMode: persistedMode,
+          },
+          settings: makeSettings(),
+          providers: PROVIDERS,
+          stage: "delivery" as const,
+          artifactScope: "single-pass-cache-scope",
+          question: "Verify cache reuse on identical single-pass request",
+          manifestInputs: [{ ref: "src/cache.ts", content: "export const v = 1;" }],
+          now,
+          singlePassTransport,
+          readLatestMode: () => Effect.succeed(persistedMode),
+          persistMode: (next: ThreadCoordinatorMode) =>
+            Effect.sync(() => {
+              persistedMode = next;
+            }),
+        };
+
+        const first = yield* dispatchAiReview({
+          ...baseInput,
+          forceRerun: false,
+        });
+        expect(first.decision).toBe("dispatched");
+        expect(first.reused).toBe(false);
+        expect(first.providerCalls).toBe(1);
+        expect(first.record?.enforcedAccessMode).toBe("isolated_packet_only");
+        expect(first.record?.workspaceAccessGranted).toBe(false);
+        expect(first.record?.inspectedDependencies).toBeUndefined();
+
+        const second = yield* dispatchAiReview({
+          ...baseInput,
+          thread: { ...baseInput.thread, coordinatorMode: persistedMode },
+          forceRerun: false,
+        });
+        expect(second.decision).toBe("reused");
+        expect(second.reused).toBe(true);
+        expect(second.providerCalls).toBe(0);
+        expect(providerCallCount).toBe(1);
+
+        // Passing a changed explicit dependencyVersions map must still compute a new fingerprint and miss cache.
+        const third = yield* dispatchAiReview({
+          ...baseInput,
+          thread: { ...baseInput.thread, coordinatorMode: persistedMode },
+          dependencyVersions: { "docs/design.md": "sha256:v2" },
+          forceRerun: false,
+        });
+        expect(third.decision).toBe("dispatched");
+        expect(third.reused).toBe(false);
+        expect(third.providerCalls).toBe(1);
+        expect(providerCallCount).toBe(2);
+      }),
+  );
 });

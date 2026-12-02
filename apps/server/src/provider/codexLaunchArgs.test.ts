@@ -7,6 +7,7 @@ import {
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
+  WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG,
 } from "./codexLaunchArgs.ts";
 
 describe("codexAppServerArgs", () => {
@@ -33,14 +34,38 @@ describe("codexAppServerArgs", () => {
       environment: { COBYTE_CODEX_LAUNCH_ARGS: " \t " },
       expected: ["--strict-config"],
     },
-  ])("asks Codex to unload unsubscribed threads immediately and $name", (row) => {
+  ])("asks Codex to unload unsubscribed threads immediately on non-Windows and $name", (row) => {
     const launchArgs = resolveCodexLaunchArgs(row.launchArgs, row.environment ?? {});
-    NodeAssert.deepStrictEqual(codexAppServerArgs(launchArgs), [
+    NodeAssert.deepStrictEqual(codexAppServerArgs(launchArgs, "linux"), [
       "app-server",
       "-c",
       "thread_unload_delay_secs=0",
       ...row.expected,
     ]);
+  });
+
+  it("defaults Windows app-server launches to unelevated sandbox before user launch args so read-only deep review avoids CreateProcessWithLogonW 1385", () => {
+    NodeAssert.deepStrictEqual(codexAppServerArgs(undefined, "win32"), [
+      "app-server",
+      "-c",
+      "thread_unload_delay_secs=0",
+      "-c",
+      WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG,
+    ]);
+
+    // Explicit user launch args remain trailing so power users can still override intentionally.
+    NodeAssert.deepStrictEqual(
+      codexAppServerArgs(String.raw`-c windows.sandbox=\"elevated\"`, "win32"),
+      [
+        "app-server",
+        "-c",
+        "thread_unload_delay_secs=0",
+        "-c",
+        WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG,
+        "-c",
+        'windows.sandbox="elevated"',
+      ],
+    );
   });
 });
 

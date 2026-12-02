@@ -1519,7 +1519,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         ...(verdictPayload.coveredCriteria.length > 0
           ? { coveredCriteria: [...verdictPayload.coveredCriteria] }
           : {}),
-        ...(verdictPayload.inspectedDependencies.length > 0
+        // Isolated packet-only single-pass reviewers have zero workspace access, so model-authored
+        // descriptive `inspectedDependencies` must not be persisted as verified workspace reads.
+        ...(targetResolution.enforcedAccessMode !== "isolated_packet_only" &&
+        verdictPayload.inspectedDependencies.length > 0
           ? { inspectedDependencies: [...verdictPayload.inspectedDependencies] }
           : {}),
         ...(input.limitations && input.limitations.length > 0
@@ -1610,6 +1613,8 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     }
 
     const isReadOnlyDeep = input.userAuthorizedRepair !== true;
+    // Keep read-only sandbox strictly enforced; on Windows Codex uses unelevated restricted tokens
+    // via `codexAppServerArgs` rather than weakening `sandboxPolicy` or granting write access.
     const sandboxPolicy: DeepReviewSandboxPolicy = isReadOnlyDeep
       ? { type: "readOnly", networkAccess: false }
       : {

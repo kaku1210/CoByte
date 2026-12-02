@@ -1,3 +1,4 @@
+import * as HostProcess from "@cobyte/shared/HostProcess";
 import { tokenizeCliArgs } from "@cobyte/shared/cliArgs";
 
 const COBYTE_CODEX_LAUNCH_ARGS_ENV = "COBYTE_CODEX_LAUNCH_ARGS";
@@ -12,11 +13,21 @@ export const resolveCodexLaunchArgs = (
 
 const codexLaunchArgv = (launchArgs?: string): ReadonlyArray<string> => tokenizeCliArgs(launchArgs);
 
+// On Windows, Codex's elevated sandbox uses CreateProcessWithLogonW with a separate sandbox
+// account, which fails with ERROR_LOGON_TYPE_NOT_GRANTED (1385) or ERROR_DIRECTORY (267) on
+// restricted hosts and worktree paths during read-only deep review. Unelevated restricted-token
+// mode keeps OS-enforced read-only write denial while letting trailing user launchArgs win.
+export const WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG = 'windows.sandbox="unelevated"';
+
 // T3 unsubscribes only when it unloads a thread; Codex's own unload delay would stack on that.
-export const codexAppServerArgs = (launchArgs?: string) => [
+export const codexAppServerArgs = (
+  launchArgs?: string,
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
+) => [
   "app-server",
   "-c",
   "thread_unload_delay_secs=0",
+  ...(platform === "win32" ? ["-c", WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG] : []),
   ...codexLaunchArgv(launchArgs),
 ];
 

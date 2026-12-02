@@ -17,8 +17,10 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildPayAsYouGoAntiFragmentationRules,
   buildThreadCoordinatorModeFromConfig,
   hasCoordinatorRoleTemplate,
+  isPayAsYouGoOrPremiumMainModel,
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
   resolveCoordinatorReviewTarget,
@@ -881,5 +883,36 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
       defaultLocale: "en-US",
     });
     expect(overriddenLocale.preferredLocale).toBe("ja-JP");
+  });
+
+  it("identifies pay-as-you-go/premium main models and renders compact anti-fragmentation rules", () => {
+    expect(isPayAsYouGoOrPremiumMainModel(undefined)).toBe(false);
+    expect(
+      isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "standard" }),
+    ).toBe(false);
+    expect(
+      isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "economy" }),
+    ).toBe(false);
+    expect(
+      isPayAsYouGoOrPremiumMainModel({ billingMode: "pay_as_you_go", tierClass: "standard" }),
+    ).toBe(true);
+    expect(
+      isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "premium" }),
+    ).toBe(true);
+    expect(isPayAsYouGoOrPremiumMainModel({ billingMode: "pay_as_you_go" })).toBe(true);
+
+    const codeRules = buildPayAsYouGoAntiFragmentationRules("code").join("\n");
+    expect(codeRules).toContain("1 L2 recon subtask");
+    expect(codeRules).toContain("<=1500 chars");
+    expect(codeRules).toContain("<=80 lines");
+    expect(codeRules).toContain("parallel");
+    expect(new TextEncoder().encode(codeRules).length).toBeLessThan(650);
+
+    const generalRules = buildPayAsYouGoAntiFragmentationRules("general").join("\n");
+    expect(generalRules).toContain("1 L2 recon subtask");
+    expect(generalRules).toContain("<=1500 chars");
+    expect(generalRules).toContain("<=80 lines");
+    expect(generalRules).not.toContain("test ");
+    expect(generalRules).not.toContain("worktree");
   });
 });

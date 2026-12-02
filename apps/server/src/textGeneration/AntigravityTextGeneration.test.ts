@@ -747,6 +747,67 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
       }),
   );
 
+  it.effect(
+    "defaults generateContinuationSummary to low thinking level unless the user explicitly overrides it",
+    () =>
+      Effect.gen(function* () {
+        const summaryJson = JSON.stringify({
+          goalAndHardConstraints: "Keep zero telemetry.",
+          completedChangesAndFiles: "Updated compaction defaults.",
+          openIssuesAndVerification: "Pending test run.",
+          nextConcreteSteps: "Run targeted suites.",
+        });
+        const baseInput = {
+          cwd: "/repo",
+          threadId: "thread:compaction",
+          threadTitle: "Compaction test",
+          reason: "external_compaction" as const,
+          coveredRunOrdinals: { from: 1, to: 4 },
+          conversationTranscript: "User: compact this thread",
+        };
+
+        // 1. Omitted thinking option -> automatically downgraded from runtime default "high" to "low".
+        const defaultFixture = yield* makeFixture({ outputs: [summaryJson] });
+        const defaultResult = yield* defaultFixture.textGeneration.generateContinuationSummary({
+          ...baseInput,
+          cwd: defaultFixture.projectDirectory,
+          modelSelection,
+        });
+        expect(defaultResult.goalAndHardConstraints).toBe("Keep zero telemetry.");
+        expect(defaultFixture.state.thinkingUpdates).toEqual(["low"]);
+        expect(defaultFixture.state.promptThinkingLevels).toEqual(["low"]);
+        yield* defaultFixture.assertCleaned;
+
+        // 2. Explicit `thought_level: "low"` alias maps cleanly to runtime option id `thinking_level`.
+        const aliasFixture = yield* makeFixture({ outputs: [summaryJson] });
+        yield* aliasFixture.textGeneration.generateContinuationSummary({
+          ...baseInput,
+          cwd: aliasFixture.projectDirectory,
+          modelSelection: {
+            ...modelSelection,
+            options: [{ id: "thought_level", value: "low" }],
+          },
+        });
+        expect(aliasFixture.state.thinkingUpdates).toEqual(["low"]);
+        expect(aliasFixture.state.promptThinkingLevels).toEqual(["low"]);
+        yield* aliasFixture.assertCleaned;
+
+        // 3. Explicit user `thought_level: "high"` is respected and never downgraded.
+        const explicitHighFixture = yield* makeFixture({ outputs: [summaryJson] });
+        yield* explicitHighFixture.textGeneration.generateContinuationSummary({
+          ...baseInput,
+          cwd: explicitHighFixture.projectDirectory,
+          modelSelection: {
+            ...modelSelection,
+            options: [{ id: "thought_level", value: "high" }],
+          },
+        });
+        expect(explicitHighFixture.state.thinkingUpdates).toEqual([]);
+        expect(explicitHighFixture.state.promptThinkingLevels).toEqual(["high"]);
+        yield* explicitHighFixture.assertCleaned;
+      }),
+  );
+
   it.effect.each([
     {
       name: "hooks.json",
