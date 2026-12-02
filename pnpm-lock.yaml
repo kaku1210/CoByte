@@ -2188,9 +2188,6 @@ importers:
       '@cobyte/tailscale':
         specifier: workspace:*
         version: link:../packages/tailscale
-      '@e2e-dev/mobile':
-        specifier: 0.12.6
-        version: 0.12.6(e2e@0.24.0)
       '@e2e-dev/web':
         specifier: 0.15.5
         version: 0.15.5(e2e@0.24.0)
@@ -2203,9 +2200,6 @@ importers:
       '@electron/osx-sign':
         specifier: 2.7.0
         version: 2.7.0(supports-color@8.1.1)
-      agent-device:
-        specifier: 0.21.41
-        version: 0.21.41
       e2e:
         specifier: 0.24.0
         version: 0.24.0
@@ -3245,16 +3239,6 @@ packages:
     engines: {node: ^22.22.3 || >=24.8.0}
     peerDependencies:
       ai: ^7.0.0
-    peerDependenciesMeta:
-      ai:
-        optional: true
-
-  '@e2e-dev/mobile@0.12.6':
-    resolution: {integrity: sha512-V56hOt5cJsoC9M8kMIjsCKOY2pEPHb4awYMLP699yMO4aNUUnpALYK/R2ik6C64CLEq4N1aibLmD7ErPZVc97w==}
-    engines: {node: ^22.22.3 || >=24.8.0}
-    peerDependencies:
-      ai: ^7.0.0
-      e2e: '>=0.22.1 <1'
     peerDependenciesMeta:
       ai:
         optional: true
@@ -7160,26 +7144,6 @@ packages:
     resolution: {integrity: sha512-d8OWDVdZMgjhLUT9ZPgSv/BdFFF9pVuscC0JdUSz3bjwE15gcp6u/o0/JooM2yyAWC49KThFhXlgTXRa9B7yng==}
     engines: {node: '>=18.18'}
     hasBin: true
-
-  agent-device@0.21.36:
-    resolution: {integrity: sha512-aG88WlEHjFc/OEBQC7AJg+2LfNoVT/ogxnnzIUYUEgafdiTvBaA+X6uQ2wNmpp2ZrHLy8QIXoEOyc3NEZgJCpQ==}
-    engines: {node: '>=22.12'}
-    hasBin: true
-    peerDependencies:
-      ai: ^6.0.0 || ^7.0.0
-    peerDependenciesMeta:
-      ai:
-        optional: true
-
-  agent-device@0.21.41:
-    resolution: {integrity: sha512-VQMYEXzcNBwCPLrWHDM0ic1pWD+GroWukj0jHCzS9zob9eeHSVYJTVSgydLaDn2c2aMH3NuCHr1vLvZ2Bgl7Uw==}
-    engines: {node: '>=22.12'}
-    hasBin: true
-    peerDependencies:
-      ai: ^6.0.0 || ^7.0.0
-    peerDependenciesMeta:
-      ai:
-        optional: true
 
   agent-install@0.0.5:
     resolution: {integrity: sha512-nHlms9BkP8ZiY79HrwCGiA2DcNaXrAaJrCM/BEqQ7MEsSKyCk+2A76xPGylIfASZSZE0SaU3T0bNSg4rBPIJAQ==}
@@ -12773,13 +12737,6 @@ snapshots:
       pixelmatch: 8.0.0
       zod: 4.6.7
 
-  '@e2e-dev/mobile@0.12.6(e2e@0.24.0)':
-    dependencies:
-      agent-device: 0.21.36
-      e2e: 0.24.0
-      pngjs: 7.0.0
-      zod: 4.6.7
-
   '@e2e-dev/web@0.15.5(e2e@0.24.0)':
     dependencies:
       e2e: 0.24.0
@@ -16302,10 +16259,6 @@ snapshots:
 
   agent-cli-detector@0.1.7:
     optional: true
-
-  agent-device@0.21.36: {}
-
-  agent-device@0.21.41: {}
 
   agent-install@0.0.5:
     dependencies:

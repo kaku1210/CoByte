@@ -26,6 +26,11 @@ class StagePreviewBundleTests(unittest.TestCase):
             for name in sorted(staging.REQUIRED_FILES - {missing}):
                 bundle.writestr(name, b"bundle data, never executed")
             for name, content in extra:
+                if isinstance(name, str) and "\\" in name:
+                    # Keep the raw ZIP path on Windows, where ZipInfo normalizes separators.
+                    entry = zipfile.ZipInfo(name)
+                    entry.filename = name
+                    name = entry
                 bundle.writestr(name, content)
 
     def stage(self):
