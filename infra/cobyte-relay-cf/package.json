@@ -7,7 +7,11 @@
   "main": "src/index.ts",
   "scripts": {
     "test": "node --test test/relay.test.ts",
-    "typecheck": "effect-tsgo tsrs --noEmit"
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "stage": "node scripts/stage-deploy.mjs",
+    "verify": "node scripts/stage-deploy.mjs --dry-run",
+    "deploy:dry-run": "node scripts/stage-deploy.mjs --dry-run",
+    "deploy": "node scripts/stage-deploy.mjs --deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260601.1"

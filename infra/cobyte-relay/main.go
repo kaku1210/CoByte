@@ -14,7 +14,7 @@ import (
 )
 
 const appPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
-const framePolicy = "default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+const framePolicy = "default-src 'none'; script-src 'self' blob:; style-src 'self'; connect-src 'none'; img-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts"
 
 func main() {
 	addr := flag.String("listen", "127.0.0.1:8787", "loopback listen address behind a TLS reverse proxy")

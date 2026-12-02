@@ -8,7 +8,7 @@ export const APP_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 export const FRAME_CSP =
-  "default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+  "default-src 'none'; script-src 'self' blob:; style-src 'self'; connect-src 'none'; img-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
 const UTF8 = new TextEncoder();
 // Strict 32-byte unpadded base64url digest: final 2 trailing bits must be zero.

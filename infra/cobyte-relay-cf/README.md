@@ -71,7 +71,19 @@ npx wrangler secret put COBYTE_RELAY_HOST_TOKEN
 You can pair this relay with [`apps/remote`](../../apps/remote/) in three ways:
 
 1. **Co-hosted on the same Worker (Recommended, single origin)**:
-   Build `apps/remote` (`vp run --filter @cobyte/remote build`), copy `apps/remote/dist/*` into `infra/cobyte-relay-cf/public/`, uncomment the `[assets]` block in [`wrangler.toml`](./wrangler.toml) (`run_worker_first = true`), and redeploy with `npx wrangler deploy`. No CORS configuration or `COBYTE_REMOTE_CLIENT_URL` override is needed.
+   Run the staging & verification helper from the repository root (or inside `infra/cobyte-relay-cf/`):
+
+   ```sh
+   # Build apps/remote, copy dist into infra/cobyte-relay-cf/public, verify _headers/CSP/zero-effect,
+   # generate .wrangler/wrangler.cohosted.toml (run_worker_first = true), and validate dry-run
+   vp run --filter @cobyte/relay-cf deploy:dry-run
+
+   # Deploy the co-hosted Worker + static PWA in one command
+   vp run --filter @cobyte/relay-cf deploy
+   ```
+
+   You can also copy `apps/remote/dist/*` into `infra/cobyte-relay-cf/public/` manually, uncomment the `[assets]` block in [`wrangler.toml`](./wrangler.toml) (`run_worker_first = true`), and redeploy with `npx wrangler deploy`. No CORS configuration or `COBYTE_REMOTE_CLIENT_URL` override is needed.
+
 2. **Cloudflare Pages + Workers Route on one custom domain (Same origin)**:
    Deploy `apps/remote/dist` to Cloudflare Pages on `https://remote.example.com`, attach Worker routes for `remote.example.com/v1/*` and `remote.example.com/healthz` pointing to `cobyte-relay-cf`, and set `COBYTE_REMOTE_RELAY_URL=wss://remote.example.com`.
 3. **Split-origin static hosting (`*.pages.dev` or GitHub Pages)**:

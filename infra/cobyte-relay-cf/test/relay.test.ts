@@ -1,6 +1,16 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import { buildPagesHeaders, framePolicy } from "../../../apps/remote/headers.mjs";
+import {
+  buildCohostedWranglerConfig,
+  stageAndVerify,
+  validateWranglerToml,
+  verifyStagedAssets,
+  verifyWorkerSources,
+} from "../scripts/stage-deploy.mjs";
 import worker, { RelayHub } from "../src/index.ts";
 import { APP_CSP, FRAME_CSP, extractEdgePeerIp, sha256Base64Url } from "../src/security.ts";
 import { YamuxClientSession } from "../src/yamux.ts";
@@ -441,5 +451,185 @@ describe("RelayHub durability, resource bounds, and response semantics", () => {
     // Reciprocal close maps reserved code 1005 to 1000.
     hub.webSocketClose(socket as unknown as WebSocket, 1005, "gone", false);
     assert.equal(socket.closedWith.at(-1)?.code, 1000);
+  });
+});
+
+describe("cobyte-relay-cf staging, CSP, zero-effect, and wrangler.toml validators", () => {
+  it("validates committed wrangler.toml and generated co-hosted config while rejecting telemetry, secrets, and unsafe assets", async () => {
+    const relayDir = NodePath.resolve(import.meta.dirname, "..");
+    const baseToml = await NodeFSP.readFile(NodePath.join(relayDir, "wrangler.toml"), "utf8");
+    const baseCheck = validateWranglerToml(baseToml, { baseDir: relayDir, requireAssets: false });
+    assert.equal(baseCheck.ok, true, baseCheck.errors.join("\n"));
+
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-cf-toml-"));
+    try {
+      const fakePublic = NodePath.join(tmpDir, "public");
+      await NodeFSP.mkdir(fakePublic, { recursive: true });
+      const cohosted = buildCohostedWranglerConfig(baseToml, {
+        mainRelative: NodePath.relative(tmpDir, NodePath.join(relayDir, "src", "index.ts")),
+        assetsDirRelative: "./public",
+      });
+      const cohostedCheck = validateWranglerToml(cohosted, {
+        baseDir: tmpDir,
+        requireAssets: true,
+        expectedAssetsDir: fakePublic,
+      });
+      assert.equal(cohostedCheck.ok, true, cohostedCheck.errors.join("\n"));
+
+      const withSecret = `${baseToml}\nCOBYTE_RELAY_HOST_TOKEN = "leaked-secret-0123456789abcdef0123456789"\n`;
+      const secretCheck = validateWranglerToml(withSecret, { baseDir: relayDir });
+      assert.equal(secretCheck.ok, false);
+      assert.ok(secretCheck.errors.some((msg) => msg.includes("plaintext secrets")));
+
+      const withTelemetry = baseToml.replace("enabled = false", "enabled = true");
+      const telemetryCheck = validateWranglerToml(withTelemetry, { baseDir: relayDir });
+      assert.equal(telemetryCheck.ok, false);
+      assert.ok(telemetryCheck.errors.some((msg) => msg.includes("enabled = false")));
+
+      const withoutWorkerFirst = cohosted.replace(
+        /\nrun_worker_first = true/u,
+        "\nrun_worker_first = false",
+      );
+      const workerFirstCheck = validateWranglerToml(withoutWorkerFirst, {
+        baseDir: tmpDir,
+        requireAssets: true,
+      });
+      assert.equal(workerFirstCheck.ok, false);
+      assert.ok(workerFirstCheck.errors.some((msg) => msg.includes("run_worker_first = true")));
+    } finally {
+      await NodeFSP.rm(tmpDir, { recursive: true, force: true });
+    }
+
+    const srcCheck = await verifyWorkerSources(NodePath.join(relayDir, "src"));
+    assert.equal(srcCheck.ok, true, srcCheck.errors.join("\n"));
+  });
+
+  it("invokes wrangler deploy --dry-run cleanly with staged co-hosted config", async () => {
+    const relayDir = NodePath.resolve(import.meta.dirname, "..");
+    const repoRoot = NodePath.resolve(relayDir, "..", "..");
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-cf-wrangler-"));
+    try {
+      const logPath = NodePath.join(tmpDir, "args.json");
+      const mockJs = NodePath.join(tmpDir, "mock-wrangler.mjs");
+      await NodeFSP.writeFile(
+        mockJs,
+        `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));\n`,
+        "utf8",
+      );
+      // oxlint-disable-next-line cobyte/no-global-process-runtime -- Standalone node:test suite selects Windows .cmd vs POSIX mock executable.
+      const isWin = NodeOS.platform() === "win32";
+      const mockBin = isWin
+        ? NodePath.join(tmpDir, "mock-wrangler.cmd")
+        : NodePath.join(tmpDir, "mock-wrangler");
+      if (isWin) {
+        await NodeFSP.writeFile(
+          mockBin,
+          `@echo off\r\n"${process.execPath}" "${mockJs}" %*\r\n`,
+          "ascii",
+        );
+      } else {
+        await NodeFSP.writeFile(
+          mockBin,
+          `#!/bin/sh\nexec "${process.execPath}" "${mockJs}" "$@"\n`,
+        );
+        await NodeFSP.chmod(mockBin, 0o755);
+      }
+
+      // Reuse already-built apps/remote/dist when present; otherwise stage from a temp dist fixture.
+      const distDir = NodePath.join(repoRoot, "apps", "remote", "dist");
+      let createdFixture = false;
+      try {
+        await NodeFSP.access(distDir);
+      } catch {
+        createdFixture = true;
+        await NodeFSP.mkdir(NodePath.join(distDir, "assets"), { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(distDir, "index.html"),
+          "<!doctype html><html></html>",
+        );
+        await NodeFSP.writeFile(
+          NodePath.join(distDir, "module.html"),
+          "<!doctype html><html></html>",
+        );
+        await NodeFSP.writeFile(NodePath.join(distDir, "module-frame.js"), "console.log('ok');");
+        await NodeFSP.writeFile(NodePath.join(distDir, "manifest.webmanifest"), "{}");
+        await NodeFSP.writeFile(
+          NodePath.join(distDir, "offline-worker.js"),
+          "self.onfetch = null;",
+        );
+        await NodeFSP.writeFile(NodePath.join(distDir, "icon.svg"), "<svg></svg>");
+        await NodeFSP.writeFile(NodePath.join(distDir, ".nojekyll"), "");
+        await NodeFSP.writeFile(NodePath.join(distDir, "_headers"), buildPagesHeaders(""));
+        await NodeFSP.writeFile(NodePath.join(distDir, "assets", "app.js"), "export const x = 1;");
+        await NodeFSP.writeFile(NodePath.join(distDir, "assets", "app.css"), "body{}");
+      }
+
+      try {
+        const result = await stageAndVerify({
+          relayDir,
+          repoRoot,
+          assetsDir: NodePath.join(tmpDir, "staged-public"),
+          skipBuild: true,
+          dryRun: true,
+          requireWrangler: true,
+          wranglerBin: mockBin,
+        });
+        assert.equal(result.ok, true);
+        assert.equal(result.wranglerDryRun.status, "passed");
+        const captured = JSON.parse(await NodeFSP.readFile(logPath, "utf8")) as string[];
+        assert.equal(captured[0], "deploy");
+        assert.equal(captured[1], "--dry-run");
+        assert.equal(captured[2], "--config");
+        assert.ok(captured[3]?.endsWith("wrangler.cohosted.toml"));
+        assert.equal(captured[4], "--outdir");
+      } finally {
+        if (createdFixture) {
+          await NodeFSP.rm(distDir, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      await NodeFSP.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies staged assets _headers / /module CSP and catches effect bundle leaks or broken framing rules", async () => {
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-cf-assets-"));
+    try {
+      await NodeFSP.mkdir(NodePath.join(tmpDir, "assets"), { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "index.html"), "<!doctype html><html></html>");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "module.html"), "<!doctype html><html></html>");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "module-frame.js"), "console.log('frame');");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "manifest.webmanifest"), "{}");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "offline-worker.js"), "self.onfetch = null;");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "icon.svg"), "<svg></svg>");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, ".nojekyll"), "");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "_headers"), buildPagesHeaders(""));
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "assets", "app.js"), "export const ok = 1;");
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "assets", "app.css"), "body{}");
+
+      const valid = await verifyStagedAssets(tmpDir);
+      assert.equal(valid.ok, true, valid.errors.join("\n"));
+
+      // Inject an Effect runtime marker -> must fail zero-effect bundle invariant.
+      await NodeFSP.writeFile(
+        NodePath.join(tmpDir, "assets", "app.js"),
+        'export const tag = Symbol.for("effect/Effect");',
+      );
+      const leakedEffect = await verifyStagedAssets(tmpDir);
+      assert.equal(leakedEffect.ok, false);
+      assert.ok(leakedEffect.errors.some((msg) => msg.includes("Zero-effect")));
+
+      // Restore JS, break /module CSP detachment -> must fail _headers check.
+      await NodeFSP.writeFile(NodePath.join(tmpDir, "assets", "app.js"), "export const ok = 1;");
+      await NodeFSP.writeFile(
+        NodePath.join(tmpDir, "_headers"),
+        buildPagesHeaders("").replace("  ! Content-Security-Policy\n", ""),
+      );
+      const badHeaders = await verifyStagedAssets(tmpDir);
+      assert.equal(badHeaders.ok, false);
+      assert.ok(badHeaders.errors.some((msg) => msg.includes("detach inherited CSP")));
+    } finally {
+      await NodeFSP.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

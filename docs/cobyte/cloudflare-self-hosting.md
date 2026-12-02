@@ -93,6 +93,19 @@ curl -i https://<your-worker>.<your-subdomain>.workers.dev/healthz
 
 Serving the static PWA from the same Worker origin keeps `connect-src 'self'` strict, eliminates CORS preflights, and lets CoByte's default pairing link point straight to your Worker URL.
 
+**One-command staging & verification (cross-platform):**
+
+```sh
+# Build apps/remote, stage into infra/cobyte-relay-cf/public, verify _headers/CSP/module sandbox
+# and zero-effect bundle budget, validate wrangler.toml, and run wrangler deploy --dry-run
+vp run --filter @cobyte/relay-cf deploy:dry-run
+
+# Deploy the verified co-hosted bundle directly
+vp run --filter @cobyte/relay-cf deploy
+```
+
+Or stage manually:
+
 ```sh
 # 1. Build the static PWA from the repository root
 vp run --filter @cobyte/remote build
