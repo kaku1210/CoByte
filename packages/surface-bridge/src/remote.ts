@@ -449,13 +449,14 @@ export async function sealRequest(
   session: RemoteSession,
   op: string,
   params: unknown,
+  now: number = Date.now(),
 ): Promise<RemoteRequest> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const wire = {
     kind: "req" as const,
     deviceId: session.deviceId,
     nonce: base64url(iv),
-    time: Date.now(),
+    time: now,
   };
   const body = base64url(
     await crypto.subtle.encrypt(

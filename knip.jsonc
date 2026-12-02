@@ -58,6 +58,7 @@
         "build-provider-plugins.mjs",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
+        "verify-doc12-loopback.mjs",
         "verify-windows-desktop-artifact.ts",
       ],
       "ignoreDependencies": ["esbuild"],

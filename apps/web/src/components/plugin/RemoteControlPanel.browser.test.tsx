@@ -1,6 +1,7 @@
 import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type RemoteControlAction,
+  type RemoteControlDiagnostics,
   type RemoteControlStatus,
 } from "@cobyte/contracts";
 import { expect, it, vi } from "vite-plus/test";
@@ -83,4 +84,105 @@ it("rejects a non-loopback primary before reading the desktop credential", async
     .toHaveTextContent("Remote access request failed.");
   expect(desktop.getLocalEnvironmentBearerToken).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("runs read-only multi-transport diagnostics and renders security and channel health", async () => {
+  using _desktop = desktopAt("http://127.0.0.1:3773");
+  const status: RemoteControlStatus = {
+    enabled: true,
+    relay: {
+      configured: true,
+      hasHostToken: true,
+      url: "wss://relay.example.workers.dev",
+      state: "connected",
+      connected: true,
+    },
+    devices: [{ deviceId: "phone", state: "paired", access: "chat", lastSeen: 1_700_000_000_000 }],
+  };
+  const report: RemoteControlDiagnostics = {
+    checkedAt: 1_700_000_000_000,
+    gatewayEnabled: true,
+    activeTunnelCount: 1,
+    pairedDeviceCount: 1,
+    pendingDeviceCount: 0,
+    activeStreamCount: 1,
+    security: {
+      e2eeReady: true,
+      popReady: true,
+      killSwitchReady: true,
+      originPolicyCompliant: true,
+      egressGuardEnforced: true,
+      zeroPlaintextSecrets: true,
+    },
+    transports: [
+      {
+        kind: "lan-direct",
+        configured: true,
+        reachable: true,
+        status: "ready",
+        endpoint: "http://127.0.0.1:3773",
+        rttMs: 1.5,
+        tlsRequired: false,
+        originPolicyCompliant: true,
+        wssHandshakeCompliant: null,
+      },
+      {
+        kind: "go-relay",
+        configured: false,
+        reachable: false,
+        status: "unconfigured",
+        endpoint: null,
+        rttMs: null,
+        tlsRequired: true,
+        originPolicyCompliant: true,
+        wssHandshakeCompliant: null,
+      },
+      {
+        kind: "cloudflare-relay",
+        configured: true,
+        reachable: true,
+        status: "ready",
+        endpoint: "wss://relay.example.workers.dev",
+        rttMs: 24.2,
+        tlsRequired: true,
+        originPolicyCompliant: true,
+        wssHandshakeCompliant: true,
+      },
+      {
+        kind: "tailscale",
+        configured: false,
+        reachable: false,
+        status: "unavailable",
+        endpoint: null,
+        rttMs: null,
+        tlsRequired: true,
+        originPolicyCompliant: true,
+        wssHandshakeCompliant: null,
+      },
+    ],
+  };
+
+  const calls: RemoteControlAction[] = [];
+  vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    const request = JSON.parse(String(init.body)) as RemoteControlAction;
+    calls.push(request);
+    if (request.action === "diagnostics") return Response.json(report);
+    return Response.json(status);
+  });
+
+  await using screen = await render(<RemoteControlPanel />);
+  await screen.getByRole("button", { name: "Run Diagnostics" }).click();
+  expect(calls).toContainEqual({ action: "diagnostics" });
+  await expect.element(screen.getByText("Connectivity & security diagnostics")).toBeVisible();
+  await expect.element(screen.getByText("E2EE ready")).toBeVisible();
+  await expect.element(screen.getByText("PoP ready")).toBeVisible();
+  await expect.element(screen.getByText("Kill switch armed")).toBeVisible();
+  await expect.element(screen.getByText("Cloudflare Workers Relay")).toBeVisible();
+  await expect.element(screen.getByText("WSS OK")).toBeVisible();
+  await expect.element(screen.getByText("24.2 ms")).toBeVisible();
+  await expect.element(screen.getByText("Tunnels: 1")).toBeVisible();
+  await screen.getByRole("button", { name: "Hide diagnostics" }).click();
+  await expect
+    .element(screen.getByText("Connectivity & security diagnostics"))
+    .not.toBeInTheDocument();
 });

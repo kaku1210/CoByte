@@ -15,7 +15,7 @@ export function remoteControlEndpoint(primaryBase: string | URL): URL {
 }
 
 export type RemoteControlAction =
-  | { readonly action: "status" | "enable" | "pause" | "invite" }
+  | { readonly action: "status" | "enable" | "pause" | "invite" | "diagnostics" }
   | {
       readonly action: "configure-relay";
       readonly relayUrl: string | null;
@@ -74,3 +74,56 @@ export const RemoteControlInvitation = Schema.Struct({
   clientOrigin: Schema.NullOr(Schema.String),
   fragment: Schema.String,
 });
+
+const RemoteDiagnosticTransportKindSchema = Schema.Literals([
+  "lan-direct",
+  "go-relay",
+  "cloudflare-relay",
+  "tailscale",
+]);
+export type RemoteDiagnosticTransportKind = typeof RemoteDiagnosticTransportKindSchema.Type;
+
+const RemoteDiagnosticChannelStatusSchema = Schema.Literals([
+  "ready",
+  "degraded",
+  "unreachable",
+  "unconfigured",
+  "unavailable",
+]);
+export type RemoteDiagnosticChannelStatus = typeof RemoteDiagnosticChannelStatusSchema.Type;
+
+const RemoteDiagnosticTransportCheckSchema = Schema.Struct({
+  kind: RemoteDiagnosticTransportKindSchema,
+  configured: Schema.Boolean,
+  reachable: Schema.Boolean,
+  status: RemoteDiagnosticChannelStatusSchema,
+  endpoint: Schema.NullOr(Schema.String),
+  rttMs: Schema.NullOr(Schema.Number),
+  tlsRequired: Schema.Boolean,
+  originPolicyCompliant: Schema.Boolean,
+  wssHandshakeCompliant: Schema.NullOr(Schema.Boolean),
+  detail: Schema.optionalKey(Schema.String),
+});
+export type RemoteDiagnosticTransportCheck = typeof RemoteDiagnosticTransportCheckSchema.Type;
+
+const RemoteDiagnosticSecurityStatusSchema = Schema.Struct({
+  e2eeReady: Schema.Boolean,
+  popReady: Schema.Boolean,
+  killSwitchReady: Schema.Boolean,
+  originPolicyCompliant: Schema.Boolean,
+  egressGuardEnforced: Schema.Boolean,
+  zeroPlaintextSecrets: Schema.Literal(true),
+});
+export type RemoteDiagnosticSecurityStatus = typeof RemoteDiagnosticSecurityStatusSchema.Type;
+
+export const RemoteControlDiagnostics = Schema.Struct({
+  checkedAt: Schema.Number,
+  gatewayEnabled: Schema.Boolean,
+  activeTunnelCount: Schema.Number,
+  pairedDeviceCount: Schema.Number,
+  pendingDeviceCount: Schema.Number,
+  activeStreamCount: Schema.Number,
+  security: RemoteDiagnosticSecurityStatusSchema,
+  transports: Schema.Array(RemoteDiagnosticTransportCheckSchema),
+});
+export type RemoteControlDiagnostics = typeof RemoteControlDiagnostics.Type;

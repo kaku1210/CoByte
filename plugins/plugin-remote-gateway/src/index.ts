@@ -19,6 +19,24 @@ import { readRemoteMedia, type MediaSource, type ThumbnailCache } from "./media.
 import { connectRelay, type RelayOptions, type RelayTunnelState } from "./relay.ts";
 
 export type { RelayTunnelState } from "./relay.ts";
+export {
+  classifyRelayTransportKind,
+  createDefaultDiagnosticProbe,
+  probeWebCryptoReadiness,
+  runRemoteGatewayDiagnostics,
+  sanitizeDiagnosticEndpoint,
+  validateRelayUrlPolicy,
+  type DiagnosticHttpProbe,
+  type DiagnosticHttpProbeRequest,
+  type DiagnosticHttpProbeResponse,
+  type RemoteDiagnosticChannelStatus,
+  type RemoteDiagnosticSecurityStatus,
+  type RemoteDiagnosticTransportCheck,
+  type RemoteDiagnosticTransportKind,
+  type RemoteDiagnosticsInput,
+  type RemoteGatewayDiagnosticsReport,
+  type TailscaleDiagnosticSnapshot,
+} from "./diagnostics.ts";
 
 const operations = [
   "hb",
@@ -46,6 +64,8 @@ export interface GatewayHostInfo {
 }
 export interface GatewayOptions {
   thumbnails?: ThumbnailCache;
+  /** Optional bounded invite lifetime in milliseconds (always capped at 60,000 ms). */
+  inviteTtlMs?: number;
   audit: (event: string, deviceId?: string) => Promise<void>;
   dispatch: (op: RemoteOperation, params: unknown, context: RemoteContext) => Promise<unknown>;
   stream?: (params: unknown, context: RemoteContext) => AsyncIterable<unknown>;
@@ -211,11 +231,12 @@ export class RemoteGateway {
   async invite(): Promise<RemoteInvite> {
     const { signal, signing } = this.active();
     const [host, identity] = await Promise.all([exchangeKeys(), signing]);
+    const ttlMs = Math.min(60_000, Math.max(1, this.options.inviteTtlMs ?? 60_000));
     const invite = {
       code: base64url(crypto.getRandomValues(new Uint8Array(32))),
       hostKey: await publicKey(host.publicKey),
       signingKey: await publicKey(identity.publicKey),
-      expiresAt: Date.now() + 60_000,
+      expiresAt: Date.now() + ttlMs,
     };
     await this.options.audit("remote.invite.created");
     signal.throwIfAborted();
@@ -229,6 +250,25 @@ export class RemoteGateway {
         this.devices.delete(id);
       }
     }
+  }
+  diagnosticsSummary() {
+    this.expire();
+    let pairedDeviceCount = 0;
+    let pendingDeviceCount = 0;
+    let activeStreamCount = 0;
+    for (const device of this.devices.values()) {
+      if (device.state === "paired") pairedDeviceCount += 1;
+      else pendingDeviceCount += 1;
+      activeStreamCount += device.activeStreams;
+    }
+    return {
+      gatewayEnabled: Boolean(this.lifecycle),
+      activeTunnelCount: this.relayState?.state === "connected" ? 1 : 0,
+      pairedDeviceCount,
+      pendingDeviceCount,
+      activeStreamCount,
+      killSwitchReady: !this.lifecycle || !this.lifecycle.signal.aborted,
+    };
   }
   status() {
     this.expire();

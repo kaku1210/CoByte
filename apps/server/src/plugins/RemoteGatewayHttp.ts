@@ -4,11 +4,13 @@ import * as NodeDns from "node:dns";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
-import { AuthAccessWriteScope } from "@cobyte/contracts";
+import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@cobyte/contracts";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
-import type { RemoteGateway } from "@cobyte/plugin-remote-gateway";
+import type { RemoteGateway, TailscaleDiagnosticSnapshot } from "@cobyte/plugin-remote-gateway";
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
+import { buildTailscaleHttpsBaseUrl, readTailscaleStatus } from "@cobyte/tailscale";
 import * as ByteSize from "effect/ByteSize";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -17,10 +19,12 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Response from "effect/http/HttpServerResponse";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
+import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
 import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
@@ -162,6 +166,8 @@ const routes = Effect.gen(function* () {
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment);
   const serverIdentity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
   const secretStore = yield* Effect.serviceOption(ServerSecretStore);
+  const directEndpoints = yield* Effect.serviceOption(DirectEndpoints);
+  const childProcessSpawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
 
   const readSecretString = async (name: string): Promise<string | undefined> => {
@@ -316,6 +322,115 @@ const routes = Effect.gen(function* () {
     };
   };
 
+  const resolveTailscaleDiagnostics = async (
+    tailnetEndpoints: ReadonlyArray<string>,
+  ): Promise<TailscaleDiagnosticSnapshot> => {
+    const existingServe = tailnetEndpoints.find((url) => url.startsWith("https://")) ?? null;
+    if (existingServe) {
+      let magicDnsName: string | null = null;
+      try {
+        magicDnsName = new URL(existingServe).hostname;
+      } catch {
+        magicDnsName = null;
+      }
+      return {
+        available: true,
+        running: true,
+        magicDnsName,
+        httpsServeEnabled: true,
+        serveEndpoint: existingServe,
+      };
+    }
+
+    if (Option.isNone(childProcessSpawner) || process.env.VITEST !== undefined) {
+      return {
+        available: false,
+        running: null,
+        magicDnsName: null,
+        httpsServeEnabled: null,
+        detail: "Tailscale CLI probe skipped in current runtime",
+      };
+    }
+
+    const status = await run(
+      readTailscaleStatus.pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner.value),
+        Effect.timeoutOption(Duration.millis(2_500)),
+        Effect.orElseSucceed(() => Option.none()),
+      ),
+    );
+    if (Option.isNone(status)) {
+      return {
+        available: false,
+        running: null,
+        magicDnsName: null,
+        httpsServeEnabled: null,
+        detail: "Tailscale CLI unavailable or timed out",
+      };
+    }
+    const ts = status.value;
+    const serveEndpoint =
+      config.tailscaleServeEnabled && ts.running === true && ts.magicDnsName
+        ? buildTailscaleHttpsBaseUrl({
+            magicDnsName: ts.magicDnsName,
+            servePort: config.tailscaleServePort,
+          })
+        : null;
+    return {
+      available: true,
+      running: ts.running,
+      magicDnsName: ts.magicDnsName,
+      httpsServeEnabled: ts.httpsServeEnabled,
+      ...(serveEndpoint ? { serveEndpoint } : {}),
+    };
+  };
+
+  const buildDiagnostics = async (base: string) => {
+    const { runRemoteGatewayDiagnostics } = await import("@cobyte/plugin-remote-gateway");
+    const relayConfig = await resolveRelayConfig();
+    const baseStatus = current?.status() ?? { enabled: false, devices: [] };
+    const tunnel = "relayState" in baseStatus ? baseStatus.relayState : undefined;
+    const relayState = !baseStatus.enabled
+      ? undefined
+      : (tunnel?.state ?? (relayConfig.url ? "disconnected" : undefined));
+
+    const advertised = Option.isSome(directEndpoints)
+      ? await run(directEndpoints.value.resolveAvailable().pipe(Effect.orElseSucceed(() => [])))
+      : [];
+    const lanEndpoints = advertised
+      .filter((entry) => entry.kind === "lan")
+      .map((entry) => entry.httpBaseUrl);
+    const tailnetEndpoints = advertised
+      .filter((entry) => entry.kind === "tailnet")
+      .map((entry) => entry.httpBaseUrl);
+    const tailscale = await resolveTailscaleDiagnostics(tailnetEndpoints);
+
+    return runRemoteGatewayDiagnostics({
+      gateway: current,
+      baseOrigin: base,
+      lanEndpoints,
+      clientOriginOverride: process.env.COBYTE_REMOTE_CLIENT_URL?.trim() || undefined,
+      relay: {
+        ...(relayConfig.url ? { url: relayConfig.url } : {}),
+        hasHostToken: Boolean(relayConfig.hostToken),
+        ...(relayState ? { state: relayState } : {}),
+        connected: relayState === "connected",
+      },
+      tailscale,
+      lookup: makeValidatedLookup(),
+      authorizeEgress: async (url) => {
+        const decision = plane.kernel.egress.evaluateRequest({
+          pluginId: "builtin.remote-gateway",
+          url,
+          method: "GET",
+        });
+        return decision.allowed
+          ? { allowed: true }
+          : { allowed: false, ...(decision.reason ? { reason: decision.reason } : {}) };
+      },
+    });
+  };
+
   const makeValidatedLookup = (): NodeNet.LookupFunction => (hostname, options, callback) => {
     const wantAll = typeof options === "object" && options !== null && options.all === true;
     const requestedFamily =
@@ -425,6 +540,7 @@ const routes = Effect.gen(function* () {
     if (!body || typeof body !== "object" || !("action" in body))
       throw new Error("Invalid action.");
     if (body.action === "status") return buildStatus();
+    if (body.action === "diagnostics") return buildDiagnostics(base);
     if (body.action === "configure-relay") {
       const recordBody = body as Record<string, unknown>;
       const rawUrl = recordBody.relayUrl;
@@ -657,6 +773,42 @@ const routes = Effect.gen(function* () {
     }),
   );
 
+  const diagnosticsRoute = HttpRouter.add(
+    "GET",
+    "/api/remote/diagnostics",
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!checkLoopbackOriginAndProxy(request, request.headers).ok) return json({}, 403);
+      const origin = request.headers.origin;
+      const url = requestUrl(request);
+      if (
+        Option.isNone(url) ||
+        (origin &&
+          origin !== url.value.origin &&
+          !DESKTOP_RENDERER_ORIGINS.some((o) => o === origin))
+      )
+        return json({}, 403);
+      if (!/^Bearer /iu.test(request.headers.authorization ?? "")) return json({}, 403);
+      const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
+      if (
+        Option.isNone(session) ||
+        session.value.subject !== "desktop-bootstrap" ||
+        !(
+          session.value.scopes.includes(AuthAccessWriteScope) ||
+          session.value.scopes.includes(AuthOrchestrationReadScope)
+        )
+      )
+        return json({}, 403);
+      return yield* Effect.tryPromise({
+        try: () => buildDiagnostics(url.value.origin),
+        catch: responseError,
+      }).pipe(
+        Effect.map((v) => json(v)),
+        Effect.catch((e) => Effect.succeed(e)),
+      );
+    }),
+  );
+
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
     const gateway = current;
     if (!gateway) return json({}, 403);
@@ -753,6 +905,7 @@ const routes = Effect.gen(function* () {
   );
   return Layer.mergeAll(
     admin,
+    diagnosticsRoute,
     files,
     HttpRouter.add("POST", "/v1/remote/exchange", ingress(false)),
     HttpRouter.add("POST", "/v1/remote/events", ingress(true)),

@@ -71,7 +71,7 @@ const plane = Layer.effect(
 );
 const auth = Auth.layer.pipe(
   Layer.provide(ManagedPolicy.layerTest()),
-  Layer.provide(SecretStore.layer),
+  Layer.provideMerge(SecretStore.layer),
   Layer.provide(ServerEnvironment.layerIdentity),
 );
 const services = Layer.mergeAll(plane, auth, runtime).pipe(
@@ -234,6 +234,128 @@ it.effect(
         });
         expect((await exchange(await sealRequest(pair.session, "hb", {}))).status).toBe(403);
         expect((await fetch(origin + "/remote/")).status).toBe(404);
+      });
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
+
+it.effect(
+  "serves read-only multi-transport diagnostics over control action and GET endpoint with zero plaintext secrets",
+  () =>
+    Effect.gen(function* () {
+      const ctx = yield* Layer.build(server);
+      const address = Context.get(ctx, HttpServer.HttpServer).address;
+      if (!("port" in address)) throw new Error("Expected loopback TCP listener");
+      const origin = "http://127.0.0.1:" + address.port;
+      const sessions = Context.get(ctx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+      const guest = yield* sessions.issue({
+        subject: "paired-guest",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+      const { admin, pairDevice } = httpClient(origin, owner.token);
+
+      yield* Effect.promise(async () => {
+        // Unauthorized or guest callers must be rejected on GET /api/remote/diagnostics.
+        expect((await fetch(origin + "/api/remote/diagnostics")).status).toBe(403);
+        expect(
+          (
+            await fetch(origin + "/api/remote/diagnostics", {
+              headers: { Authorization: "Bearer " + guest.token },
+            })
+          ).status,
+        ).toBe(403);
+
+        // Configure a relay URL + host token secret (never dialed while gateway is paused).
+        const secretHostToken = "super-secret-relay-operator-token-0123456789abcdef";
+        expect(
+          (
+            await admin(
+              {
+                action: "configure-relay",
+                relayUrl: "ws://127.0.0.1:1",
+                hostToken: secretHostToken,
+              },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+
+        const pausedDiagRes = await fetch(origin + "/api/remote/diagnostics", {
+          headers: { Authorization: "Bearer " + owner.token },
+        });
+        expect(pausedDiagRes.status).toBe(200);
+        const pausedText = await pausedDiagRes.text();
+        expect(pausedText).not.toContain(secretHostToken);
+        const pausedDiag = JSON.parse(pausedText) as {
+          gatewayEnabled: boolean;
+          security: {
+            e2eeReady: boolean;
+            popReady: boolean;
+            killSwitchReady: boolean;
+            zeroPlaintextSecrets: boolean;
+          };
+          transports: Array<{ kind: string; status: string; reachable: boolean }>;
+        };
+        expect(pausedDiag.gatewayEnabled).toBe(false);
+        expect(pausedDiag.security).toMatchObject({
+          e2eeReady: true,
+          popReady: true,
+          killSwitchReady: true,
+          zeroPlaintextSecrets: true,
+        });
+        expect(pausedDiag.transports.find((t) => t.kind === "lan-direct")).toMatchObject({
+          reachable: true,
+          status: "degraded",
+        });
+
+        // Clear unreachable relay, enable gateway, pair a device, and verify action: "diagnostics".
+        expect(
+          (
+            await admin(
+              { action: "configure-relay", relayUrl: null, clearHostToken: true },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        expect((await admin({ action: "enable" }, owner.token)).status).toBe(200);
+        const paired = await pairDevice("chat");
+
+        const activeDiagRes = await admin({ action: "diagnostics" }, owner.token);
+        expect(activeDiagRes.status).toBe(200);
+        const activeText = await activeDiagRes.text();
+        expect(activeText).not.toContain(secretHostToken);
+        expect(activeText).not.toContain(paired.sas);
+        const activeDiag = JSON.parse(activeText) as {
+          gatewayEnabled: boolean;
+          pairedDeviceCount: number;
+          pendingDeviceCount: number;
+          activeTunnelCount: number;
+          transports: Array<{
+            kind: string;
+            status: string;
+            reachable: boolean;
+            rttMs: number | null;
+            originPolicyCompliant: boolean;
+          }>;
+        };
+        expect(activeDiag).toMatchObject({
+          gatewayEnabled: true,
+          pairedDeviceCount: 1,
+          pendingDeviceCount: 0,
+          activeTunnelCount: 0,
+        });
+        const lan = activeDiag.transports.find((t) => t.kind === "lan-direct");
+        expect(lan).toMatchObject({
+          reachable: true,
+          status: "ready",
+          originPolicyCompliant: true,
+        });
+        expect(typeof lan?.rttMs).toBe("number");
       });
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

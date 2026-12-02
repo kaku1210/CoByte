@@ -1,10 +1,13 @@
 import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
+  RemoteControlDiagnostics,
   RemoteControlInvitation,
   RemoteControlStatus,
   remoteControlEndpoint,
   type RemoteControlAction,
   type RemoteControlRelayStatus,
+  type RemoteDiagnosticChannelStatus,
+  type RemoteDiagnosticTransportKind,
 } from "@cobyte/contracts";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
@@ -17,6 +20,7 @@ import { QRCodeSvg } from "../ui/qr-code";
 
 const decodeStatus = Schema.decodeUnknownSync(RemoteControlStatus);
 const decodeInvitation = Schema.decodeUnknownSync(RemoteControlInvitation);
+const decodeDiagnostics = Schema.decodeUnknownSync(RemoteControlDiagnostics);
 
 function relayBadgeVariant(
   relay: RemoteControlRelayStatus,
@@ -35,6 +39,22 @@ function relayBadgeVariant(
   }
 }
 
+function diagnosticStatusVariant(
+  status: RemoteDiagnosticChannelStatus,
+): "success" | "warning" | "error" | "outline" {
+  switch (status) {
+    case "ready":
+      return "success";
+    case "degraded":
+      return "warning";
+    case "unreachable":
+      return "error";
+    case "unconfigured":
+    case "unavailable":
+      return "outline";
+  }
+}
+
 async function copyPairingText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -47,6 +67,7 @@ async function copyPairingText(text: string): Promise<boolean> {
 async function postLocalControl(
   action: RemoteControlAction,
   signal: AbortSignal,
+  timeoutMs = 5_000,
 ): Promise<unknown> {
   const bridge = window.desktopBridge;
   const primary = bridge
@@ -62,7 +83,7 @@ async function postLocalControl(
     credentials: "omit",
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
   });
   if (!response.ok) throw new Error(`Remote access request failed (HTTP ${response.status}).`);
   return response.json();
@@ -83,8 +104,12 @@ export function RemoteControlPanel() {
   const [relayUrlDraft, setRelayUrlDraft] = useState("");
   const [relayHostTokenDraft, setRelayHostTokenDraft] = useState("");
   const [relayConfigSaved, setRelayConfigSaved] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<RemoteControlDiagnostics | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
   const read = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
+  const diagnosticsAbort = useRef<AbortController | null>(null);
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Poll the local desktop gateway while the control panel is visible; cancel its request and timer on close.
   useEffect(() => {
@@ -116,6 +141,7 @@ export function RemoteControlPanel() {
       clearTimeout(timer);
       read.current?.abort();
       mutation.current?.abort();
+      diagnosticsAbort.current?.abort();
     };
   }, []);
 
@@ -208,6 +234,58 @@ export function RemoteControlPanel() {
     }
   };
 
+  const runDiagnostics = async () => {
+    diagnosticsAbort.current?.abort();
+    const controller = new AbortController();
+    diagnosticsAbort.current = controller;
+    setDiagnosticsLoading(true);
+    setDiagnosticsFailed(false);
+    try {
+      const report = decodeDiagnostics(
+        await postLocalControl({ action: "diagnostics" }, controller.signal, 8_000),
+      );
+      if (!controller.signal.aborted) {
+        setDiagnostics(report);
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setDiagnosticsFailed(true);
+      }
+    }
+    if (diagnosticsAbort.current === controller) {
+      if (!controller.signal.aborted) setDiagnosticsLoading(false);
+      diagnosticsAbort.current = null;
+    }
+  };
+
+  const transportLabel = (kind: RemoteDiagnosticTransportKind) => {
+    switch (kind) {
+      case "lan-direct":
+        return gt("LAN direct");
+      case "go-relay":
+        return gt("Go cobyte-relay");
+      case "cloudflare-relay":
+        return gt("Cloudflare Workers Relay");
+      case "tailscale":
+        return gt("Tailscale");
+    }
+  };
+
+  const diagnosticStatusLabel = (channelStatus: RemoteDiagnosticChannelStatus) => {
+    switch (channelStatus) {
+      case "ready":
+        return gt("Ready");
+      case "degraded":
+        return gt("Degraded");
+      case "unreachable":
+        return gt("Unreachable");
+      case "unconfigured":
+        return gt("Not configured");
+      case "unavailable":
+        return gt("Unavailable");
+    }
+  };
+
   const relayStatus = status?.relay;
   const relayStateLabel =
     relayStatus?.state === "connected"
@@ -234,6 +312,16 @@ export function RemoteControlPanel() {
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
+          {status ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy || diagnosticsLoading}
+              onClick={() => void runDiagnostics()}
+            >
+              {diagnosticsLoading ? gt("Running diagnostics…") : gt("Run Diagnostics")}
+            </Button>
+          ) : null}
           {status ? (
             <Button size="xs" variant="ghost" disabled={busy} onClick={openRelayConfig}>
               {relayConfigOpen ? gt("Hide relay settings") : gt("Configure relay")}
@@ -330,6 +418,108 @@ export function RemoteControlPanel() {
           {gt("Remote access request failed.")}
         </p>
       )}
+      {diagnosticsFailed ? (
+        <p role="alert" className="text-xs text-destructive">
+          {gt("Diagnostics check failed.")}
+        </p>
+      ) : null}
+      {diagnostics ? (
+        <div
+          aria-label={gt("Connectivity & security diagnostics")}
+          className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-medium">
+                {gt("Connectivity & security diagnostics")}
+              </span>
+              <span className="font-mono text-2xs text-muted-foreground">
+                <time dateTime={new Date(diagnostics.checkedAt).toISOString()}>
+                  {new Date(diagnostics.checkedAt).toLocaleTimeString()}
+                </time>
+              </span>
+            </div>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setDiagnostics(null);
+                setDiagnosticsFailed(false);
+              }}
+            >
+              {gt("Hide diagnostics")}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge size="sm" variant={diagnostics.security.e2eeReady ? "success" : "error"}>
+              {diagnostics.security.e2eeReady ? gt("E2EE ready") : gt("E2EE unavailable")}
+            </Badge>
+            <Badge size="sm" variant={diagnostics.security.popReady ? "success" : "error"}>
+              {diagnostics.security.popReady ? gt("PoP ready") : gt("PoP unavailable")}
+            </Badge>
+            <Badge size="sm" variant={diagnostics.security.killSwitchReady ? "success" : "error"}>
+              {diagnostics.security.killSwitchReady
+                ? gt("Kill switch armed")
+                : gt("Kill switch unavailable")}
+            </Badge>
+            <Badge
+              size="sm"
+              variant={diagnostics.security.originPolicyCompliant ? "success" : "warning"}
+            >
+              {diagnostics.security.originPolicyCompliant
+                ? gt("Origin policy OK")
+                : gt("Origin policy issue")}
+            </Badge>
+            <Badge size="sm" variant="outline">
+              {gt("Tunnels: {count}", { count: diagnostics.activeTunnelCount })}
+            </Badge>
+            <Badge size="sm" variant="outline">
+              {gt("Paired: {count}", { count: diagnostics.pairedDeviceCount })}
+            </Badge>
+            <Badge size="sm" variant="outline">
+              {gt("Streams: {count}", { count: diagnostics.activeStreamCount })}
+            </Badge>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {diagnostics.transports.map((channel) => (
+              <div
+                key={channel.kind}
+                className="flex flex-col gap-0.5 rounded border border-border/50 bg-background/50 px-2 py-1.5 text-2xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-foreground">
+                      {transportLabel(channel.kind)}
+                    </span>
+                    <Badge size="sm" variant={diagnosticStatusVariant(channel.status)}>
+                      {diagnosticStatusLabel(channel.status)}
+                    </Badge>
+                    {channel.wssHandshakeCompliant !== null ? (
+                      <Badge
+                        size="sm"
+                        variant={channel.wssHandshakeCompliant ? "success" : "warning"}
+                      >
+                        {channel.wssHandshakeCompliant ? gt("WSS OK") : gt("WSS check failed")}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <span className="font-mono text-muted-foreground">
+                    {channel.rttMs !== null ? `${channel.rttMs} ms` : "-"}
+                  </span>
+                </div>
+                {channel.endpoint ? (
+                  <span className="truncate font-mono text-muted-foreground">
+                    {channel.endpoint}
+                  </span>
+                ) : null}
+                {channel.detail ? (
+                  <span className="text-muted-foreground">{channel.detail}</span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {missingOrigin && (
         <p role="alert" className="text-xs">
           {gt("Configure a trusted client URL on the host before pairing.")}
