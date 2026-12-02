@@ -666,4 +666,58 @@ describe("EnvironmentProviderSettings health check interval", () => {
     await expect.element(input).toHaveValue("300");
     expect(state.updateSettings).not.toHaveBeenCalled();
   });
+
+  it("enables Allow extra credits for Codex and disables it as unsupported for other providers", async () => {
+    await setup();
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    const codexId = ProviderInstanceId.make("codex");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        [claudeId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        usageLimits: {
+          checkedAt: "2026-09-03T12:00:00.000Z",
+          windows: [{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 100 }],
+          extraCredits: { hasCredits: true, balance: "42000" },
+        },
+      },
+      {
+        ...provider(),
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+      },
+    ]);
+
+    await using screen = await render(panel({ targetInstanceId: codexId }));
+    const codexSwitch = screen.getByRole("switch", { name: "Allow extra credits for Codex" });
+    await expect.element(codexSwitch).toBeEnabled();
+    await expect.element(codexSwitch).toHaveAttribute("aria-checked", "false");
+    await expect.element(screen.getByText("Credits available: 42000")).toBeVisible();
+
+    await userEvent.click(codexSwitch);
+    expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+      {
+        operation: "upsert",
+        instanceId: codexId,
+        instance: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          allowExtraCredits: true,
+        },
+      },
+      {},
+    );
+
+    await screen.rerender(panel({ targetInstanceId: claudeId }));
+    const claudeSwitch = screen.getByRole("switch", { name: "Allow extra credits for Claude" });
+    await expect.element(claudeSwitch).toBeDisabled();
+    await expect.element(claudeSwitch).toHaveAttribute("aria-checked", "false");
+    await expect.element(screen.getByText("Not yet supported")).toBeVisible();
+  });
 });

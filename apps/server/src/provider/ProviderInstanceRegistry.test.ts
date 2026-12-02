@@ -17,6 +17,7 @@ import {
   type ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
   SecretProviderId,
+  type ServerProvider,
   SettingsSecretValue,
   type SecretReference,
 } from "@cobyte/contracts";
@@ -36,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
@@ -1210,4 +1212,85 @@ describe("ProviderInstanceRegistry secret environment", () => {
       expect(yield* registry.listUnavailable).toEqual([]);
     });
   });
+
+  it.effect("stamps allowExtraCredits live on Codex without rebuilding the provider instance", () =>
+    Effect.gen(function* () {
+      const codexId = ProviderInstanceId.make("codex");
+      const claudeId = ProviderInstanceId.make("claudeAgent");
+      const codexDriverKind = ProviderDriverKind.make("codex");
+      const claudeDriverKind = ProviderDriverKind.make("claudeAgent");
+      let codexCreates = 0;
+      const makeStubDriver = (driverKind: ProviderDriverKind) =>
+        ({
+          driverKind,
+          metadata: { displayName: String(driverKind), supportsMultipleInstances: true },
+          configSchema: Schema.Struct({ enabled: Schema.optionalKey(Schema.Boolean) }),
+          defaultConfig: () => ({}),
+          create: (input: { readonly instanceId: ProviderInstanceId }) =>
+            Effect.sync(() => {
+              if (driverKind === codexDriverKind) codexCreates++;
+              const snapshot: ServerProvider = {
+                instanceId: input.instanceId,
+                driver: driverKind,
+                enabled: true,
+                installed: true,
+                version: null,
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-09-03T12:00:00.000Z",
+                models: [],
+                slashCommands: [],
+                skills: [],
+              };
+              return {
+                instanceId: input.instanceId,
+                driverKind,
+                continuationIdentity: { driverKind, continuationKey: input.instanceId },
+                enabled: true,
+                snapshot: {
+                  getSnapshot: Effect.succeed(snapshot),
+                  refresh: Effect.succeed(snapshot),
+                  streamChanges: Stream.empty,
+                  applyUsageLimits: () => Effect.void,
+                  resolveMaintenance: () => Effect.succeed({}),
+                },
+                orchestrationAdapter: {} as never,
+                textGeneration: {} as never,
+              };
+            }),
+        }) as unknown as AnyProviderDriver<never>;
+
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [makeStubDriver(codexDriverKind), makeStubDriver(claudeDriverKind)],
+        configMap: {
+          [codexId]: { driver: codexDriverKind, enabled: true },
+          [claudeId]: { driver: claudeDriverKind, enabled: true, allowExtraCredits: true },
+        },
+      }).pipe(Effect.provide(Layer.mock(SecretResolver.SecretResolver)({})));
+
+      const initialCodex = yield* (yield* registry.getInstance(codexId))!.snapshot.getSnapshot;
+      const initialClaude = yield* (yield* registry.getInstance(claudeId))!.snapshot.getSnapshot;
+      expect(initialCodex.allowExtraCredits).toBeUndefined();
+      expect(initialClaude.allowExtraCredits).toBeUndefined();
+      expect(codexCreates).toBe(1);
+
+      yield* mutator.reconcile({
+        [codexId]: { driver: codexDriverKind, enabled: true, allowExtraCredits: true },
+        [claudeId]: { driver: claudeDriverKind, enabled: true, allowExtraCredits: true },
+      });
+
+      const updatedCodex = yield* (yield* registry.getInstance(codexId))!.snapshot.getSnapshot;
+      expect(updatedCodex.allowExtraCredits).toBe(true);
+      expect(codexCreates).toBe(1);
+
+      yield* mutator.reconcile({
+        [codexId]: { driver: codexDriverKind, enabled: true },
+        [claudeId]: { driver: claudeDriverKind, enabled: true, allowExtraCredits: true },
+      });
+
+      const disabledCodex = yield* (yield* registry.getInstance(codexId))!.snapshot.getSnapshot;
+      expect(disabledCodex.allowExtraCredits).toBeUndefined();
+      expect(codexCreates).toBe(1);
+    }),
+  );
 });

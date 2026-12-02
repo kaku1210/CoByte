@@ -50,6 +50,9 @@ const makeProviderInstance = (options: {
   readonly onSubtaskSummary: (
     input: TextGeneration.SubtaskSummaryGenerationInput,
   ) => Effect.Effect<TextGeneration.SubtaskSummaryGenerationResult, TextGenerationError>;
+  readonly onPromptSuggestion?: (
+    input: Parameters<ProviderInstance["textGeneration"]["generatePromptSuggestion"]>[0],
+  ) => ReturnType<ProviderInstance["textGeneration"]["generatePromptSuggestion"]>;
 }): ProviderInstance => ({
   instanceId: options.instanceId,
   driverKind: options.driver,
@@ -67,7 +70,7 @@ const makeProviderInstance = (options: {
     generateSubtaskSummary: options.onSubtaskSummary,
     generateContinuationSummary: () => Effect.die("unused"),
     generateTranscriptionPostProcessing: () => Effect.die("unused"),
-    generatePromptSuggestion: () => Effect.die("unused"),
+    generatePromptSuggestion: options.onPromptSuggestion ?? (() => Effect.die("unused")),
   }),
 });
 
@@ -267,5 +270,129 @@ describe("TextGeneration.generateSubtaskSummary", () => {
       expect(outcome).toBeInstanceOf(TextGenerationError);
       expect((outcome as TextGenerationError).operation).toBe("generateSubtaskSummary");
     }),
+  );
+
+  it.effect(
+    "keeps Codex for subtask summaries and prompt suggestions when weekly quota is 100% and allowExtraCredits is enabled",
+    () =>
+      Effect.gen(function* () {
+        const codexId = ProviderInstanceId.make("codex");
+        const fallbackId = ProviderInstanceId.make("claudeAgent");
+        const codexDriver = ProviderDriverKind.make("codex");
+        const fallbackDriver = ProviderDriverKind.make("claudeAgent");
+        const codexSelection: ModelSelection = { instanceId: codexId, model: "gpt-5.4-mini" };
+        const fallbackSelection: ModelSelection = {
+          instanceId: fallbackId,
+          model: "claude-haiku-4-5",
+        };
+        const baseCodexSnapshot: ServerProvider = {
+          instanceId: codexId,
+          driver: codexDriver,
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: null,
+          checkedAt: "1970-01-01T00:00:00Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: {
+            checkedAt: "1970-01-01T00:00:00Z",
+            windows: [
+              { id: "primary", kind: "session", label: "Session", usedPercent: 0 },
+              { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 100 },
+            ],
+            extraCredits: { hasCredits: true, balance: "42000" },
+          },
+        };
+
+        for (const allowExtraCredits of [false, true]) {
+          const summaryCalls: ModelSelection[] = [];
+          const suggestionCalls: ModelSelection[] = [];
+          const codexInstance = makeProviderInstance({
+            instanceId: codexId,
+            driver: codexDriver,
+            snapshot: allowExtraCredits
+              ? { ...baseCodexSnapshot, allowExtraCredits: true }
+              : baseCodexSnapshot,
+            onSubtaskSummary: (input) =>
+              Effect.sync(() => {
+                summaryCalls.push(input.modelSelection);
+                return SAMPLE_RESULT;
+              }),
+            onPromptSuggestion: (input) =>
+              Effect.sync(() => {
+                suggestionCalls.push(input.modelSelection);
+                return { suggestion: "Run the targeted tests." };
+              }),
+          });
+          const fallbackInstance = makeProviderInstance({
+            instanceId: fallbackId,
+            driver: fallbackDriver,
+            snapshot: {
+              instanceId: fallbackId,
+              driver: fallbackDriver,
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              models: [],
+              slashCommands: [],
+              skills: [],
+            },
+            onSubtaskSummary: (input) =>
+              Effect.sync(() => {
+                summaryCalls.push(input.modelSelection);
+                return SAMPLE_RESULT;
+              }),
+          });
+          const instances = [codexInstance, fallbackInstance];
+          const service = yield* TextGeneration.make.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+                  listInstances: Effect.succeed(instances),
+                  getInstance: (id) =>
+                    Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+                }),
+                ServerSettings.layerTest({
+                  providerInstances: {
+                    [fallbackId]: {
+                      driver: fallbackDriver,
+                      config: { customModels: [fallbackSelection.model] },
+                    },
+                  },
+                  defaultModelSelection: fallbackSelection,
+                }),
+                Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+                Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+                  resolveLink: () => Effect.die("unused"),
+                }),
+                ProviderInstallationGate.layer,
+              ),
+            ),
+          );
+
+          yield* service.generateSubtaskSummary(makeSubtaskSummaryInput(codexSelection));
+          const suggestion = yield* service.generatePromptSuggestion({
+            cwd: "/tmp/repo",
+            prompt: "Suggest next step",
+            modelSelection: codexSelection,
+          });
+
+          if (allowExtraCredits) {
+            expect(summaryCalls).toEqual([codexSelection]);
+            expect(suggestionCalls).toEqual([codexSelection]);
+            expect(suggestion).toEqual({ suggestion: "Run the targeted tests." });
+          } else {
+            expect(summaryCalls).toEqual([fallbackSelection]);
+            expect(suggestionCalls).toEqual([]);
+            expect(suggestion).toEqual({ suggestion: null, emptyReason: "quota-exhausted" });
+          }
+        }
+      }),
   );
 });

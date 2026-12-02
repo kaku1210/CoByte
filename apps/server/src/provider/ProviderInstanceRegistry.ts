@@ -74,11 +74,12 @@ const entryEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boole
 const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
+  allowExtraCredits: _allowExtraCredits,
   externalCompaction: _externalCompaction,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
 
-// Display name, accent colour, and external compaction policy do not affect the live CLI process.
+// Display name, accent colour, extra-credits policy, and external compaction policy do not affect the live CLI process.
 const runtimeEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boolean =>
   Equal.equals(withoutPresentation(a), withoutPresentation(b));
 
@@ -98,6 +99,11 @@ const withLivePresentation = (
       const stamped = value || (key === "displayName" ? defaultSnapshotDisplayName : undefined);
       if (stamped) next[key] = stamped;
       else delete next[key];
+    }
+    if (current.driver === "codex" && current.allowExtraCredits === true) {
+      next.allowExtraCredits = true;
+    } else {
+      delete next.allowExtraCredits;
     }
     return next;
   };

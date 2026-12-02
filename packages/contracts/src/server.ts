@@ -265,6 +265,7 @@ export const ServerProvider = Schema.Struct({
     }),
   ),
   enabled: Schema.Boolean,
+  allowExtraCredits: Schema.optionalKey(Schema.Boolean),
   installed: Schema.Boolean,
   version: Schema.NullOr(TrimmedNonEmptyString),
   // Version reported by the installed CLI for a local provider with a separate

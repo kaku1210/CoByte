@@ -298,6 +298,47 @@ describe("mergeCodexRateLimits", () => {
       }),
     ).toBe(main);
   });
+
+  it("maps extra credits and preserves them across sparse rolling null updates", () => {
+    const initial = {
+      limitId: "codex",
+      planType: "pro",
+      primary: { usedPercent: 10, resetsAt: 1_784_000_000, windowDurationMins: 300 },
+      secondary: { usedPercent: 100, resetsAt: 1_784_500_000, windowDurationMins: 10080 },
+      credits: { hasCredits: true, unlimited: false, balance: "35000" },
+    };
+    const limits = codexRateLimitsToLimits({ checkedAt, snapshot: initial });
+    expect(limits.extraCredits).toEqual({ hasCredits: true, balance: "35000" });
+
+    // Rolling notification with credits: null preserves prior balance and emits no spurious update.
+    const rollingNull = {
+      ...initial,
+      credits: null,
+    };
+    const merged = mergeCodexRateLimits(initial, rollingNull);
+    expect(merged?.credits).toEqual(initial.credits);
+    expect(codexRateLimitsToUpdate(rollingNull, initial)).toBeUndefined();
+
+    // Balance update emits an extraCredits-only update even when windows did not change.
+    const spent = {
+      ...initial,
+      credits: { hasCredits: true, unlimited: false, balance: "34500" },
+    };
+    expect(codexRateLimitsToUpdate(spent, initial)).toEqual({
+      windows: [],
+      extraCredits: { hasCredits: true, balance: "34500" },
+    });
+
+    // Spend control reached is propagated into extraCredits.
+    const spendBlocked = {
+      limitId: "codex",
+      spendControlReached: true,
+    };
+    expect(codexRateLimitsToUpdate(spendBlocked, spent)).toEqual({
+      windows: [],
+      extraCredits: { hasCredits: true, balance: "34500", spendControlReached: true },
+    });
+  });
 });
 
 import { codexUsageLimitResetAt } from "./codexUsageLimits.ts";

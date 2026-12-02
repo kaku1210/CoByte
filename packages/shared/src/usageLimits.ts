@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   type ModelSelection,
+  type ProviderDriverKind,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -52,6 +53,51 @@ export function subscriptionPeriodLabel(
   };
 }
 
+/** Drivers that currently support continuing on account extra credits past plan windows. */
+export function supportsExtraCredits(driver: ProviderDriverKind | null | undefined): boolean {
+  return driver === "codex";
+}
+
+function parsePositiveCreditBalance(balance: string | undefined): boolean | null {
+  if (balance === undefined) return null;
+  const cleaned = balance.replace(/[,$\s]/g, "");
+  if (!cleaned) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value > 0 : null;
+}
+
+function isWindowExhaustedAt(window: ServerProviderUsageWindow, now: number): boolean {
+  return (
+    (window.usedPercent ?? 0) >= 100 &&
+    (!window.resetsAt ||
+      !Number.isFinite(Date.parse(window.resetsAt)) ||
+      Date.parse(window.resetsAt) > now)
+  );
+}
+
+/** True when a Codex instance opted into extra credits and no credit cap or zero balance blocks them. */
+export function codexCanUseExtraCredits(
+  provider: ServerProvider | undefined,
+  now: number,
+): boolean {
+  if (provider?.driver !== "codex" || provider.allowExtraCredits !== true) {
+    return false;
+  }
+  const limits = provider.usageLimits;
+  const extra = limits?.extraCredits;
+  if (extra !== undefined) {
+    if (extra.spendControlReached === true) return false;
+    if (extra.unlimited !== true) {
+      if (!extra.hasCredits) return false;
+      if (parsePositiveCreditBalance(extra.balance) === false) return false;
+    }
+  }
+  const individualExhausted = (limits?.windows ?? []).some(
+    (window) => window.id === "individual" && isWindowExhaustedAt(window, now),
+  );
+  return !individualExhausted;
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
@@ -61,16 +107,15 @@ export function exhaustedUsageWindow(
   if (provider?.driver === "acpRegistry" && provider.usageLimits?.provider?.id === "devin")
     return undefined;
   const windows = provider?.usageLimits?.windows ?? [];
+  const codexCreditsActive = codexCanUseExtraCredits(provider, now);
   const exhausted = windows.filter(
     (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
+      isWindowExhaustedAt(window, now) &&
+      (!codexCreditsActive || (window.id !== "primary" && window.id !== "secondary")) &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model === undefined ||
         window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+        window.providerIds.includes(model.split("/")[0] ?? "")),
   );
   if (model === undefined) return exhausted[0];
   switch (provider?.driver) {
