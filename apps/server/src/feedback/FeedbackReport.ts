@@ -200,13 +200,6 @@ export const COBYTE_CLI_COMMANDS: ReadonlyArray<string> = [
   "cobyte policy templates",
   "cobyte policy settings",
   "cobyte triage",
-  "cobyte connect",
-  "cobyte connect link",
-  "cobyte connect login",
-  "cobyte connect logout",
-  "cobyte connect publish",
-  "cobyte connect status",
-  "cobyte connect unlink",
 ];
 
 export type FeedbackInput = typeof FeedbackInput.Type;

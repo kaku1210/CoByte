@@ -9,56 +9,23 @@ import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import packageJson from "../../package.json" with { type: "json" };
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../service/bootService.ts";
-import * as CliState from "../cloud/CliState.ts";
-import { CLOUD_ENDPOINT_RUNTIME_CONFIG, CLOUD_LINK_REVOKED } from "../cloud/config.ts";
-import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import { compareExactServiceVersions } from "../service/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
-import {
-  connectSubcommands,
-  disconnectCloud,
-  headlessFlag,
-  linkEnvironmentForConnect,
-  requireConnectAllowed,
-  runCloudCommand,
-  waitForReachability,
-} from "./connect.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import * as CliService from "./service.ts";
-
-type Route = "connect" | "lan";
-type Routes = Readonly<Record<Route, boolean>>;
 
 /** How other devices reach this machine now. */
 interface Setup {
   readonly service: BootService.BootServiceStatus;
-  /** Null in builds without CoByte Connect. Off when CoByte Connect revoked the link. */
-  readonly connect: boolean | null;
-  /** CoByte Connect revoked the link; `t3 connect` links again. */
-  readonly connectRevoked: boolean;
   readonly lan: boolean;
   /** An installed service with no COBYTE_LAN or COBYTE_HOST keeps the old default: on. */
   readonly lanFromOldDefault: boolean;
   readonly host: string | undefined;
 }
-
-/**
- * CoByte Connect is on when this CLI asked for a managed link, or when the desktop or
- * web app made one: that saves the tunnel config but no CLI marker. Revoked is off.
- */
-export const connectEnabled = (link: {
-  readonly cliDesired: boolean;
-  readonly cliMode: CliState.CliDesiredLinkMode;
-  readonly managedTunnel: boolean;
-  readonly revoked: boolean;
-}) =>
-  // The server starts no tunnel for a CLI publish-only link, even with an old tunnel config.
-  !link.revoked && (link.cliDesired ? link.cliMode === "managed" : link.managedTunnel);
 
 const readSetup = Effect.fn("cli.up.read_setup")(function* () {
   const { baseDir } = yield* ServerConfig.ServerConfig;
@@ -68,62 +35,15 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
   const lan = yield* Config.Boolean("COBYTE_LAN")
     .pipe(Config.option)
     .parse(ConfigProvider.fromEnv({ env: entries }));
-  const secrets = yield* ServerSecretStore.ServerSecretStore;
-  const connectRevoked =
-    hasCloudPublicConfig && Option.isSome(yield* secrets.get(CLOUD_LINK_REVOKED));
-  const connect = hasCloudPublicConfig
-    ? connectEnabled({
-        cliDesired: yield* CliState.readCliDesiredCloudLink,
-        cliMode: yield* CliState.readCliDesiredLinkMode,
-        managedTunnel: Option.isSome(yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG)),
-        revoked: connectRevoked,
-      })
-    : null;
   // Another home's service doesn't read this home's service.env.
   const servesThisHome = service.installed && service.otherBaseDir === undefined;
   return {
     service,
-    connect,
-    connectRevoked,
     lan: Option.getOrElse(lan, () => servesThisHome),
     lanFromOldDefault: Option.isNone(lan) && servesThisHome && entries.COBYTE_HOST === undefined,
     host: entries.COBYTE_HOST,
   } satisfies Setup;
 });
-
-/**
- * The routes `t3 up` starts from. With no route flag it asks about every
- * route, starting a machine with no service from CoByte Connect. Any route flag
- * means it asks nothing and keeps the routes not named as they are.
- */
-export const planRoutes = (
-  setup: { readonly installed: boolean; readonly connect: boolean | null; readonly lan: boolean },
-  flags: { readonly connect: Option.Option<boolean>; readonly lan: Option.Option<boolean> },
-) => {
-  const ask = Option.isNone(flags.connect) && Option.isNone(flags.lan);
-  const start = {
-    connect: setup.connect === true || (ask && !setup.installed && setup.connect !== null),
-    lan: setup.lan,
-  };
-  return {
-    routes: {
-      connect: Option.getOrElse(flags.connect, () => start.connect),
-      lan: Option.getOrElse(flags.lan, () => start.lan),
-    } satisfies Routes,
-    ask: ask
-      ? (["connect", "lan"] as const).filter((r) => r !== "connect" || setup.connect !== null)
-      : [],
-  };
-};
-
-/** A running service reads COBYTE_LAN and its CoByte Connect link only when it starts. */
-const needsRestart = (before: Routes, after: Routes) =>
-  after.lan !== before.lan || (after.connect && !before.connect);
-
-const CHOICES = {
-  connect: { title: "CoByte Connect", description: "Creates a tunnel to control your PC." },
-  lan: { title: "Local network", description: "LAN and tailnet. Pairing code required." },
-} satisfies Record<Route, { readonly title: string; readonly description: string }>;
 
 /** The commands hints name, run with the caller's --base-dir and launcher. */
 const resolveHints = Effect.fn("cli.up.resolve_hints")(function* (baseDir: Option.Option<string>) {
@@ -138,7 +58,6 @@ const resolveHints = Effect.fn("cli.up.resolve_hints")(function* (baseDir: Optio
     pair: yield* command("pair"),
     up: yield* command("up"),
     upNoLan: yield* command("up", ["--no-lan"]),
-    connect: yield* command("connect"),
   };
 });
 type Hints = Effect.Success<ReturnType<typeof resolveHints>>;
@@ -162,18 +81,6 @@ const formatSetup = (setup: Setup, hints: Hints) => {
           ? `installed · t3@${service.installedVersion ?? packageJson.version}`
           : "not installed",
     ],
-    ...(setup.connect === null
-      ? []
-      : [
-          [
-            "CoByte Connect",
-            setup.connect
-              ? "on · your T3 account"
-              : setup.connectRevoked
-                ? `off · link revoked. Run \`${hints.connect}\`.`
-                : "off",
-          ] as const,
-        ]),
     [
       "Local network",
       setup.host !== undefined
@@ -199,29 +106,19 @@ const formatSetup = (setup: Setup, hints: Hints) => {
   ].join("\n");
 };
 
-const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints) =>
-  [
-    ...(routes.connect
-      ? ["On your other device, sign in to CoByte Connect with the same account."]
-      : []),
-    ...(routes.lan ? [`Run \`${hints.pair}\`. Use the code on your other device.`] : []),
-    ...(routes.connect || routes.lan
-      ? []
-      : [
-          serviceInstalled
-            ? "Remote access is off. CoByte still runs here in the background."
-            : `Remote access is off. Run \`${hints.run}\` to use CoByte here.`,
-        ]),
-  ].join("\n");
+const formatNextSteps = (lan: boolean, serviceInstalled: boolean, hints: Hints) =>
+  lan
+    ? `Run \`${hints.pair}\`. Use the code on your other device.`
+    : serviceInstalled
+      ? "Remote access is off. CoByte still runs here in the background."
+      : `Remote access is off. Run \`${hints.run}\` to use CoByte here.`;
 
 const interactiveTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 const setUp = Effect.fn("cli.up")(function* (flags: {
   readonly baseDir: Option.Option<string>;
-  readonly connect: Option.Option<boolean>;
   readonly lan: Option.Option<boolean>;
   readonly yes: boolean;
-  readonly headless: boolean;
 }) {
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const service = yield* BootService.BootService;
@@ -238,62 +135,34 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       baseDir,
     });
   }
-  if (before.connect === null && Option.getOrElse(flags.connect, () => false)) {
-    return yield* new CliError.UserError({
-      cause: "connect",
-      userMessage: "CoByte Connect is unavailable in this build.",
-    });
-  }
-
-  const current = { connect: before.connect === true, lan: before.lan };
-  // A publish-only link is not "on", but a rollback must put it back.
-  const priorPublishOnly =
-    hasCloudPublicConfig &&
-    (yield* CliState.readCliDesiredCloudLink) &&
-    (yield* CliState.readCliDesiredLinkMode) === "publish_only";
-  const plan = planRoutes({ ...before, installed: before.service.installed }, flags);
   const interactive = !flags.yes && interactiveTerminal();
-  let routes = plan.routes;
-  if (plan.ask.length > 0 && interactive) {
-    if (before.service.installed)
-      yield* Console.log(`Current setup\n${formatSetup(before, hints)}\n`);
-    const picked = yield* Prompt.run(
-      Prompt.MultiSelect({
-        message: "Allow connections through:",
-        selectAll: "Select all",
-        selectNone: "Clear all",
-        inverseSelection: "Invert selection",
-        choices: plan.ask.map((route) => ({
-          ...CHOICES[route],
-          value: route,
-          selected: plan.routes[route],
-        })),
+  let lan = Option.getOrElse(flags.lan, () => before.lan);
+  if (Option.isNone(flags.lan) && interactive) {
+    if (before.service.installed) yield* Console.log(formatSetup(before, hints));
+    const choice = yield* Prompt.run(
+      Prompt.Confirm({
+        message: "Allow LAN and tailnet connections with a pairing code?",
+        initial: lan,
       }),
     ).pipe(Effect.catchTags({ QuitError: () => Effect.succeed(null) }));
-    if (picked === null) return yield* Console.log("Nothing changed.");
-    routes = { connect: picked.includes("connect"), lan: picked.includes("lan") };
-  } else if (plan.ask.length > 0 && !flags.yes && !before.service.installed) {
+    if (choice === null) return yield* Console.log("Nothing changed.");
+    lan = choice;
+  } else if (Option.isNone(flags.lan) && !flags.yes && !before.service.installed) {
     return yield* new CliError.UserError({
-      cause: "routes",
-      userMessage: `No terminal. Choose access with ${
-        before.connect === null ? "--lan" : "--connect or --lan"
-      }, or use --yes for the default. See \`t3 up --help\`.`,
+      cause: "lan",
+      userMessage: "No terminal. Choose --lan, --no-lan, or --yes.",
     });
   }
-  if (routes.connect && !current.connect) yield* requireConnectAllowed;
-  if (routes.lan && !current.lan) {
+  if (lan && !before.lan) {
     const policy = yield* ManagedPolicy.ManagedPolicy;
     if (!ManagedLimits.allowsRemoteClients(policy)) {
       return yield* ManagedLimits.refuseRemoteClients(policy);
     }
   }
   // Nothing to run in the background, but a route left on still gets turned off.
-  if (!before.service.installed && !routes.connect && !routes.lan) {
-    if (current.connect || before.connectRevoked) {
-      yield* disconnectCloud({ clearAuthorization: false });
-    }
-    if (current.lan) yield* CliService.writeServiceEnv(baseDir, { COBYTE_LAN: "false" });
-    return yield* Console.log(formatNextSteps(routes, false, hints));
+  if (!before.service.installed && !lan) {
+    if (before.lan) yield* CliService.writeServiceEnv(baseDir, { COBYTE_LAN: "false" });
+    return yield* Console.log(formatNextSteps(lan, false, hints));
   }
   const { installedVersion } = before.service;
   const newer =
@@ -307,7 +176,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   const restart =
     before.service.installed &&
     (before.service.current || newer) &&
-    (needsRestart(current, routes) || stopped);
+    (before.lan !== lan || stopped);
   // An older or broken service is reinstalled, which restarts it too.
   const update = before.service.installed && !before.service.current && !newer && !stopped;
   if ((restart || update) && interactive && !stopped) {
@@ -322,38 +191,13 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     if (!confirmed) return yield* Console.log("Nothing changed.");
   }
 
-  if (routes.connect && !current.connect) {
-    const linked = yield* linkEnvironmentForConnect({
-      headless: flags.headless,
-      installRelayClient: true,
-    });
-    if (linked === null) return;
-    yield* Console.log(
-      `✓ Signed in to CoByte Connect${linked.identity ? ` as ${linked.identity}` : ""}`,
-    );
-  }
-  // A running server unlinks live; when that fails, only a restart stops its tunnel.
-  const unlinkFailed =
-    !routes.connect && (current.connect || before.connectRevoked)
-      ? (yield* disconnectCloud({ clearAuthorization: false })).status === "failed"
-      : false;
   const previousLan = (yield* CliService.readServiceEnv(baseDir)).entries.COBYTE_LAN;
   // Also with no service manager: the file records the choice that `t3 status` shows.
-  yield* CliService.writeServiceEnv(baseDir, { COBYTE_LAN: String(routes.lan) });
+  yield* CliService.writeServiceEnv(baseDir, { COBYTE_LAN: String(lan) });
   // When the service step fails, an installed service still runs with the old
   // value, so the file goes back to match it.
-  // A new CoByte Connect link is undone too, with any tunnel the failed start saved, so a
-  // rerun sees it as a change and restarts. The sign-in stays.
   const restoreServiceEnv = before.service.installed
-    ? CliService.writeServiceEnv(baseDir, { COBYTE_LAN: previousLan }).pipe(
-        Effect.andThen(
-          !routes.connect || current.connect
-            ? Effect.void
-            : priorPublishOnly
-              ? CliState.setCliDesiredCloudLink(true, "publish_only")
-              : disconnectCloud({ clearAuthorization: false }).pipe(Effect.asVoid),
-        ),
-      )
+    ? CliService.writeServiceEnv(baseDir, { COBYTE_LAN: previousLan })
     : Effect.void;
   // A failed update or restart may still have started the service with the new
   // settings, so restart it once more on the old ones.
@@ -370,7 +214,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     const { command } = yield* resolveHostCliCommand("serve", [
       ...baseDirArgs,
       // Explicit either way, so a COBYTE_LAN in the shell cannot override the choice.
-      routes.lan ? "--lan" : "--no-lan",
+      lan ? "--lan" : "--no-lan",
     ]);
     yield* Console.log(`${reason} Keep this command running:\n  ${command}`);
     // A host wins over --lan and --no-lan, as it does in service.env.
@@ -381,7 +225,6 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       );
     }
   });
-  let started = false;
   if (!before.service.supported) {
     yield* printServeCommand("Background service unavailable.");
   } else {
@@ -410,45 +253,27 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       yield* printServeCommand(`Service setup failed: ${result.failed}`);
     } else if (result.changed) {
       yield* Console.log(CliService.formatServiceChange(result));
-      started = true;
-    } else if (restart || (unlinkFailed && before.service.installed)) {
-      const confirmed =
-        restart ||
-        !interactive ||
-        (yield* Prompt.run(
-          Prompt.Confirm({
-            message:
-              "The running service still has CoByte Connect on. Restart it? Running agent turns will stop.",
-            initial: true,
-          }),
-        ).pipe(Effect.catchTags({ QuitError: () => Effect.succeed(false) })));
-      if (!confirmed) {
-        const { command } = yield* resolveHostCliCommand("service restart", baseDirArgs);
-        yield* Console.log(`Run \`${command}\` to turn CoByte Connect off.`);
-      } else {
-        if (!interactive && !stopped) {
-          yield* Console.log("Restarting CoByte. Running agent turns will stop.");
-        }
-        const outcome = yield* service.restart.pipe(Effect.tapError(() => rollBack));
-        if (outcome === "queued") {
-          yield* Console.log("Restart queued. This session will disconnect.");
-        }
-        if (outcome === "skipped") {
-          yield* Console.log(
-            "The installed service was not restarted. Run `cobyte service status` to see why.",
-          );
-        }
-        started = outcome === "restarted";
+    } else if (restart) {
+      if (!interactive && !stopped) {
+        yield* Console.log("Restarting CoByte. Running agent turns will stop.");
+      }
+      const outcome = yield* service.restart.pipe(Effect.tapError(() => rollBack));
+      if (outcome === "queued") {
+        yield* Console.log("Restart queued. This session will disconnect.");
+      }
+      if (outcome === "skipped") {
+        yield* Console.log(
+          "The installed service was not restarted. Run `cobyte service status` to see why.",
+        );
       }
     }
   }
-  if (started && routes.connect && !current.connect) yield* waitForReachability();
 
   const after = yield* readSetup();
   yield* Console.log(
     // From what took effect: a failed service step can undo a choice.
     `\nThis machine\n${formatSetup(after, hints)}\n\n${formatNextSteps(
-      { connect: after.connect === true, lan: after.lan },
+      after.lan,
       after.service.installed,
       hints,
     )}`,
@@ -457,12 +282,6 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
 
 export const upCommand = Command.make("up", {
   ...projectLocationFlags,
-  connect: Flag.Boolean("connect").pipe(
-    Flag.withDescription(
-      "Allow access through CoByte Connect with your T3 account. Turn off with --no-connect.",
-    ),
-    Flag.optional,
-  ),
   lan: Flag.Boolean("lan").pipe(
     Flag.withDescription(
       "Allow LAN and tailnet connections. Anyone there can reach the port; a pairing code is the only lock. Turn off with --no-lan.",
@@ -471,11 +290,10 @@ export const upCommand = Command.make("up", {
   ),
   yes: Flag.Boolean("yes").pipe(
     Flag.withDescription(
-      "Ask nothing. Keep the access settings; a new machine gets CoByte Connect. A restart stops running agent turns.",
+      "Ask nothing. Keep the current local network preference. A restart stops running agent turns.",
     ),
     Flag.withDefault(false),
   ),
-  headless: headlessFlag,
 }).pipe(
   Command.withShortDescription("Set up remote access and the CoByte background service."),
   Command.withDescription(
@@ -483,28 +301,25 @@ export const upCommand = Command.make("up", {
   ),
   Command.withExamples([
     { command: "t3 up", description: "Choose remote access." },
-    { command: "t3 up --connect", description: "Turn on CoByte Connect. Keep other settings." },
     { command: "t3 up --lan", description: "Allow LAN access with pairing codes." },
     { command: "t3 up --no-lan", description: "Stop LAN access." },
     { command: "t3 up --yes", description: "Take the defaults with no questions." },
     { command: "t3 status --json", description: "Read the settings from a script." },
   ]),
-  Command.withHandler((flags) => runCloudCommand(flags, setUp(flags), { quietLogs: true })),
-);
-
-export const connectCommand = Command.make("connect", {
-  ...projectLocationFlags,
-  headless: headlessFlag,
-}).pipe(
-  Command.withDescription("Set up CoByte Connect for this machine. Same as `t3 up --connect`."),
-  Command.withHandler((flags) =>
-    runCloudCommand(
-      flags,
-      setUp({ ...flags, connect: Option.some(true), lan: Option.none(), yes: false }),
-      { quietLogs: true },
-    ),
+  Command.withHandler(
+    Effect.fn("cli.up.run")(function* (flags) {
+      const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
+        quietLogs: true,
+      });
+      return yield* setUp(flags).pipe(
+        Effect.provide(
+          Layer.merge(CliService.layer(config), ManagedPolicy.layer).pipe(
+            Layer.provideMerge(ServerConfig.layer(config)),
+          ),
+        ),
+      );
+    }),
   ),
-  Command.withSubcommands(connectSubcommands),
 );
 
 /** `t3 status --json`, for scripts and agents. */
@@ -517,8 +332,7 @@ const setupJson = (setup: Setup) =>
         installedVersion: setup.service.installedVersion ?? null,
         otherBaseDir: setup.service.otherBaseDir ?? null,
       },
-      connect:
-        setup.connect === null ? null : { enabled: setup.connect, revoked: setup.connectRevoked },
+      connect: null,
       lan: {
         enabled: setup.lan,
         inheritedDefault: setup.lanFromOldDefault,
@@ -546,12 +360,9 @@ export const statusCommand = Command.make("status", {
       const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
         quietLogs: flags.json,
       });
-      // Only what readSetup reads: no database, unlike the CoByte Connect commands.
       const setup = yield* readSetup().pipe(
         Effect.provide(
-          Layer.merge(CliService.layer(config), ServerSecretStore.layer).pipe(
-            Layer.provideMerge(ServerConfig.layer(config)),
-          ),
+          CliService.layer(config).pipe(Layer.provideMerge(ServerConfig.layer(config))),
         ),
       );
       if (flags.json) return yield* Console.log(setupJson(setup));

@@ -53,7 +53,6 @@ export function ConnectDeviceApprovalSettings({
 }) {
   const gt = useGT();
   const resolve = useMessages();
-  const approve = useAtomCommand(authEnvironment.approveConnectDevice, { reportFailure: false });
   const deny = useAtomCommand(authEnvironment.revokePairingLink, { reportFailure: false });
   const revoke = useAtomCommand(authEnvironment.revokeConnectDevice, { reportFailure: false });
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -83,10 +82,7 @@ export function ConnectDeviceApprovalSettings({
                   </T>
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  <T>
-                    <Var>{describeConnectDeviceClient(connectRequest, resolve)}</Var>. Approve only
-                    if the device in front of you shows this code.
-                  </T>
+                  {describeConnectDeviceClient(connectRequest, resolve)}
                 </p>
               </div>
               <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -104,20 +100,6 @@ export function ConnectDeviceApprovalSettings({
                   }
                 >
                   <T>Deny</T>
-                </Button>
-                <Button
-                  size="xs"
-                  disabled={!canWrite || busy}
-                  onClick={() =>
-                    void run(request.id, async () =>
-                      reportFailure(
-                        gt("Could not approve the device"),
-                        await approve({ environmentId, input: { pairingLinkId: request.id } }),
-                      ),
-                    )
-                  }
-                >
-                  {busy ? gt("Saving…") : gt("Approve")}
                 </Button>
               </div>
             </div>
