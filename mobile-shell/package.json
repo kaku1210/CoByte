@@ -1,0 +1,26 @@
+{
+  "name": "cobyte-mobile-shell",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Thin Capacitor native shell (dev.cobyte.mobile) that bundles the static apps/remote/dist output. Intentionally outside the pnpm workspace.",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\"",
+    "assets:sync": "node scripts/sync-web-assets.ts",
+    "assets:verify": "node scripts/verify-web-assets.ts",
+    "check": "npm run typecheck && npm run test"
+  },
+  "dependencies": {
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/ios": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
