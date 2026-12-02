@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type DatabaseStorageStatus,
@@ -160,6 +161,19 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
 
         const settingsLayer = ServerSettings.ServerSettingsService.layerTest({
           ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              environment: [
+                {
+                  name: "TEST_PROVIDER_SECRET",
+                  value: "sk-keepme1234567890",
+                  sensitive: true,
+                },
+              ],
+            },
+          },
           cloudSpeechCredentials: {
             openai: "sk-supersecretvalue1234567890",
           },
@@ -291,10 +305,18 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           });
           expect(secretPatch.isError).toBe(true);
 
-          // 4. Low-risk settings patch applies directly without approval.
+          // 4. Low-risk settings patch applies directly without approval (including coordinatorReviewDefaults).
           const lowRiskRes = yield* callAs(mainScope, "cobyte_settings_control", {
             action: "patch_settings",
-            patch: { promptSuggestionsEnabled: false, branchNamePrefix: "bd/" },
+            patch: {
+              promptSuggestionsEnabled: false,
+              branchNamePrefix: "bd/",
+              coordinatorReviewDefaults: {
+                planReview: "single_turn",
+                deliveryReview: "deep",
+                singleTurnModelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+              },
+            },
           });
           expect(lowRiskRes.isError).toBeFalsy();
           expect((lowRiskRes.structuredContent as { readonly status: string }).status).toBe(
@@ -304,6 +326,44 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           const afterLow = yield* settingsSvc.getSettings;
           expect(afterLow.promptSuggestionsEnabled).toBe(false);
           expect(afterLow.branchNamePrefix).toBe("bd/");
+          expect(afterLow.coordinatorReviewDefaults.planReview).toBe("single_turn");
+          expect(afterLow.coordinatorReviewDefaults.deliveryReview).toBe("deep");
+
+          // 4b. set_external_compaction updates per-provider external compaction directly without approval.
+          const compactionRes = yield* callAs(mainScope, "cobyte_settings_control", {
+            action: "set_external_compaction",
+            instanceId: "codex",
+            externalCompaction: {
+              enabled: true,
+              triggerContextTokens: 65000,
+              rawToolOutputRecentTurns: 2,
+              modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+            },
+          });
+          expect(compactionRes.isError).toBeFalsy();
+          expect((compactionRes.structuredContent as { readonly status: string }).status).toBe(
+            "applied",
+          );
+          const afterCompaction = yield* settingsSvc.getSettings;
+          expect(
+            afterCompaction.providerInstances[providerInstanceId]?.externalCompaction,
+          ).toMatchObject({
+            enabled: true,
+            triggerContextTokens: 65000,
+            rawToolOutputRecentTurns: 2,
+            modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+          });
+          // Existing provider credentials must remain completely intact and never echoed.
+          expect(afterCompaction.providerInstances[providerInstanceId]?.environment).toEqual([
+            {
+              name: "TEST_PROVIDER_SECRET",
+              value: "sk-keepme1234567890",
+              sensitive: true,
+            },
+          ]);
+          expect(JSON.stringify(compactionRes.structuredContent)).not.toContain(
+            "sk-keepme1234567890",
+          );
 
           // 5. Keybinding upsert & remove apply directly.
           const upsertKb = yield* callAs(mainScope, "cobyte_settings_control", {

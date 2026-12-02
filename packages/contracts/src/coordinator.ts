@@ -642,6 +642,21 @@ export const ThreadCoordinatorMode = Schema.Struct({
 });
 export type ThreadCoordinatorMode = typeof ThreadCoordinatorMode.Type;
 
+/**
+ * Ergonomic per-thread coordinator and AI Review configuration input for MCP tools
+ * (`cobyte_thread_configure`, `cobyte_thread_launch`, `create_threads`).
+ */
+export const CoordinatorThreadConfigInput = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  strategy: Schema.optional(CoordinatorStrategy),
+  templateId: Schema.optional(CoordinatorRoleTemplateId),
+  tierModelOverrides: Schema.optional(Schema.NullOr(CoordinatorTierModelOverrides)),
+  planReview: Schema.optional(CoordinatorReviewMode),
+  deliveryReview: Schema.optional(CoordinatorReviewMode),
+  reviewScope: Schema.optional(Schema.Literals(["task", "thread"])),
+});
+export type CoordinatorThreadConfigInput = typeof CoordinatorThreadConfigInput.Type;
+
 /** True for pre-auto-routing threads that saved `enabled: true` without an explicit `strategy`. */
 export function isLegacyThreadCoordinatorMode(
   mode: ThreadCoordinatorMode | null | undefined,

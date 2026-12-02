@@ -1001,6 +1001,15 @@ it.effect("a read-only client reads threads and is refused every write before it
     });
     expect(declaredFailure(configure)).toMatchObject({ code: "capability_denied" });
     expect(dispatched).toEqual([]);
+
+    const configureCoordinatorDenied = yield* call("cobyte_thread_configure", {
+      threadId: "other-project-thread",
+      coordinator: { strategy: "auto", planReview: "single_turn" },
+    });
+    expect(declaredFailure(configureCoordinatorDenied)).toMatchObject({
+      code: "capability_denied",
+    });
+    expect(dispatched).toEqual([]);
   }).pipe(
     Effect.provide(
       layerThreadToolkit.pipe(
@@ -1038,6 +1047,90 @@ it.effect("a read-only client reads threads and is refused every write before it
 );
 const dispatched: Array<string> = [];
 
+it.effect("cobyte_thread_configure reads and updates coordinator and AI Review settings", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "cobyte_thread_configure", arguments: args })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            clientScope("full-access"),
+          ),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+
+    const readRes = yield* call({ threadId: "coord-config-thread" });
+    expect(readRes.isError).toBe(false);
+    expect(readRes.structuredContent).toMatchObject({
+      threadId: "coord-config-thread",
+      coordinatorMode: null,
+    });
+
+    const writeRes = yield* call({
+      threadId: "coord-config-thread",
+      coordinator: {
+        strategy: "auto",
+        planReview: "single_turn",
+        deliveryReview: "deep",
+      },
+    });
+    expect(writeRes.isError).toBe(false);
+    expect(writeRes.structuredContent).toMatchObject({ sequence: 11 });
+    expect(configuredCommands).toHaveLength(1);
+    expect(configuredCommands[0]).toMatchObject({
+      type: "thread.coordinator-mode.set",
+      threadId: "coord-config-thread",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        residentMainModelSelection: { instanceId: "fableAI", model: "claude-fable-5-2" },
+        reviewSettings: {
+          planReview: "single_turn",
+          deliveryReview: "deep",
+        },
+      },
+    });
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: () =>
+              Effect.succeed({
+                id: ThreadId.make("coord-config-thread"),
+                projectId: "proj-coord",
+                deletedAt: null,
+              } as never),
+            getProjectThreadRecords: () =>
+              Effect.succeed({
+                thread: {
+                  id: ThreadId.make("coord-config-thread"),
+                  projectId: "proj-coord",
+                  providerInstanceId: "fableAI",
+                  modelSelection: { instanceId: "fableAI", model: "claude-fable-5-2" },
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  coordinatorMode: null,
+                  deletedAt: null,
+                },
+              } as never),
+            dispatch: (command: unknown) =>
+              Effect.sync(() => {
+                configuredCommands.push(command);
+                return { sequence: 11 } as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+const configuredCommands: Array<unknown> = [];
+
 it.effect("hides act-as-caller tools from a client caller", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -1062,7 +1155,11 @@ it.effect("hides act-as-caller tools from a client caller", () =>
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
         Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
+        ),
         Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
         Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
         Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
@@ -1112,7 +1209,11 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
         Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
+        ),
         Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
         Layer.provide(
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({
@@ -1466,7 +1567,11 @@ it.effect("discovers workflow stop targets and requires orchestration capability
           }),
         ),
         Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
+        ),
         Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
         Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
         Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),

@@ -86,6 +86,7 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@cobyte/contracts";
 import {
+  buildThreadCoordinatorModeFromConfig,
   isReviewOnlyModelTarget,
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
@@ -4379,6 +4380,16 @@ const make = Effect.gen(function* () {
                       text: request.prompt,
                       attachments: [],
                     };
+              const coordinatorMode =
+                request.coordinator === undefined
+                  ? undefined
+                  : buildThreadCoordinatorModeFromConfig({
+                      config: request.coordinator,
+                      rootModelSelection: target.modelSelection,
+                      settings: yield* serverSettings.getSettings.pipe(
+                        Effect.orElseSucceed(() => undefined),
+                      ),
+                    });
               const created = yield* threadManagement
                 .dispatch({
                   type: "thread.create",
@@ -4392,6 +4403,7 @@ const make = Effect.gen(function* () {
                   modelSelection: target.modelSelection,
                   runtimeMode,
                   interactionMode,
+                  ...(coordinatorMode === undefined ? {} : { coordinatorMode }),
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
                   ...(parent.thread.linkOrigin === undefined

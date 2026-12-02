@@ -9,11 +9,14 @@ import {
   type OrchestrationV2Command,
 } from "@cobyte/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { buildThreadCoordinatorModeFromConfig } from "@cobyte/shared/coordinator";
 import { modelSelectionCommandType } from "@cobyte/shared/model";
 import { topOfPinnedRunOrderKey } from "@cobyte/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -230,7 +233,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   cobyte_thread_configure: McpToolAccess.either(
-    (input) => input.modelSelection === undefined,
+    (input) => input.modelSelection === undefined && input.coordinator === undefined,
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const {
@@ -241,21 +244,51 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           modelSelection: thread.modelSelection,
           runtimeMode: thread.runtimeMode,
           interactionMode: thread.interactionMode,
+          coordinatorMode: thread.coordinatorMode ?? null,
         };
       }),
     ),
     writesThread((input) =>
       Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
         const {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
-        const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
-        const result = yield* threads
-          .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
+        let sequence = 0;
+        if (input.modelSelection !== undefined) {
+          const type = modelSelectionCommandType(thread.providerInstanceId, input.modelSelection);
+          const result = yield* threads
+            .dispatch({
+              type,
+              threadId: thread.id,
+              commandId: yield* newCommandId(),
+              modelSelection: input.modelSelection,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          sequence = result.sequence;
+        }
+        if (input.coordinator !== undefined) {
+          const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+          const settings = Option.isSome(settingsOption)
+            ? yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
+          const coordinatorMode = buildThreadCoordinatorModeFromConfig({
+            config: input.coordinator,
+            currentMode: thread.coordinatorMode,
+            rootModelSelection: input.modelSelection ?? thread.modelSelection,
+            settings,
+          });
+          const result = yield* threads
+            .dispatch({
+              type: "thread.coordinator-mode.set",
+              threadId: thread.id,
+              commandId: yield* newCommandId(),
+              coordinatorMode,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          sequence = result.sequence;
+        }
+        return { sequence };
       }),
     ),
   ),

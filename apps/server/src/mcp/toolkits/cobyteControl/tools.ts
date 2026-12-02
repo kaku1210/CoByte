@@ -208,18 +208,21 @@ const CoByteCapabilitiesCatalogTool = Tool.make("cobyte_capabilities_catalog", {
 const CoByteSettingsControlTool = Tool.make("cobyte_settings_control", {
   ...shared,
   description:
-    "Read redacted CoByte ServerSettings, keybindings, and available editors, or apply tiered updates: low-risk settings and keybinding upserts/removals apply directly; high-risk settings (providers, models, tunnel, sharing, device, browser, runtime mode, scripts, observability) and update_provider require a live local main session and human approval. Plaintext secrets are always forbidden.",
+    "Read redacted CoByte ServerSettings, keybindings, and available editors, or apply tiered updates: low-risk settings (including coordinator templates, model profiles, AI Review defaults, billing plans), set_external_compaction, and keybinding upserts/removals apply directly; high-risk settings (providers, models, tunnel, sharing, device, browser, runtime mode, scripts, observability) and update_provider require a live local main session and human approval. Plaintext secrets are always forbidden.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "read",
       "patch_settings",
       "upsert_keybinding",
       "remove_keybinding",
+      "set_external_compaction",
       "update_provider",
     ]),
     patch: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
     rule: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
     mutation: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    instanceId: Schema.optionalKey(Schema.String),
+    externalCompaction: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   }),
   success: HostActionOutcomeSchema,
 }).annotate(Tool.Destructive, true);

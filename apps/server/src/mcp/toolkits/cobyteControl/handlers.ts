@@ -345,6 +345,23 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               .pipe(Effect.mapError(mapControlPlaneError));
             return formatHostOutcome(outcome);
           }
+          if (params.action === "set_external_compaction") {
+            if (!params.instanceId || !params.externalCompaction) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  'cobyte_settings_control action "set_external_compaction" requires "instanceId" and "externalCompaction" object.',
+              });
+            }
+            const outcome = yield* hostControl
+              .setProviderExternalCompaction({
+                instanceId: params.instanceId,
+                externalCompaction: params.externalCompaction,
+                actor,
+              })
+              .pipe(Effect.mapError(mapControlPlaneError));
+            return formatHostOutcome(outcome);
+          }
           if (params.action === "update_provider") {
             if (!params.mutation) {
               return yield* new OrchestratorMcpFailure({
