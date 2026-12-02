@@ -3592,8 +3592,20 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               }
             }
             const nextActiveProvider = normalized?.instanceId ?? base.activeProvider;
+            const existingDraftThread = state.draftThreadsByThreadKey[threadKey];
+            const nextResidentSelection = normalized
+              ? (nextMap[normalized.instanceId] ?? (normalized as ModelSelection))
+              : null;
+            const needsCoordinatorSync =
+              existingDraftThread?.coordinatorMode != null &&
+              nextResidentSelection !== null &&
+              !Equal.equals(
+                existingDraftThread.coordinatorMode.residentMainModelSelection,
+                nextResidentSelection,
+              );
             if (
               opts?.explicit !== true &&
+              !needsCoordinatorSync &&
               Equal.equals(base.modelSelectionByProvider, nextMap) &&
               base.activeProvider === nextActiveProvider &&
               !base.modelSelectionExplicit
@@ -3613,7 +3625,22 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
-            return { draftsByThreadKey: nextDraftsByThreadKey };
+            if (!needsCoordinatorSync || !existingDraftThread?.coordinatorMode) {
+              return { draftsByThreadKey: nextDraftsByThreadKey };
+            }
+            return {
+              draftsByThreadKey: nextDraftsByThreadKey,
+              draftThreadsByThreadKey: {
+                ...state.draftThreadsByThreadKey,
+                [threadKey]: {
+                  ...existingDraftThread,
+                  coordinatorMode: {
+                    ...existingDraftThread.coordinatorMode,
+                    residentMainModelSelection: nextResidentSelection,
+                  },
+                },
+              },
+            };
           });
         },
         releaseModelSelection: (threadRef, modelSelection) => {

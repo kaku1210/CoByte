@@ -271,7 +271,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         readCustomModelEntries(codexConfig.customModels).find(
           (entry) => entry.slug === requestedModel,
         )?.slug;
-      if (operation === "generateContinuationSummary" && exactModel === undefined) {
+      if (
+        (operation === "generateContinuationSummary" || operation === "generateSinglePassReview") &&
+        exactModel === undefined
+      ) {
         return yield* new TextGenerationError({
           operation,
           detail: `Model '${requestedModel}' is not available on Codex.`,

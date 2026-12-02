@@ -251,6 +251,15 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generatePromptSuggestion(input),
         v2: v2.generatePromptSuggestion(input),
       }),
+    ...(v1.generateSinglePassReview && v2.generateSinglePassReview
+      ? {
+          generateSinglePassReview: (input) =>
+            byOpenCodeRuntime(resolve, {
+              v1: v1.generateSinglePassReview!(input),
+              v2: v2.generateSinglePassReview!(input),
+            }),
+        }
+      : {}),
   };
 }
 

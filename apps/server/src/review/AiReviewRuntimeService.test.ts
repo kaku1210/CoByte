@@ -15,6 +15,7 @@ import {
   ThreadId,
   type CoordinatorAuthorizedRepairGrant,
   type CurrencyCode,
+  type ModelSelection,
   type ServerProvider,
   type ServerSettings,
   type TextGeneratorConfig,
@@ -1707,6 +1708,91 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         expect(attempt?.billingModeSourceAtInvocation).toBe("profile");
         expect(attempt?.billingAccountIdAtInvocation).toBe("acct-fable-v1");
         expect(attempt?.connectionRateSnapshot?.rateVersion).toBe("fable-v1");
+      }),
+  );
+
+  effectIt.effect(
+    "dispatches single-pass review against a configured text-generation-capable provider without requiring a separate text generator",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-02T11:30:00.000Z");
+        let persistedMode = applyReviewPolicyUpdate({
+          thread: {
+            id: ThreadId.make("thread:review-provider-single-pass"),
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: undefined,
+          },
+          deliveryReview: "single_turn",
+        });
+        const capturedRequests: Array<{
+          readonly instanceId: ProviderInstanceId;
+          readonly model: string;
+          readonly modelSelection?: ModelSelection | undefined;
+        }> = [];
+        const settingsWithProviderBinding = makeSettings({
+          coordinatorReviewDefaults: {
+            ...DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+            singleTurnModelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            deepReviewModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+          },
+        });
+        const outcome = yield* dispatchAiReview({
+          thread: {
+            id: ThreadId.make("thread:review-provider-single-pass"),
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: persistedMode,
+          },
+          settings: settingsWithProviderBinding,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "provider-single-pass-scope",
+          question: "Verify configured provider single-pass review",
+          manifestInputs: [{ ref: "src/app.ts", content: "export const ok = true;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              capturedRequests.push({
+                instanceId: req.instanceId,
+                model: req.model,
+                modelSelection: req.modelSelection,
+              });
+              return Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Verified via configured provider.",
+                  findings: [],
+                  covered_criteria: ["configured provider supported"],
+                  missing_or_unverified: [],
+                  inspected_dependencies: [],
+                }),
+                observedModel: "gpt-5.4",
+                providerRequestId: null,
+                finishReason: "stop",
+                usage: null,
+              });
+            },
+          },
+          readLatestMode: () => Effect.succeed(persistedMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              persistedMode = next;
+            }),
+        });
+        expect(outcome.decision).toBe("dispatched");
+        expect(outcome.record?.status).toBe("passed");
+        expect(outcome.record?.enforcedAccessMode).toBe("isolated_packet_only");
+        expect(outcome.record?.resolvedBinding).toMatchObject({
+          instanceId: CODEX_ID,
+          model: "gpt-5.4",
+        });
+        expect(capturedRequests).toHaveLength(1);
+        expect(capturedRequests[0]?.modelSelection).toMatchObject({
+          instanceId: CODEX_ID,
+          model: "gpt-5.4",
+        });
       }),
   );
 });

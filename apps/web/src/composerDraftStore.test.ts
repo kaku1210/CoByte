@@ -3020,4 +3020,28 @@ describe("composerDraftStore checkout pull request", () => {
       resetComposerDraftStore();
     }
   });
+
+  it("syncs draft coordinatorMode.residentMainModelSelection when switching composer model on a draft thread", () => {
+    const store = () => useComposerDraftStore.getState();
+    const draftId = DraftId.make("draft-coordinator-model-sync");
+    const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("proj-coord-sync"));
+    const initialModel = modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-5-5");
+    const nextModel = modelSelection(CODEX_DRIVER, "gpt-6.2-sol");
+
+    store().setProjectDraftThreadId(projectRef, draftId);
+    store().setDraftThreadContext(draftId, {
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        residentMainModelSelection: initialModel,
+      },
+    });
+
+    store().setModelSelection(draftId, nextModel, { explicit: true, replaceOptions: true });
+
+    expect(store().getDraftSession(draftId)?.coordinatorMode?.residentMainModelSelection).toEqual(
+      nextModel,
+    );
+  });
 });

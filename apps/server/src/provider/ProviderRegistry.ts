@@ -678,13 +678,25 @@ export const layer = Layer.effect(
       },
     ) {
       // Latest-version status cannot resolve a failed recommended-version install.
-      if (provider.versionAdvisory?.status === "current") {
+      const resolvedUnverifiedProbe =
+        provider.installed &&
+        provider.status !== "error" &&
+        provider.version !== null &&
+        provider.versionAdvisory?.status !== "behind_latest";
+      if (provider.versionAdvisory?.status === "current" || resolvedUnverifiedProbe) {
         yield* Ref.update(maintenanceActionStatesRef, (previous) => {
           const action = previous.get(provider.instanceId);
-          if (
-            action?.targetVersion !== undefined ||
-            (action?.update?.status !== "unchanged" && action?.update?.status !== "failed")
-          ) {
+          if (action?.targetVersion !== undefined) {
+            return previous;
+          }
+          const clearForCurrent =
+            provider.versionAdvisory?.status === "current" &&
+            (action?.update?.status === "unchanged" || action?.update?.status === "failed");
+          const clearForRecoveredProbe =
+            resolvedUnverifiedProbe &&
+            action?.update?.status === "unchanged" &&
+            /could not verify/i.test(action.update.message ?? "");
+          if (!clearForCurrent && !clearForRecoveredProbe) {
             return previous;
           }
           const next = new Map(previous);
@@ -965,13 +977,14 @@ export const layer = Layer.effect(
           }).pipe(Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause))),
         { concurrency: "unbounded", discard: true },
       );
+      // Probe sequentially so instances sharing a freshly replaced binary do not race Defender/IO on Windows.
       yield* Effect.forEach(
         instances.filter((instance) => !failedInstances.has(instance.instanceId)),
         (instance) =>
           refreshOneSource(instance).pipe(
             Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause)),
           ),
-        { concurrency: "unbounded", discard: true },
+        { concurrency: 1, discard: true },
       );
       // A replaced instance's cached row did not come from this pass's probe.
       const refreshedInstances = yield* Effect.filter(

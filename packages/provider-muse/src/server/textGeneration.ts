@@ -24,10 +24,12 @@ import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalo
 import { isMuseUsageLimitFailure } from "./usageLimits.ts";
 import type { ProviderTextGeneration } from "@cobyte/provider-core/server/textGeneration";
 import {
+  encodeSinglePassReviewOutput,
   generatedContinuationSummary,
   generatedSubtaskSummary,
   generatedThreadTitle,
   investigationUnsupported,
+  SinglePassReviewOutput,
   TranscriptionPostProcessingOutput,
 } from "@cobyte/provider-core/server/textGenerationOperations";
 import { ThreadPromptSuggestionResult } from "@cobyte/contracts";
@@ -445,6 +447,30 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       modelSelection: input.modelSelection,
     });
   });
+  const generateSinglePassReview: NonNullable<ProviderTextGeneration["generateSinglePassReview"]> =
+    Effect.fn("MuseTextGeneration.generateSinglePassReview")(function* (input) {
+      const generated = yield* runMuseJson({
+        operation: "generateSinglePassReview",
+        prompt: input.prompt,
+        outputSchema: SinglePassReviewOutput,
+        modelSelection: input.modelSelection,
+      });
+      const text = yield* encodeSinglePassReviewOutput(generated).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation: "generateSinglePassReview",
+              detail:
+                "Muse Code returned a single-pass review payload that could not be serialized.",
+              cause,
+            }),
+        ),
+      );
+      return {
+        text,
+        observedModel: input.modelSelection.model,
+      };
+    });
   return {
     generateCommitMessage,
     generatePrContent,
@@ -455,5 +481,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateContinuationSummary,
     generateTranscriptionPostProcessing,
     generatePromptSuggestion,
+    generateSinglePassReview,
   } satisfies ProviderTextGeneration;
 });

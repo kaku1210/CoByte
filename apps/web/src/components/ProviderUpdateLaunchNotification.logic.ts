@@ -454,11 +454,27 @@ export function getProviderUpdateSidebarPillView(
     const unchangedProvider = unchangedProviders[0]!;
     const unchangedProviderName =
       PROVIDER_DISPLAY_NAMES[unchangedProvider.driver] ?? unchangedProvider.driver;
+    const allUnverified = unchangedProviders.every(
+      (provider) =>
+        provider.status === "error" ||
+        !provider.version ||
+        /could not verify/i.test(provider.updateState?.message ?? ""),
+    );
     terminalCandidates.push({
       ...terminalPillIdentity(unchangedProviders),
       tone: "warning",
-      title:
-        unchangedProviders.length === 1
+      title: allUnverified
+        ? unchangedProviders.length === 1
+          ? resolve(
+              msg("{provider} update needs verification", { provider: unchangedProviderName }),
+            )
+          : resolve(
+              msg(
+                "{count, plural, one {{count} provider update needs verification} other {{count} provider updates need verification}}",
+                { count: unchangedProviders.length },
+              ),
+            )
+        : unchangedProviders.length === 1
           ? resolve(msg("{provider} still needs an update", { provider: unchangedProviderName }))
           : resolve(
               msg(
@@ -466,8 +482,14 @@ export function getProviderUpdateSidebarPillView(
                 { count: unchangedProviders.length },
               ),
             ),
-      description:
-        unchangedProviders.length === 1
+      description: allUnverified
+        ? resolve(
+            msg(
+              "The update finished, but CoByte could not verify {providers} yet. Refresh provider status to confirm.",
+              { providers: formatProviderList(unchangedProviders, resolve) },
+            ),
+          )
+        : unchangedProviders.length === 1
           ? resolve(
               msg("{providers} still appears outdated. Review provider settings for details.", {
                 providers: formatProviderList(unchangedProviders, resolve),

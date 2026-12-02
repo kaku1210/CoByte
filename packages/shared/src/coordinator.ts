@@ -5,6 +5,7 @@ import {
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   isBuiltInCoordinatorRoleTemplateId,
   isProviderAvailable,
+  isProviderTextGenerationCapable,
   resolveProviderInstanceEnabled,
   type CoordinatorModelProfile,
   type CoordinatorReviewEnforcedAccessMode,
@@ -893,6 +894,17 @@ export type ResolvedCoordinatorReviewTarget =
     }
   | {
       readonly ok: true;
+      readonly method: "single_turn";
+      readonly transportKind: "provider_text_generation";
+      readonly requestedBinding: ModelSelection;
+      readonly resolvedBinding: ModelSelection;
+      readonly bindingRevision: string;
+      readonly enforcedAccessMode: CoordinatorReviewEnforcedAccessMode;
+      readonly driverKind: string;
+      readonly bindingLabel: string;
+    }
+  | {
+      readonly ok: true;
       readonly method: "deep";
       readonly transportKind: "workspace_agent";
       readonly requestedBinding: ModelSelection;
@@ -956,7 +968,7 @@ export function resolveCoordinatorReviewTarget(
       requestedBinding: null,
       reason:
         method === "single_turn"
-          ? "No Single-pass review model is configured. Bind a text-only model connection in Settings → AI Review."
+          ? "No Single-pass review model is configured. Bind a configured provider or text generator in Settings → AI Review."
           : "No Deep review model is configured. Bind a workspace-capable provider connection in Settings → AI Review.",
     };
   }
@@ -1015,14 +1027,119 @@ export function resolveCoordinatorReviewTarget(
       };
     }
 
-    // Coding-agent providers expose tools/workspace access and cannot enforce the isolated
-    // single-inference packet-only single-pass protocol without a text-only connection.
+    const provider = providers.find((item) => item.instanceId === candidate.instanceId);
+    if (provider === undefined) {
+      return {
+        ok: false,
+        method,
+        blockedCode: "binding_unavailable",
+        requestedBinding: candidate,
+        reason: `Configured Single-pass review provider "${candidate.instanceId}" is not available on this environment.`,
+      };
+    }
+    const providerLabel = provider.displayName || provider.instanceId;
+    const projectOverride =
+      projectId === null
+        ? undefined
+        : settings.projectSettingsOverrides[projectId]?.providerInstances?.[provider.instanceId]
+            ?.enabled;
+    const instanceConfig = Object.hasOwn(settings.providerInstances, provider.instanceId)
+      ? settings.providerInstances[provider.instanceId]
+      : undefined;
+    const settingsEnabled =
+      projectOverride ??
+      (instanceConfig !== undefined ? resolveProviderInstanceEnabled(instanceConfig) : undefined);
+    if (
+      projectOverride === false ||
+      settingsEnabled === false ||
+      (settingsEnabled !== true && !provider.enabled) ||
+      provider.status === "disabled"
+    ) {
+      return {
+        ok: false,
+        method,
+        blockedCode: "binding_disabled",
+        requestedBinding: candidate,
+        reason: `Configured Single-pass review provider "${providerLabel}" is disabled.`,
+      };
+    }
+    if (!isProviderTextGenerationCapable(provider)) {
+      return {
+        ok: false,
+        method,
+        blockedCode: "unsupported_isolation",
+        requestedBinding: candidate,
+        reason: `Provider "${providerLabel}" does not support isolated single-pass text generation.`,
+      };
+    }
+    if (
+      !isProviderAvailable(provider) ||
+      !provider.installed ||
+      provider.status === "error" ||
+      provider.auth.status === "unauthenticated"
+    ) {
+      const detail =
+        provider.unavailableReason ??
+        provider.message ??
+        (!provider.installed
+          ? `Provider "${providerLabel}" is not installed.`
+          : provider.auth.status === "unauthenticated"
+            ? `Provider "${providerLabel}" is not authenticated.`
+            : `Provider "${providerLabel}" is currently unavailable.`);
+      return {
+        ok: false,
+        method,
+        blockedCode: "binding_unavailable",
+        requestedBinding: candidate,
+        reason: detail,
+      };
+    }
+    const matchedModel = matchProviderModel(provider, candidate.model);
+    if (matchedModel === undefined) {
+      return {
+        ok: false,
+        method,
+        blockedCode: "binding_unavailable",
+        requestedBinding: candidate,
+        reason: `Configured Single-pass review model "${candidate.model}" is not available on provider "${providerLabel}".`,
+      };
+    }
+    if (matchedModel.supportsTextGeneration === false) {
+      return {
+        ok: false,
+        method,
+        blockedCode: "unsupported_isolation",
+        requestedBinding: candidate,
+        reason: `Model "${candidate.model}" on "${providerLabel}" does not support isolated single-pass text generation.`,
+      };
+    }
+    const sanitizedOptions = sanitizeSelectionOptions(
+      candidate.options,
+      matchedModel.capabilities?.optionDescriptors,
+    );
+    const resolvedBinding = createModelSelection(
+      provider.instanceId,
+      matchedModel.slug,
+      sanitizedOptions,
+    );
+    const bindingRevision = computeResolvedBindingRevision({
+      transportKind: "provider_text_generation",
+      providerInstanceId: resolvedBinding.instanceId,
+      model: resolvedBinding.model,
+      driverKind: provider.driver,
+      enforcedAccessMode: "isolated_packet_only",
+      options: resolvedBinding.options,
+    });
     return {
-      ok: false,
-      method,
-      blockedCode: "unsupported_isolation",
+      ok: true,
+      method: "single_turn",
+      transportKind: "provider_text_generation",
       requestedBinding: candidate,
-      reason: `Connection "${candidate.instanceId}" is not a verified isolated text-only connection. Single-pass review requires a text-only connection (Settings → Providers → Text generators) with tools, workspace access, history, and retries disabled.`,
+      resolvedBinding,
+      bindingRevision,
+      enforcedAccessMode: "isolated_packet_only",
+      driverKind: provider.driver,
+      bindingLabel: `${providerLabel} / ${resolvedBinding.model}`,
     };
   }
 

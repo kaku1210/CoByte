@@ -456,7 +456,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 option,
                 activeInstanceId: props.activeInstanceId,
                 activeModel: activeModelSlug,
-              }),
+              }) &&
+              !props.getModelDisabledReason?.(favorite.provider, option.slug),
           )
         );
       });

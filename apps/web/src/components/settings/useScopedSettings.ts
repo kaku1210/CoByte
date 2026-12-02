@@ -153,6 +153,28 @@ export function useUpdateScopedSettings() {
     );
 }
 
+/** Writes server settings to a single explicit environment without fanning out across all environments. */
+export function useUpdateEnvironmentSettings(environmentId: EnvironmentId | null) {
+  const { environments } = useSettingsScope();
+  const run = useRunScopedPlan();
+  return (patch: ScopedSettingsPatch, options?: { readonly onFailed?: () => void }) => {
+    if (environmentId === null) return;
+    const targetEnvironment = environments.find((entry) => entry.environmentId === environmentId);
+    const singleScope = {
+      kind: "environment" as const,
+      environmentId,
+      environmentIds: [environmentId] as const,
+      label: targetEnvironment?.label ?? "",
+      members: [],
+    };
+    run(
+      environments,
+      (current) => planScopedSettingsPatch(singleScope, current, patch),
+      options?.onFailed,
+    );
+  };
+}
+
 export function useClearScopedSettings() {
   const context = useOptionalSettingsScope();
   const run = useRunScopedPlan();

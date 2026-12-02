@@ -615,4 +615,52 @@ describe("CoordinatorModeControl", () => {
     await userEvent.click(page.getByTestId("coordinator-strategy-option-model_relay"));
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("updates L0 Plan & coordinate to follow rootModelSelection instead of staying stuck on a stale unavailable residentMainModelSelection", async () => {
+    const betaInstanceId = ProviderInstanceId.make("inst-beta");
+    const staleBrokenModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
+    const healthyModel = createModelSelection(betaInstanceId, "vendor-balanced-standard");
+    const providersWithBrokenAlpha: ReadonlyArray<ServerProvider> = [
+      {
+        ...PROVIDERS[0]!,
+        status: "error",
+        message:
+          "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+      },
+      makeProvider({
+        instanceId: "inst-beta",
+        displayName: "Beta Provider",
+        models: [{ slug: "vendor-balanced-standard", name: "Vendor Balanced Standard" }],
+      }),
+    ];
+
+    await using _screen = await render(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            residentMainModelSelection: staleBrokenModel,
+          }}
+          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          providers={providersWithBrokenAlpha}
+          projectId={null}
+          rootModelSelection={healthyModel}
+          onChange={vi.fn()}
+        />
+      </EnWrapper>,
+    );
+
+    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
+    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
+
+    await expect
+      .element(page.getByTestId("coordinator-preview-model-L0"))
+      .toHaveTextContent("Vendor Balanced Standard");
+    await expect
+      .element(page.getByTestId("coordinator-preview-source-L0"))
+      .toHaveTextContent("Follows current");
+    expect(document.querySelector('[data-testid="coordinator-preview-fallback-L0"]')).toBeNull();
+  });
 });
