@@ -10,14 +10,15 @@ import {
   type UnifiedSettings,
 } from "@cobyte/contracts";
 import { readProviderExternalCompactionSettings } from "@cobyte/shared/externalCompaction";
-import { createModelSelection, pickModelSelection } from "@cobyte/shared/model";
+import { createModelSelection } from "@cobyte/shared/model";
 import { AlertTriangleIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { useGT } from "gt-react";
 
-import { getTextGenerationModelOptionsByInstance } from "../../modelSelection";
+import { getTextGenerationModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import { useTextGenerationTargets } from "../../textGenerators";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
@@ -29,13 +30,16 @@ import {
 } from "./settingsLayout";
 import {
   buildExternalCompactionSettingsUpdate,
+  canConfigureExternalCompactionModelTraits,
   evaluateExternalCompactionTargetStatus,
   EXTERNAL_COMPACTION_RAW_TOOL_TURNS_BOUNDS,
   EXTERNAL_COMPACTION_SUMMARY_BUDGET_BOUNDS,
   EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
   type ExternalCompactionIntegerBounds,
   parseExternalCompactionInteger,
+  pickExternalCompactionModelSelection,
   pickInitialExternalCompactionAnchor,
+  resolveExternalCompactionEffectiveModelOptions,
 } from "./providerExternalCompaction.logic";
 
 function ExternalCompactionNumberInput(props: {
@@ -171,6 +175,32 @@ export function ProviderExternalCompactionSection(props: {
     settings: props.settings,
   });
 
+  const activeTargetEntry =
+    current.modelSelection !== null
+      ? targets.entries.find(
+          (candidate) => candidate.instanceId === current.modelSelection?.instanceId,
+        )
+      : undefined;
+
+  const showModelTraitsPicker = canConfigureExternalCompactionModelTraits({
+    selection: current.modelSelection,
+    targetStatus,
+    entry: activeTargetEntry,
+    settings: props.settings,
+  });
+
+  const effectiveModelOptions =
+    current.modelSelection !== null && showModelTraitsPicker && activeTargetEntry !== undefined
+      ? resolveExternalCompactionEffectiveModelOptions({
+          selection: current.modelSelection,
+          entry: activeTargetEntry,
+          isTextGenerator: Object.hasOwn(
+            props.settings.textGenerators,
+            current.modelSelection.instanceId,
+          ),
+        })
+      : current.modelSelection?.options;
+
   const applyPatch = (patch: Partial<ProviderExternalCompactionSettings>) => {
     props.onChange(buildExternalCompactionSettingsUpdate(props.instance, patch));
   };
@@ -250,17 +280,42 @@ export function ProviderExternalCompactionSection(props: {
                       : {})}
                     disabled={readOnly}
                     onInstanceModelChange={(selectedInstanceId, selectedModel) => {
-                      const nextSelection =
-                        current.modelSelection !== null
-                          ? pickModelSelection(
-                              current.modelSelection,
-                              selectedInstanceId,
-                              selectedModel,
-                            )
-                          : createModelSelection(selectedInstanceId, selectedModel);
-                      applyPatch({ modelSelection: nextSelection });
+                      applyPatch({
+                        modelSelection: pickExternalCompactionModelSelection({
+                          current: current.modelSelection,
+                          instanceId: selectedInstanceId,
+                          model: selectedModel,
+                          entries: targets.entries,
+                          settings: props.settings,
+                        }),
+                      });
                     }}
                   />
+                  {showModelTraitsPicker &&
+                  current.modelSelection !== null &&
+                  activeTargetEntry !== undefined ? (
+                    <TraitsPicker
+                      provider={activeTargetEntry.driverKind}
+                      models={activeTargetEntry.models}
+                      model={current.modelSelection.model}
+                      modelOptions={effectiveModelOptions}
+                      allowPromptInjectedEffort={false}
+                      includePlanAgent={selectsPlanAgent(effectiveModelOptions)}
+                      disabled={readOnly}
+                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      onModelOptionsChange={(nextOptions) => {
+                        const activeSelection = current.modelSelection;
+                        if (activeSelection === null) return;
+                        applyPatch({
+                          modelSelection: createModelSelection(
+                            activeSelection.instanceId,
+                            activeSelection.model,
+                            nextOptions,
+                          ),
+                        });
+                      }}
+                    />
+                  ) : null}
                   {current.modelSelection !== null ? (
                     <Button
                       type="button"

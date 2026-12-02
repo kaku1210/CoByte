@@ -9,11 +9,19 @@ import {
   type ProviderExternalCompactionSettings,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
+  type ProviderOptionSelection,
   type ServerProvider,
   type UnifiedSettings,
 } from "@cobyte/contracts";
-import { readProviderExternalCompactionSettings } from "@cobyte/shared/externalCompaction";
-import { createModelSelection, readCustomModelEntries } from "@cobyte/shared/model";
+import {
+  readProviderExternalCompactionSettings,
+  withDefaultExternalCompactionReasoningOption,
+} from "@cobyte/shared/externalCompaction";
+import {
+  createModelSelection,
+  readCustomModelEntries,
+  resolveSelectableModel,
+} from "@cobyte/shared/model";
 
 import type { ProviderInstanceEntry } from "../../providerInstances";
 
@@ -170,4 +178,88 @@ export function pickInitialExternalCompactionAnchor(input: {
     return null;
   }
   return createModelSelection(alternateEntry.instanceId, firstModel.slug);
+}
+
+function findEntryModelOptionDescriptors(
+  entry: Pick<ProviderInstanceEntry, "driverKind" | "models">,
+  model: string,
+) {
+  const resolvedSlug = resolveSelectableModel(entry.driverKind, model, entry.models);
+  const matched =
+    entry.models.find((candidate) => candidate.slug === model) ??
+    entry.models.find((candidate) => candidate.slug === resolvedSlug);
+  return matched?.capabilities?.optionDescriptors;
+}
+
+/**
+ * Returns whether the summarizer model's strength / trait controls can be edited alongside the
+ * model picker (excludes missing, unavailable, disabled, and plain text-generator targets).
+ */
+export function canConfigureExternalCompactionModelTraits(input: {
+  readonly selection: ModelSelection | null;
+  readonly targetStatus: ExternalCompactionTargetStatus;
+  readonly entry: Pick<ProviderInstanceEntry, "enabled" | "isAvailable"> | undefined;
+  readonly settings: Pick<UnifiedSettings, "textGenerators">;
+}): boolean {
+  if (input.selection === null || input.entry === undefined) {
+    return false;
+  }
+  if (!input.entry.enabled || !input.entry.isAvailable) {
+    return false;
+  }
+  if (Object.hasOwn(input.settings.textGenerators, input.selection.instanceId)) {
+    return false;
+  }
+  return (
+    input.targetStatus.status === "ready" || input.targetStatus.status === "same_channel_warning"
+  );
+}
+
+/**
+ * Computes the effective options shown in the summarizer model's strength picker so legacy
+ * selections with omitted reasoning options reflect the runtime lightweight default.
+ */
+export function resolveExternalCompactionEffectiveModelOptions(input: {
+  readonly selection: ModelSelection;
+  readonly entry: Pick<ProviderInstanceEntry, "driverKind" | "models"> | undefined;
+  readonly isTextGenerator: boolean;
+}): ReadonlyArray<ProviderOptionSelection> | undefined {
+  if (input.isTextGenerator || input.entry === undefined) {
+    return input.selection.options;
+  }
+  return withDefaultExternalCompactionReasoningOption(input.selection, {
+    driverKind: input.entry.driverKind,
+    optionDescriptors: findEntryModelOptionDescriptors(input.entry, input.selection.model),
+  }).options;
+}
+
+/**
+ * Builds the persisted `ModelSelection` when picking a summarizer model: preserves saved options
+ * if the same target is re-selected, and seeds lightweight reasoning defaults for newly picked
+ * provider models.
+ */
+export function pickExternalCompactionModelSelection(input: {
+  readonly current: ModelSelection | null;
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly entries: ReadonlyArray<
+    Pick<ProviderInstanceEntry, "instanceId" | "driverKind" | "models">
+  >;
+  readonly settings: Pick<UnifiedSettings, "textGenerators">;
+}): ModelSelection {
+  if (input.current?.instanceId === input.instanceId && input.current.model === input.model) {
+    return input.current;
+  }
+  const base = createModelSelection(input.instanceId, input.model);
+  if (Object.hasOwn(input.settings.textGenerators, input.instanceId)) {
+    return base;
+  }
+  const entry = input.entries.find((candidate) => candidate.instanceId === input.instanceId);
+  if (entry === undefined) {
+    return base;
+  }
+  return withDefaultExternalCompactionReasoningOption(base, {
+    driverKind: entry.driverKind,
+    optionDescriptors: findEntryModelOptionDescriptors(entry, input.model),
+  });
 }
