@@ -3,8 +3,10 @@ import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { CoByteControlToolkit } from "./toolkits/cobyteControl/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
@@ -103,10 +105,12 @@ it("merges multi-value disjoint tagged unions and redundant primitive/range unio
   });
 });
 
-it("keeps schedule_task, cobyte_thread_launch, and delegate_task under 2 KB without anyOf", () => {
+it("keeps schedule_task, cobyte_thread_launch, cobyte_thread_configure, cobyte_settings_control, and delegate_task under 2 KB without anyOf", () => {
   const tools = [
     OrchestratorToolkit.tools.schedule_task,
     ProjectToolkit.tools.cobyte_thread_launch,
+    ThreadToolkit.tools.cobyte_thread_configure,
+    CoByteControlToolkit.tools.cobyte_settings_control,
     OrchestratorToolkit.tools.delegate_task,
   ];
   for (const tool of tools) {

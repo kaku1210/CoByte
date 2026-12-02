@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildThreadCoordinatorModeFromConfig,
   hasCoordinatorRoleTemplate,
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
@@ -776,5 +777,81 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
     if (!routineOnReviewOnly.ok) {
       expect(routineOnReviewOnly.reason).toContain("review-only");
     }
+  });
+
+  it("builds and merges ThreadCoordinatorMode from ergonomic MCP coordinator config", () => {
+    const customTemplateId = CoordinatorRoleTemplateId.make("fable_5_2_resident_auto");
+    const rootModel = {
+      instanceId: ProviderInstanceId.make("fableAI"),
+      model: "claude-fable-5-2",
+    };
+    const settings = {
+      defaultCoordinatorRoleTemplateId: customTemplateId,
+      coordinatorReviewDefaults: {
+        planReview: "auto" as const,
+        deliveryReview: "deep" as const,
+      },
+    };
+
+    const enabledAuto = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "auto", planReview: "single_turn" },
+      rootModelSelection: rootModel,
+      settings,
+    });
+    expect(enabledAuto).toMatchObject({
+      enabled: true,
+      strategy: "auto",
+      templateId: customTemplateId,
+      residentMainModelSelection: rootModel,
+      source: "user_instruction",
+      reviewSettings: {
+        planReview: "single_turn",
+        deliveryReview: "deep",
+      },
+    });
+
+    // Review-only update on an ordinary (off) thread keeps coordinator mode off.
+    const ordinaryReviewOnly = buildThreadCoordinatorModeFromConfig({
+      config: { deliveryReview: "off", reviewScope: "task" },
+      currentMode: null,
+      rootModelSelection: rootModel,
+      settings,
+    });
+    expect(ordinaryReviewOnly.enabled).toBe(false);
+    expect(ordinaryReviewOnly.strategy).toBe("off");
+    expect(ordinaryReviewOnly.reviewSettings).toMatchObject({
+      planReview: "auto",
+      deliveryReview: "off",
+      scope: "task",
+    });
+
+    // Switching strategy during an active stage relay keeps the original residentMainModelSelection.
+    const relayed = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "model_relay" },
+      currentMode: {
+        ...enabledAuto,
+        stageModelSelection: {
+          instanceId: ProviderInstanceId.make("gemini_ultra"),
+          model: "gemini-4-neon",
+        },
+      },
+      rootModelSelection: {
+        instanceId: ProviderInstanceId.make("gemini_ultra"),
+        model: "gemini-4-neon",
+      },
+      settings,
+    });
+    expect(relayed.residentMainModelSelection).toEqual(rootModel);
+    expect(relayed.strategy).toBe("model_relay");
+
+    // Disabling forces strategy to "off".
+    const disabled = buildThreadCoordinatorModeFromConfig({
+      config: { enabled: false },
+      currentMode: enabledAuto,
+      rootModelSelection: rootModel,
+      settings,
+    });
+    expect(disabled.enabled).toBe(false);
+    expect(disabled.strategy).toBe("off");
   });
 });

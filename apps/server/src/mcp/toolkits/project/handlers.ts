@@ -33,6 +33,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@cobyte/shared/usageLimits";
+import { buildThreadCoordinatorModeFromConfig } from "@cobyte/shared/coordinator";
 import {
   resolveProjectFileBackedSetting,
   resolveProjectSettings,
@@ -490,6 +491,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             )?.supportedRuntimeModes,
           });
         }
+        const coordinatorMode =
+          input.coordinator === undefined
+            ? undefined
+            : buildThreadCoordinatorModeFromConfig({
+                config: input.coordinator,
+                rootModelSelection: modelSelection,
+                settings:
+                  projectSettings ??
+                  (yield* ServerSettings.ServerSettingsService.pipe(
+                    Effect.flatMap((settings) => settings.getSettings),
+                    Effect.orElseSucceed(() => undefined),
+                  )),
+              });
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
@@ -500,6 +514,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
+          ...(coordinatorMode === undefined ? {} : { coordinatorMode }),
           workspaceStrategy: strategy ?? { type: "root" },
           ...(input.message === undefined && attachments.length === 0
             ? {}

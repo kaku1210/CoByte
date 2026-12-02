@@ -2,6 +2,7 @@ import {
   BUILT_IN_COORDINATOR_ROLE_TEMPLATE_BY_ID,
   BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG,
   BUILT_IN_COORDINATOR_ROLE_TEMPLATES,
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   isBuiltInCoordinatorRoleTemplateId,
   isProviderAvailable,
@@ -10,9 +11,12 @@ import {
   type CoordinatorModelProfile,
   type CoordinatorReviewEnforcedAccessMode,
   type CoordinatorReviewMethod,
+  type CoordinatorReviewSettings,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateConfig,
   type CoordinatorRoleTemplateId,
+  type CoordinatorStrategy,
+  type CoordinatorThreadConfigInput,
   type CoordinatorTier,
   type CoordinatorTierModelOverrides,
   type ModelSelection,
@@ -1235,5 +1239,100 @@ export function resolveCoordinatorReviewTarget(
     driverKind,
     bindingLabel: `${provider?.displayName ?? tier.modelSelection.instanceId} / ${tier.modelSelection.model}`,
     resolvedConfig,
+  };
+}
+
+/**
+ * Merges an ergonomic MCP coordinator/AI-Review configuration input onto an existing thread's
+ * `ThreadCoordinatorMode` (or initializes one for a new thread), preserving runtime state.
+ */
+export function buildThreadCoordinatorModeFromConfig(input: {
+  readonly config: CoordinatorThreadConfigInput;
+  readonly currentMode?: ThreadCoordinatorMode | null | undefined;
+  readonly rootModelSelection?: ModelSelection | null | undefined;
+  readonly settings?:
+    | Pick<ServerSettings, "defaultCoordinatorRoleTemplateId" | "coordinatorReviewDefaults">
+    | undefined;
+}): ThreadCoordinatorMode {
+  const { config, currentMode, rootModelSelection, settings } = input;
+
+  let enabled: boolean;
+  let strategy: CoordinatorStrategy;
+  if (config.enabled === false) {
+    enabled = false;
+    strategy = "off";
+  } else if (config.strategy !== undefined) {
+    enabled = config.strategy !== "off";
+    strategy = config.strategy;
+  } else if (config.enabled === true) {
+    enabled = true;
+    strategy =
+      currentMode?.strategy !== undefined && currentMode.strategy !== "off"
+        ? currentMode.strategy
+        : "auto";
+  } else {
+    enabled = currentMode?.enabled ?? false;
+    strategy = currentMode?.strategy ?? (enabled ? "auto" : "off");
+  }
+
+  const templateId =
+    config.templateId ??
+    currentMode?.templateId ??
+    settings?.defaultCoordinatorRoleTemplateId ??
+    DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID;
+
+  const tierModelOverrides =
+    config.tierModelOverrides === null
+      ? undefined
+      : config.tierModelOverrides !== undefined
+        ? normalizeCoordinatorTierModelOverrides(config.tierModelOverrides)
+        : currentMode?.tierModelOverrides;
+
+  const hasReviewUpdate =
+    config.planReview !== undefined ||
+    config.deliveryReview !== undefined ||
+    config.reviewScope !== undefined;
+  const baseReview: CoordinatorReviewSettings =
+    currentMode?.reviewSettings ??
+    settings?.coordinatorReviewDefaults ??
+    DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const reviewSettings: CoordinatorReviewSettings | undefined = hasReviewUpdate
+    ? {
+        ...baseReview,
+        planReview: config.planReview ?? baseReview.planReview ?? "auto",
+        deliveryReview: config.deliveryReview ?? baseReview.deliveryReview ?? "auto",
+        ...(config.reviewScope !== undefined ? { scope: config.reviewScope } : {}),
+        ...(config.planReview !== undefined
+          ? {
+              planReviewScope: config.reviewScope ?? baseReview.planReviewScope ?? "thread",
+              planReviewSource: "user_instruction" as const,
+            }
+          : {}),
+        ...(config.deliveryReview !== undefined
+          ? {
+              deliveryReviewScope: config.reviewScope ?? baseReview.deliveryReviewScope ?? "thread",
+              deliveryReviewSource: "user_instruction" as const,
+            }
+          : {}),
+      }
+    : currentMode?.reviewSettings;
+
+  const residentMainModelSelection = enabled
+    ? currentMode?.stageModelSelection != null
+      ? (currentMode.residentMainModelSelection ?? rootModelSelection ?? undefined)
+      : (rootModelSelection ?? currentMode?.residentMainModelSelection ?? undefined)
+    : currentMode?.residentMainModelSelection;
+
+  return {
+    ...currentMode,
+    enabled,
+    strategy,
+    source: "user_instruction",
+    templateId,
+    ...(tierModelOverrides !== undefined
+      ? { tierModelOverrides }
+      : { tierModelOverrides: undefined }),
+    ...(residentMainModelSelection !== undefined ? { residentMainModelSelection } : {}),
+    ...(reviewSettings !== undefined ? { reviewSettings } : {}),
   };
 }

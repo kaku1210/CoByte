@@ -3,6 +3,7 @@ import {
   clampedPositiveInt,
   NonNegativeInt,
   ModelSelection,
+  CoordinatorThreadConfigInput,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -178,6 +179,7 @@ const ThreadLaunchTool = Tool.make("cobyte_thread_launch", {
     modelSelection: Schema.optional(ModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
+    coordinator: Schema.optional(CoordinatorThreadConfigInput),
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:

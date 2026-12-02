@@ -8,6 +8,8 @@ import {
   OrchestrationV2ContextTransfer,
   TrimmedNonEmptyString,
   ModelSelection,
+  CoordinatorThreadConfigInput,
+  ThreadCoordinatorMode,
   RuntimeMode,
   ProviderInteractionMode,
   RuntimeRequestId,
@@ -153,15 +155,17 @@ const threadConfiguration = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorMode)),
 });
 const ThreadConfigureTool = Tool.make("cobyte_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+    "Read a thread's model, modes, and coordinator/AI Review config, or update `modelSelection` and/or `coordinator` (`enabled`, `strategy`, `templateId`, `tierModelOverrides`, `planReview`, `deliveryReview`, `reviewScope`). Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     modelSelection: Schema.optional(ModelSelection),
+    coordinator: Schema.optional(CoordinatorThreadConfigInput),
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
 }).annotate(Tool.Destructive, true);

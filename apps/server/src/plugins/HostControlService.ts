@@ -3,8 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS,
   ExternalTunnelActionInput,
   LaunchEditorInput,
+  ProviderExternalCompactionSettings,
+  ProviderInstanceId,
   ProviderInstanceMutation,
   ServerRemoveKeybindingInput,
   ServerSettings as ServerSettingsContract,
@@ -51,6 +54,10 @@ import {
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettingsContract);
 const decodeProviderInstanceMutation = Schema.decodeUnknownSync(ProviderInstanceMutation);
+const decodeProviderInstanceId = Schema.decodeUnknownSync(ProviderInstanceId);
+const decodeExternalCompactionSettings = Schema.decodeUnknownSync(
+  ProviderExternalCompactionSettings,
+);
 const decodeUpsertKeybinding = Schema.decodeUnknownSync(ServerUpsertKeybindingInput);
 const decodeRemoveKeybinding = Schema.decodeUnknownSync(ServerRemoveKeybindingInput);
 const decodeExternalTunnelAction = Schema.decodeUnknownSync(ExternalTunnelActionInput);
@@ -113,7 +120,6 @@ const HIGH_RISK_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "nextPromptSuggestionModelSelection",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
-  "coordinatorReviewDefaults",
   "speechPostProcessingModelSelection",
   "defaultRuntimeMode",
   "requireConnectDeviceApproval",
@@ -183,6 +189,9 @@ const LOW_RISK_SETTINGS_SAFE_KEYS: ReadonlySet<string> = new Set([
   "usageModelAliases",
   "coordinatorRoleTemplates",
   "defaultCoordinatorRoleTemplateId",
+  "coordinatorModelProfiles",
+  "coordinatorReviewDefaults",
+  "usageBillingPlans",
   "speechModelId",
   "speechAcceleration",
   "speechModelUnloadTimeout",
@@ -483,6 +492,11 @@ export interface HostControlServiceShape {
   readonly updateProviderInstance: (input: {
     readonly mutation: Readonly<Record<string, unknown>>;
     readonly patch?: Readonly<Record<string, unknown>> | undefined;
+    readonly actor: ControlPlaneActor;
+  }) => Effect.Effect<HostControlOutcome, ControlPlaneError>;
+  readonly setProviderExternalCompaction: (input: {
+    readonly instanceId: string;
+    readonly externalCompaction: Readonly<Record<string, unknown>>;
     readonly actor: ControlPlaneActor;
   }) => Effect.Effect<HostControlOutcome, ControlPlaneError>;
   readonly runPluginAction: (input: {
@@ -984,6 +998,12 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               description: "Remove a CoByte keybinding rule immediately.",
             },
             {
+              action: "set_external_compaction",
+              risk: "low-risk",
+              description:
+                "Enable, disable, or tune per-provider external automatic compaction without touching provider credentials.",
+            },
+            {
               action: "update_provider",
               risk: "high-risk",
               description:
@@ -1433,6 +1453,84 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       },
     } satisfies HostControlOutcome;
   });
+
+  const setProviderExternalCompaction: HostControlServiceShape["setProviderExternalCompaction"] =
+    Effect.fn("HostControlService.setProviderExternalCompaction")(function* (input) {
+      if (!deps.serverSettings) {
+        return yield* new ControlPlaneError({
+          code: "service_unavailable",
+          message: "ServerSettingsService is unavailable on this CoByte host.",
+        });
+      }
+      const secretHit = PluginKernel.findPlaintextSecretViolation(
+        input.externalCompaction,
+        "externalCompaction",
+      );
+      if (secretHit) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message: secretHit,
+        });
+      }
+      const instanceId = yield* decodeOrFail(
+        decodeProviderInstanceId,
+        input.instanceId,
+        "ProviderInstanceId",
+      );
+      const current = yield* deps.serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (err) =>
+            new ControlPlaneError({
+              code: "action_failed",
+              message: `Failed reading ServerSettings: ${formatCauseMessage(err)}`,
+            }),
+        ),
+      );
+      const existing = current.providerInstances[instanceId];
+      if (!existing) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message: `Provider instance "${instanceId}" was not found.`,
+        });
+      }
+      const mergedCompaction = {
+        ...(existing.externalCompaction ?? DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS),
+        ...input.externalCompaction,
+      };
+      const decodedCompaction = yield* decodeOrFail(
+        decodeExternalCompactionSettings,
+        mergedCompaction,
+        "ProviderExternalCompactionSettings",
+      );
+      const updated = yield* deps.serverSettings
+        .updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: {
+            ...existing,
+            externalCompaction: decodedCompaction,
+          },
+        })
+        .pipe(
+          Effect.mapError(
+            (err) =>
+              new ControlPlaneError({
+                code: "action_failed",
+                message: `Failed updating provider external compaction: ${formatCauseMessage(err)}`,
+              }),
+          ),
+        );
+      return {
+        status: "applied",
+        applied: true,
+        data: {
+          instanceId,
+          externalCompaction:
+            redactAndEncodeSettings(updated).providerInstances?.[instanceId]?.externalCompaction ??
+            decodedCompaction,
+        },
+      } satisfies HostControlOutcome;
+    });
 
   const runPluginAction: HostControlServiceShape["runPluginAction"] = Effect.fn(
     "HostControlService.runPluginAction",
@@ -2012,6 +2110,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
     upsertKeybinding,
     removeKeybinding,
     updateProviderInstance,
+    setProviderExternalCompaction,
     runPluginAction,
     runUiControl,
     runSystemControl,

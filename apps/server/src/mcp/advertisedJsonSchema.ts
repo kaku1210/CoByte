@@ -214,6 +214,11 @@ const COMPACT_ADVERTISED_PROPERTIES: Readonly<
       type: "object",
       description: "{model, provider?, instanceId?, options?}",
     },
+    coordinator: {
+      type: "object",
+      description:
+        "{enabled?,strategy?,templateId?,tierModelOverrides?,planReview?,deliveryReview?}",
+    },
     "workspaceStrategy.repositories": {
       type: "array",
       items: { type: "object" },
@@ -226,6 +231,34 @@ const COMPACT_ADVERTISED_PROPERTIES: Readonly<
       description: "Uploaded [{type:'image'|'file', id, name, mimeType, sizeBytes}].",
     },
   },
+  cobyte_thread_configure: {
+    modelSelection: {
+      type: "object",
+      description: "{model, provider?, instanceId?, options?}",
+    },
+    coordinator: {
+      type: "object",
+      description:
+        "{enabled?,strategy?('off'|'auto'|'model_relay'|'background_split'|'split_and_relay'),templateId?,tierModelOverrides?,planReview?('auto'|'off'|'single_turn'|'deep'),deliveryReview?,reviewScope?('task'|'thread')}",
+    },
+  },
+  create_threads: {
+    "threads.coordinator": {
+      type: "object",
+      description:
+        "{enabled?,strategy?,templateId?,tierModelOverrides?,planReview?,deliveryReview?,reviewScope?}",
+    },
+  },
+  cobyte_coordinator_route: {
+    oneTimeOverride: {
+      type: "object",
+      description: "{stage:'design'|'delivery', method?:'single_turn'|'deep', artifactScope?}",
+    },
+    dependencyVersions: {
+      type: "object",
+      description: "Map of dependency name to observed version string.",
+    },
+  },
 };
 
 const applyCompactOverrides = (
@@ -233,7 +266,14 @@ const applyCompactOverrides = (
   overrides: Readonly<Record<string, JsonObject>>,
   prefix = "",
 ): Json => {
-  if (!Predicate.isObject(schema) || !Predicate.isObject(schema.properties)) return schema;
+  if (!Predicate.isObject(schema)) return schema;
+  if (schema.type === "array" && Predicate.isObject(schema.items)) {
+    return {
+      ...schema,
+      items: applyCompactOverrides(schema.items, overrides, prefix),
+    };
+  }
+  if (!Predicate.isObject(schema.properties)) return schema;
   const nextProperties: JsonObject = {};
   for (const [name, property] of Object.entries(schema.properties)) {
     const path = prefix.length === 0 ? name : `${prefix}.${name}`;
