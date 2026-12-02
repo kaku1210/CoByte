@@ -392,7 +392,7 @@ const COBYTE_MCP_TOOLS: Readonly<Record<string, CoByteMcpToolDefinition>> = {
     "thread-configuration",
   ),
   cobyte_thread_configure: tool(
-    ["Use", "Using", "Used", "thread model settings"],
+    ["Update", "Updating", "Updated", "thread configuration"],
     "thread-configure",
   ),
   cobyte_thread_transfer: tool(["Use", "Using", "Used", "thread transfers"], "thread-fork"),
@@ -557,7 +557,9 @@ export function resolveCoByteMcpToolId(toolName: string | null | undefined): str
 type SummaryInput = Readonly<Record<string, unknown>>;
 
 const asSummaryInput = (input: unknown): SummaryInput | undefined =>
-  typeof input === "object" && input !== null ? (input as SummaryInput) : undefined;
+  typeof input === "object" && input !== null && !Array.isArray(input)
+    ? (input as SummaryInput)
+    : undefined;
 
 /** Action tools present each call as the single-purpose tool its action replaced. */
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
@@ -573,6 +575,14 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
     })[action],
 };
 
+/** Tools whose presentation depends on which input fields a call sets. */
+const INPUT_TOOLS: Readonly<Record<string, (input: SummaryInput) => string | undefined>> = {
+  cobyte_thread_configure: ({ modelSelection, coordinator }) =>
+    modelSelection === undefined && coordinator === undefined
+      ? "cobyte_thread_configuration"
+      : undefined,
+};
+
 /** Pass the call's input so an action tool resolves to the labels and summary of its action. */
 export function resolveCoByteMcpToolDefinition(
   toolName: string | null | undefined,
@@ -580,8 +590,11 @@ export function resolveCoByteMcpToolDefinition(
 ): CoByteMcpToolDefinition | null {
   const name = toolName == null ? null : resolveCoByteMcpToolName(toolName);
   if (name === null || !Object.hasOwn(COBYTE_MCP_TOOLS, name)) return null;
-  const action = asSummaryInput(input)?.action;
-  const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
+  const fields = asSummaryInput(input);
+  const action = fields?.action;
+  const actionTool =
+    (typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined) ??
+    (fields ? INPUT_TOOLS[name]?.(fields) : undefined);
   return actionTool !== undefined && Object.hasOwn(COBYTE_MCP_TOOLS, actionTool)
     ? COBYTE_MCP_TOOLS[actionTool]!
     : COBYTE_MCP_TOOLS[name]!;
@@ -591,8 +604,6 @@ export function resolveCoByteMcpToolDefinition(
 const ACTION_SUMMARIES: Readonly<
   Record<string, (input: SummaryInput) => CoByteMcpToolSummaryAction | undefined>
 > = {
-  cobyte_thread_configure: ({ modelSelection }) =>
-    modelSelection === undefined ? "thread-configuration" : "thread-configure",
   schedule_task: ({ scheduledTaskId }) =>
     scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
 };

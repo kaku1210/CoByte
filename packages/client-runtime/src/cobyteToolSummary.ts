@@ -940,13 +940,13 @@ export function summarizeCoByteToolCalls(
       label = done
         ? resolve(
             msg(
-              "{count, plural, one {Set thread model {count} time} other {Set thread model {count} times}}",
+              "{count, plural, one {Updated thread configuration {count} time} other {Updated thread configuration {count} times}}",
               { count },
             ),
           )
         : resolve(
             msg(
-              "{count, plural, one {Tried to set thread model {count} time} other {Tried to set thread model {count} times}}",
+              "{count, plural, one {Tried to update thread configuration {count} time} other {Tried to update thread configuration {count} times}}",
               { count },
             ),
           );

@@ -160,7 +160,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("cobyte_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's model, modes, and coordinator/AI Review config, or update `modelSelection` and/or `coordinator` (`enabled`, `strategy`, `templateId`, `tierModelOverrides`, `planReview`, `deliveryReview`, `reviewScope`). Omit `threadId` for this thread.",
+    "Read a thread's model, modes, and coordinator/AI Review config, or update `modelSelection` and/or `coordinator`. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

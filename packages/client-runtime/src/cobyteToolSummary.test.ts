@@ -178,4 +178,27 @@ describe("summarizeCoByteToolCalls", () => {
       failedCount: 1,
     });
   });
+
+  it("summarizes thread configuration updates and failures", () => {
+    expect(
+      summarizeCoByteToolCalls("thread-configure", [
+        completed({ coordinator: { enabled: true } }, { sequence: 1 }),
+      ]),
+    ).toEqual({
+      label: "Updated thread configuration 1 time",
+      failedCount: 0,
+    });
+    expect(
+      summarizeCoByteToolCalls("thread-configure", [
+        {
+          input: { coordinator: { enabled: true, deliveryReview: true } },
+          output: { isError: true },
+          outcome: "failed",
+        },
+      ]),
+    ).toEqual({
+      label: "Tried to update thread configuration 1 time",
+      failedCount: 1,
+    });
+  });
 });

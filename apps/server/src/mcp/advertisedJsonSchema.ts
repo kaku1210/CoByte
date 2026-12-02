@@ -185,6 +185,8 @@ const compact = (schema: Json, optional: boolean): Json => {
   return result;
 };
 
+const REVIEW_MODE_HINT = "('auto'|'off'|'single_turn'|'deep')";
+
 const COMPACT_ADVERTISED_PROPERTIES: Readonly<
   Record<string, Readonly<Record<string, JsonObject>>>
 > = {
@@ -238,15 +240,13 @@ const COMPACT_ADVERTISED_PROPERTIES: Readonly<
     },
     coordinator: {
       type: "object",
-      description:
-        "{enabled?,strategy?('off'|'auto'|'model_relay'|'background_split'|'split_and_relay'),templateId?,tierModelOverrides?,planReview?('auto'|'off'|'single_turn'|'deep'),deliveryReview?,reviewScope?('task'|'thread')}",
+      description: `{enabled?,strategy?('off'|'auto'|'model_relay'|'background_split'|'split_and_relay'),templateId?,tierModelOverrides?,planReview?${REVIEW_MODE_HINT},deliveryReview?${REVIEW_MODE_HINT},reviewScope?('task'|'thread')}`,
     },
   },
   create_threads: {
     "threads.coordinator": {
       type: "object",
-      description:
-        "{enabled?,strategy?,templateId?,tierModelOverrides?,planReview?,deliveryReview?,reviewScope?}",
+      description: `{enabled?,strategy?,templateId?,tierModelOverrides?,planReview?${REVIEW_MODE_HINT},deliveryReview?${REVIEW_MODE_HINT},reviewScope?}`,
     },
   },
   cobyte_coordinator_route: {
