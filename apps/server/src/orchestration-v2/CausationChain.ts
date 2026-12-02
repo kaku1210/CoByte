@@ -1,6 +1,11 @@
 import type { ThreadId } from "@cobyte/contracts";
 
-export type CausationChainIntent = "send" | "child_report" | "escalation" | "delegation";
+export type CausationChainIntent =
+  | "send"
+  | "child_report"
+  | "parent_to_child"
+  | "escalation"
+  | "delegation";
 
 export function mergeCausationChains(
   ...chains: ReadonlyArray<ReadonlyArray<ThreadId> | undefined>
@@ -151,6 +156,34 @@ export function computeOutboundCausationChain(input: {
     const base = targetIsDirectReturn
       ? mergedIncoming.filter((id) => id !== input.targetThreadId)
       : mergedIncoming;
+    const chain = mergeCausationChains(base, [input.callerThreadId]);
+    const loopDetected = chain.includes(input.targetThreadId);
+    return {
+      causationChain: chain,
+      loopDetected,
+      ...(loopDetected
+        ? {
+            loopReason: `Cross-thread auto-wake loop detected: thread ${input.targetThreadId} is already in causationChain.`,
+          }
+        : {}),
+    };
+  }
+
+  if (input.intent === "parent_to_child") {
+    if (mergedIncoming.includes(input.callerThreadId)) {
+      return {
+        causationChain: mergedIncoming,
+        loopDetected: true,
+        loopReason: `Cross-thread auto-wake loop detected: thread ${input.callerThreadId} is already in causationChain.`,
+      };
+    }
+    // Direct parent -> task child messaging may freely reply across multiple stages/rounds
+    // after a child's progress report or completion, unless the caller explicitly supplied
+    // targetThreadId in explicitChain.
+    const explicitSet = new Set(input.explicitChain ?? []);
+    const base = explicitSet.has(input.targetThreadId)
+      ? mergedIncoming
+      : mergedIncoming.filter((id) => id !== input.targetThreadId);
     const chain = mergeCausationChains(base, [input.callerThreadId]);
     const loopDetected = chain.includes(input.targetThreadId);
     return {

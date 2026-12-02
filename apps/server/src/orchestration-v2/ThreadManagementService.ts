@@ -666,6 +666,23 @@ function latestSteerableRun(
     .toSorted((left, right) => right.ordinal - left.ordinal)[0];
 }
 
+function latestStartingRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
+): OrchestrationV2Run | undefined {
+  return projection.runs
+    .filter(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "starting" ||
+        (run.status === "running" &&
+          run.activeAttemptId !== null &&
+          !projection.providerTurns.some(
+            (turn) => turn.runAttemptId === run.activeAttemptId && turn.status !== "pending",
+          )),
+    )
+    .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+}
+
 const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
@@ -964,13 +981,14 @@ const make = Effect.gen(function* () {
         problem: schemaProblem,
       });
     }
-    const steerableRun = latestSteerableRun(target);
     // A fresh send, or one that asks for a result, never joins a running turn.
     const mode =
       (input.freshContext || input.outputSchema !== undefined) &&
       (input.mode === "steer" || input.mode === "restart")
         ? "queue"
         : input.mode;
+    const steerableRun =
+      latestSteerableRun(target) ?? (mode === "steer" ? latestStartingRun(target) : undefined);
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
@@ -1060,7 +1078,7 @@ const make = Effect.gen(function* () {
     if (
       message === undefined &&
       input.childReport?.reportKind === "final" &&
-      dispatched.storedEvents.length === 0
+      dispatched.storedEvents.every((stored) => stored.event.type === "thread.metadata-updated")
     ) {
       const report = input.childReport;
       const version = report.resultVersion ?? 0;

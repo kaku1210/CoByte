@@ -9081,6 +9081,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
+    // Automatic child reports must never interrupt/restart a running parent turn or kill active tools.
+    if (command.childReport !== undefined && command.deliveryIntent === "auto") {
+      if (dispatchMode.type === "restart_active") {
+        dispatchMode = { type: "queue_after_active" };
+      } else if (dispatchMode.type === "steer_active") {
+        const targetRunId = dispatchMode.targetRunId;
+        const target = projection.runs.find((run) => run.id === targetRunId);
+        const turns =
+          target === undefined ? undefined : providerTurnCapabilities(projection, target);
+        if (
+          turns?.supportsActiveSteering !== true ||
+          turns.activeSteeringInterruptsTools === true
+        ) {
+          dispatchMode = { type: "queue_after_active" };
+        }
+      }
+    }
     // Steer mailbox deliveries, delegated task questions, and command notices
     // into an active goal under the thread lock: queued behind a long turn or a
     // goal run, they are never seen. Never interrupt/restart a turn for one.
@@ -9398,6 +9415,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    // When automatic delivery arrives while the active run is still starting up (before its
+    // provider turn opens), park it to steer as soon as the turn becomes ready instead of
+    // waiting behind the entire run.
+    if (
+      dispatchMode.type === "queue_after_active" &&
+      steerWhenReadyRunId === undefined &&
+      command.deliveryIntent === "auto" &&
+      !freshContext &&
+      command.outputSchema === undefined &&
+      !isSlashCommand(command) &&
+      queuedRunStop === undefined &&
+      command.steerFollowUpOfRunId === undefined &&
+      childReport?.holdParentQueue !== true &&
+      childReport?.escalationRequestId === undefined
+    ) {
+      const startupTarget = projection.runs.findLast(isActiveRun);
+      const startupTargetMessage =
+        startupTarget === undefined
+          ? undefined
+          : projection.messages.find((message) => message.id === startupTarget.userMessageId);
+      if (
+        startupTarget !== undefined &&
+        (startupTarget.status === "preparing" ||
+          startupTarget.status === "starting" ||
+          (startupTarget.status === "running" &&
+            startupTarget.activeAttemptId !== null &&
+            !projection.providerTurns.some(
+              (turn) =>
+                turn.runAttemptId === startupTarget.activeAttemptId && turn.status !== "pending",
+            ))) &&
+        (startupTargetMessage === undefined || !isNativeMaintenanceCommand(startupTargetMessage)) &&
+        !(yield* stopReachedRun(command, command.threadId, startupTarget.id)) &&
+        !(yield* limitForbidsParkedSteer)
+      ) {
+        const adapter = yield* providerAdapters
+          .get(startupTarget.providerInstanceId)
+          .pipe(Effect.option);
+        const capabilities = Option.isSome(adapter)
+          ? yield* adapter.value.getCapabilities().pipe(Effect.option)
+          : Option.none();
+        const steeringMessageValid = yield* ensureSteeringMessage(command, command).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (
+          steeringMessageValid &&
+          Option.isSome(capabilities) &&
+          capabilities.value.turns.supportsActiveSteering === true &&
+          (childReport === undefined ||
+            capabilities.value.turns.activeSteeringInterruptsTools !== true)
+        ) {
+          steerWhenReadyRunId = startupTarget.id;
+        }
+      }
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
@@ -9428,6 +9500,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(causationChain === undefined ? {} : { causationChain }),
         forceRestart: dispatchMode.type === "restart_active",
       });
+      if (childReport !== undefined) {
+        yield* recordChildReportTransfer(dispatchMode.targetRunId, yield* DateTime.now);
+      }
       return;
     }
 

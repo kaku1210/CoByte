@@ -1,6 +1,7 @@
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type ChatAttachment,
+  isTaskChildLineage,
   MessageId,
   OrchestratorMcpFailure,
 } from "@cobyte/contracts";
@@ -90,6 +91,24 @@ export const layer = McpToolAccess.toLayer(
         (input) =>
           Effect.gen(function* () {
             const { caller, projection } = yield* readThread(input.threadId, ["messages"]);
+            if (caller !== undefined && caller.id !== projection.thread.id) {
+              const callerIsTaskChild = isTaskChildLineage(caller.lineage);
+              const targetIsTaskChild = isTaskChildLineage(projection.thread.lineage);
+              const isDirectTaskChildToParent =
+                callerIsTaskChild && caller.lineage.parentThreadId === projection.thread.id;
+              const isDirectParentToTaskChild =
+                targetIsTaskChild && projection.thread.lineage.parentThreadId === caller.id;
+              if (
+                (callerIsTaskChild || targetIsTaskChild) &&
+                !isDirectTaskChildToParent &&
+                !isDirectParentToTaskChild
+              ) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Task child threads can only exchange messages with their direct parent or direct child threads (${caller.id} cannot message ${projection.thread.id}).`,
+                });
+              }
+            }
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",

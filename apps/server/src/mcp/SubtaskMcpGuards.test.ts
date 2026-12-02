@@ -18,6 +18,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderTurnId,
   type RunId,
   SubtaskEscalationRequestId,
   ThreadId,
@@ -119,20 +120,28 @@ function scopeFor(threadId: ThreadId): McpInvocationContext.McpInvocationScope {
 function makeMcpHarness(input: {
   readonly projectId: ProjectId;
   readonly capturedTurns: Array<CapturedTurn>;
+  readonly steeredTurns?: Array<CapturedTurn>;
   readonly workspaceRoot?: string;
   readonly supportsActiveSteering?: boolean;
+  readonly activeSteeringInterruptsTools?: boolean;
+  readonly emitRunningTurns?: boolean;
 }) {
   const driver = ProviderDriverKind.make("codex");
   const instanceId = ProviderInstanceId.make(driver);
   const modelSelection = { instanceId, model: "model-alpha" };
   const capabilities =
-    input.supportsActiveSteering === undefined
+    input.supportsActiveSteering === undefined && input.activeSteeringInterruptsTools === undefined
       ? CodexProviderCapabilitiesV2
       : {
           ...CodexProviderCapabilitiesV2,
           turns: {
             ...CodexProviderCapabilitiesV2.turns,
-            supportsActiveSteering: input.supportsActiveSteering,
+            ...(input.supportsActiveSteering === undefined
+              ? {}
+              : { supportsActiveSteering: input.supportsActiveSteering }),
+            ...(input.activeSteeringInterruptsTools === undefined
+              ? {}
+              : { activeSteeringInterruptsTools: input.activeSteeringInterruptsTools }),
           },
         };
   let nativeThreadSeq = 0;
@@ -180,14 +189,43 @@ function makeMcpHarness(input: {
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
           forkThread: () => Effect.die(new Error("forkThread not expected")),
           startTurn: (turn) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               input.capturedTurns.push({
                 threadId: turn.threadId,
                 runId: turn.runId,
                 text: turn.message.text,
               });
+              if (input.emitRunningTurns === true) {
+                const startedAt = yield* DateTime.now;
+                yield* Queue.offer(queue, {
+                  type: "provider_turn.updated",
+                  driver,
+                  providerTurn: {
+                    id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                    providerThreadId: turn.providerThread.id,
+                    nodeId: turn.rootNodeId,
+                    runAttemptId: turn.attemptId,
+                    nativeTurnRef: {
+                      driver,
+                      nativeId: `native:${turn.attemptId}`,
+                      strength: "strong",
+                    },
+                    ordinal: turn.providerTurnOrdinal,
+                    status: "running",
+                    startedAt,
+                    completedAt: null,
+                  },
+                });
+              }
             }),
-          steerTurn: () => Effect.void,
+          steerTurn: (turn) =>
+            Effect.sync(() => {
+              input.steeredTurns?.push({
+                threadId: turn.threadId,
+                runId: turn.runId,
+                text: turn.message.text,
+              });
+            }),
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.void,
           rollbackThread: () => Effect.die("unused"),
@@ -780,7 +818,7 @@ describe("Subtask MCP guards, children scope, privilege-safe inbox, and causatio
   );
 
   it.effect(
-    "cobyte_thread_send propagates causationChain to block peer ping-pong loops while allowing a single parent->child->parent report hop",
+    "cobyte_thread_send propagates causationChain to block peer ping-pong loops while allowing multi-round direct parent<->child exchanges",
     () => {
       const projectId = ProjectId.make("project:mcp-causation-chain");
       const capturedTurns: Array<CapturedTurn> = [];
@@ -902,13 +940,27 @@ describe("Subtask MCP guards, children scope, privilege-safe inbox, and causatio
         assert.notEqual(l1ToL0Raw.isError, true);
         yield* worker.drain();
 
-        // L0's newly woken run now carries causationChain: [l1], so bouncing straight back to L1 is blocked.
-        const l0BounceRaw = yield* callTool(l0, "cobyte_thread_send", {
+        // L0's newly woken run carries causationChain: [l1], yet direct parent->child reply must
+        // succeed freely across multiple stages (without hitting a false causationChain loop).
+        const l0Reply1Raw = yield* callTool(l0, "cobyte_thread_send", {
           threadId: l1,
-          message: "Auto-bounce back to L1",
+          message: "Approved stage 1, continue to stage 2",
         });
-        assert.equal(l0BounceRaw.isError, true);
-        assert.include(String(declaredFailure(l0BounceRaw)?.message ?? ""), "causationChain");
+        assert.notEqual(l0Reply1Raw.isError, true, JSON.stringify(l0Reply1Raw));
+        yield* worker.drain();
+
+        const l1Stage2Raw = yield* callTool(l1, "cobyte_thread_send", {
+          threadId: l0,
+          message: "Stage 2 progress update",
+        });
+        assert.notEqual(l1Stage2Raw.isError, true, JSON.stringify(l1Stage2Raw));
+        yield* worker.drain();
+
+        const l0Reply2Raw = yield* callTool(l0, "cobyte_thread_send", {
+          threadId: l1,
+          message: "Approved stage 2, wrap up",
+        });
+        assert.notEqual(l0Reply2Raw.isError, true, JSON.stringify(l0Reply2Raw));
       }).pipe(Effect.provide(env.layer));
     },
   );
@@ -2659,6 +2711,448 @@ describe("Subtask MCP guards, children scope, privilege-safe inbox, and causatio
           assert.equal(waitRes.runId, expected.runId);
           assert.equal(waitRes.timedOut, false);
         }
+      }).pipe(Effect.provide(env.layer));
+    },
+  );
+
+  it.effect(
+    "enforces strict tree-only messaging: direct parent<->child exchanges freely across stages while sibling and cross-branch child messaging is rejected",
+    () => {
+      const capturedTurns: Array<CapturedTurn> = [];
+      const projectId = ProjectId.make("project:mcp-tree-topology");
+      const env = makeMcpHarness({ projectId, capturedTurns });
+      const rootA = ThreadId.make("thread:tree:a");
+      const childB1 = ThreadId.make("thread:tree:b1");
+      const childB2 = ThreadId.make("thread:tree:b2");
+      const childB3 = ThreadId.make("thread:tree:b3");
+      const grandchildC1 = ThreadId.make("thread:tree:c1");
+      const peerX = ThreadId.make("thread:tree:peer-x");
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+        for (const [id, title] of [
+          [rootA, "Parent A"],
+          [peerX, "Unrelated Peer X"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`cmd:tree:create:${id}`),
+            threadId: id,
+            projectId,
+            title,
+            modelSelection: env.modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`cmd:tree:start:${id}`),
+            threadId: id,
+            messageId: MessageId.make(`msg:tree:start:${id}`),
+            text: `Bootstrap ${title}`,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* worker.drain();
+        const rootRun1 = (yield* orchestrator.getThreadProjection(rootA)).runs[0]!;
+        yield* completeRun({ threadId: rootA, runId: rootRun1.id, replyText: "A ready." });
+
+        for (const [childId, parentId, title] of [
+          [childB1, rootA, "Child B1"],
+          [childB2, rootA, "Child B2"],
+          [childB3, rootA, "Child B3"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make(`cmd:tree:fork:${childId}`),
+            sourceThreadId: parentId,
+            targetThreadId: childId,
+            subtask: true,
+            title,
+            sourcePoint: { type: "latest_stable" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`cmd:tree:run:${childId}`),
+            threadId: childId,
+            messageId: MessageId.make(`msg:tree:run:${childId}`),
+            text: `Run ${title}`,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* worker.drain();
+        const b1Run1 = (yield* orchestrator.getThreadProjection(childB1)).runs[0]!;
+        yield* completeRun({ threadId: childB1, runId: b1Run1.id, replyText: "B1 ready." });
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("cmd:tree:fork:c1"),
+          sourceThreadId: childB1,
+          targetThreadId: grandchildC1,
+          subtask: true,
+          title: "Grandchild C1",
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        for (const [id, text] of [
+          [childB1, "B1 active turn"],
+          [grandchildC1, "C1 active turn"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`cmd:tree:active:${id}`),
+            threadId: id,
+            messageId: MessageId.make(`msg:tree:active:${id}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* worker.drain();
+
+        // Multi-stage B1 <-> A exchanges (3 rounds) all succeed without artificial hop limits.
+        for (const stage of [1, 2, 3] as const) {
+          const reportRaw = yield* callTool(childB1, "cobyte_thread_send", {
+            threadId: rootA,
+            message: `B1 stage ${stage} milestone`,
+          });
+          assert.notEqual(reportRaw.isError, true, JSON.stringify(reportRaw));
+          yield* worker.drain();
+
+          const replyRaw = yield* callTool(rootA, "cobyte_thread_send", {
+            threadId: childB1,
+            message: `A decision for stage ${stage}`,
+          });
+          assert.notEqual(replyRaw.isError, true, JSON.stringify(replyRaw));
+          yield* worker.drain();
+        }
+
+        // Direct B1 <-> C1 also succeeds freely.
+        const c1ToB1 = yield* callTool(grandchildC1, "cobyte_thread_send", {
+          threadId: childB1,
+          message: "C1 milestone report to B1",
+        });
+        assert.notEqual(c1ToB1.isError, true, JSON.stringify(c1ToB1));
+        yield* worker.drain();
+        const b1ToC1 = yield* callTool(childB1, "cobyte_thread_send", {
+          threadId: grandchildC1,
+          message: "B1 guidance to C1",
+        });
+        assert.notEqual(b1ToC1.isError, true, JSON.stringify(b1ToC1));
+        yield* worker.drain();
+
+        // Sibling, cross-branch, skipping-level, and unrelated-peer <-> child messaging are all rejected.
+        for (const [from, to, label] of [
+          [childB1, childB2, "sibling B1 -> B2"],
+          [childB2, childB3, "sibling B2 -> B3"],
+          [grandchildC1, rootA, "grandchild C1 -> grandparent A"],
+          [rootA, grandchildC1, "grandparent A -> grandchild C1"],
+          [grandchildC1, childB2, "cross-branch C1 -> B2"],
+          [childB1, peerX, "child B1 -> unrelated peer X"],
+          [peerX, childB1, "unrelated peer X -> child B1"],
+        ] as const) {
+          const denied = yield* callTool(from, "cobyte_thread_send", {
+            threadId: to,
+            message: `Forbidden: ${label}`,
+          });
+          assert.equal(denied.isError, true, `Expected ${label} to be rejected`);
+          assert.equal(declaredFailure(denied)?.code, "invalid_request", label);
+          assert.include(
+            String(declaredFailure(denied)?.message ?? ""),
+            "direct parent or direct child",
+            label,
+          );
+        }
+      }).pipe(Effect.provide(env.layer));
+    },
+  );
+
+  it.effect(
+    "steers direct parent<->child messages into running turns without waiting, parks auto sends during startup gaps, and respects activeSteeringInterruptsTools",
+    () => {
+      const capturedTurns: Array<CapturedTurn> = [];
+      const steeredTurns: Array<CapturedTurn> = [];
+      const projectId = ProjectId.make("project:mcp-direct-steer");
+      const env = makeMcpHarness({
+        projectId,
+        capturedTurns,
+        steeredTurns,
+        emitRunningTurns: true,
+      });
+      const parentA = ThreadId.make("thread:steer:a");
+      const childB1 = ThreadId.make("thread:steer:b1");
+      const childB2 = ThreadId.make("thread:steer:b2");
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:steer:create-a"),
+          threadId: parentA,
+          projectId,
+          title: "Parent A",
+          modelSelection: env.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:steer:a-r1"),
+          threadId: parentA,
+          messageId: MessageId.make("msg:steer:a-r1"),
+          text: "Bootstrap A",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const aRun1 = (yield* orchestrator.getThreadProjection(parentA)).runs[0]!;
+        yield* completeRun({ threadId: parentA, runId: aRun1.id, replyText: "A ready." });
+
+        for (const [childId, title] of [
+          [childB1, "Child B1"],
+          [childB2, "Child B2"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make(`cmd:steer:fork:${childId}`),
+            sourceThreadId: parentA,
+            targetThreadId: childId,
+            subtask: true,
+            title,
+            sourcePoint: { type: "latest_stable" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+
+        // Start live turns on A, B1, and B2.
+        for (const [tid, text] of [
+          [parentA, "Parent A active turn"],
+          [childB1, "Child B1 active turn"],
+          [childB2, "Child B2 starting turn"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`cmd:steer:start:${tid}`),
+            threadId: tid,
+            messageId: MessageId.make(`msg:steer:start:${tid}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* worker.drain();
+
+        // 1. Parent -> running child B1 steers immediately instead of waiting.
+        const parentToB1Raw = yield* callTool(parentA, "cobyte_thread_send", {
+          threadId: childB1,
+          message: "Injected guidance for B1",
+        });
+        assert.notEqual(parentToB1Raw.isError, true, JSON.stringify(parentToB1Raw));
+        const parentToB1 = yield* decodeThreadSendResult(parentToB1Raw.structuredContent);
+        assert.equal(parentToB1.delivery, "steered");
+        yield* worker.drain();
+        assert.isTrue(
+          steeredTurns.some(
+            (turn) => turn.threadId === childB1 && turn.text.includes("Injected guidance for B1"),
+          ),
+        );
+
+        // 2. Same-privilege child B1 -> running parent A steers immediately instead of waiting,
+        //    and still records the subagent_result transfer.
+        const b1ToParentRaw = yield* callTool(childB1, "cobyte_thread_send", {
+          threadId: parentA,
+          message: "Stage 1 complete on B1",
+          reportKind: "interim",
+        });
+        assert.notEqual(b1ToParentRaw.isError, true, JSON.stringify(b1ToParentRaw));
+        const b1ToParent = yield* decodeThreadSendResult(b1ToParentRaw.structuredContent);
+        assert.equal(b1ToParent.delivery, "steered");
+        yield* worker.drain();
+        assert.isTrue(
+          steeredTurns.some(
+            (turn) =>
+              turn.threadId === parentA &&
+              turn.text.includes("[阶段性进度] Stage 1 complete on B1"),
+          ),
+        );
+        const parentTransfers = (yield* orchestrator.getThreadProjection(parentA)).contextTransfers;
+        assert.isTrue(
+          parentTransfers.some(
+            (transfer) =>
+              transfer.type === "subagent_result" &&
+              transfer.sourceThreadId === childB1 &&
+              transfer.reportKind === "interim",
+          ),
+        );
+
+        // 3. Startup gap: when B2's provider turn is still pending (not yet running), both default
+        //    auto and explicit steer park with steerWhenReadyRunId instead of plain queue wait.
+        const b2ProjBefore = yield* orchestrator.getThreadProjection(childB2);
+        const b2Run1 = b2ProjBefore.runs[0]!;
+        const b2Turn = b2ProjBefore.providerTurns[0]!;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("ev:steer:b2-turn-pending"),
+              type: "provider-turn.updated",
+              threadId: childB2,
+              occurredAt: yield* DateTime.now,
+              payload: { ...b2Turn, status: "pending" },
+            },
+          ],
+        });
+
+        const autoDuringStartupRaw = yield* callTool(parentA, "cobyte_thread_send", {
+          threadId: childB2,
+          message: "Auto steer while B2 starting",
+        });
+        assert.notEqual(autoDuringStartupRaw.isError, true, JSON.stringify(autoDuringStartupRaw));
+        const autoDuringStartup = yield* decodeThreadSendResult(
+          autoDuringStartupRaw.structuredContent,
+        );
+        const b2ProjAfterAuto = yield* orchestrator.getThreadProjection(childB2);
+        const parkedAutoRun = b2ProjAfterAuto.runs.find(
+          (run) => run.id === autoDuringStartup.runId,
+        );
+        assert.equal(parkedAutoRun?.steerWhenReadyRunId, b2Run1.id);
+
+        const explicitSteerDuringStartupRaw = yield* callTool(parentA, "cobyte_thread_send", {
+          threadId: childB2,
+          message: "Explicit steer while B2 starting",
+          mode: "steer",
+        });
+        assert.notEqual(
+          explicitSteerDuringStartupRaw.isError,
+          true,
+          JSON.stringify(explicitSteerDuringStartupRaw),
+        );
+        const explicitSteerDuringStartup = yield* decodeThreadSendResult(
+          explicitSteerDuringStartupRaw.structuredContent,
+        );
+        const b2ProjAfterExplicit = yield* orchestrator.getThreadProjection(childB2);
+        const parkedExplicitRun = b2ProjAfterExplicit.runs.find(
+          (run) => run.id === explicitSteerDuringStartup.runId,
+        );
+        assert.equal(parkedExplicitRun?.steerWhenReadyRunId, b2Run1.id);
+      }).pipe(Effect.provide(env.layer));
+    },
+  );
+
+  it.effect(
+    "queues automatic child reports when parent provider active steering would interrupt running tools",
+    () => {
+      const capturedTurns: Array<CapturedTurn> = [];
+      const steeredTurns: Array<CapturedTurn> = [];
+      const projectId = ProjectId.make("project:mcp-child-report-interrupt-guard");
+      const env = makeMcpHarness({
+        projectId,
+        capturedTurns,
+        steeredTurns,
+        activeSteeringInterruptsTools: true,
+        emitRunningTurns: true,
+      });
+      const parentA = ThreadId.make("thread:ig:a");
+      const childB1 = ThreadId.make("thread:ig:b1");
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:ig:create-a"),
+          threadId: parentA,
+          projectId,
+          title: "Parent A",
+          modelSelection: env.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:ig:a-r1"),
+          threadId: parentA,
+          messageId: MessageId.make("msg:ig:a-r1"),
+          text: "Bootstrap A",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const aRun1 = (yield* orchestrator.getThreadProjection(parentA)).runs[0]!;
+        yield* completeRun({ threadId: parentA, runId: aRun1.id, replyText: "A ready." });
+
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("cmd:ig:fork-b1"),
+          sourceThreadId: parentA,
+          targetThreadId: childB1,
+          subtask: true,
+          title: "Child B1",
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        for (const [tid, text] of [
+          [parentA, "Parent A active tool turn"],
+          [childB1, "Child B1 active turn"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`cmd:ig:start:${tid}`),
+            threadId: tid,
+            messageId: MessageId.make(`msg:ig:start:${tid}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* worker.drain();
+
+        const reportRaw = yield* callTool(childB1, "cobyte_thread_send", {
+          threadId: parentA,
+          message: "Child progress must not kill parent tools",
+          reportKind: "interim",
+        });
+        assert.notEqual(reportRaw.isError, true, JSON.stringify(reportRaw));
+        const report = yield* decodeThreadSendResult(reportRaw.structuredContent);
+        assert.equal(report.delivery, "queued");
+        assert.lengthOf(steeredTurns, 0);
       }).pipe(Effect.provide(env.layer));
     },
   );
