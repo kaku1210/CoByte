@@ -16,8 +16,8 @@
       "import": "./src/settings.ts"
     },
     "./relay": {
-      "types": "./src/relayServer.ts",
-      "import": "./src/relayServer.ts"
+      "types": "./src/relay.ts",
+      "import": "./src/relay.ts"
     },
     "./relay/client": {
       "types": "./src/relay.ts",

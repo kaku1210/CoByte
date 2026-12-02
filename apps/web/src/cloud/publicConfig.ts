@@ -1,5 +1,4 @@
 import { relayIdentityTokenOptions } from "@cobyte/shared/relayAuth";
-import { normalizeSecureRelayUrl } from "@cobyte/shared/relayUrl";
 import * as Schema from "effect/Schema";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(
@@ -30,15 +29,9 @@ export function trimNonEmpty(value: string | undefined): string | null {
 
 export function resolveCloudPublicConfig(): CloudPublicConfig {
   return {
-    identityPublishableKey: trimNonEmpty(
-      import.meta.env.VITE_IDENTITY_PUBLISHABLE_KEY as string | undefined,
-    ),
-    identityJwtTemplate: trimNonEmpty(
-      import.meta.env.VITE_IDENTITY_JWT_TEMPLATE as string | undefined,
-    ),
-    relayUrl: normalizeSecureRelayUrl(
-      (import.meta.env.VITE_COBYTE_RELAY_URL as string | undefined) ?? "",
-    ),
+    identityPublishableKey: null,
+    identityJwtTemplate: null,
+    relayUrl: null,
     relayTracing: {
       tracesUrl: null,
       tracesDataset: null,
@@ -60,26 +53,7 @@ export function resolveRelayTracingConfig() {
 }
 
 export function hasCloudPublicConfig(): boolean {
-  const config = resolveCloudPublicConfig();
-  if (!config.identityPublishableKey || !config.identityJwtTemplate || !config.relayUrl) {
-    return false;
-  }
-
-  // Electron has its own auth runtime; development keys also support private browser origins.
-  if (
-    typeof window === "undefined" ||
-    window.desktopBridge !== undefined ||
-    !config.identityPublishableKey.startsWith("pk_live_")
-  ) {
-    return true;
-  }
-
-  const domain = trimNonEmpty(import.meta.env.VITE_IDENTITY_DOMAIN);
-  if (!domain) return false;
-  const { hostname, protocol, port } = window.location;
-  return (
-    protocol === "https:" && port === "" && (hostname === domain || hostname.endsWith(`.${domain}`))
-  );
+  return false;
 }
 
 export function resolveRelayIdentityTokenOptions() {

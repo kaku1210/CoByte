@@ -1,4 +1,6 @@
-# CoByte Connect troubleshooting
+# CoByte Connect troubleshooting (archived)
+
+These diagnostics describe older versions. For current releases, follow [remote access setup](../operations/02_connect-setup.md).
 
 A CoByte Connect connection goes through four parts, in this order:
 

@@ -7,7 +7,6 @@ import {
 import { Discovery } from "@cobyte/client-runtime/relay";
 import type { EnvironmentId } from "@cobyte/contracts";
 import * as Option from "effect/Option";
-import { useState } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -110,13 +109,6 @@ export function useRelayEnvironmentDiscovery(): Discovery.RelayEnvironmentDiscov
  * The account's CoByte Connect machines for a view that keeps one in front of the user. A refresh
  * empties the list until it answers; the machines last seen stay meanwhile.
  */
-export function useRetainedRelayEnvironments() {
-  const discovery = useRelayEnvironmentDiscovery();
-  const [seen, setSeen] = useState(discovery.environments);
-  const emptied = discovery.refreshing && discovery.environments.size === 0;
-  if (!emptied && seen !== discovery.environments) setSeen(discovery.environments);
-  return emptied ? seen : discovery.environments;
-}
 
 export function useEnvironmentIdentities() {
   return useAtomValue(environmentSummaries.identitiesAtom);

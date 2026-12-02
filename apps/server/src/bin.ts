@@ -3,10 +3,6 @@ import * as NodeModule from "node:module";
 import * as NodeSea from "node:sea";
 import * as NodeURL from "node:url";
 
-import { applyStandaloneIdentityConfig } from "./cloud/standaloneIdentityConfig.ts";
-
-declare const __COBYTE_DESKTOP_DISTRIBUTION__: boolean | undefined;
-
 import { isEntrypoint } from "./entrypoint.ts";
 
 // Loads the CLI outside the launcher's module graph. Packaged builds embed it as a raw asset.
@@ -43,9 +39,6 @@ if (
     runtimeMain: import.meta.main,
   })
 ) {
-  if (typeof __COBYTE_DESKTOP_DISTRIBUTION__ === "undefined" || !__COBYTE_DESKTOP_DISTRIBUTION__) {
-    applyStandaloneIdentityConfig(process.env);
-  }
   // Logs go to stdout and stderr, which may be a closed desktop launcher pipe or a log file on
   // a full disk. Node emits a failed write as an unhandled stream error that crashes the process
   // and skips shutdown, so drop the line instead.

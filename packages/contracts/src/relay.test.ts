@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { RelayClientApi, RelayDeviceRegistrationRequest } from "./relay.ts";
-import { RelayApi } from "./relayServer.ts";
 
 const decodeDevice = Schema.decodeUnknownExit(RelayDeviceRegistrationRequest);
 const device = {
@@ -35,12 +34,8 @@ describe("mobile device platforms", () => {
 });
 
 describe("relay client operations", () => {
-  it("uses the full relay's authenticated route groups and leaves inbound webhooks on the server", () => {
+  it("keeps historical client route groups decodable", () => {
     const groups = ["mobile", "client", "token", "dpopClient", "server"] as const;
     expect(Object.keys(RelayClientApi.groups).sort()).toEqual([...groups].sort());
-    for (const group of groups) {
-      expect(RelayClientApi.groups[group]).toBe(RelayApi.groups[group]);
-    }
-    expect(RelayApi.groups.accountWebhooks.endpoints.clerk.path).toBe("/v1/webhooks/clerk");
   });
 });
