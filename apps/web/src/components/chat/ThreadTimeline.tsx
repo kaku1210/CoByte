@@ -1,5 +1,6 @@
 import type { ScopedThreadRef } from "@cobyte/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
@@ -24,6 +25,7 @@ export function ThreadTimeline({
   activeThreadKey,
   syncing,
   detailLoading,
+  onRunShellCommand,
   ...timelineProps
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
@@ -35,6 +37,7 @@ export function ThreadTimeline({
   syncing: boolean;
   detailLoading: boolean;
 }) {
+  const runShellCommand = useStableCallback((command: string) => onRunShellCommand?.(command));
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const serverEntries = useIncrementalTimelineEntries(activeThreadKey, {
     ...entriesInput,
@@ -55,6 +58,11 @@ export function ThreadTimeline({
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+    <MessagesTimeline
+      {...timelineProps}
+      {...(onRunShellCommand && { onRunShellCommand: runShellCommand })}
+      syncing={syncing}
+      timelineEntries={displayedEntries}
+    />
   );
 }
