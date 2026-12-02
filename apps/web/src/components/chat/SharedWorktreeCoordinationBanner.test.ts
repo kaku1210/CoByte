@@ -5,6 +5,7 @@ import {
   IsoDateTime,
   ProjectId,
   RunId,
+  SharedWorktreeReservationId,
   ThreadId,
   TurnItemId,
   type SharedWorktreeCoordinationSnapshot,
@@ -13,6 +14,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   getActiveOverlaps,
+  hasVisibleActivity,
   resolveSharedWorktreeQueryRef,
 } from "./SharedWorktreeCoordinationBanner";
 
@@ -364,5 +366,158 @@ describe("getActiveOverlaps", () => {
     const active = getActiveOverlaps(snapshot);
     expect(active).toHaveLength(1);
     expect(active[0]?.participants.map((p) => p.threadId)).toEqual([threadA, threadB]);
+  });
+});
+
+describe("hasVisibleActivity", () => {
+  const threadA = ThreadId.make("thread:a");
+  const threadB = ThreadId.make("thread:b");
+  const reservationId = SharedWorktreeReservationId.make("swr:1");
+
+  it("returns false when multiple active threads share a checkout with only unattributed edits", () => {
+    const snapshot = makeOverlapSnapshot({
+      threads: [
+        {
+          threadId: threadA,
+          title: "Active A",
+          depth: 0,
+          activeRunId: RunId.make("run:a"),
+          status: "running",
+          inFamily: true,
+          plannedPaths: [],
+          confirmedWritePaths: [],
+          activeReservations: [],
+        },
+        {
+          threadId: threadB,
+          title: "Active B",
+          depth: 1,
+          activeRunId: null,
+          status: "waiting",
+          inFamily: true,
+          plannedPaths: [],
+          confirmedWritePaths: [],
+          activeReservations: [],
+        },
+      ],
+      observedUnverifiedPaths: [
+        {
+          path: "docs/cobyte/DEVELOPMENT_STATUS.md",
+          normalizedPath: "docs/cobyte/DEVELOPMENT_STATUS.md",
+          attribution: "observed_unverified",
+          reason: "external_or_unattributed",
+          insertions: 33,
+          deletions: 27,
+        },
+      ],
+    });
+
+    expect(hasVisibleActivity(snapshot)).toBe(false);
+  });
+
+  it("returns true for active conflicts, active or waiting write locks, and serialized mode", () => {
+    const base = makeOverlapSnapshot();
+
+    expect(
+      hasVisibleActivity({
+        ...base,
+        policy: {
+          ...base.policy,
+          serializationMode: "serialize_checkout_writes",
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      hasVisibleActivity({
+        ...base,
+        activeReservations: [
+          {
+            reservationId,
+            checkoutKey: "/repo",
+            threadId: threadA,
+            runId: RunId.make("run:a"),
+            paths: ["src/a.ts"],
+            canonicalPaths: ["src/a.ts"],
+            status: "active",
+            waitingOnReservationIds: [],
+            acquiredAt: IsoDateTime.make("2026-06-20T00:00:01.000Z"),
+          },
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      hasVisibleActivity({
+        ...base,
+        waitingReservations: [
+          {
+            reservationId,
+            checkoutKey: "/repo",
+            threadId: threadB,
+            runId: RunId.make("run:b"),
+            paths: ["src/a.ts"],
+            canonicalPaths: ["src/a.ts"],
+            status: "waiting",
+            waitingOnReservationIds: [SharedWorktreeReservationId.make("swr:0")],
+            acquiredAt: IsoDateTime.make("2026-06-20T00:00:02.000Z"),
+          },
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      hasVisibleActivity({
+        ...base,
+        threads: [
+          {
+            threadId: threadA,
+            title: "Active A",
+            depth: 0,
+            activeRunId: RunId.make("run:a"),
+            status: "running",
+            inFamily: true,
+            plannedPaths: [],
+            confirmedWritePaths: [],
+            activeReservations: [],
+          },
+          {
+            threadId: threadB,
+            title: "Active B",
+            depth: 1,
+            activeRunId: RunId.make("run:b"),
+            status: "running",
+            inFamily: true,
+            plannedPaths: [],
+            confirmedWritePaths: [],
+            activeReservations: [],
+          },
+        ],
+        overlaps: [
+          {
+            normalizedPath: "src/shared.ts",
+            kind: "exact",
+            severity: "warning",
+            participants: [
+              {
+                threadId: threadA,
+                threadTitle: "Active A",
+                runId: RunId.make("run:a"),
+                layers: ["planned"],
+                rawPaths: ["src/shared.ts"],
+              },
+              {
+                threadId: threadB,
+                threadTitle: "Active B",
+                runId: RunId.make("run:b"),
+                layers: ["planned"],
+                rawPaths: ["src/shared.ts"],
+              },
+            ],
+            recommendedAction: "Coordinate",
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });

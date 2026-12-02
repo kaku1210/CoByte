@@ -264,9 +264,9 @@ describe("SharedWorktreeCoordinationBannerView", () => {
         .element(page.getByTestId("shared-worktree-unchanged-count"))
         .toHaveTextContent("And 2 unchanged threads");
 
-      const observedText =
-        page.getByTestId("shared-worktree-observed-unverified").element().textContent ?? "";
-      expect(observedText).toContain("README.local.md");
+      expect(
+        document.querySelector('[data-testid="shared-worktree-observed-unverified"]'),
+      ).toBeNull();
 
       await page.getByTestId("shared-worktree-shell-coverage").hover();
       const coverageTooltip = page.getByTestId("shared-worktree-shell-coverage-tooltip");
@@ -411,6 +411,84 @@ describe("SharedWorktreeCoordinationBannerView", () => {
       ).toBeNull();
     } finally {
       await view.unmount();
+    }
+  });
+
+  it("stays hidden in composer mode when multiple active threads have only unattributed edits, and shows them in alwaysShow overview mode", async () => {
+    const activeA = ThreadId.make("thread:active-a");
+    const activeB = ThreadId.make("thread:active-b");
+    const unattributedOnly = makeSnapshot({
+      sharedThreadCount: 2,
+      threads: [
+        {
+          threadId: activeA,
+          title: "Active Thread A",
+          depth: 0,
+          activeRunId: RunId.make("run:active-a"),
+          status: "running",
+          inFamily: true,
+          plannedPaths: [],
+          confirmedWritePaths: [],
+          activeReservations: [],
+        },
+        {
+          threadId: activeB,
+          title: "Active Thread B",
+          depth: 1,
+          activeRunId: null,
+          status: "waiting",
+          inFamily: true,
+          plannedPaths: [],
+          confirmedWritePaths: [],
+          activeReservations: [],
+        },
+      ],
+      overlaps: [],
+      observedUnverifiedPaths: [
+        {
+          path: "README.local.md",
+          normalizedPath: "README.local.md",
+          attribution: "observed_unverified",
+          reason: "external_or_unattributed",
+          insertions: 4,
+          deletions: 1,
+        },
+      ],
+      activeReservations: [],
+      waitingReservations: [],
+      activeSerializedRun: null,
+      waitingSerializedRuns: [],
+    });
+
+    const composerView = await render(
+      <SharedWorktreeCoordinationBannerView
+        snapshot={unattributedOnly}
+        onSetSerializationMode={vi.fn(async () => null)}
+      />,
+    );
+    try {
+      expect(
+        document.querySelector('[data-testid="shared-worktree-coordination-banner"]'),
+      ).toBeNull();
+    } finally {
+      await composerView.unmount();
+    }
+
+    const overviewView = await render(
+      <SharedWorktreeCoordinationBannerView
+        snapshot={unattributedOnly}
+        alwaysShow={true}
+        onSetSerializationMode={vi.fn(async () => null)}
+      />,
+    );
+    try {
+      const banner = page.getByTestId("shared-worktree-coordination-banner");
+      await expect.element(banner).toBeVisible();
+      const observedText =
+        page.getByTestId("shared-worktree-observed-unverified").element().textContent ?? "";
+      expect(observedText).toContain("README.local.md");
+    } finally {
+      await overviewView.unmount();
     }
   });
 

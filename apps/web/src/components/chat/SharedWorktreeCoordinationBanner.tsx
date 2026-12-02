@@ -109,7 +109,7 @@ export function getActiveOverlaps(
   return activeOverlaps;
 }
 
-function hasVisibleActivity(snapshot: SharedWorktreeCoordinationSnapshot): boolean {
+export function hasVisibleActivity(snapshot: SharedWorktreeCoordinationSnapshot): boolean {
   const isSerialized = snapshot.policy.serializationMode === "serialize_checkout_writes";
   if (isSerialized) return true;
   if (getActiveOverlaps(snapshot).length > 0) return true;
@@ -117,10 +117,6 @@ function hasVisibleActivity(snapshot: SharedWorktreeCoordinationSnapshot): boole
     return true;
   }
   if (snapshot.activeSerializedRun !== null || snapshot.waitingSerializedRuns.length > 0) {
-    return true;
-  }
-  const activeThreadCount = snapshot.threads.filter(isThreadActive).length;
-  if (activeThreadCount >= 2 && snapshot.observedUnverifiedPaths.length > 0) {
     return true;
   }
   return false;
@@ -223,7 +219,8 @@ export function SharedWorktreeCoordinationBannerView({
   const displayedOverlaps = alwaysShow ? snapshot.overlaps : getActiveOverlaps(snapshot);
   const overlapPathSet = new Set(displayedOverlaps.map((overlap) => overlap.normalizedPath));
   const totalLocks = snapshot.activeReservations.length + snapshot.waitingReservations.length;
-  const totalObserved = snapshot.observedUnverifiedPaths.length;
+  const displayedObserved = alwaysShow ? snapshot.observedUnverifiedPaths : [];
+  const totalObserved = displayedObserved.length;
 
   const threadRows = snapshot.threads.map((thread) => ({
     thread,
@@ -569,7 +566,7 @@ export function SharedWorktreeCoordinationBannerView({
             </div>
           ) : null}
 
-          {snapshot.observedUnverifiedPaths.length > 0 ? (
+          {displayedObserved.length > 0 ? (
             <div
               data-testid="shared-worktree-observed-unverified"
               className="flex flex-col gap-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5"
@@ -579,7 +576,7 @@ export function SharedWorktreeCoordinationBannerView({
                 {uiText("Unattributed checkout changes")}
               </span>
               <div className="flex flex-wrap gap-1">
-                {snapshot.observedUnverifiedPaths.map((entry) => (
+                {displayedObserved.map((entry) => (
                   <code
                     key={entry.normalizedPath}
                     data-testid="shared-worktree-observed-path"
