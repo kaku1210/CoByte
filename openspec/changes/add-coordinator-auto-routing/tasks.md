@@ -1,24 +1,44 @@
 ## 1. 目标解析与执行证据
 
-- [ ] 1.1 扩展会话与执行投影，区分用户协作策略、本步路线、顶层任务及作用范围。用现有关闭、已启用模板、显式跟随当前、已钉选模型的旧记录验证兼容读取。
-- [ ] 1.2 让自动派单使用面板同源的目标解析，覆盖显式目标优先、钉选经济模型时省略目标、显式跟随以及目标不可用。比较派发参数、回执与实际启动记录。
-- [ ] 1.3 按尝试关联期望目标、派发目标和供应商模型证据，保留失败和重试。用异名回执、仅回显请求、未报告和迟到回执验证展示与修订。
+- [x] 1.1 扩展会话与执行投影，区分用户协作策略、本步路线、顶层任务及作用范围。用现有关闭、已启用模板、显式跟随当前、已钉选模型的旧记录验证兼容读取。
+- [x] 1.2 让自动派单使用面板同源的目标解析，覆盖显式目标优先、钉选经济模型时省略目标、显式跟随以及目标不可用。比较派发参数、回执与实际启动记录。
+- [x] 1.3 按尝试关联期望目标、派发目标和供应商模型证据，保留失败和重试。用异名回执、仅回显请求、未报告和迟到回执验证展示与修订。
 
 ## 2. 主会话路由和逐级验收
 
-- [ ] 2.1 在已有规划及验收回合接入自动选择，复用现有派单、供应商切换和上下文交接。覆盖直做、顺序接力、独立分工、分支内接力及冲突写入。核对主聊模型和用户授权范围。
-- [ ] 2.2 在输入框接入协作菜单和实际状态，复用客户端语言目录及逐条英文回退。覆盖运行中安全追加、仅能排队、工具写入中、运行刚结束、重复点击、重连和后到的新选择。
-- [ ] 2.3 串联直接父会话验收、就近退回及主会话的独立方案/交付审核。验证缺证补证、跨模块归口、已审版本复用、单轮连接只调用一次，以及只授权设计时停在交付方案。
+- [x] 2.1 在已有规划及验收回合接入自动选择，复用现有派单、供应商切换和上下文交接。覆盖直做、顺序接力、独立分工、分支内接力及冲突写入。核对主聊模型和用户授权范围。
+- [x] 2.2 在输入框接入协作菜单和实际状态，复用客户端语言目录及逐条英文回退。覆盖运行中安全追加、仅能排队、工具写入中、运行刚结束、重复点击、重连和后到的新选择。
+- [x] 2.3 串联直接父会话验收、就近退回及主会话的独立方案/交付审核。验证缺证补证、跨模块归口、已审版本复用、单轮连接只调用一次，以及只授权设计时停在交付方案。
 
 ## 3. 高级用量、费用与耗时
 
-- [ ] 3.1 从顶层任务串联回合、子任务、阶段接力、审核及每次实耗尝试。扩展现有去重与覆盖逻辑，验证同线程两个任务、原生父汇总包含子明细、累计事件重放、取消后到账和未知模型。
-- [ ] 3.2 实现调用时模型分级和连接费率快照，在任务详情分列高级用量、API/超额费用、订阅分摊与额外现金，在账期视图显示实付。覆盖共享套餐、不可归属窗口、混合币种、特殊缓存费率与账单补录。
-- [ ] 3.3 落实任务接收到最终验收的时间边界，保留首次失败、返工和人工等待。用[核算夹具](design.md#判定与核算样例)核对 1,200 个高级 token、¥1.10 任务成本、¥200.30 账期实付和 12 分钟端到端耗时。
+- [x] 3.1 从顶层任务串联回合、子任务、阶段接力、审核及每次实耗尝试。扩展现有去重与覆盖逻辑，验证同线程两个任务、原生父汇总包含子明细、累计事件重放、取消后到账和未知模型。
+- [x] 3.2 实现调用时模型分级和连接费率快照，在任务详情分列高级用量、API/超额费用、订阅分摊与额外现金，在账期视图显示实付。覆盖共享套餐、不可归属窗口、混合币种、特殊缓存费率与账单补录。
+- [x] 3.3 落实任务接收到最终验收的时间边界，保留首次失败、返工和人工等待。用[核算夹具](design.md#判定与核算样例)核对 1,200 个高级 token、¥1.10 任务成本、¥200.30 账期实付和 12 分钟端到端耗时。
 
 ## 4. 同任务对照与交付
 
-- [ ] 4.1 按[配对协议与案例矩阵](design.md#同任务对照验收)冻结起点、验收样本、模型/连接、缓存条件、预算、时限及观察窗口。通过受控适配器重放五类案例，包括高级继承负对照与完整返工。
+- [x] 4.1 按[配对协议与案例矩阵](design.md#同任务对照验收)冻结起点、验收样本、模型/连接、缓存条件、预算、时限及观察窗口。通过受控适配器重放五类案例，包括高级继承负对照与完整返工。
 - [ ] 4.2 验证受影响的契约/类型、服务端路由及用量集成、Web 菜单和真实 Electron 交互。记录实际命令、运行版本、观察结果和失败归属。对修改涉及的 seam、MCP 上下文预算及 i18n 执行仓库相应门禁。
 - [ ] 4.3 在可用渠道、预算及实测授权落实后执行真实配对。保留全部尝试、质量回归、不可比和证据不完整的样本，分别报告高级额度、任务成本、现金与速度的结论。只有回放/模拟证据时，真实效果标为 `NOT_RUN`。
 - [ ] 4.4 同步协作菜单、可移交内容、实际模型证据和用量说明。将工程与体验验证证据挂到本变更，区分 `PASS`、`FAIL`、`NOT_RUN` 和 `BLOCKED`，再提交人工验收。
+
+---
+
+## 验证证据与状态台账（基线 `849c76c` / 分支 `feat/coordinator-auto-routing-followup`）
+
+> 说明：以下台账严格区分 `PASS`、`FAIL`、`NOT_RUN` 与 `BLOCKED`。受控回放与自动化测试不得替代真实 Electron 交互与真实外部模型配对实测；未执行项均如实保留 `[ ]` 与 `NOT_RUN`。真实实测脚本协议与 Fable 5.2 常驻总控配置模板见 [verification-protocol.md](verification-protocol.md)。
+
+| 验证项                                       | 状态      | 实际执行命令 / 依据                                                                                                                                                                                                                                     | 观察结果与归属说明                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1.1–1.3 / 3.1–3.3 / 4.1 核心与核算/受控回放  | `PASS`    | `vp test run packages/shared/src/coordinator.test.ts packages/shared/src/coordinatorAccounting.test.ts apps/server/src/orchestration-v2/coordinatorRouting.test.ts apps/server/src/usage/taskAccounting.test.ts ...`（共 9 文件）                       | 9/9 文件、85/85 用例通过；覆盖 4 类旧记录兼容、面板同源目标解析、尝试级异名/回显/未报告/迟到回执、`design.md` 精确夹具（`1,200` 高级 token、`¥1.10` 任务成本、`¥200.30` 账期实付、`12m` 端到端耗时与关键路径）及 5 类受控配对重放（含 `follow_current` 负对照与返工归因，`liveEvidenceStatus = NOT_RUN`） |
+| 1.2 / 2.1 / 2.3 MCP 路由与派单集成           | `PASS`    | `vp test run apps/server/src/mcp/OrchestratorMcpService.test.ts` + `packages/provider-core/src/server/orchestrationInstructions.test.ts`                                                                                                                | `101/101` + `11/11` 通过；含 alias 归一化后的 `reviewOnly` 校验、`role: "review"` 步骤分类、L1 子总控分支内 `model_relay` 及只授权设计（`plan`）禁发起阶段接力                                                                                                                                            |
+| 1.1 / 2.1 / 2.2 编排投影、总览与切换         | `PASS`    | `vp test run apps/server/src/orchestration-v2/CoordinatorMode.test.ts apps/server/src/orchestration-v2/FamilyCollaborationOverviewService.test.ts` + `modelSwitch.test.ts` / `ProviderSwitchService.test.ts` / `SteeringCompletion.integration.test.ts` | 全部通过（`CoordinatorMode.test.ts` 5/5、`FamilyCollaborationOverviewService.test.ts` 2/2；同步修正前置 `5a48e2c` 扩展 `coordinatorMode` 及 `route=` 摘要造成的旧断言漂移）                                                                                                                               |
+| 3.1–3.2 用量与账期实付服务                   | `PASS`    | `vp test run apps/server/src/usage/`（使用短临时目录避开 Windows 260 字符 SQLite 路径上限）                                                                                                                                                             | 12/12 测试文件通过（271 通过、2 预期跳过）；`UsageService.test.ts` Antigravity 用例在标准/短 `TEMP` 下通过，先前失败归属宿主超长 `TEMP` 路径（269 字符 > MAX_PATH）                                                                                                                                       |
+| 2.2 / 3.2 Web 菜单与任务核算卡片（Chromium） | `PASS`    | `vp test run apps/web/src/components/chat/CoordinatorModeControl.browser.test.tsx apps/web/src/components/usage/TaskAccountingCard.browser.test.tsx`                                                                                                    | 6/6 Chromium 浏览器用例通过；覆盖旧记录徽标、重复点击防护、运行中回执、阶段接力双显、分列 `API / overage` 与 `Subscription allocation` 及 `5h rolling window (10%)` 不可归属窗口展示                                                                                                                      |
+| 4.2 契约/共享/服务端/Web 类型检查            | `PASS`    | `vp run --filter @cobyte/contracts --filter @cobyte/shared --filter @cobyte/provider-core --filter @cobyte/client-runtime --filter cobyte --filter @cobyte/web typecheck`                                                                               | 6/6 包 `typecheck` 零错误通过                                                                                                                                                                                                                                                                             |
+| 4.2 仓库门禁（Seam / 零遥测 / i18n / 规范）  | `PASS`    | `node scripts/check-seams.ts --base 849c76c`、`node scripts/check-zero-telemetry.ts`、`node scripts/i18n-check.ts`、`vp fmt --check`、`vp lint --quiet`、`vp run knip:check`                                                                            | 全部 `PASS`（0 错误；10 套语言目录完全同步；`AgentContextBudget.test.ts` 确认新增懒加载工具参数零热上下文开销）；React Compiler 检查本次涉及的 6 个协调/用量 Web 文件全部零 bailout（基线 `849c76c` 另有 9 个无关文件既有失败）                                                                           |
+| 4.4 用户文档与 Fable 5.2 模板同步            | `PASS`    | [composer.md](../../../docs/user/composer.md)、[portable-handoffs.md](../../../docs/user/portable-handoffs.md)、[usage.md](../../../docs/user/usage.md)、[verification-protocol.md](verification-protocol.md)                                           | 已同步协作菜单、阶段交接、实际模型证据、任务成本分列与 Fable 5.2 常驻总控配置模板                                                                                                                                                                                                                         |
+| 4.2 真实 Electron 桌面交互冒烟               | `NOT_RUN` | 未执行（受隔离工作树子代理规则约束，禁止启动 `CoByte.exe` 或读写 `~/.cobyte/userdata`）                                                                                                                                                                 | 待合并前由具备桌面端交互权限的验收环节在独立测试 userdata 中执行                                                                                                                                                                                                                                          |
+| 4.3 真实外部供应商配对对照（A/B）            | `NOT_RUN` | 未执行（禁止未经预算与渠道授权静默调用真实外部模型）                                                                                                                                                                                                    | 待 Track 3b + Task 4 合并及渠道/预算授权落实后，按 [verification-protocol.md](verification-protocol.md) §1 执行并写入 `live_paired` 结果                                                                                                                                                                  |
+| 4.4 Fable 5.2 常驻总控实测体验与人工验收     | `NOT_RUN` | 未执行（依赖 4.3 真实渠道与人工验收）                                                                                                                                                                                                                   | 已备妥 Fable 5.2 `settings.json` 模板与检查清单（[verification-protocol.md](verification-protocol.md) §2–§3），等待实测与人工签收                                                                                                                                                                         |

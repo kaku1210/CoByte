@@ -531,4 +531,88 @@ describe("CoordinatorModeControl", () => {
       .element(page.getByTestId("coordinator-reset-overrides"))
       .toHaveTextContent("恢复模板默认");
   });
+
+  it("guards duplicate strategy clicks, keeps legacy badge distinct from explicit strategies, and displays mid-run switch receipt + stage relay status", async () => {
+    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
+    const mainModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
+    const stageModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini");
+
+    // 1) Legacy record (enabled: true, strategy omitted): shows Legacy badge, does not falsely check background_split.
+    await using screen = await render(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          }}
+          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={mainModel}
+          onChange={onChange}
+        />
+      </EnWrapper>,
+    );
+
+    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
+    await expect.element(page.getByTestId("coordinator-legacy-badge")).toBeVisible();
+    await expect
+      .element(page.getByTestId("coordinator-strategy-option-background_split"))
+      .toHaveAttribute("aria-checked", "false");
+
+    // Explicitly clicking background_split on a legacy thread opts into background_split.
+    await userEvent.click(page.getByTestId("coordinator-strategy-option-background_split"));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true, strategy: "background_split" }),
+    );
+
+    // 2) Active stage relay + mid-run switch receipt: shows distinct resident main vs stage executor and guards duplicate click.
+    onChange.mockClear();
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "model_relay",
+            activeRoute: "model_relay",
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            residentMainModelSelection: mainModel,
+            stageModelSelection: stageModel,
+            switchReceipt: {
+              policyVersion: 3,
+              requestedStrategy: "model_relay",
+              status: "delivered",
+              deliveryKind: "safe_steer",
+              boundTaskId: "task:1",
+              boundRunId: "run:1",
+              boundStageId: "stage-1",
+              updatedAt: "2026-10-01T12:00:00.000Z" as never,
+            },
+          }}
+          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={mainModel}
+          isRunning={true}
+          onChange={onChange}
+        />
+      </EnWrapper>,
+    );
+
+    await expect.element(page.getByTestId("coordinator-stage-relay-status")).toBeVisible();
+    expect(page.getByTestId("coordinator-stage-relay-status").element().textContent).toContain(
+      "Vendor Flagship Pro",
+    );
+    expect(page.getByTestId("coordinator-stage-relay-status").element().textContent).toContain(
+      "Vendor Fast Mini",
+    );
+    await expect
+      .element(page.getByTestId("coordinator-switch-receipt"))
+      .toHaveAttribute("data-switch-status", "delivered");
+
+    // Clicking the already-selected non-legacy strategy ("model_relay") is a no-op (no duplicate dispatch).
+    await userEvent.click(page.getByTestId("coordinator-strategy-option-model_relay"));
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

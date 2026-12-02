@@ -589,6 +589,8 @@ export const ThreadCoordinatorMode = Schema.Struct({
   latestReview: Schema.optional(Schema.NullOr(CoordinatorReviewRecord)),
   /** Bounded full-identity versioned review receipts persisted across reload and reconnect. */
   reviewReceipts: Schema.optional(Schema.Array(CoordinatorReviewRecord)),
+  /** Bounded review history preserving prior plan/delivery review passes and rework findings. */
+  reviewHistory: Schema.optional(Schema.Array(CoordinatorReviewRecord)),
   /** Host-observed request/usage records for isolated review calls fed into task accounting. */
   reviewAttempts: Schema.optional(Schema.Array(CoordinatorReviewAttemptAccountingRecord)),
   routeHistory: Schema.optional(Schema.Array(CoordinatorRouteDecision)),

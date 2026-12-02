@@ -3,18 +3,24 @@ import {
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
   GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+  isLegacyThreadCoordinatorMode,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  resolveThreadCoordinatorStrategy,
+  ThreadCoordinatorMode,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
 } from "@cobyte/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   hasCoordinatorRoleTemplate,
+  resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
+  resolveCoordinatorReviewTarget,
   resolveCoordinatorRoleTemplate,
   resolveCoordinatorRoleTemplates,
 } from "./coordinator.ts";
@@ -532,5 +538,243 @@ describe("resolveCoordinatorModels", () => {
       source: "thread_override",
       modelSelection: { instanceId: "provider-b", model: "b-specialist" },
     });
+  });
+});
+
+describe("legacy coordinator mode compatibility & panel-aligned delegation target resolution (1.1 & 1.2)", () => {
+  const providerA = makeProvider("provider-a", [
+    makeModel("a-premium"),
+    makeModel("a-standard"),
+    makeModel("a-economy-mini"),
+  ]);
+  const providerB = makeProvider("provider-b", [makeModel("b-economy"), makeModel("b-reviewer")]);
+
+  const pinnedTplId = CoordinatorRoleTemplateId.make("pinned-econ");
+  const settingsWithPinned = settingsWith({
+    coordinatorRoleTemplates: {
+      [pinnedTplId]: {
+        name: "Pinned Economy",
+        description: "",
+        mode: "code",
+        tierModels: {
+          L0: null,
+          L1: null,
+          L2: { instanceId: ProviderInstanceId.make("provider-b"), model: "b-economy" },
+        },
+        preferDelegation: true,
+        delegationStrategy: "tiered",
+        instructions: "",
+      },
+    },
+    coordinatorModelProfiles: {
+      "provider-b:b-reviewer": {
+        providerInstanceId: ProviderInstanceId.make("provider-b"),
+        model: "b-reviewer",
+        tierClass: "premium",
+        allowedRoles: ["review_only"],
+        reviewOnly: true,
+        billingMode: "subscription",
+      },
+    },
+    textGenerators: {
+      [ProviderInstanceId.make("text-reviewer")]: {
+        kind: "openaiCompatible",
+        baseUrl: "https://review.example/v1",
+        apiKey: "",
+        label: "Text Reviewer",
+        enabled: true,
+      },
+    } as ServerSettings["textGenerators"],
+    coordinatorReviewDefaults: {
+      planReview: "single_turn",
+      deliveryReview: "deep",
+      singleTurnModelSelection: {
+        instanceId: ProviderInstanceId.make("text-reviewer"),
+        model: "review-mini",
+      },
+      deepReviewModelSelection: {
+        instanceId: ProviderInstanceId.make("provider-b"),
+        model: "b-reviewer",
+      },
+    },
+  });
+
+  const rootPremium = {
+    instanceId: ProviderInstanceId.make("provider-a"),
+    model: "a-premium",
+  };
+
+  it("1.1: decodes and resolves all four legacy ThreadCoordinatorMode shapes without forcing auto strategy", () => {
+    const decodeMode = Schema.decodeUnknownSync(ThreadCoordinatorMode);
+
+    // 1) Closed legacy record -> normal chat ("off")
+    const legacyOff = decodeMode({ enabled: false, templateId: "default" });
+    expect(isLegacyThreadCoordinatorMode(legacyOff)).toBe(false);
+    expect(resolveThreadCoordinatorStrategy(legacyOff)).toBe("off");
+
+    // 2) Enabled legacy template record without strategy -> stays "legacy"
+    const legacyTemplate = decodeMode({ enabled: true, templateId: pinnedTplId });
+    expect(isLegacyThreadCoordinatorMode(legacyTemplate)).toBe(true);
+    expect(resolveThreadCoordinatorStrategy(legacyTemplate)).toBe("legacy");
+
+    // 3) Legacy explicit follow-current override (L1: null)
+    const legacyFollow = decodeMode({
+      enabled: true,
+      templateId: pinnedTplId,
+      tierModelOverrides: { L1: null },
+    });
+    expect(isLegacyThreadCoordinatorMode(legacyFollow)).toBe(true);
+    const followResolved = resolveCoordinatorDelegationTarget({
+      coordinatorMode: legacyFollow,
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+    });
+    expect(followResolved).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      targetTier: "L1",
+      modelSelection: rootPremium,
+      expectedSource: "follow_current",
+    });
+
+    // 4) Legacy pinned model record (L2 override)
+    const legacyPinned = decodeMode({
+      enabled: true,
+      templateId: "default",
+      tierModelOverrides: {
+        L2: { instanceId: ProviderInstanceId.make("provider-a"), model: "a-economy-mini" },
+      },
+    });
+    expect(isLegacyThreadCoordinatorMode(legacyPinned)).toBe(true);
+    const pinnedResolved = resolveCoordinatorDelegationTarget({
+      coordinatorMode: legacyPinned,
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+    });
+    expect(pinnedResolved).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      targetTier: "L2",
+      modelSelection: { instanceId: "provider-a", model: "a-economy-mini" },
+      expectedSource: "thread_override",
+    });
+  });
+
+  it("1.2: resolves omitted targets to pinned economy tier, fails loudly when unavailable, and isolates review-only connections", () => {
+    const autoPinnedMode: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: pinnedTplId,
+      strategy: "auto",
+    };
+
+    // Omitted target with pinned economy L2 resolves to L2 (never inherits expensive L0 parent).
+    const economyResolved = resolveCoordinatorDelegationTarget({
+      coordinatorMode: autoPinnedMode,
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+    });
+    expect(economyResolved).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      targetTier: "L2",
+      modelSelection: { instanceId: "provider-b", model: "b-economy" },
+      expectedSource: "template_configured",
+    });
+
+    // When pinned target provider is unavailable, fail loudly with reason (no silent fallback to L0).
+    const unavailableResult = resolveCoordinatorDelegationTarget({
+      coordinatorMode: autoPinnedMode,
+      settings: settingsWithPinned,
+      providers: [providerA],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+    });
+    expect(unavailableResult.ok).toBe(false);
+    if (!unavailableResult.ok) {
+      expect(unavailableResult.targetTier).toBe("L2");
+      expect(unavailableResult.expectedSource).toBe("template_configured");
+      expect(unavailableResult.reason).toContain("provider-b");
+    }
+
+    // Single-turn review resolves strictly through the isolated text-only review resolver (never workspace delegation),
+    // deep review resolves to the review-only provider, and routine execution rejects review-only.
+    const singleTurnReviewTarget = resolveCoordinatorReviewTarget({
+      method: "single_turn",
+      coordinatorMode: autoPinnedMode,
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+    });
+    expect(singleTurnReviewTarget).toMatchObject({
+      ok: true,
+      method: "single_turn",
+      transportKind: "text_generator",
+      resolvedBinding: { instanceId: "text-reviewer", model: "review-mini" },
+    });
+
+    const singleTurnDelegationBlocked = resolveCoordinatorDelegationTarget({
+      coordinatorMode: autoPinnedMode,
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+      role: "single_turn_review",
+    });
+    expect(singleTurnDelegationBlocked.ok).toBe(false);
+    if (!singleTurnDelegationBlocked.ok) {
+      expect(singleTurnDelegationBlocked.reason).toContain(
+        "isolated single-pass review dispatcher",
+      );
+    }
+
+    const deepReviewResolved = resolveCoordinatorDelegationTarget({
+      coordinatorMode: autoPinnedMode,
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+      role: "deep_review",
+    });
+    expect(deepReviewResolved).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      targetTier: "review",
+      modelSelection: { instanceId: "provider-b", model: "b-reviewer" },
+      expectedSource: "review_only",
+    });
+
+    const routineOnReviewOnly = resolveCoordinatorDelegationTarget({
+      coordinatorMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        strategy: "auto",
+        tierModelOverrides: {
+          L2: { instanceId: ProviderInstanceId.make("provider-b"), model: "b-reviewer" },
+        },
+      },
+      settings: settingsWithPinned,
+      providers: [providerA, providerB],
+      projectId: null,
+      rootModelSelection: rootPremium,
+      callerTier: "L0",
+      role: "execution",
+    });
+    expect(routineOnReviewOnly.ok).toBe(false);
+    if (!routineOnReviewOnly.ok) {
+      expect(routineOnReviewOnly.reason).toContain("review-only");
+    }
   });
 });

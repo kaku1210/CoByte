@@ -273,10 +273,11 @@ describe("Orchestrator L0 coordinator mode (P3-B1)", () => {
         });
 
         const switchedThread = yield* projectionStore.getThread(threadId);
-        assert.deepStrictEqual(switchedThread.coordinatorMode, {
-          enabled: true,
-          templateId: customTemplateId,
-        });
+        assert.strictEqual(switchedThread.coordinatorMode?.enabled, true);
+        assert.strictEqual(switchedThread.coordinatorMode?.templateId, customTemplateId);
+        assert.strictEqual(switchedThread.coordinatorMode?.strategy, undefined);
+        assert.strictEqual(switchedThread.coordinatorMode?.activeRoute, "background_split");
+        assert.strictEqual(switchedThread.coordinatorMode?.switchReceipt?.status, "adopted");
 
         // Deleting the custom template still allows disabling coordinator mode while keeping the templateId.
         yield* serverSettings.updateSettings({
@@ -291,10 +292,10 @@ describe("Orchestrator L0 coordinator mode (P3-B1)", () => {
         });
 
         const disabledShell = yield* projectionStore.getThreadShell(threadId);
-        assert.deepStrictEqual(disabledShell?.coordinatorMode, {
-          enabled: false,
-          templateId: customTemplateId,
-        });
+        assert.strictEqual(disabledShell?.coordinatorMode?.enabled, false);
+        assert.strictEqual(disabledShell?.coordinatorMode?.templateId, customTemplateId);
+        assert.strictEqual(disabledShell?.coordinatorMode?.strategy, "off");
+        assert.isUndefined(disabledShell?.coordinatorMode?.activeRoute);
 
         // Re-enabling the deleted custom template is rejected.
         const reenableError = yield* orchestrator
@@ -685,10 +686,15 @@ describe("Orchestrator L0 coordinator mode (P3-B1)", () => {
             templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
           },
         });
-        assert.deepStrictEqual((yield* projectionStore.getThread(l1SubtaskId)).coordinatorMode, {
-          enabled: true,
-          templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-        });
+        const persistedL1SubtaskMode = (yield* projectionStore.getThread(l1SubtaskId))
+          .coordinatorMode;
+        assert.strictEqual(persistedL1SubtaskMode?.enabled, true);
+        assert.strictEqual(
+          persistedL1SubtaskMode?.templateId,
+          GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+        );
+        assert.strictEqual(persistedL1SubtaskMode?.strategy, undefined);
+        assert.strictEqual(persistedL1SubtaskMode?.activeRoute, "background_split");
 
         yield* orchestrator.dispatch({
           type: "thread.coordinator-mode.set",
@@ -699,10 +705,15 @@ describe("Orchestrator L0 coordinator mode (P3-B1)", () => {
             templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
           },
         });
-        assert.deepStrictEqual((yield* projectionStore.getThread(appSubagentId)).coordinatorMode, {
-          enabled: true,
-          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-        });
+        const persistedAppSubagentMode = (yield* projectionStore.getThread(appSubagentId))
+          .coordinatorMode;
+        assert.strictEqual(persistedAppSubagentMode?.enabled, true);
+        assert.strictEqual(
+          persistedAppSubagentMode?.templateId,
+          DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        );
+        assert.strictEqual(persistedAppSubagentMode?.strategy, undefined);
+        assert.strictEqual(persistedAppSubagentMode?.activeRoute, "background_split");
 
         // L2 subtask, side chat, temporary thread, and workflow step are strictly rejected.
         const workflowStepId = ThreadId.make("thread:workflow-step");
@@ -766,10 +777,15 @@ describe("Orchestrator L0 coordinator mode (P3-B1)", () => {
             templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
           },
         });
-        assert.deepStrictEqual((yield* projectionStore.getThread(plainForkId)).coordinatorMode, {
-          enabled: true,
-          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-        });
+        const persistedPlainForkMode = (yield* projectionStore.getThread(plainForkId))
+          .coordinatorMode;
+        assert.strictEqual(persistedPlainForkMode?.enabled, true);
+        assert.strictEqual(
+          persistedPlainForkMode?.templateId,
+          DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        );
+        assert.strictEqual(persistedPlainForkMode?.strategy, undefined);
+        assert.strictEqual(persistedPlainForkMode?.activeRoute, "background_split");
       }).pipe(Effect.provide(layer));
     },
   );
@@ -1048,12 +1064,15 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
           },
         });
         const persistedL1SubCoord = yield* projectionStore.getThread(l1SubCoordId);
-        assert.deepStrictEqual(persistedL1SubCoord.coordinatorMode, {
-          enabled: true,
-          templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-          tierModelOverrides: {
-            L2: { instanceId, model: "model-gamma" },
-          },
+        assert.strictEqual(persistedL1SubCoord.coordinatorMode?.enabled, true);
+        assert.strictEqual(
+          persistedL1SubCoord.coordinatorMode?.templateId,
+          GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+        );
+        assert.strictEqual(persistedL1SubCoord.coordinatorMode?.strategy, undefined);
+        assert.strictEqual(persistedL1SubCoord.coordinatorMode?.activeRoute, "background_split");
+        assert.deepStrictEqual(persistedL1SubCoord.coordinatorMode?.tierModelOverrides, {
+          L2: { instanceId, model: "model-gamma" },
         });
         yield* orchestrator.dispatch({
           type: "message.dispatch",

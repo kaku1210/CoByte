@@ -105,6 +105,8 @@ export const BillingCyclePlanRecord = Schema.Struct({
   ),
   /** Optional denominator representing total attributable cycle units (never a 5-hour/short window). */
   cycleTotalQuotaUnits: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+  source: Schema.optionalKey(Schema.Literals(["provider_synced", "manual_backfill"])),
+  backfilledAt: Schema.optionalKey(IsoDateTime),
   note: Schema.optionalKey(Schema.String),
 });
 export type BillingCyclePlanRecord = typeof BillingCyclePlanRecord.Type;

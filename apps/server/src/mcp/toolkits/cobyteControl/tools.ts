@@ -378,6 +378,8 @@ const CoByteCoordinatorRouteTool = Tool.make("cobyte_coordinator_route", {
     ),
     summary: Schema.optionalKey(Schema.String),
     findings: Schema.optionalKey(Schema.Array(Schema.String)),
+    budgetConstraint: Schema.optionalKey(Schema.String),
+    deadlineConstraint: Schema.optionalKey(Schema.String),
     reviewRunId: Schema.optionalKey(Schema.String),
     clientLocale: Schema.optionalKey(Schema.String),
     clientRequestId: Schema.optionalKey(Schema.String),

@@ -279,8 +279,27 @@ export function TaskAccountingCard({ ledger }: { readonly ledger: TaskAccounting
       <div className="space-y-1 border-t border-border/60 pt-2">
         <div className="text-2xs font-medium text-foreground">{gt("Task cost")}</div>
         <dl className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-2xs">
+          <dt className="text-muted-foreground">{gt("API / overage")}</dt>
+          <dd data-testid="task-cost-api-overage" className="text-right tabular-nums">
+            {formatCurrencyList(
+              ledger.cost.apiAndOverageByCurrency,
+              locale,
+              ledger.cost.completeness === "complete" ? "$0.00" : gt("Unknown"),
+            )}
+          </dd>
+          <dt className="text-muted-foreground">{gt("Subscription allocation")}</dt>
+          <dd data-testid="task-cost-subscription-allocation" className="text-right tabular-nums">
+            {formatCurrencyList(
+              ledger.cost.subscriptionAllocationByCurrency,
+              locale,
+              unattributedQuotas.length > 0 ||
+                ledger.cost.unknownReasons.includes("missing_subscription_bill_or_cycle_share")
+                ? gt("Unknown")
+                : "$0.00",
+            )}
+          </dd>
           <dt className="text-muted-foreground">{gt("Task resource cost")}</dt>
-          <dd className="text-right tabular-nums">
+          <dd data-testid="task-cost-resource-total" className="text-right tabular-nums">
             {formatCurrencyList(
               ledger.cost.taskResourceCostByCurrency,
               locale,
@@ -288,7 +307,7 @@ export function TaskAccountingCard({ ledger }: { readonly ledger: TaskAccounting
             )}
           </dd>
           <dt className="text-muted-foreground">{gt("Incremental cash")}</dt>
-          <dd className="text-right tabular-nums">
+          <dd data-testid="task-cost-incremental-cash" className="text-right tabular-nums">
             {formatCurrencyList(ledger.cost.incrementalCashByCurrency, locale, "$0.00")}
           </dd>
           {ledger.cost.convertedTaskResourceCost ? (
@@ -310,12 +329,26 @@ export function TaskAccountingCard({ ledger }: { readonly ledger: TaskAccounting
           </dd>
         </dl>
         {unattributedQuotas.length > 0 ? (
-          <p className="text-3xs text-muted-foreground">
-            {gt(
-              "Short-window or shared subscription quotas ({count}) are tracked separately and never multiplied by monthly fees.",
-              { count: unattributedQuotas.length },
-            )}
-          </p>
+          <div className="space-y-0.5 text-3xs text-muted-foreground">
+            <p>
+              {gt(
+                "Short-window or shared subscription quotas ({count}) are tracked separately and never multiplied by monthly fees.",
+                { count: unattributedQuotas.length },
+              )}
+            </p>
+            <ul className="space-y-0.5 pl-3 list-disc">
+              {unattributedQuotas.map((quota) => (
+                <li
+                  key={`${quota.billingAccountId}:${quota.windowKind}:${quota.windowLabel ?? ""}:${quota.planRecordId ?? ""}`}
+                >
+                  {quota.windowLabel ?? quota.windowKind}
+                  {quota.observedWindowDeltaPercent !== null
+                    ? ` (${quota.observedWindowDeltaPercent}%)`
+                    : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
       </div>
 

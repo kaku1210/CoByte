@@ -1534,7 +1534,8 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          if (aggregator.add(usageRecord, dir)) {
+          const recordCounted = aggregator.add(usageRecord, dir);
+          if (recordCounted) {
             counted = true;
             if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
           }
@@ -1547,7 +1548,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           ) {
             familyTranscriptRecords.push(usageRecord);
           }
-          if (collectEnvironmentActuals && counted) {
+          if (collectEnvironmentActuals && recordCounted) {
             environmentActualChargeRecords.push(usageRecord);
           }
           if (includeSubscriptionEstimates) {
@@ -1716,6 +1717,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
               buckets: aggregated.buckets,
               actualChargeRecords: environmentActualChargeRecords,
               settings,
+              providers,
             })
           : undefined;
 

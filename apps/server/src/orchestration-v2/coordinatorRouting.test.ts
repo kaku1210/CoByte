@@ -5,17 +5,23 @@ import * as NodePath from "node:path";
 
 import {
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+  DEFAULT_SERVER_SETTINGS,
+  isLegacyThreadCoordinatorMode,
   ProviderInstanceId,
   RunId,
   ThreadId,
+  type CurrencyCode,
   type OrchestrationV2AppThread,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  appendCoordinatorRouteDecision,
+  buildInitialAttemptTargetFields,
   evaluateCoordinatorModeSwitch,
   evaluateCoordinatorReviewAction,
+  markCoordinatorSwitchAdopted,
   verifyStageHandoffFiles,
 } from "./coordinatorRouting.ts";
 
@@ -236,5 +242,243 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
       "review:existing",
       "review:sibling",
     ]);
+  });
+
+  it("1.1 & 2.2: preserves legacy semantics on tier edits and covers safe steer, queue-only, duplicate click, late selection, and adoption", () => {
+    const activeRun = {
+      id: RunId.make("run:active-switch"),
+      status: "running",
+      coordinatorTaskId: "task:active-switch",
+      coordinatorStageId: "stage-1",
+    } as never;
+
+    // Legacy thread edited only for tier override keeps strategy undefined (still legacy).
+    const legacyThread = {
+      id: ThreadId.make("thread:legacy-edit"),
+      modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5" },
+      coordinatorMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      },
+    } as unknown as OrchestrationV2AppThread;
+    const legacyEdit = evaluateCoordinatorModeSwitch({
+      thread: legacyThread,
+      nextMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        tierModelOverrides: { L2: { instanceId: INSTANCE_ID, model: "gpt-5-mini" } },
+      },
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(isLegacyThreadCoordinatorMode(legacyEdit.coordinatorMode)).toBe(true);
+
+    // Already-off thread receiving Normal chat mid-run sends zero spurious steer.
+    const normalThread = {
+      id: ThreadId.make("thread:normal-off"),
+      modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5" },
+      coordinatorMode: null,
+    } as unknown as OrchestrationV2AppThread;
+    const noopOff = evaluateCoordinatorModeSwitch({
+      thread: normalThread,
+      nextMode: {
+        enabled: false,
+        strategy: "off",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      },
+      activeRun,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(noopOff.steeringInstruction).toBeNull();
+    expect(noopOff.switchReceipt).toBeNull();
+
+    // Safe mid-run steer in zh-CN delivers localized short instruction, and unknown locale falls back to English.
+    const safeSteerZh = evaluateCoordinatorModeSwitch({
+      thread: normalThread,
+      nextMode: {
+        enabled: true,
+        strategy: "model_relay",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      },
+      activeRun,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      commandId: "cmd-1",
+      clientLocale: "zh-CN",
+      now: NOW,
+    });
+    expect(safeSteerZh.switchReceipt?.deliveryKind).toBe("safe_steer");
+    expect(safeSteerZh.switchReceipt?.status).toBe("delivered");
+    expect(safeSteerZh.steeringInstruction).toContain("模型接力");
+
+    // Duplicate click for the same strategy does not double-steer or bump policyVersion.
+    const threadAfterRelay = {
+      ...normalThread,
+      coordinatorMode: safeSteerZh.coordinatorMode,
+    } as unknown as OrchestrationV2AppThread;
+    const dupClick = evaluateCoordinatorModeSwitch({
+      thread: threadAfterRelay,
+      nextMode: {
+        enabled: true,
+        strategy: "model_relay",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      },
+      activeRun,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      commandId: "cmd-2",
+      clientLocale: "zh-CN",
+      now: NOW,
+    });
+    expect(dupClick.steeringInstruction).toBeNull();
+    expect(dupClick.coordinatorMode?.policyVersion).toBe(
+      safeSteerZh.coordinatorMode?.policyVersion,
+    );
+
+    // Queue-only adapter + late-arriving new selection before adoption keeps ONLY the latest pending selection.
+    const lateSwitch = evaluateCoordinatorModeSwitch({
+      thread: threadAfterRelay,
+      nextMode: {
+        enabled: true,
+        strategy: "background_split",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      },
+      activeRun,
+      activeTurnItems: [],
+      supportsActiveSteering: false,
+      activeSteeringInterruptsTools: false,
+      commandId: "cmd-3",
+      clientLocale: "xx-UNKNOWN",
+      now: NOW,
+    });
+    expect(lateSwitch.switchReceipt?.deliveryKind).toBe("queued_next_stage");
+    expect(lateSwitch.switchReceipt?.status).toBe("pending");
+    expect(lateSwitch.switchReceipt?.requestedStrategy).toBe("background_split");
+    expect(lateSwitch.coordinatorMode?.policyVersion).toBe(
+      (safeSteerZh.coordinatorMode?.policyVersion ?? 0) + 1,
+    );
+
+    // Adoption transitions pending -> adopted when execution starts or route decision lands.
+    const adopted = markCoordinatorSwitchAdopted(
+      lateSwitch.coordinatorMode,
+      NOW,
+      "task:active-switch",
+    );
+    expect(adopted?.switchReceipt?.status).toBe("adopted");
+    expect(adopted?.activeTaskId).toBe("task:active-switch");
+  });
+
+  it("2.3 & 3.2: preserves reviewHistory across phases, records missingEvidence, stops at plan delivery, propagates constraints, and freezes invocation snapshots", () => {
+    const mode0: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      strategy: "auto",
+      reviewSettings: { planReview: "single_turn", deliveryReview: "single_turn" },
+    };
+
+    // Route decision propagates user budget and deadline constraints.
+    const routed = appendCoordinatorRouteDecision({
+      mode: mode0,
+      taskId: "task:review-flow",
+      route: "model_relay",
+      rationale: "Clear stage boundary with tight budget.",
+      budgetConstraint: "CNY 5.00 max extra cash",
+      deadlineConstraint: "15m",
+      planAuthorizedOnly: true,
+      now: NOW,
+    });
+    expect(routed.routeHistory?.[0]?.budgetConstraint).toBe("CNY 5.00 max extra cash");
+    expect(routed.routeHistory?.[0]?.deadlineConstraint).toBe("15m");
+    expect(routed.routeHistory?.[0]?.planAuthorizedOnly).toBe(true);
+
+    // Plan review passes in plan-only interactionMode -> stopAfterPlanDelivery === true.
+    const planPass = evaluateCoordinatorReviewAction({
+      mode: routed,
+      taskId: "task:review-flow",
+      kind: "plan",
+      artifactVersion: "plan-v1",
+      status: "passed",
+      verdictSummary: "Plan verified.",
+      reviewerModelSelection: { instanceId: INSTANCE_ID, model: "gpt-6.2-astra" },
+      hostVerifiedRun: true,
+      interactionMode: "plan",
+      now: NOW,
+    });
+    expect(planPass.stopAfterPlanDelivery).toBe(true);
+    expect(planPass.reused).toBe(false);
+
+    // Delivery review requests changes with missingEvidence (preserves plan-v1 in reviewHistory).
+    const deliveryFail = evaluateCoordinatorReviewAction({
+      mode: planPass.updatedMode,
+      taskId: "task:review-flow",
+      kind: "delivery",
+      artifactVersion: "diff-v1",
+      status: "changes_requested",
+      verdictSummary: "Missing edge-case test output.",
+      missingEvidence: ["export-edge test output"],
+      reviewerModelSelection: { instanceId: INSTANCE_ID, model: "gpt-6.2-astra" },
+      interactionMode: "default",
+      now: DateTime.makeUnsafe("2026-10-01T12:05:00.000Z"),
+    });
+    expect(deliveryFail.record?.missingEvidence).toEqual(["export-edge test output"]);
+    expect(deliveryFail.updatedMode.reviewHistory).toHaveLength(2);
+
+    // Re-checking unchanged plan-v1 STILL reuses the earlier passed plan review (single-turn called once).
+    const planReuse = evaluateCoordinatorReviewAction({
+      mode: deliveryFail.updatedMode,
+      taskId: "task:review-flow",
+      kind: "plan",
+      artifactVersion: "plan-v1",
+      status: "passed",
+      verdictSummary: "Re-checking unchanged plan.",
+      reviewerModelSelection: { instanceId: INSTANCE_ID, model: "gpt-6.2-astra" },
+      interactionMode: "plan",
+      now: DateTime.makeUnsafe("2026-10-01T12:06:00.000Z"),
+    });
+    expect(planReuse.reused).toBe(true);
+    expect(planReuse.record?.reusedFromReviewId).toBe(planPass.record?.reviewId);
+
+    // Invocation-time attempt snapshot freezes model tier and channel rate.
+    const attemptFields = buildInitialAttemptTargetFields({
+      modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5-mini" },
+      metadata: {
+        expectedTarget: { instanceId: INSTANCE_ID, model: "gpt-5-mini" },
+        expectedTargetSource: "template_configured",
+      },
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        coordinatorModelProfiles: {
+          [`${INSTANCE_ID}:gpt-5-mini`]: {
+            providerInstanceId: INSTANCE_ID,
+            model: "gpt-5-mini",
+            tierClass: "economy",
+            allowedRoles: ["execute"],
+            reviewOnly: false,
+            billingMode: "pay_as_you_go",
+            billingAccountId: "acct-econ",
+            rate: {
+              currency: "CNY" as CurrencyCode,
+              inputCostPerMillionTokens: 1.5,
+              outputCostPerMillionTokens: 6.0,
+              cacheReadCostPerMillionTokens: 0.15,
+              rateVersion: "econ-v3",
+            },
+          },
+        },
+      },
+      timestampMs: DateTime.toEpochMillis(NOW),
+    });
+    expect(attemptFields.tierClassAtInvocation).toBe("economy");
+    expect(attemptFields.billingModeAtInvocation).toBe("pay_as_you_go");
+    expect(attemptFields.billingAccountIdAtInvocation).toBe("acct-econ");
+    expect(attemptFields.connectionRateSnapshot?.rateVersion).toBe("econ-v3");
   });
 });

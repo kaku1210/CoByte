@@ -5,6 +5,7 @@ import {
   isCoordinatorEligibleThread,
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
+  isSubCoordinatorEligibleThread,
   isTaskChildLineage,
   MessageId,
   OrchestratorMcpFailure,
@@ -476,19 +477,15 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       if (caller.caller.activeRunId === null) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: "cobyte_coordinator_route requires a live active turn session.",
+          message:
+            "cobyte_coordinator_route is restricted to an active turn session (inactive threads cannot mutate routing or review state).",
         });
       }
-      if (
-        isChildThread &&
-        params.action !== "get_review_state" &&
-        params.action !== "dispatch_review" &&
-        params.action !== "record_review"
-      ) {
+      if (isChildThread && params.action === "update_review_policy") {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "cobyte_coordinator_route is restricted to the active main-session turn (subagents cannot mutate main-thread routing or review policies).",
+            "cobyte_coordinator_route review policy updates are restricted to the active main-session turn.",
         });
       }
       const threadId = caller.scope.thread.threadId;
@@ -505,6 +502,15 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           ),
         );
       const thread = records.thread;
+      const isL0Coordinator = isCoordinatorEligibleThread(thread);
+      const isL1SubCoordinator = isSubCoordinatorEligibleThread(thread);
+      if (isL1SubCoordinator && params.action === "record_review") {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Independent plan/delivery review recording is restricted to the L0 main coordinator thread.",
+        });
+      }
       const activeRun = ThreadManagementService.latestActiveRun(records);
       if (activeRun === undefined || activeRun.id !== caller.caller.activeRunId) {
         return yield* new OrchestratorMcpFailure({
@@ -1139,11 +1145,11 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
         };
       }
 
-      if (!isCoordinatorEligibleThread(thread) || thread.coordinatorMode?.enabled !== true) {
+      if ((!isL0Coordinator && !isL1SubCoordinator) || thread.coordinatorMode?.enabled !== true) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "cobyte_coordinator_route routing actions are only available in an active coordinator main thread.",
+            "cobyte_coordinator_route routing actions are only available in an active coordinator main thread or opted-in L1 sub-coordinator branch.",
         });
       }
       const mode: ThreadCoordinatorMode = thread.coordinatorMode;
@@ -1188,6 +1194,12 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             rationale: params.rationale ?? `Selected ${params.route} route.`,
             source: "model_auto",
             stageId: params.stageId,
+            ...(params.budgetConstraint === undefined
+              ? {}
+              : { budgetConstraint: params.budgetConstraint }),
+            ...(params.deadlineConstraint === undefined
+              ? {}
+              : { deadlineConstraint: params.deadlineConstraint }),
             planAuthorizedOnly: thread.interactionMode === "plan",
             now,
           }),
@@ -1222,6 +1234,13 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       }
 
       if (params.action === "handoff_stage" || params.action === "return_to_main") {
+        if (params.action === "handoff_stage" && thread.interactionMode === "plan") {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              'Cannot hand off an implementation stage while thread interactionMode is "plan" (plan-only authorization). Deliver the plan and wait for user approval before starting implementation.',
+          });
+        }
         if (!relayPermitted) {
           const hasActiveStageToReturn =
             params.action === "return_to_main" &&
@@ -1363,7 +1382,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               providers,
               projectId: thread.projectId,
               rootModelSelection: residentMain,
-              callerTier: "L0",
+              callerTier: isL1SubCoordinator ? "L1" : "L0",
               role: "execution",
               orchestrationCapableInstanceIds,
             });
