@@ -4887,7 +4887,7 @@ const make = Effect.gen(function* () {
           ? "child_report"
           : allowParentReply
             ? "parent_reply"
-            : isDirectParentToTaskChild
+            : isDirectParentToTaskChild && !triggeredByChildInterimOrQuestion
               ? "parent_to_child"
               : "send",
         callerAncestorThreadIds,
