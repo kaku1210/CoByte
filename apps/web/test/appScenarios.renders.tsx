@@ -294,8 +294,10 @@ it("app-stream-assistant-turn", async () => {
   expect(counted.components.ConversationTimeline).toBeLessThanOrEqual(3);
   expect(counted.components.UserTimelineRow).toBeUndefined();
   expect(counted.components.AssistantTimelineRow).toBe(STREAM_DELTAS);
-  // Each delta adds a paragraph; finished blocks keep their render.
-  expect(counted.components.MarkdownParagraph).toBe(STREAM_DELTAS);
+  const paragraphs = [..._app.container.querySelectorAll("p")]
+    .map((paragraph) => paragraph.textContent)
+    .filter((text) => /^word\d+$/.test(text));
+  expect(paragraphs).toEqual(Array.from({ length: STREAM_DELTAS }, (_, index) => `word${index}`));
   await report("app-stream-assistant-turn", [counted], { commits: false });
 });
 

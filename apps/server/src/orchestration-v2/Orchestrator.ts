@@ -6934,7 +6934,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...thread,
           projectId: command.targetProjectId,
-          sidebarProjectId: null,
+          ...(thread.sidebarProjectId && { sidebarProjectId: null }),
           worktreePath: null,
           branch: null,
           activeProviderThreadId: null,

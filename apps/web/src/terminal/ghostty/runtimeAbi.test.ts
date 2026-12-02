@@ -34,6 +34,15 @@ describe("vendored libghostty-vt WebAssembly", () => {
     expect(embeddedRevision).toBe(pinnedVersion.trim());
   });
 
+  it("imports the callback declared by the PTY trampoline source", async () => {
+    const module = await WebAssembly.compile(
+      decodeWasmDataUrl(writePtyWasmDataUrl).buffer as ArrayBuffer,
+    );
+    expect(WebAssembly.Module.imports(module)).toEqual([
+      { module: "env", name: "cobyte_write_pty", kind: "function" },
+    ]);
+  });
+
   it("routes terminal-generated replies through the shared callback table", async () => {
     const mainResult = await WebAssembly.instantiate(
       decodeWasmDataUrl(wasmDataUrl).buffer as ArrayBuffer,
