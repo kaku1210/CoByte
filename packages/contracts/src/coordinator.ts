@@ -455,6 +455,41 @@ export const CoordinatorReviewRecord = Schema.Struct({
 });
 export type CoordinatorReviewRecord = typeof CoordinatorReviewRecord.Type;
 
+export const ModelTierClass = Schema.Literals(["premium", "standard", "economy", "unknown"]);
+export type ModelTierClass = typeof ModelTierClass.Type;
+
+export const BillingModeResolutionSource = Schema.Literals([
+  "profile",
+  "plan_inference",
+  "provider_hint",
+  "unknown",
+]);
+export type BillingModeResolutionSource = typeof BillingModeResolutionSource.Type;
+
+export const CurrencyCode = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(16),
+  Schema.isPattern(/^[A-Z]{3,8}$/),
+);
+export type CurrencyCode = typeof CurrencyCode.Type;
+
+const NonNegativeFiniteRate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+
+/**
+ * Per-connection model rate snapshot (currency-aware, preserving custom cache read/write/1h pricing
+ * and rate version so identical model names across different channels stay accurately priced).
+ */
+export const ConnectionModelRateSnapshot = Schema.Struct({
+  currency: CurrencyCode.pipe(Schema.withDecodingDefault(Effect.succeed("USD"))),
+  inputCostPerMillionTokens: NonNegativeFiniteRate,
+  outputCostPerMillionTokens: NonNegativeFiniteRate,
+  cacheReadCostPerMillionTokens: Schema.optionalKey(NonNegativeFiniteRate),
+  cacheWriteCostPerMillionTokens: Schema.optionalKey(NonNegativeFiniteRate),
+  cacheWrite1hCostPerMillionTokens: Schema.optionalKey(NonNegativeFiniteRate),
+  rateVersion: Schema.optionalKey(TrimmedNonEmptyString),
+  effectiveFrom: Schema.optionalKey(IsoDateTime),
+});
+export type ConnectionModelRateSnapshot = typeof ConnectionModelRateSnapshot.Type;
+
 /**
  * Host-observed provider request accounting record for isolated text-only single-pass review calls,
  * including billed failures and explicit retries, projected once per distinct `attemptId` into
@@ -486,6 +521,16 @@ export const CoordinatorReviewAttemptAccountingRecord = Schema.Struct({
   startedAt: IsoDateTime,
   completedAt: Schema.NullOr(IsoDateTime),
   runId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  /** Frozen invocation-time accounting snapshot so later settings edits do not reprice historical review calls. */
+  canonicalModelAtInvocation: Schema.optional(TrimmedNonEmptyString),
+  tierClassAtInvocation: Schema.optional(ModelTierClass),
+  billingModeAtInvocation: Schema.optional(
+    Schema.Literals(["subscription", "pay_as_you_go", "hybrid", "unknown"]),
+  ),
+  billingModeSourceAtInvocation: Schema.optional(BillingModeResolutionSource),
+  billingAccountIdAtInvocation: Schema.optional(TrimmedNonEmptyString),
+  connectionRateSnapshot: Schema.optional(ConnectionModelRateSnapshot),
+  rateUnavailableAtInvocation: Schema.optional(Schema.Boolean),
 });
 export type CoordinatorReviewAttemptAccountingRecord =
   typeof CoordinatorReviewAttemptAccountingRecord.Type;

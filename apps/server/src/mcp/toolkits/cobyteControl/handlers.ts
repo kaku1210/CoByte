@@ -504,13 +504,6 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       const thread = records.thread;
       const isL0Coordinator = isCoordinatorEligibleThread(thread);
       const isL1SubCoordinator = isSubCoordinatorEligibleThread(thread);
-      if (isL1SubCoordinator && params.action === "record_review") {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message:
-            "Independent plan/delivery review recording is restricted to the L0 main coordinator thread.",
-        });
-      }
       const activeRun = ThreadManagementService.latestActiveRun(records);
       if (activeRun === undefined || activeRun.id !== caller.caller.activeRunId) {
         return yield* new OrchestratorMcpFailure({
@@ -1055,6 +1048,25 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               parsedSubagentVerdict.ok &&
               parsedSubagentVerdict.parsed.verdict === "pass"));
         const hostVerifiedRun = singlePassReceiptVerified || deepSubagentVerified;
+
+        if (isL1SubCoordinator) {
+          const terminalBranchSubagent =
+            matchedReceipt !== null &&
+            matchedSubagent !== null &&
+            reviewStatus === "blocked" &&
+            !isOrchestrationV2WorkActive(matchedSubagent.status);
+          if (
+            params.manualHandoff === true ||
+            matchedReceipt === null ||
+            (!hostVerifiedRun && !terminalBranchSubagent)
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "L1 sub-coordinators may only finalize host-verified review attempts dispatched on their own thread; manual or unverified milestone sign-off is restricted to the L0 main coordinator.",
+            });
+          }
+        }
 
         if (reviewStatus === "passed" && params.manualHandoff !== true && !hostVerifiedRun) {
           return yield* new OrchestratorMcpFailure({

@@ -9,24 +9,21 @@ import {
 } from "./baseSchemas.ts";
 import {
   AttemptModelEvidence,
+  BillingModeResolutionSource,
+  ConnectionModelRateSnapshot,
   CoordinatorExecutionRoute,
   CoordinatorStepKind,
   CoordinatorStrategy,
+  CurrencyCode,
   ModelObservationSource,
+  ModelTierClass,
 } from "./coordinator.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
-export const ModelTierClass = Schema.Literals(["premium", "standard", "economy", "unknown"]);
-export type ModelTierClass = typeof ModelTierClass.Type;
+export { BillingModeResolutionSource, ConnectionModelRateSnapshot, CurrencyCode, ModelTierClass };
 
 export const ModelAllowedRole = Schema.Literals(["execute", "plan", "review", "review_only"]);
 export type ModelAllowedRole = typeof ModelAllowedRole.Type;
-
-export const CurrencyCode = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(16),
-  Schema.isPattern(/^[A-Z]{3,8}$/),
-);
-export type CurrencyCode = typeof CurrencyCode.Type;
 
 export const CurrencyAmount = Schema.Struct({
   currency: CurrencyCode,
@@ -45,22 +42,6 @@ export const ExchangeRateSnapshot = Schema.Struct({
 export type ExchangeRateSnapshot = typeof ExchangeRateSnapshot.Type;
 
 const NonNegativeFinite = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
-
-/**
- * Per-connection model rate snapshot (currency-aware, preserving custom cache read/write/1h pricing
- * and rate version so identical model names across different channels stay accurately priced).
- */
-export const ConnectionModelRateSnapshot = Schema.Struct({
-  currency: CurrencyCode.pipe(Schema.withDecodingDefault(Effect.succeed("USD"))),
-  inputCostPerMillionTokens: NonNegativeFinite,
-  outputCostPerMillionTokens: NonNegativeFinite,
-  cacheReadCostPerMillionTokens: Schema.optionalKey(NonNegativeFinite),
-  cacheWriteCostPerMillionTokens: Schema.optionalKey(NonNegativeFinite),
-  cacheWrite1hCostPerMillionTokens: Schema.optionalKey(NonNegativeFinite),
-  rateVersion: Schema.optionalKey(TrimmedNonEmptyString),
-  effectiveFrom: Schema.optionalKey(IsoDateTime),
-});
-export type ConnectionModelRateSnapshot = typeof ConnectionModelRateSnapshot.Type;
 
 /**
  * Settings-configured profile per `providerInstanceId:model` (or `providerInstanceId:*`) classifying

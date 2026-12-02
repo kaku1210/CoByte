@@ -31,6 +31,7 @@ import {
   type ServerSettings,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import {
   AI_REVIEW_PROTOCOL_REVISION,
   buildReviewIdentity,
@@ -1266,6 +1267,42 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         };
       }
 
+      const reviewInvocationSnapshot = captureInvocationAccountingSnapshot({
+        providerInstanceId: targetResolution.resolvedBinding.instanceId,
+        model: targetResolution.resolvedBinding.model,
+        providers: input.providers,
+        modelProfiles: input.settings.coordinatorModelProfiles,
+        billingPlans: Object.values(input.settings.usageBillingPlans),
+        timestampMs: DateTime.toEpochMillis(input.now),
+      });
+      const frozenReviewAccountingFields = {
+        ...(reviewInvocationSnapshot.canonicalModelAtInvocation === undefined
+          ? {}
+          : { canonicalModelAtInvocation: reviewInvocationSnapshot.canonicalModelAtInvocation }),
+        ...(reviewInvocationSnapshot.tierClassAtInvocation === undefined
+          ? {}
+          : { tierClassAtInvocation: reviewInvocationSnapshot.tierClassAtInvocation }),
+        ...(reviewInvocationSnapshot.billingModeAtInvocation === undefined
+          ? {}
+          : { billingModeAtInvocation: reviewInvocationSnapshot.billingModeAtInvocation }),
+        ...(reviewInvocationSnapshot.billingModeSourceAtInvocation === undefined
+          ? {}
+          : {
+              billingModeSourceAtInvocation: reviewInvocationSnapshot.billingModeSourceAtInvocation,
+            }),
+        ...(reviewInvocationSnapshot.billingAccountIdAtInvocation === undefined
+          ? {}
+          : {
+              billingAccountIdAtInvocation: reviewInvocationSnapshot.billingAccountIdAtInvocation,
+            }),
+        ...(reviewInvocationSnapshot.connectionRateSnapshot === undefined
+          ? {}
+          : { connectionRateSnapshot: reviewInvocationSnapshot.connectionRateSnapshot }),
+        ...(reviewInvocationSnapshot.rateUnavailableAtInvocation === undefined
+          ? {}
+          : { rateUnavailableAtInvocation: reviewInvocationSnapshot.rateUnavailableAtInvocation }),
+      };
+
       const callResult = yield* Effect.result(
         input.singlePassTransport.runIsolated({
           instanceId: targetResolution.resolvedBinding.instanceId,
@@ -1309,6 +1346,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           startedAt: nowIso,
           completedAt,
           ...(input.activeRun ? { runId: input.activeRun.id } : {}),
+          ...frozenReviewAccountingFields,
         };
         const failedRecord: CoordinatorReviewRecord = {
           ...pendingRecord,
@@ -1387,6 +1425,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         startedAt: nowIso,
         completedAt,
         ...(input.activeRun ? { runId: input.activeRun.id } : {}),
+        ...frozenReviewAccountingFields,
       };
 
       if (!parsedReply.ok) {

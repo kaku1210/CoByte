@@ -20,6 +20,7 @@ import {
   buildFamilyTaskAccounting,
   type FamilyThreadAccountingRecords,
 } from "./taskAccounting.ts";
+import { UsageAggregator } from "./usageAggregation.ts";
 import type { RateTable } from "./usagePricing.ts";
 
 const ROOT_THREAD_ID = ThreadId.make("thread:root-1");
@@ -626,5 +627,486 @@ describe("taskAccounting regression fixes (B1c, B2, M2, M3)", () => {
     expect(taskCancelled.duration.terminalState).toBe("cancelled");
     expect(taskCancelled.allTokens.totalTokens).toBe(500);
     expect(taskCancelled.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 0.05 }]);
+  });
+
+  it("Astra High #2/#4/#5: merges streaming->terminal actuals, isolates connection identity, flags shared ambiguity, and ignores expired plans", () => {
+    const CNY = "CNY" as CurrencyCode;
+    const claudeA = ProviderInstanceId.make("claude-usd");
+    const claudeB = ProviderInstanceId.make("claude-cny");
+    const providers: ReadonlyArray<ServerProvider> = [
+      { ...PROVIDER, instanceId: claudeA, driver: ProviderDriverKind.make("claudeAgent") },
+      { ...PROVIDER, instanceId: claudeB, driver: ProviderDriverKind.make("claudeAgent") },
+    ];
+    const expiredPlan: BillingCyclePlanRecord = {
+      planRecordId: "plan-expired-sep",
+      billingAccountId: "acct-sub-old",
+      providerInstanceIds: [claudeA],
+      planLabel: "September Sub (Expired)",
+      periodStart: IsoDateTime.make("2026-09-01T00:00:00.000Z"),
+      periodEnd: IsoDateTime.make("2026-09-30T23:59:59.000Z"),
+      currency: USD,
+      paidAmount: 20,
+      status: "verified",
+    };
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorModelProfiles: {
+        [`${claudeA}:claude-sonnet-4`]: {
+          providerInstanceId: claudeA,
+          model: "claude-sonnet-4",
+          tierClass: "standard" as const,
+          allowedRoles: ["execute" as const],
+          reviewOnly: false,
+          billingMode: "unknown" as const,
+          billingAccountId: "acct-usd",
+          rate: { currency: USD, inputCostPerMillionTokens: 10, outputCostPerMillionTokens: 20 },
+        },
+        [`${claudeB}:claude-sonnet-4`]: {
+          providerInstanceId: claudeB,
+          model: "claude-sonnet-4",
+          tierClass: "standard" as const,
+          allowedRoles: ["execute" as const],
+          reviewOnly: false,
+          billingMode: "pay_as_you_go" as const,
+          billingAccountId: "acct-cny",
+          rate: { currency: CNY, inputCostPerMillionTokens: 100, outputCostPerMillionTokens: 200 },
+        },
+      },
+    };
+
+    // High #2: Streaming record (reportedCostUsd: null) followed by terminal record (reportedCostUsd: 1.75)
+    // must be merged and retained in aggregated.acceptedRecords even when apiEquivalent is toggled on!
+    const aggregator = new UsageAggregator({
+      timeZone: "UTC",
+      sinceDay: "2026-10-01",
+      untilDay: "2026-10-31",
+      rates: EMPTY_RATES,
+      apiEquivalent: true,
+      retainAcceptedRecords: true,
+    });
+    const octTs = Date.parse("2026-10-15T12:00:00.000Z");
+    aggregator.add(
+      {
+        provider: "claude",
+        sessionId: "s-term",
+        model: "claude-sonnet-4",
+        timestampMs: octTs,
+        dedupeKey: "req-stream-term",
+        totals: {
+          uncachedInputTokens: 100,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 10,
+          reasoningTokens: 0,
+        },
+        speed: "standard",
+        reportedCostUsd: null,
+      },
+      "/dir-a",
+      [claudeA],
+    );
+    aggregator.add(
+      {
+        provider: "claude",
+        sessionId: "s-term",
+        model: "claude-sonnet-4",
+        timestampMs: octTs + 2_000,
+        dedupeKey: "req-stream-term",
+        totals: {
+          uncachedInputTokens: 1_000,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 200,
+          reasoningTokens: 0,
+        },
+        speed: "standard",
+        reportedCostUsd: 1.75,
+      },
+      "/dir-a",
+      [claudeA],
+    );
+    // High #4 + High #5: Record on claudeA in October (AFTER expired September plan) -> priced at USD rate ($1.00)!
+    aggregator.add(
+      {
+        provider: "claude",
+        sessionId: "s-a",
+        model: "claude-sonnet-4",
+        timestampMs: octTs + 5_000,
+        dedupeKey: "req-a-oct",
+        totals: {
+          uncachedInputTokens: 100_000,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+        speed: "standard",
+        reportedCostUsd: null,
+      },
+      "/dir-a",
+      [claudeA],
+    );
+    // High #4: Record on claudeB -> priced at CNY rate (¥10.00), NOT claudeA's USD rate!
+    aggregator.add(
+      {
+        provider: "claude",
+        sessionId: "s-b",
+        model: "claude-sonnet-4",
+        timestampMs: octTs + 6_000,
+        dedupeKey: "req-b-oct",
+        totals: {
+          uncachedInputTokens: 100_000,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+        speed: "standard",
+        reportedCostUsd: null,
+      },
+      "/dir-b",
+      [claudeB],
+    );
+
+    const finished = aggregator.finish();
+    const actuals = buildEnvironmentBillingPeriodActuals({
+      billingPlans: [expiredPlan],
+      buckets: finished.buckets,
+      actualChargeRecords: finished.acceptedRecords,
+      settings,
+      providers,
+    });
+    // USD = $20 (expired plan record) + $1.75 (terminal reportedCost) + $1.00 (claudeA Oct estimate) = $22.75
+    // CNY = ¥10.00 (claudeB Oct estimate)
+    expect(actuals.billingPeriodActuals.totalActualByCurrency).toEqual([
+      { currency: CNY, amount: 10 },
+      { currency: USD, amount: 22.75 },
+    ]);
+
+    // High #4 shared-source ambiguity: when two conflicting connections share one source,
+    // refuse arbitrary first-profile pricing and record "ambiguous_connection_rate".
+    const ambiguous = buildEnvironmentBillingPeriodActuals({
+      billingPlans: [],
+      buckets: [],
+      actualChargeRecords: [
+        {
+          record: {
+            provider: "claude",
+            sessionId: "s-shared",
+            model: "claude-sonnet-4",
+            timestampMs: octTs,
+            dedupeKey: "req-shared",
+            totals: {
+              uncachedInputTokens: 100_000,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+              reasoningTokens: 0,
+            },
+            speed: "standard",
+            reportedCostUsd: null,
+          },
+          instanceIds: [claudeA, claudeB],
+        },
+      ],
+      settings,
+      providers,
+    });
+    expect(ambiguous.billingPeriodActuals.totalActualByCurrency).toEqual([]);
+    expect(ambiguous.billingPeriodActuals.unknownReasons).toContain("ambiguous_connection_rate");
+  });
+
+  it("Astra High #3/#7 & Medium #8/#11/#12: plan-inference yields to API evidence, frozen review snapshots hold across edits, post-cancel beats future pre-start slack, and overlapping parent/child critical path is exact", () => {
+    const min = 60_000;
+    const t0 = Date.parse("2026-10-15T10:00:00.000Z");
+    const pt = ProviderThreadId.make("pt:astra-regressions");
+    const runCancelId = RunId.make("run:cancel-a");
+    const runFutureId = RunId.make("run:future-b");
+    const runParentId = RunId.make("run:overlap-parent");
+    const runChildId = RunId.make("run:overlap-child");
+    const childThreadId = ThreadId.make("thread:overlap-child");
+    const attCancel = RunAttemptId.make("att:cancel-a");
+    const attFuture = RunAttemptId.make("att:future-b");
+    const attParent = RunAttemptId.make("att:overlap-parent");
+    const attChild = RunAttemptId.make("att:overlap-child");
+
+    const activePlan: BillingCyclePlanRecord = {
+      planRecordId: "plan-oct-active",
+      billingAccountId: "acct-sub-oct",
+      providerInstanceIds: [INSTANCE_ID],
+      planLabel: "October Sub",
+      periodStart: IsoDateTime.make("2026-10-01T00:00:00.000Z"),
+      periodEnd: IsoDateTime.make("2026-10-31T23:59:59.000Z"),
+      currency: USD,
+      paidAmount: 20,
+      status: "verified",
+    };
+
+    const rootEntry: FamilyThreadAccountingRecords = {
+      thread: {
+        id: ROOT_THREAD_ID,
+        title: "Astra regressions root",
+        createdAt: DateTime.makeUnsafe(t0),
+        coordinatorMode: {
+          enabled: true,
+          templateId: "default" as never,
+          strategy: "background_split",
+          activeTaskId: "task:overlap",
+          reviewAttempts: [
+            {
+              attemptId: "rev-att-frozen",
+              attemptOrdinal: 1,
+              reviewId: "rev-1",
+              taskId: "task:overlap",
+              stage: "delivery",
+              method: "single_turn",
+              providerInstanceId: INSTANCE_ID,
+              requestedBinding: { instanceId: INSTANCE_ID, model: "modelA" },
+              dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+              observedModel: "modelA",
+              observedRawModel: "modelA",
+              observationSource: "provider_usage_record",
+              providerRequestId: "req-rev-1",
+              usageAvailable: true,
+              usage: {
+                uncachedInputTokens: 1_000_000,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: 0,
+                reasoningTokens: 0,
+                reportedCostUsd: null,
+              },
+              status: "completed",
+              startedAt: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(t0))),
+              completedAt: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(t0 + 1_000))),
+              // Frozen at invocation: economy + $1/M rate (settings later mutated to $99/M!)
+              canonicalModelAtInvocation: "modelA",
+              tierClassAtInvocation: "economy",
+              billingModeAtInvocation: "pay_as_you_go",
+              billingModeSourceAtInvocation: "profile",
+              billingAccountIdAtInvocation: "acct-rev-frozen",
+              connectionRateSnapshot: {
+                currency: USD,
+                inputCostPerMillionTokens: 1,
+                outputCostPerMillionTokens: 2,
+                rateVersion: "rev-frozen-v1",
+              },
+            },
+          ],
+        },
+        lineage: { rootThreadId: ROOT_THREAD_ID, parentThreadId: null, kind: "root" } as never,
+      },
+      runs: [
+        // Turn A cancelled at t0 + 10s; Turn B starts at t0 + 40s (30s later).
+        // Delayed flush at t0 + 39s (29s after cancel, 1s BEFORE Turn B starts!) must go to Turn A!
+        {
+          id: runCancelId,
+          ordinal: 1,
+          status: "cancelled",
+          coordinatorTaskId: "task:cancel-vs-future",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0),
+          startedAt: DateTime.makeUnsafe(t0),
+          workStartedAt: DateTime.makeUnsafe(t0),
+          completedAt: DateTime.makeUnsafe(t0 + 10_000),
+        } as never,
+        {
+          id: runFutureId,
+          ordinal: 2,
+          status: "completed",
+          coordinatorTaskId: "task:future-turn",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0 + 40_000),
+          startedAt: DateTime.makeUnsafe(t0 + 40_000),
+          workStartedAt: DateTime.makeUnsafe(t0 + 40_000),
+          completedAt: DateTime.makeUnsafe(t0 + 50_000),
+        } as never,
+        // Overlapping parent [t0 + 5m, t0 + 15m] + child [t0 + 7m, t0 + 17m] + idle gap until t0 + 25m
+        {
+          id: runParentId,
+          ordinal: 3,
+          status: "completed",
+          coordinatorTaskId: "task:overlap",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0 + 5 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 5 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 5 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 15 * min),
+        } as never,
+      ],
+      attempts: [
+        {
+          id: attCancel,
+          runId: runCancelId,
+          attemptOrdinal: 1,
+          status: "cancelled",
+          startedAt: DateTime.makeUnsafe(t0),
+          completedAt: DateTime.makeUnsafe(t0 + 10_000),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+          // Frozen via plan_inference as "subscription" -> must yield to explicit API billing evidence!
+          canonicalModelAtInvocation: "modelA",
+          billingModeAtInvocation: "subscription",
+          billingModeSourceAtInvocation: "plan_inference",
+          billingAccountIdAtInvocation: "acct-sub-oct",
+        } as never,
+        {
+          id: attFuture,
+          runId: runFutureId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 40_000),
+          completedAt: DateTime.makeUnsafe(t0 + 50_000),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+        } as never,
+        {
+          id: attParent,
+          runId: runParentId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 5 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 15 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+        } as never,
+      ],
+      providerThreads: [
+        { id: pt, driver: "codex", nativeThreadRef: { nativeId: "sess-astra" } } as never,
+      ],
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("turn:cancel-a"),
+          providerThreadId: pt,
+          runAttemptId: attCancel,
+          ordinal: 1,
+          status: "cancelled",
+          startedAt: DateTime.makeUnsafe(t0),
+          completedAt: DateTime.makeUnsafe(t0 + 10_000),
+        } as never,
+        {
+          id: ProviderTurnId.make("turn:future-b"),
+          providerThreadId: pt,
+          runAttemptId: attFuture,
+          ordinal: 2,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 40_000),
+          completedAt: DateTime.makeUnsafe(t0 + 50_000),
+        } as never,
+      ],
+      subagents: [
+        {
+          id: "sub-overlap",
+          runId: runParentId,
+          childThreadId,
+          coordinatorTaskId: "task:overlap",
+        } as never,
+      ],
+      nodes: [],
+      runtimeRequests: [],
+    };
+
+    const childEntry: FamilyThreadAccountingRecords = {
+      thread: {
+        id: childThreadId,
+        title: "Overlap child",
+        createdAt: DateTime.makeUnsafe(t0 + 7 * min),
+        coordinatorMode: undefined,
+        lineage: { rootThreadId: ROOT_THREAD_ID, parentThreadId: ROOT_THREAD_ID } as never,
+      },
+      runs: [
+        {
+          id: runChildId,
+          ordinal: 1,
+          status: "completed",
+          coordinatorTaskId: "task:overlap",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelB" },
+          requestedAt: DateTime.makeUnsafe(t0 + 7 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 7 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 7 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 17 * min),
+        } as never,
+      ],
+      attempts: [
+        {
+          id: attChild,
+          runId: runChildId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 7 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 17 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelB" },
+        } as never,
+      ],
+      providerThreads: [],
+      providerTurns: [],
+      subagents: [],
+      nodes: [],
+      runtimeRequests: [],
+    };
+
+    const mutatedSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      usageBillingPlans: { [activePlan.planRecordId]: activePlan },
+      coordinatorModelProfiles: {
+        [`${INSTANCE_ID}:modelA`]: {
+          providerInstanceId: INSTANCE_ID,
+          model: "modelA",
+          tierClass: "premium" as const,
+          allowedRoles: ["execute" as const],
+          reviewOnly: false,
+          billingMode: "unknown" as const,
+          rate: {
+            currency: USD,
+            inputCostPerMillionTokens: 99,
+            outputCostPerMillionTokens: 99,
+            rateVersion: "later-v99",
+          },
+        },
+      },
+    };
+
+    const summary = buildFamilyTaskAccounting({
+      rootThreadId: ROOT_THREAD_ID,
+      familyThreads: [rootEntry, childEntry],
+      transcriptRecords: [
+        {
+          provider: "codex",
+          sessionId: "sess-astra",
+          model: "modelA",
+          billingProvider: "openai-api",
+          timestampMs: t0 + 39_000, // 29s after cancel A, 1s before Turn B starts!
+          dedupeKey: "req-delayed-cancel",
+          totals: {
+            uncachedInputTokens: 600,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 150,
+            reasoningTokens: 0,
+          },
+          speed: "standard",
+          reportedCostUsd: 0.35,
+        },
+      ],
+      settings: mutatedSettings,
+      providers: [PROVIDER],
+      rateTable: EMPTY_RATES,
+      priceOverrides: EMPTY_RATES,
+      modelAliases: new Map(),
+      nowMs: t0 + 25 * min,
+    });
+
+    const cancelTask = summary.tasks.find((t) => t.taskId === "task:cancel-vs-future")!;
+    const futureTask = summary.tasks.find((t) => t.taskId === "task:future-turn")!;
+    const overlapTask = summary.tasks.find((t) => t.taskId === "task:overlap")!;
+
+    // Medium #11: delayed cancel flush belongs to cancelTask, NOT futureTask!
+    expect(cancelTask.allTokens.totalTokens).toBe(750);
+    expect(futureTask.allTokens.totalTokens).toBe(0);
+    // High #3: plan_inference subscription yielded to explicit API billing evidence ($0.35)!
+    expect(cancelTask.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 0.35 }]);
+    // Medium #8: frozen review snapshot used $1/M (=$1.00) and economy tier, NOT mutated $99/M or premium!
+    expect(overlapTask.economyTokens.totalTokens).toBe(1_000_000);
+    expect(overlapTask.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 1 }]);
+    expect(overlapTask.cost.rateVersions).toEqual(["rev-frozen-v1"]);
+    // Medium #12: parent [5m, 15m] + child [7m, 17m] -> critical path is 12m (NOT 20m), even with E2E = 17m!
+    expect(overlapTask.duration.criticalPathMs).toBe(12 * min);
   });
 });

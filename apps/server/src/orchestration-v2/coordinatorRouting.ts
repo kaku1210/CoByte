@@ -31,6 +31,7 @@ import {
   type OrchestrationV2TurnItem,
   type ProviderInteractionMode,
   type RunId,
+  type ServerProvider,
   type ServerSettings,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
@@ -241,6 +242,12 @@ export function buildCoordinatorRunMetadata(input: {
 export function buildInitialAttemptTargetFields(input: {
   readonly modelSelection: ModelSelection;
   readonly metadata: CoordinatorRunMetadata;
+  readonly canonicalModel?: string | undefined;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly modelAliases?:
+    | Readonly<Record<string, string>>
+    | ReadonlyMap<string, string>
+    | undefined;
   readonly settings?:
     | Pick<ServerSettings, "coordinatorModelProfiles" | "usageBillingPlans">
     | undefined;
@@ -250,10 +257,13 @@ export function buildInitialAttemptTargetFields(input: {
   | "expectedTarget"
   | "expectedTargetSource"
   | "dispatchedTarget"
+  | "canonicalModelAtInvocation"
   | "tierClassAtInvocation"
   | "billingModeAtInvocation"
+  | "billingModeSourceAtInvocation"
   | "billingAccountIdAtInvocation"
   | "connectionRateSnapshot"
+  | "rateUnavailableAtInvocation"
 > {
   const snapshot =
     input.settings === undefined
@@ -261,6 +271,9 @@ export function buildInitialAttemptTargetFields(input: {
       : captureInvocationAccountingSnapshot({
           providerInstanceId: input.modelSelection.instanceId,
           model: input.modelSelection.model,
+          ...(input.canonicalModel === undefined ? {} : { canonicalModel: input.canonicalModel }),
+          ...(input.providers === undefined ? {} : { providers: input.providers }),
+          ...(input.modelAliases === undefined ? {} : { modelAliases: input.modelAliases }),
           modelProfiles: input.settings.coordinatorModelProfiles,
           billingPlans: Object.values(input.settings.usageBillingPlans),
           timestampMs: input.timestampMs,
@@ -273,18 +286,27 @@ export function buildInitialAttemptTargetFields(input: {
       ? {}
       : { expectedTargetSource: input.metadata.expectedTargetSource }),
     dispatchedTarget: input.modelSelection,
+    ...(snapshot?.canonicalModelAtInvocation === undefined
+      ? {}
+      : { canonicalModelAtInvocation: snapshot.canonicalModelAtInvocation }),
     ...(snapshot?.tierClassAtInvocation === undefined
       ? {}
       : { tierClassAtInvocation: snapshot.tierClassAtInvocation }),
     ...(snapshot?.billingModeAtInvocation === undefined
       ? {}
       : { billingModeAtInvocation: snapshot.billingModeAtInvocation }),
+    ...(snapshot?.billingModeSourceAtInvocation === undefined
+      ? {}
+      : { billingModeSourceAtInvocation: snapshot.billingModeSourceAtInvocation }),
     ...(snapshot?.billingAccountIdAtInvocation === undefined
       ? {}
       : { billingAccountIdAtInvocation: snapshot.billingAccountIdAtInvocation }),
     ...(snapshot?.connectionRateSnapshot === undefined
       ? {}
       : { connectionRateSnapshot: snapshot.connectionRateSnapshot }),
+    ...(snapshot?.rateUnavailableAtInvocation === undefined
+      ? {}
+      : { rateUnavailableAtInvocation: snapshot.rateUnavailableAtInvocation }),
   };
 }
 

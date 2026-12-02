@@ -14,6 +14,7 @@ import {
   RunId,
   ThreadId,
   type CoordinatorAuthorizedRepairGrant,
+  type CurrencyCode,
   type ServerProvider,
   type ServerSettings,
   type TextGeneratorConfig,
@@ -1615,6 +1616,97 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         expect(secondDeepJoin.joinedInFlight).toBe(true);
         expect(secondDeepJoin.providerCalls).toBe(0);
         expect(deepSpawnCount).toBe(1);
+      }),
+  );
+
+  effectIt.effect(
+    "Astra Medium #8: persists invocation-time tier/rate/rateUnavailable snapshot on isolated single-pass review attempts",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-02T11:00:00.000Z");
+        const USD = "USD" as CurrencyCode;
+        let persistedMode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: ThreadId.make("thread:review-snap-1"),
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: null,
+          },
+          deliveryReview: "single_turn",
+        });
+        const settingsWithRate = {
+          ...makeSettings(),
+          coordinatorModelProfiles: {
+            [`${FABLE_ID}:gpt-5.4-mini`]: {
+              providerInstanceId: FABLE_ID,
+              model: "gpt-5.4-mini",
+              tierClass: "economy" as const,
+              allowedRoles: ["review_only" as const],
+              reviewOnly: true,
+              billingMode: "pay_as_you_go" as const,
+              billingAccountId: "acct-fable-v1",
+              rate: {
+                currency: USD,
+                inputCostPerMillionTokens: 2,
+                outputCostPerMillionTokens: 8,
+                rateVersion: "fable-v1",
+              },
+            },
+          },
+        };
+        const out = yield* dispatchAiReview({
+          thread: {
+            id: ThreadId.make("thread:review-snap-1"),
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: persistedMode,
+          },
+          settings: settingsWithRate,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "snap-scope",
+          question: "Check frozen review pricing",
+          manifestInputs: [{ ref: "a.ts", content: "v1" }],
+          now,
+          singlePassTransport: {
+            runIsolated: () =>
+              Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Looks solid.",
+                  findings: [],
+                  covered_criteria: ["criteria"],
+                  limitations: [],
+                  inspected_dependencies: [],
+                  next_action: "Proceed.",
+                }),
+                observedModel: "gpt-5.4-mini",
+                providerRequestId: "req-review-snap-1",
+                finishReason: "stop",
+                usage: {
+                  uncachedInputTokens: 500_000,
+                  cachedInputTokens: 0,
+                  cacheCreationTokens: 0,
+                  outputTokens: 125_000,
+                  reasoningTokens: 0,
+                  reportedCostUsd: null,
+                },
+              }),
+          },
+          readLatestMode: () => Effect.succeed(persistedMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              persistedMode = next;
+            }),
+        });
+        expect(out.decision).toBe("dispatched");
+        const attempt = persistedMode.reviewAttempts?.at(-1);
+        expect(attempt?.tierClassAtInvocation).toBe("economy");
+        expect(attempt?.billingModeAtInvocation).toBe("pay_as_you_go");
+        expect(attempt?.billingModeSourceAtInvocation).toBe("profile");
+        expect(attempt?.billingAccountIdAtInvocation).toBe("acct-fable-v1");
+        expect(attempt?.connectionRateSnapshot?.rateVersion).toBe("fable-v1");
       }),
   );
 });

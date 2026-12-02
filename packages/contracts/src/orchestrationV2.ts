@@ -51,13 +51,15 @@ import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import {
   AttemptModelEvidence,
+  BillingModeResolutionSource,
+  ConnectionModelRateSnapshot,
   CoordinatorExecutionRoute,
   CoordinatorStepKind,
   ModelObservationSource,
   ModelTargetOrigin,
+  ModelTierClass,
   ThreadCoordinatorMode,
 } from "./coordinator.ts";
-import { ConnectionModelRateSnapshot, ModelTierClass } from "./usageAccounting.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -999,12 +1001,15 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
   dispatchedTarget: Schema.optional(ModelSelection),
   modelEvidence: Schema.optional(AttemptModelEvidence),
   /** Invocation-time model tier and channel rate snapshots so later settings edits do not rewrite history. */
+  canonicalModelAtInvocation: Schema.optional(TrimmedNonEmptyString),
   tierClassAtInvocation: Schema.optional(ModelTierClass),
   billingModeAtInvocation: Schema.optional(
     Schema.Literals(["subscription", "pay_as_you_go", "hybrid", "unknown"]),
   ),
+  billingModeSourceAtInvocation: Schema.optional(BillingModeResolutionSource),
   billingAccountIdAtInvocation: Schema.optional(TrimmedNonEmptyString),
   connectionRateSnapshot: Schema.optional(ConnectionModelRateSnapshot),
+  rateUnavailableAtInvocation: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 

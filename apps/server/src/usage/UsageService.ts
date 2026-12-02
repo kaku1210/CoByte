@@ -1395,6 +1395,11 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       savedEstimatePricingKey = estimatePricingKey;
     }
 
+    const collectEnvironmentActuals =
+      taskAccountingContext === undefined &&
+      input.threadId === undefined &&
+      (Object.keys(settings.usageBillingPlans).length > 0 || input.includeTaskAccounting === true);
+
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -1433,6 +1438,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       ...(input.sessionScopes === undefined ? {} : { sessionScopes: input.sessionScopes }),
       ...(input.apiEquivalent === undefined ? {} : { apiEquivalent: input.apiEquivalent }),
+      ...(collectEnvironmentActuals ? { retainAcceptedRecords: true } : {}),
     });
 
     let resolvedAny = false;
@@ -1478,11 +1484,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     const crossFileSessions = sharedSessions(sharedSessionProviders, filesByDir.flat());
     const subscriptionSources: SubscriptionUsageSource[] = [];
     const familyTranscriptRecords: UsageRecord[] = [];
-    const environmentActualChargeRecords: UsageRecord[] = [];
-    const collectEnvironmentActuals =
-      taskAccountingContext === undefined &&
-      input.threadId === undefined &&
-      (Object.keys(settings.usageBillingPlans).length > 0 || input.includeTaskAccounting === true);
 
     for (const [
       index,
@@ -1534,7 +1535,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          const recordCounted = aggregator.add(usageRecord, dir);
+          const recordCounted = aggregator.add(usageRecord, dir, scannedDirs[index]!.instanceIds);
           if (recordCounted) {
             counted = true;
             if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
@@ -1547,9 +1548,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
             )
           ) {
             familyTranscriptRecords.push(usageRecord);
-          }
-          if (collectEnvironmentActuals && recordCounted) {
-            environmentActualChargeRecords.push(usageRecord);
           }
           if (includeSubscriptionEstimates) {
             estimateRecords.push(usageRecord);
@@ -1709,13 +1707,11 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
               ? {}
               : { partialCoverageReasons: taskAccountingContext.partialCoverageReasons }),
           })
-        : input.threadId === undefined &&
-            (Object.keys(settings.usageBillingPlans).length > 0 ||
-              input.includeTaskAccounting === true)
+        : collectEnvironmentActuals
           ? buildEnvironmentBillingPeriodActuals({
               billingPlans: Object.values(settings.usageBillingPlans),
               buckets: aggregated.buckets,
-              actualChargeRecords: environmentActualChargeRecords,
+              actualChargeRecords: aggregated.acceptedRecords ?? [],
               settings,
               providers,
             })

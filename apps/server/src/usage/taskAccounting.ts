@@ -2,6 +2,8 @@ import {
   IsoDateTime,
   resolveThreadCoordinatorStrategy,
   type BillingCyclePlanRecord,
+  type BillingModeResolutionSource,
+  type ConnectionModelRateSnapshot,
   type CoordinatorExecutionRoute,
   type CoordinatorModelProfile,
   type CoordinatorStepKind,
@@ -17,7 +19,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type RunId,
   type ServerProvider,
   type ServerSettings,
@@ -45,7 +47,11 @@ import {
 } from "@cobyte/shared/coordinatorEvidence";
 import type { UsageRecord } from "@cobyte/provider-core/server/usage";
 import * as DateTime from "effect/DateTime";
-import { mergeUsageCopies, smallestGrokCopy } from "./usageAggregation.ts";
+import {
+  mergeUsageCopies,
+  smallestGrokCopy,
+  type AggregatedUsageRecord,
+} from "./usageAggregation.ts";
 import { priceUsage, type RateTable } from "./usagePricing.ts";
 
 export interface FamilyThreadAccountingRecords {
@@ -135,16 +141,31 @@ function findMatchingPlanForInstance(
   );
   if (candidates.length === 0) return undefined;
   if (timestampMs !== null) {
-    const inPeriod = candidates.find((plan) => {
+    return candidates.find((plan) => {
       const start = Date.parse(plan.periodStart);
       const end = Date.parse(plan.periodEnd);
       return (
         Number.isFinite(start) && Number.isFinite(end) && timestampMs >= start && timestampMs <= end
       );
     });
-    if (inPeriod !== undefined) return inPeriod;
   }
   return candidates[0];
+}
+
+function isExplicitApiBillingProvider(billingProvider: string | undefined): boolean {
+  const hint = billingProvider?.toLowerCase();
+  if (hint === undefined) return false;
+  if (hint.includes("sub") || hint.includes("oauth") || hint.includes("plan")) {
+    return false;
+  }
+  return (
+    hint.includes("api") ||
+    hint.includes("bedrock") ||
+    hint.includes("vertex") ||
+    hint.includes("foundry") ||
+    hint.includes("overage") ||
+    hint.includes("payg")
+  );
 }
 
 function lookupProfileForAttempt(
@@ -170,13 +191,16 @@ function resolveAttemptBillingContext(input: {
   readonly providerInstanceId: ProviderInstanceId;
   readonly model: string | null;
   readonly billingProvider?: string | undefined;
+  readonly reportedCostUsd?: number | null | undefined;
   readonly timestampMs: number | null;
   readonly settings: ServerSettings;
   readonly providerByInstanceId: ReadonlyMap<ProviderInstanceId, ServerProvider>;
 }): {
   readonly billingMode: "subscription" | "pay_as_you_go" | "hybrid" | "unknown";
+  readonly billingModeSource: BillingModeResolutionSource;
   readonly billingAccountId: string | null;
   readonly matchedPlan: BillingCyclePlanRecord | undefined;
+  readonly explicitApiEvidence: boolean;
 } {
   const profile = lookupProfileForAttempt(
     input.providerInstanceId,
@@ -189,6 +213,13 @@ function resolveAttemptBillingContext(input: {
     input.timestampMs,
   );
   const provider = input.providerByInstanceId.get(input.providerInstanceId);
+  const hasPositiveReportedCost =
+    input.reportedCostUsd !== undefined &&
+    input.reportedCostUsd !== null &&
+    Number.isFinite(input.reportedCostUsd) &&
+    input.reportedCostUsd > 0;
+  const explicitApiEvidence =
+    hasPositiveReportedCost || isExplicitApiBillingProvider(input.billingProvider);
   const billingAccountId =
     profile?.billingAccountId ??
     matchedPlan?.billingAccountId ??
@@ -196,36 +227,68 @@ function resolveAttemptBillingContext(input: {
     `${input.providerInstanceId}`;
 
   if (profile !== undefined && profile.billingMode !== "unknown") {
-    return { billingMode: profile.billingMode, billingAccountId, matchedPlan };
+    return {
+      billingMode: profile.billingMode,
+      billingModeSource: "profile",
+      billingAccountId,
+      matchedPlan,
+      explicitApiEvidence,
+    };
   }
 
-  // Native billing provider hints (e.g. direct API vs subscription OAuth) take precedence over defaults.
+  // Request-specific API billing evidence (reported cost or API billingProvider hint) takes
+  // precedence over plan-membership inference when no profile explicitly locked subscription mode.
   const billingHint = input.billingProvider?.toLowerCase();
-  if (billingHint !== undefined) {
-    if (
-      billingHint.includes("api") ||
-      billingHint.includes("bedrock") ||
-      billingHint.includes("vertex") ||
-      billingHint.includes("foundry")
-    ) {
-      return { billingMode: "pay_as_you_go", billingAccountId, matchedPlan };
-    }
-    if (
-      billingHint.includes("sub") ||
-      billingHint.includes("oauth") ||
-      billingHint.includes("plan")
-    ) {
-      return { billingMode: "subscription", billingAccountId, matchedPlan };
-    }
+  if (explicitApiEvidence) {
+    return {
+      billingMode: "pay_as_you_go",
+      billingModeSource: "provider_hint",
+      billingAccountId:
+        input.billingProvider && !profile?.billingAccountId
+          ? `api:${input.providerInstanceId}:${input.billingProvider}`
+          : billingAccountId,
+      matchedPlan,
+      explicitApiEvidence: true,
+    };
+  }
+  if (
+    billingHint !== undefined &&
+    (billingHint.includes("sub") || billingHint.includes("oauth") || billingHint.includes("plan"))
+  ) {
+    return {
+      billingMode: "subscription",
+      billingModeSource: "provider_hint",
+      billingAccountId,
+      matchedPlan,
+      explicitApiEvidence: false,
+    };
   }
 
   if (matchedPlan !== undefined || provider?.usageLimits?.subscription?.plan !== undefined) {
-    return { billingMode: "subscription", billingAccountId, matchedPlan };
+    return {
+      billingMode: "subscription",
+      billingModeSource: "plan_inference",
+      billingAccountId,
+      matchedPlan,
+      explicitApiEvidence: false,
+    };
   }
   if (provider?.auth.type === "apiKey") {
-    return { billingMode: "pay_as_you_go", billingAccountId, matchedPlan };
+    return {
+      billingMode: "pay_as_you_go",
+      billingModeSource: "provider_hint",
+      billingAccountId,
+      matchedPlan,
+      explicitApiEvidence: false,
+    };
   }
-  return { billingMode: "unknown", billingAccountId, matchedPlan };
+  return {
+    billingMode: "unknown",
+    billingModeSource: "unknown",
+    billingAccountId,
+    matchedPlan,
+    explicitApiEvidence: false,
+  };
 }
 
 function classifyProviderWindowKind(
@@ -533,40 +596,44 @@ export function buildFamilyTaskAccounting(
           }
         }
 
-        // Priority 3: Modest flush slack ONLY when no exact interval matched AND uniquely attributable.
+        // Priority 3: Preceding turn post-end / post-cancel flush BEFORE granting pre-start slack
+        // to a future turn (up to 60s for cancelled/interrupted/failed, 10s for normal turns),
+        // strictly before the subsequent turn on this provider thread starts.
         if (matched === undefined) {
-          const slackMatches = turnsForThread.filter(
-            (window) =>
-              record.timestampMs >= window.startMs - 2_000 &&
-              record.timestampMs <= window.endMs + 10_000,
-          );
-          if (slackMatches.length === 1) {
-            matched = slackMatches[0];
-          } else if (slackMatches.length > 1) {
-            unattributedRecordCount += 1;
-            continue;
-          }
-        }
-
-        // Priority 4: Post-cancel / post-failure delayed transcript flush (up to 60s) when no
-        // subsequent turn on this provider thread started before the record arrived.
-        if (matched === undefined) {
-          const postTerminalMatches = turnsForThread.filter((window, index) => {
+          const postEndMatches = turnsForThread.filter((window, index) => {
+            const isTerminalAbort =
+              window.attemptStatus === "cancelled" ||
+              window.attemptStatus === "interrupted" ||
+              window.attemptStatus === "failed";
+            const maxFlushMs = isTerminalAbort ? 60_000 : 10_000;
             if (
-              window.attemptStatus !== "cancelled" &&
-              window.attemptStatus !== "interrupted" &&
-              window.attemptStatus !== "failed"
+              record.timestampMs <= window.endMs ||
+              record.timestampMs > window.endMs + maxFlushMs
             ) {
-              return false;
-            }
-            if (record.timestampMs <= window.endMs || record.timestampMs > window.endMs + 60_000) {
               return false;
             }
             const nextWindow = turnsForThread[index + 1];
             return nextWindow === undefined || record.timestampMs < nextWindow.startMs;
           });
-          if (postTerminalMatches.length === 1) {
-            matched = postTerminalMatches[0];
+          if (postEndMatches.length === 1) {
+            matched = postEndMatches[0];
+          } else if (postEndMatches.length > 1) {
+            unattributedRecordCount += 1;
+            continue;
+          }
+        }
+
+        // Priority 4: Modest pre-start clock-skew slack ONLY when no preceding post-end flush matched.
+        if (matched === undefined) {
+          const preStartMatches = turnsForThread.filter(
+            (window) =>
+              record.timestampMs >= window.startMs - 2_000 && record.timestampMs < window.startMs,
+          );
+          if (preStartMatches.length === 1) {
+            matched = preStartMatches[0];
+          } else if (preStartMatches.length > 1) {
+            unattributedRecordCount += 1;
+            continue;
           }
         }
 
@@ -690,8 +757,33 @@ export function buildFamilyTaskAccounting(
     let previousModelKey: string | null = null;
     let previousRootSpanId: string | null = null;
     const lastSpanIdByThreadId = new Map<ThreadId, string>();
-    const lastSpanIdByRunId = new Map<RunId, string>();
+    const spansByRunId = new Map<
+      RunId,
+      Array<{ readonly id: string; readonly startedAtMs: number; readonly endedAtMs: number }>
+    >();
     const completedChildSpans: Array<{ readonly spanId: string; readonly endedAtMs: number }> = [];
+
+    const findParentSpanAtTimestamp = (
+      parentRunId: RunId | undefined,
+      timestampMs: number,
+    ): string | null => {
+      if (parentRunId !== undefined) {
+        const parentSpans = spansByRunId.get(parentRunId);
+        if (parentSpans && parentSpans.length > 0) {
+          // Prefer the parent span active at the child's spawn timestamp; otherwise the latest span
+          // that started before or at the child's start (falling back to the earliest span).
+          const covering = parentSpans.find(
+            (span) => span.startedAtMs <= timestampMs && timestampMs <= span.endedAtMs,
+          );
+          if (covering !== undefined) return covering.id;
+          const preceding = [...parentSpans]
+            .reverse()
+            .find((span) => span.startedAtMs <= timestampMs);
+          return (preceding ?? parentSpans[0]!).id;
+        }
+      }
+      return previousRootSpanId;
+    };
 
     for (const { thread, entry, run, isRootThread } of orderedTaskRuns) {
       if (!isRootThread) {
@@ -761,16 +853,18 @@ export function buildFamilyTaskAccounting(
         if (existingChildSpan !== undefined) {
           initialDeps.push(existingChildSpan);
         } else {
-          const parentSpan =
-            (spawningParentRunId !== undefined
-              ? lastSpanIdByRunId.get(spawningParentRunId)
-              : undefined) ?? previousRootSpanId;
+          const parentSpan = findParentSpanAtTimestamp(spawningParentRunId, runStartMs);
           if (parentSpan !== null) initialDeps.push(parentSpan);
         }
       }
 
       let prevSpanInRun: string | null = null;
       let firstSpanInRun = true;
+      const emittedRunSpans: Array<{
+        readonly id: string;
+        readonly startedAtMs: number;
+        readonly endedAtMs: number;
+      }> = [];
 
       const pushChainedSpan = (
         span: Omit<TimelinePhaseSpanInput, "parentSpanId" | "dependsOn">,
@@ -791,6 +885,11 @@ export function buildFamilyTaskAccounting(
             ...(prevSpanInRun === null ? {} : { parentSpanId: prevSpanInRun }),
           });
         }
+        emittedRunSpans.push({
+          id: span.id,
+          startedAtMs: span.startedAtMs,
+          endedAtMs: span.endedAtMs,
+        });
         prevSpanInRun = span.id;
       };
 
@@ -821,7 +920,7 @@ export function buildFamilyTaskAccounting(
       }
       if (prevSpanInRun !== null) {
         lastSpanIdByThreadId.set(thread.id, prevSpanInRun);
-        lastSpanIdByRunId.set(run.id, prevSpanInRun);
+        spansByRunId.set(run.id, emittedRunSpans);
         if (isRootThread) {
           previousRootSpanId = prevSpanInRun;
         } else {
@@ -988,6 +1087,7 @@ export function buildFamilyTaskAccounting(
               providerInstanceId: dispatchedTarget.instanceId,
               model: observedModel ?? dispatchedTarget.model,
               billingProvider: group.billingProvider,
+              reportedCostUsd: group.reportedCostUsd,
               timestampMs: group.firstTimestampMs,
               settings,
               providerByInstanceId,
@@ -1001,11 +1101,30 @@ export function buildFamilyTaskAccounting(
               modelAliases: input.modelAliases,
               providers,
             }).canonicalModel;
-            // Reuse invocation-time frozen tier/rate snapshot only when observed model matches dispatched model;
-            // if the provider substituted a different model, classify and price according to observed execution.
+            // Reuse invocation-time frozen tier/rate snapshot only when observed model matches dispatched
+            // canonical model and the snapshot itself was captured against that canonical identity.
             const observedMatchesDispatched =
               observedModel !== null &&
               observedModel.toLowerCase() === canonicalDispatched.toLowerCase();
+            const observedMismatch = observedModel !== null && !observedMatchesDispatched;
+            const snapshotMatchesCanonical =
+              attempt.canonicalModelAtInvocation !== undefined
+                ? attempt.canonicalModelAtInvocation.toLowerCase() ===
+                  canonicalDispatched.toLowerCase()
+                : dispatchedTarget.model.toLowerCase() === canonicalDispatched.toLowerCase();
+            const canUseFrozenTier = observedMatchesDispatched && snapshotMatchesCanonical;
+            const canUseFrozenRate = !observedMismatch && snapshotMatchesCanonical;
+            // Request-specific API billing evidence (reportedCost > 0 or API billingProvider) takes
+            // precedence over plan-membership subscription inference captured at invocation time.
+            const canUseFrozenBilling =
+              !observedMismatch &&
+              attempt.billingModeAtInvocation !== undefined &&
+              attempt.billingModeAtInvocation !== "unknown" &&
+              !(
+                billing.explicitApiEvidence &&
+                attempt.billingModeAtInvocation === "subscription" &&
+                attempt.billingModeSourceAtInvocation !== "profile"
+              );
             observations.push({
               id: `${attempt.id}:tx:${groupIndex++}`,
               ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
@@ -1026,21 +1145,23 @@ export function buildFamilyTaskAccounting(
                     ? "late_usage_backfill"
                     : "provider_usage_record"
                   : (evidence?.observationSource ?? "unknown"),
-              ...(observedMatchesDispatched && attempt.tierClassAtInvocation !== undefined
+              ...(canUseFrozenTier && attempt.tierClassAtInvocation !== undefined
                 ? { tierClassAtInvocation: attempt.tierClassAtInvocation }
                 : {}),
-              billingMode:
-                observedMatchesDispatched &&
-                attempt.billingModeAtInvocation !== undefined &&
-                attempt.billingModeAtInvocation !== "unknown"
-                  ? attempt.billingModeAtInvocation
-                  : billing.billingMode,
+              billingMode: canUseFrozenBilling
+                ? attempt.billingModeAtInvocation!
+                : billing.billingMode,
+              billingModeSource: canUseFrozenBilling
+                ? (attempt.billingModeSourceAtInvocation ?? "unknown")
+                : billing.billingModeSource,
               billingAccountId:
-                (observedMatchesDispatched ? attempt.billingAccountIdAtInvocation : undefined) ??
+                (canUseFrozenBilling ? attempt.billingAccountIdAtInvocation : undefined) ??
                 billing.billingAccountId,
-              ...(observedMatchesDispatched && attempt.connectionRateSnapshot !== undefined
+              ...(canUseFrozenRate && attempt.connectionRateSnapshot !== undefined
                 ? { connectionRateSnapshot: attempt.connectionRateSnapshot }
-                : {}),
+                : canUseFrozenRate && attempt.rateUnavailableAtInvocation === true
+                  ? { rateUnavailableAtInvocation: true }
+                  : {}),
               nativeRequestId: group.firstDedupeKey,
               dedupeKey: `${attempt.id}:${group.observedRaw ?? "unknown"}:${group.billingProvider ?? ""}`,
               tokens: {
@@ -1130,6 +1251,21 @@ export function buildFamilyTaskAccounting(
         const observedMatchesDispatchedFallback =
           observedModel !== null &&
           observedModel.toLowerCase() === canonicalDispatchedFallback.toLowerCase();
+        const observedMismatchFallback =
+          observedModel !== null && !observedMatchesDispatchedFallback;
+        const snapshotMatchesCanonicalFallback =
+          attempt.canonicalModelAtInvocation !== undefined
+            ? attempt.canonicalModelAtInvocation.toLowerCase() ===
+              canonicalDispatchedFallback.toLowerCase()
+            : dispatchedTarget.model.toLowerCase() === canonicalDispatchedFallback.toLowerCase();
+        const canUseFrozenTierFallback =
+          observedMatchesDispatchedFallback && snapshotMatchesCanonicalFallback;
+        const canUseFrozenRateFallback =
+          !observedMismatchFallback && snapshotMatchesCanonicalFallback;
+        const canUseFrozenBillingFallback =
+          !observedMismatchFallback &&
+          attempt.billingModeAtInvocation !== undefined &&
+          attempt.billingModeAtInvocation !== "unknown";
 
         observations.push({
           id: `${attempt.id}:turn`,
@@ -1146,22 +1282,23 @@ export function buildFamilyTaskAccounting(
           observedModel,
           observedRawModel: evidence?.observedRawModel ?? null,
           observationSource: evidence?.observationSource ?? "unknown",
-          ...(observedMatchesDispatchedFallback && attempt.tierClassAtInvocation !== undefined
+          ...(canUseFrozenTierFallback && attempt.tierClassAtInvocation !== undefined
             ? { tierClassAtInvocation: attempt.tierClassAtInvocation }
             : {}),
-          billingMode:
-            observedMatchesDispatchedFallback &&
-            attempt.billingModeAtInvocation !== undefined &&
-            attempt.billingModeAtInvocation !== "unknown"
-              ? attempt.billingModeAtInvocation
-              : billing.billingMode,
+          billingMode: canUseFrozenBillingFallback
+            ? attempt.billingModeAtInvocation!
+            : billing.billingMode,
+          billingModeSource: canUseFrozenBillingFallback
+            ? (attempt.billingModeSourceAtInvocation ?? "unknown")
+            : billing.billingModeSource,
           billingAccountId:
-            (observedMatchesDispatchedFallback
-              ? attempt.billingAccountIdAtInvocation
-              : undefined) ?? billing.billingAccountId,
-          ...(observedMatchesDispatchedFallback && attempt.connectionRateSnapshot !== undefined
+            (canUseFrozenBillingFallback ? attempt.billingAccountIdAtInvocation : undefined) ??
+            billing.billingAccountId,
+          ...(canUseFrozenRateFallback && attempt.connectionRateSnapshot !== undefined
             ? { connectionRateSnapshot: attempt.connectionRateSnapshot }
-            : {}),
+            : canUseFrozenRateFallback && attempt.rateUnavailableAtInvocation === true
+              ? { rateUnavailableAtInvocation: true }
+              : {}),
           nativeRequestId: null,
           dedupeKey: `${attempt.id}:turn`,
           tokens: fallbackTokens,
@@ -1176,7 +1313,7 @@ export function buildFamilyTaskAccounting(
     }
 
     // Emit host-observed isolated single-pass review attempts (including billed failures and retries)
-    // once per distinct `attemptId` while leaving unavailable model, usage, or pricing fields unknown.
+    // once per distinct `attemptId` while preserving invocation-time snapshots and leaving unavailable fields unknown.
     for (const { thread, attempt: reviewAttempt } of taskReviewAttempts) {
       const startMs = Date.parse(reviewAttempt.startedAt);
       const endMs = reviewAttempt.completedAt ? Date.parse(reviewAttempt.completedAt) : null;
@@ -1197,9 +1334,23 @@ export function buildFamilyTaskAccounting(
               providers,
             }).canonicalModel
           : null;
+      const canonicalDispatchedReview = canonicalizeObservedModel(
+        reviewAttempt.dispatchedTarget.model,
+        {
+          providerInstanceId: reviewAttempt.providerInstanceId,
+          modelAliases: input.modelAliases,
+          providers,
+        },
+      ).canonicalModel;
+      const reportedCostUsdReview =
+        reviewAttempt.usage?.reportedCostUsd != null &&
+        Number.isFinite(reviewAttempt.usage.reportedCostUsd)
+          ? reviewAttempt.usage.reportedCostUsd
+          : null;
       const billing = resolveAttemptBillingContext({
         providerInstanceId: reviewAttempt.providerInstanceId,
         model: canonicalObserved ?? reviewAttempt.dispatchedTarget.model,
+        reportedCostUsd: reportedCostUsdReview,
         timestampMs: Number.isFinite(startMs) ? startMs : null,
         settings,
         providerByInstanceId,
@@ -1215,9 +1366,8 @@ export function buildFamilyTaskAccounting(
             }
           : {};
       const reportedCost: CurrencyAmount | null =
-        reviewAttempt.usage?.reportedCostUsd != null &&
-        Number.isFinite(reviewAttempt.usage.reportedCostUsd)
-          ? { currency: "USD" as CurrencyCode, amount: reviewAttempt.usage.reportedCostUsd }
+        reportedCostUsdReview !== null
+          ? { currency: "USD" as CurrencyCode, amount: reportedCostUsdReview }
           : null;
       const textGenConfig = settings.textGenerators[reviewAttempt.providerInstanceId];
       const usageProvider =
@@ -1244,9 +1394,31 @@ export function buildFamilyTaskAccounting(
                 : { providerRateModel: input.providerRateModel }),
             })
           : null;
+      const observedMatchesReviewDispatched =
+        canonicalObserved !== null &&
+        canonicalObserved.toLowerCase() === canonicalDispatchedReview.toLowerCase();
+      const observedMismatchReview = canonicalObserved !== null && !observedMatchesReviewDispatched;
+      const reviewSnapshotMatchesCanonical =
+        reviewAttempt.canonicalModelAtInvocation !== undefined
+          ? reviewAttempt.canonicalModelAtInvocation.toLowerCase() ===
+            canonicalDispatchedReview.toLowerCase()
+          : reviewAttempt.dispatchedTarget.model.toLowerCase() ===
+            canonicalDispatchedReview.toLowerCase();
+      const canUseFrozenReviewTier =
+        observedMatchesReviewDispatched && reviewSnapshotMatchesCanonical;
+      const canUseFrozenReviewRate = !observedMismatchReview && reviewSnapshotMatchesCanonical;
+      const canUseFrozenReviewBilling =
+        !observedMismatchReview &&
+        reviewAttempt.billingModeAtInvocation !== undefined &&
+        reviewAttempt.billingModeAtInvocation !== "unknown" &&
+        !(
+          billing.explicitApiEvidence &&
+          reviewAttempt.billingModeAtInvocation === "subscription" &&
+          reviewAttempt.billingModeSourceAtInvocation !== "profile"
+        );
       const mismatchDetected =
         canonicalObserved !== null &&
-        canonicalObserved.toLowerCase() !== reviewAttempt.dispatchedTarget.model.toLowerCase();
+        canonicalObserved.toLowerCase() !== canonicalDispatchedReview.toLowerCase();
       observations.push({
         id: `review-attempt:${reviewAttempt.attemptId}`,
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
@@ -1262,11 +1434,25 @@ export function buildFamilyTaskAccounting(
         observedModel: canonicalObserved,
         observedRawModel: reviewAttempt.observedRawModel,
         observationSource: reviewAttempt.observationSource,
-        billingMode:
-          billing.billingMode === "unknown" && textGenConfig !== undefined
+        ...(canUseFrozenReviewTier && reviewAttempt.tierClassAtInvocation !== undefined
+          ? { tierClassAtInvocation: reviewAttempt.tierClassAtInvocation }
+          : {}),
+        billingMode: canUseFrozenReviewBilling
+          ? reviewAttempt.billingModeAtInvocation!
+          : billing.billingMode === "unknown" && textGenConfig !== undefined
             ? "pay_as_you_go"
             : billing.billingMode,
-        billingAccountId: billing.billingAccountId,
+        billingModeSource: canUseFrozenReviewBilling
+          ? (reviewAttempt.billingModeSourceAtInvocation ?? "unknown")
+          : billing.billingModeSource,
+        billingAccountId:
+          (canUseFrozenReviewBilling ? reviewAttempt.billingAccountIdAtInvocation : undefined) ??
+          billing.billingAccountId,
+        ...(canUseFrozenReviewRate && reviewAttempt.connectionRateSnapshot !== undefined
+          ? { connectionRateSnapshot: reviewAttempt.connectionRateSnapshot }
+          : canUseFrozenReviewRate && reviewAttempt.rateUnavailableAtInvocation === true
+            ? { rateUnavailableAtInvocation: true }
+            : {}),
         nativeRequestId: reviewAttempt.providerRequestId,
         dedupeKey: `review-attempt:${reviewAttempt.attemptId}`,
         tokens: rawTokens,
@@ -1368,16 +1554,39 @@ export function buildFamilyTaskAccounting(
   };
 }
 
+function isAggregatedUsageRecord(
+  entry: UsageRecord | AggregatedUsageRecord,
+): entry is AggregatedUsageRecord {
+  return "record" in entry && typeof entry.record === "object" && entry.record !== null;
+}
+
+function sameConnectionRate(
+  left: ConnectionModelRateSnapshot,
+  right: ConnectionModelRateSnapshot,
+): boolean {
+  return (
+    left.currency === right.currency &&
+    left.inputCostPerMillionTokens === right.inputCostPerMillionTokens &&
+    left.outputCostPerMillionTokens === right.outputCostPerMillionTokens &&
+    (left.cacheReadCostPerMillionTokens ?? null) ===
+      (right.cacheReadCostPerMillionTokens ?? null) &&
+    (left.cacheWriteCostPerMillionTokens ?? null) ===
+      (right.cacheWriteCostPerMillionTokens ?? null) &&
+    (left.cacheWrite1hCostPerMillionTokens ?? null) ===
+      (right.cacheWrite1hCostPerMillionTokens ?? null)
+  );
+}
+
 /**
  * Builds Ledger 2 (Billing-Period Actual Spend) for environment-wide UsagePage views where
  * individual thread/task ledgers are not scoped. Subscription fees count once per billing cycle,
- * actual provider-reported / connection-rate API charges are fed from deduplicated charge records,
- * and public API-equivalent estimates remain strictly separated.
+ * actual provider-reported / connection-rate API charges are fed from deduplicated final records
+ * carrying source connection identity, and public API-equivalent estimates remain strictly separated.
  */
 export function buildEnvironmentBillingPeriodActuals(input: {
   readonly billingPlans: ReadonlyArray<BillingCyclePlanRecord>;
   readonly buckets: ReadonlyArray<UsageBucket>;
-  readonly actualChargeRecords?: ReadonlyArray<UsageRecord> | undefined;
+  readonly actualChargeRecords?: ReadonlyArray<UsageRecord | AggregatedUsageRecord> | undefined;
   readonly settings?: ServerSettings | undefined;
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
 }): TaskAccountingSummary {
@@ -1398,9 +1607,55 @@ export function buildEnvironmentBillingPeriodActuals(input: {
     readonly status?: "verified" | "estimated" | "unknown" | undefined;
     readonly reason?: string | undefined;
   }> = [];
+  const extraUnknownReasons = new Set<string>();
 
   if (input.actualChargeRecords && input.actualChargeRecords.length > 0) {
-    const deduped = deduplicateTranscriptRecords(input.actualChargeRecords);
+    // Deduplicate by (provider, dedupeKey) while retaining merged terminal fields and source instance IDs.
+    const mergedByKey = new Map<
+      string,
+      { record: UsageRecord; readonly instanceIds: Set<ProviderInstanceId> }
+    >();
+    const unkeyed: Array<{
+      readonly record: UsageRecord;
+      readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
+    }> = [];
+    for (const rawEntry of input.actualChargeRecords) {
+      const record = isAggregatedUsageRecord(rawEntry) ? rawEntry.record : rawEntry;
+      const entryInstanceIds = isAggregatedUsageRecord(rawEntry)
+        ? (rawEntry.instanceIds ?? []).map((id) => ProviderInstanceId.make(id))
+        : [];
+      if (record.dedupeKey !== null) {
+        const dedupeKey = `${record.provider}\0${record.dedupeKey}`;
+        const existing = mergedByKey.get(dedupeKey);
+        if (existing !== undefined) {
+          existing.record =
+            record.provider === "grok"
+              ? smallestGrokCopy(existing.record, record)
+              : mergeUsageCopies(existing.record, record);
+          for (const id of entryInstanceIds) {
+            existing.instanceIds.add(id);
+          }
+        } else {
+          mergedByKey.set(dedupeKey, {
+            record,
+            instanceIds: new Set(entryInstanceIds),
+          });
+        }
+      } else {
+        unkeyed.push({ record, instanceIds: [...new Set(entryInstanceIds)] });
+      }
+    }
+    const dedupedEntries: Array<{
+      readonly record: UsageRecord;
+      readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
+    }> = [
+      ...[...mergedByKey.values()].map((entry) => ({
+        record: entry.record,
+        instanceIds: [...entry.instanceIds],
+      })),
+      ...unkeyed,
+    ];
+
     const profiles = Object.values(input.settings?.coordinatorModelProfiles ?? {});
     const providerDriverByInstanceId = new Map<ProviderInstanceId, string>(
       (input.providers ?? []).map((provider) => [
@@ -1408,18 +1663,41 @@ export function buildEnvironmentBillingPeriodActuals(input: {
         usageProviderForDriver(provider.driver),
       ]),
     );
-    const subscriptionInstanceIds = new Set<ProviderInstanceId>(
-      input.billingPlans.flatMap((plan) => plan.providerInstanceIds),
-    );
-    for (const record of deduped) {
+    const hasActiveSubscriptionPlanAt = (
+      instanceId: ProviderInstanceId,
+      timestampMs: number,
+    ): boolean =>
+      input.billingPlans.some((plan) => {
+        if (!plan.providerInstanceIds.includes(instanceId)) return false;
+        const start = Date.parse(plan.periodStart);
+        const end = Date.parse(plan.periodEnd);
+        return (
+          Number.isFinite(start) &&
+          Number.isFinite(end) &&
+          timestampMs >= start &&
+          timestampMs <= end
+        );
+      });
+
+    for (const { record, instanceIds } of dedupedEntries) {
       if (
         record.reportedCostUsd !== null &&
         Number.isFinite(record.reportedCostUsd) &&
         record.reportedCostUsd > 0
       ) {
-        const billingAccountId = record.billingProvider
-          ? `api:${record.provider}:${record.billingProvider}`
-          : `api:${record.provider}`;
+        const singleProfile =
+          instanceIds.length === 1
+            ? lookupProfileForAttempt(
+                instanceIds[0]!,
+                record.model,
+                input.settings?.coordinatorModelProfiles ?? {},
+              )
+            : undefined;
+        const billingAccountId =
+          singleProfile?.billingAccountId ??
+          (record.billingProvider
+            ? `api:${record.provider}:${record.billingProvider}`
+            : `api:${record.provider}`);
         extraApiSpendByAccount.push({
           billingAccountId,
           label: billingAccountId,
@@ -1445,8 +1723,6 @@ export function buildEnvironmentBillingPeriodActuals(input: {
           if (driver !== undefined) {
             return driver === record.provider;
           }
-          // Without a provider catalog, allow exact model matches on non-subscription profiles
-          // only when the instance ID resembles the usage provider or exact model matches unambiguously.
           const inst = profile.providerInstanceId.toLowerCase();
           return (
             inst === record.provider ||
@@ -1454,18 +1730,81 @@ export function buildEnvironmentBillingPeriodActuals(input: {
             inst.startsWith(`${record.provider}:`)
           );
         };
-        const candidateProfiles = profiles.filter(
-          (profile) =>
-            profile.billingMode !== "subscription" &&
-            !subscriptionInstanceIds.has(profile.providerInstanceId) &&
-            profile.rate !== undefined &&
-            providerMatches(profile),
-        );
-        const matchedProfile =
-          candidateProfiles.find(
-            (profile) => profile.model.toLowerCase() === record.model.toLowerCase(),
-          ) ?? candidateProfiles.find((profile) => profile.model === "*");
-        if (matchedProfile?.rate !== undefined) {
+        const candidateInstanceIds: Array<ProviderInstanceId> =
+          instanceIds.length > 0
+            ? [...new Set(instanceIds)]
+            : [
+                ...new Set<ProviderInstanceId>([
+                  ...(input.providers ?? [])
+                    .filter(
+                      (provider) => usageProviderForDriver(provider.driver) === record.provider,
+                    )
+                    .map((provider) => provider.instanceId),
+                  ...profiles
+                    .filter((profile) => providerMatches(profile))
+                    .map((profile) => profile.providerInstanceId),
+                ]),
+              ];
+        if (candidateInstanceIds.length === 0) continue;
+
+        const resolutions = candidateInstanceIds.map((candidateId) => {
+          const matchedProfile = lookupProfileForAttempt(
+            candidateId,
+            record.model,
+            input.settings?.coordinatorModelProfiles ?? {},
+          );
+          const explicitMode =
+            matchedProfile !== undefined && matchedProfile.billingMode !== "unknown"
+              ? matchedProfile.billingMode
+              : null;
+          // Explicit pay_as_you_go / hybrid profiles remain eligible even if a plan exists;
+          // subscription inference only suppresses records within the plan's active period.
+          const effectiveBillingMode =
+            explicitMode !== null
+              ? explicitMode
+              : hasActiveSubscriptionPlanAt(candidateId, record.timestampMs)
+                ? "subscription"
+                : "unknown";
+          const effectiveRate =
+            effectiveBillingMode === "subscription" ? null : (matchedProfile?.rate ?? null);
+          const effectiveAccount =
+            matchedProfile?.billingAccountId ??
+            (matchedProfile !== undefined ? `api:${matchedProfile.providerInstanceId}` : null);
+          return {
+            candidateId,
+            effectiveBillingMode,
+            effectiveRate,
+            effectiveAccount,
+          };
+        });
+
+        const pricedResolutions = resolutions.filter((res) => res.effectiveRate !== null);
+        if (pricedResolutions.length === 0) continue;
+
+        let chosen: (typeof resolutions)[number] | null = null;
+        if (resolutions.length === 1) {
+          chosen = pricedResolutions[0]!;
+        } else {
+          const first = pricedResolutions[0]!;
+          const allAgreeUnambiguously =
+            pricedResolutions.length === resolutions.length &&
+            resolutions.every(
+              (res) =>
+                res.effectiveRate !== null &&
+                sameConnectionRate(res.effectiveRate, first.effectiveRate!) &&
+                res.effectiveAccount === first.effectiveAccount,
+            );
+          if (allAgreeUnambiguously) {
+            chosen = first;
+          } else {
+            // Multiple connections share this source/driver with conflicting billing modes, rates,
+            // currencies, or accounts: refuse arbitrary profile-order pricing and mark unattributed.
+            extraUnknownReasons.add("ambiguous_connection_rate");
+            continue;
+          }
+        }
+
+        if (chosen.effectiveRate !== null && chosen.effectiveAccount !== null) {
           const tokens = normalizeExclusiveTokens({
             uncachedInputTokens: record.totals.uncachedInputTokens,
             cachedInputTokens: record.totals.cachedInputTokens,
@@ -1477,14 +1816,12 @@ export function buildEnvironmentBillingPeriodActuals(input: {
           const priced = priceFromConnectionRate(
             tokens,
             record.cacheCreation1hTokens ?? 0,
-            matchedProfile.rate,
+            chosen.effectiveRate,
           );
           if (priced.amount > 0) {
-            const billingAccountId =
-              matchedProfile.billingAccountId ?? `api:${matchedProfile.providerInstanceId}`;
             extraApiSpendByAccount.push({
-              billingAccountId,
-              label: billingAccountId,
+              billingAccountId: chosen.effectiveAccount,
+              label: chosen.effectiveAccount,
               amount: priced,
               timestampMs: record.timestampMs,
               status: "estimated",
@@ -1500,6 +1837,7 @@ export function buildEnvironmentBillingPeriodActuals(input: {
     billingPlans: input.billingPlans,
     taskLedgers: [],
     extraApiSpendByAccount,
+    ...(extraUnknownReasons.size === 0 ? {} : { extraUnknownReasons: [...extraUnknownReasons] }),
   });
 
   return {

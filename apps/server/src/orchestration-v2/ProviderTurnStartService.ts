@@ -1,4 +1,5 @@
 import { resolveCoordinatorModels, resolveReviewOnlyInstanceIds } from "@cobyte/shared/coordinator";
+import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@cobyte/shared/model";
 import { projectComposerContextForProvider } from "@cobyte/shared/composerContextReferences";
@@ -2549,6 +2550,26 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: run.startedAt ?? now,
       };
+      const invocationAccountingSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const invocationAccountingProviders = Option.isSome(providerRegistryOption)
+        ? yield* providerRegistryOption.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+        : undefined;
+      const invocationModelSelection = attempt.dispatchedTarget ?? run.modelSelection;
+      const invocationSnapshot =
+        invocationAccountingSettings === undefined
+          ? undefined
+          : captureInvocationAccountingSnapshot({
+              providerInstanceId: invocationModelSelection.instanceId,
+              model: invocationModelSelection.model,
+              ...(invocationAccountingProviders === undefined
+                ? {}
+                : { providers: invocationAccountingProviders }),
+              modelProfiles: invocationAccountingSettings.coordinatorModelProfiles,
+              billingPlans: Object.values(invocationAccountingSettings.usageBillingPlans),
+              timestampMs: DateTime.toEpochMillis(now),
+            });
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
         ...(runningProviderThread.nativeThreadRef?.nativeId == null
@@ -2560,6 +2581,27 @@ export const layer: Layer.Layer<
           runtimeMode: projection.thread.runtimeMode,
           interactionMode: projection.thread.interactionMode,
         },
+        ...(invocationSnapshot?.canonicalModelAtInvocation === undefined
+          ? {}
+          : { canonicalModelAtInvocation: invocationSnapshot.canonicalModelAtInvocation }),
+        ...(invocationSnapshot?.tierClassAtInvocation === undefined
+          ? {}
+          : { tierClassAtInvocation: invocationSnapshot.tierClassAtInvocation }),
+        ...(invocationSnapshot?.billingModeAtInvocation === undefined
+          ? {}
+          : { billingModeAtInvocation: invocationSnapshot.billingModeAtInvocation }),
+        ...(invocationSnapshot?.billingModeSourceAtInvocation === undefined
+          ? {}
+          : { billingModeSourceAtInvocation: invocationSnapshot.billingModeSourceAtInvocation }),
+        ...(invocationSnapshot?.billingAccountIdAtInvocation === undefined
+          ? {}
+          : { billingAccountIdAtInvocation: invocationSnapshot.billingAccountIdAtInvocation }),
+        ...(invocationSnapshot?.connectionRateSnapshot === undefined
+          ? {}
+          : { connectionRateSnapshot: invocationSnapshot.connectionRateSnapshot }),
+        ...(invocationSnapshot?.rateUnavailableAtInvocation === undefined
+          ? {}
+          : { rateUnavailableAtInvocation: invocationSnapshot.rateUnavailableAtInvocation }),
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {
         ...rootNode,

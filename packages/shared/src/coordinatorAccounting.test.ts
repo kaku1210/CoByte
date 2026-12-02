@@ -1413,4 +1413,263 @@ describe("OpenSpec 1.3, 3.1-3.3 accounting fixture & 4.1 five-class controlled p
     expect(aggregate.sameQualityEligiblePairs).toBe(5);
     expect(aggregate.qualityRegressionCount).toBe(1);
   });
+
+  it("Astra High #3/#7 & Medium #8/#9/#10/#12: canonical alias snapshots, rateUnavailableAtInvocation, invoice correction replay order, terminal billing reconciliation, and overlapping critical path", () => {
+    const providerCatalog: ReadonlyArray<ServerProvider> = [
+      {
+        instanceId: INSTANCE_ID,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated", type: "oauth" },
+        checkedAt: "2026-10-01T00:00:00.000Z",
+        models: [
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            aliases: ["opus-alias"],
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ];
+    const plan: BillingCyclePlanRecord = {
+      planRecordId: "plan-oct",
+      billingAccountId: "acct-sub",
+      providerInstanceIds: [INSTANCE_ID],
+      planLabel: "Monthly Pro",
+      periodStart: IsoDateTime.make("2026-10-01T00:00:00.000Z"),
+      periodEnd: IsoDateTime.make("2026-10-31T23:59:59.000Z"),
+      currency: USD,
+      paidAmount: 20,
+      status: "verified",
+    };
+
+    // High #7 & #3 & Medium #8: alias resolves to canonical slug before profile/tier lookup,
+    // tags plan-inferred billingModeSourceAtInvocation, and marks rateUnavailableAtInvocation.
+    const aliasSnap = captureInvocationAccountingSnapshot({
+      providerInstanceId: INSTANCE_ID,
+      model: "opus-alias",
+      providers: providerCatalog,
+      modelProfiles: {
+        [`${INSTANCE_ID}:claude-opus-4-6`]: {
+          providerInstanceId: INSTANCE_ID,
+          model: "claude-opus-4-6",
+          tierClass: "premium",
+          allowedRoles: ["execute", "plan", "review"],
+          reviewOnly: false,
+          billingMode: "unknown",
+        },
+      },
+      billingPlans: [plan],
+      timestampMs: Date.parse("2026-10-15T00:00:00.000Z"),
+    });
+    expect(aliasSnap.canonicalModelAtInvocation).toBe("claude-opus-4-6");
+    expect(aliasSnap.tierClassAtInvocation).toBe("premium");
+    expect(aliasSnap.billingModeAtInvocation).toBe("subscription");
+    expect(aliasSnap.billingModeSourceAtInvocation).toBe("plan_inference");
+    expect(aliasSnap.rateUnavailableAtInvocation).toBe(true);
+
+    // Medium #8: historical call captured with rateUnavailableAtInvocation is NOT repriced when a rate is added later!
+    const unpricedHistorical = buildTaskAccountingLedger({
+      taskId: "task:unpriced-frozen",
+      rootThreadId: THREAD_ID,
+      coverageScope: "task",
+      observations: [
+        {
+          id: "obs-unpriced",
+          taskId: "task:unpriced-frozen",
+          threadId: THREAD_ID,
+          runId: RUN_ID,
+          attemptId: "att-unpriced",
+          stepKind: "direct",
+          providerInstanceId: INSTANCE_ID,
+          dispatchedModel: "opus-alias",
+          observedModel: "claude-opus-4-6",
+          observationSource: "provider_usage_record",
+          tierClassAtInvocation: "premium",
+          billingMode: "pay_as_you_go",
+          billingModeSource: "provider_hint",
+          rateUnavailableAtInvocation: true,
+          tokens: { uncachedInputTokens: 1_000_000, outputTokens: 0 },
+          status: "completed",
+        },
+      ],
+      modelProfiles: {
+        [`${INSTANCE_ID}:claude-opus-4-6`]: {
+          providerInstanceId: INSTANCE_ID,
+          model: "claude-opus-4-6",
+          tierClass: "economy",
+          allowedRoles: ["execute"],
+          reviewOnly: false,
+          billingMode: "pay_as_you_go",
+          rate: { currency: USD, inputCostPerMillionTokens: 50, outputCostPerMillionTokens: 100 },
+        },
+      },
+      receivedAtMs: 0,
+      endedAtMs: 1_000,
+      nowMs: 1_000,
+      terminalState: "completed",
+    });
+    expect(unpricedHistorical.cost.apiAndOverageByCurrency).toEqual([]);
+    expect(unpricedHistorical.attempts[0]?.costSource).toBe("unpriced");
+    expect(unpricedHistorical.premiumTokens.totalTokens).toBe(1_000_000);
+
+    // Medium #9: manual invoice correction ($10 -> $7) survives later replay of provisional $10 in BOTH arrival orders!
+    const makeObs = (
+      id: string,
+      amount: number,
+      extra: {
+        status?: string;
+        isBackfill?: boolean;
+        reportedCostAuthority?: "provisional" | "final" | "invoice_correction";
+        reportedCostRevision?: number;
+      } = {},
+    ) => ({
+      id,
+      taskId: "task:invoice-replay",
+      threadId: THREAD_ID,
+      runId: RUN_ID,
+      attemptId: "att-inv",
+      stepKind: "direct" as const,
+      providerInstanceId: INSTANCE_ID,
+      dispatchedModel: "claude-opus-4-6",
+      observedModel: "claude-opus-4-6",
+      observationSource: "provider_usage_record" as const,
+      billingMode: "pay_as_you_go" as const,
+      dedupeKey: "req-invoice-1",
+      tokens: { uncachedInputTokens: 1_000, outputTokens: 200 },
+      reportedCost: { currency: USD, amount },
+      status: extra.status ?? "completed",
+      ...(extra.isBackfill === undefined ? {} : { isBackfill: extra.isBackfill }),
+      ...(extra.reportedCostAuthority === undefined
+        ? {}
+        : { reportedCostAuthority: extra.reportedCostAuthority }),
+      ...(extra.reportedCostRevision === undefined
+        ? {}
+        : { reportedCostRevision: extra.reportedCostRevision }),
+    });
+    const order1 = buildTaskAccountingLedger({
+      taskId: "task:invoice-replay",
+      rootThreadId: THREAD_ID,
+      coverageScope: "task",
+      observations: [
+        makeObs("p1", 10, { status: "running", reportedCostAuthority: "provisional" }),
+        makeObs("c1", 7, {
+          isBackfill: true,
+          reportedCostAuthority: "invoice_correction",
+          reportedCostRevision: 2,
+        }),
+        makeObs("p2-replay", 10, { status: "running", reportedCostAuthority: "provisional" }),
+        makeObs("f1-replay", 10, { status: "completed", reportedCostAuthority: "final" }),
+      ],
+      receivedAtMs: 0,
+      endedAtMs: 1_000,
+      nowMs: 1_000,
+      terminalState: "completed",
+    });
+    expect(order1.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 7 }]);
+
+    const order2 = buildTaskAccountingLedger({
+      taskId: "task:invoice-replay",
+      rootThreadId: THREAD_ID,
+      coverageScope: "task",
+      observations: [
+        makeObs("c1-first", 7, {
+          isBackfill: true,
+          reportedCostAuthority: "invoice_correction",
+          reportedCostRevision: 2,
+        }),
+        makeObs("p1-later", 10, { status: "completed", reportedCostAuthority: "final" }),
+      ],
+      receivedAtMs: 0,
+      endedAtMs: 1_000,
+      nowMs: 1_000,
+      terminalState: "completed",
+    });
+    expect(order2.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 7 }]);
+
+    // Medium #10: terminal observation upgrades model AND reconciles billingMode + billingAccountId!
+    const upgradedBilling = buildTaskAccountingLedger({
+      taskId: "task:billing-upgrade",
+      rootThreadId: THREAD_ID,
+      coverageScope: "task",
+      observations: [
+        {
+          id: "stream-1",
+          taskId: "task:billing-upgrade",
+          threadId: THREAD_ID,
+          runId: RUN_ID,
+          attemptId: "att-up",
+          stepKind: "direct",
+          providerInstanceId: INSTANCE_ID,
+          dispatchedModel: "gpt-5-mini",
+          observedModel: null,
+          observationSource: "unknown",
+          billingMode: "subscription",
+          billingModeSource: "plan_inference",
+          billingAccountId: "acct-sub",
+          dedupeKey: "req-upgrade-1",
+          tokens: { uncachedInputTokens: 100, outputTokens: 10 },
+          status: "running",
+        },
+        {
+          id: "term-1",
+          taskId: "task:billing-upgrade",
+          threadId: THREAD_ID,
+          runId: RUN_ID,
+          attemptId: "att-up",
+          stepKind: "direct",
+          providerInstanceId: INSTANCE_ID,
+          dispatchedModel: "gpt-5-mini",
+          observedModel: "claude-opus-4-6",
+          observationSource: "provider_usage_record",
+          billingMode: "pay_as_you_go",
+          billingModeSource: "provider_hint",
+          billingAccountId: "acct-api-real",
+          dedupeKey: "req-upgrade-1",
+          tokens: { uncachedInputTokens: 500, outputTokens: 100 },
+          reportedCost: { currency: USD, amount: 0.45 },
+          status: "completed",
+        },
+      ],
+      receivedAtMs: 0,
+      endedAtMs: 1_000,
+      nowMs: 1_000,
+      terminalState: "completed",
+    });
+    expect(upgradedBilling.attempts[0]?.billingAccountId).toBe("acct-api-real");
+    expect(upgradedBilling.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 0.45 }]);
+
+    // Medium #12: overlapping parent [0, 10m] + child [2m, 12m] + idle gap [12m, 20m] (E2E = 20m) -> criticalPath = 12m, NOT 20m!
+    const min = 60_000;
+    const overlapLedger = buildTaskAccountingLedger({
+      taskId: "task:overlap-cp",
+      rootThreadId: THREAD_ID,
+      coverageScope: "task",
+      observations: [],
+      receivedAtMs: 0,
+      endedAtMs: 20 * min,
+      nowMs: 20 * min,
+      terminalState: "completed",
+      timelineSpans: [
+        { id: "parent-1", startedAtMs: 0, endedAtMs: 10 * min, kind: "active_model" },
+        {
+          id: "child-1",
+          parentSpanId: "parent-1",
+          startedAtMs: 2 * min,
+          endedAtMs: 12 * min,
+          kind: "active_model",
+        },
+      ],
+    });
+    expect(overlapLedger.duration.endToEndMs).toBe(20 * min);
+    expect(overlapLedger.duration.criticalPathMs).toBe(12 * min);
+  });
 });

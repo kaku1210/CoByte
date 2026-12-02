@@ -85,6 +85,8 @@ export interface AggregateOptions {
   readonly resolution?: UsageResolution;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
+  /** When true, finish() returns final merged in-window records paired with source connection IDs. */
+  readonly retainAcceptedRecords?: boolean;
 }
 
 export function usageTimestampFilter(
@@ -162,10 +164,16 @@ export function canonicalModelFilter(
   };
 }
 
+export interface AggregatedUsageRecord {
+  readonly record: UsageRecord;
+  readonly instanceIds?: ReadonlyArray<string> | undefined;
+}
+
 export interface AggregateResult {
   readonly buckets: readonly UsageBucket[];
   readonly duplicatesDropped: number;
   readonly outOfWindow: number;
+  readonly acceptedRecords?: readonly AggregatedUsageRecord[] | undefined;
 }
 
 /**
@@ -236,12 +244,14 @@ interface Contribution {
   record: UsageRecord;
   /** Null when the first copy fell outside the window. */
   readonly bucket: MutableBucket | null;
+  readonly instanceIds: Set<string>;
 }
 
 /** Deduplicates across the whole scan; Claude copies records into resumed/forked transcripts. */
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
   readonly #seen = new Map<string, Contribution>();
+  readonly #acceptedUnkeyed: Array<AggregatedUsageRecord> = [];
   readonly #toDay: (timestampMs: number) => string;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
@@ -272,7 +282,7 @@ export class UsageAggregator {
     }
   }
 
-  add(input: UsageRecord, sourcePath?: string): boolean {
+  add(input: UsageRecord, sourcePath?: string, instanceIds?: ReadonlyArray<string>): boolean {
     if (
       this.#options.sessionScopes !== undefined &&
       !this.#options.sessionScopes.some(
@@ -284,7 +294,6 @@ export class UsageAggregator {
       )
     )
       return false;
-    if (this.#options.apiEquivalent) input = { ...input, reportedCostUsd: null };
 
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
     const record = this.#mapModel(input);
@@ -292,6 +301,11 @@ export class UsageAggregator {
       const held = this.#seen.get(record.dedupeKey);
       if (held !== undefined) {
         this.#duplicatesDropped += 1;
+        if (instanceIds !== undefined) {
+          for (const instanceId of instanceIds) {
+            held.instanceIds.add(instanceId);
+          }
+        }
         if (held.bucket !== null) {
           held.record =
             record.provider === "grok"
@@ -303,13 +317,29 @@ export class UsageAggregator {
     }
 
     const bucket = this.#placeInWindow(record, sourcePath ?? "");
-    if (record.dedupeKey !== null) this.#seen.set(record.dedupeKey, { record, bucket });
+    if (record.dedupeKey !== null) {
+      this.#seen.set(record.dedupeKey, {
+        record,
+        bucket,
+        instanceIds: new Set(instanceIds ?? []),
+      });
+    }
     if (bucket === null) {
       this.#outOfWindow += 1;
       return false;
     }
     // Keyed usage is counted in finish(), once all its copies are merged.
-    if (record.dedupeKey === null) this.#accumulate(bucket, record);
+    if (record.dedupeKey === null) {
+      this.#accumulate(bucket, record);
+      if (this.#options.retainAcceptedRecords === true) {
+        this.#acceptedUnkeyed.push({
+          record,
+          ...(instanceIds !== undefined && instanceIds.length > 0
+            ? { instanceIds: [...new Set(instanceIds)] }
+            : {}),
+        });
+      }
+    }
     if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
     return true;
   }
@@ -339,8 +369,11 @@ export class UsageAggregator {
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
-    const current = priceUsage(this.#options.rates, record, this.#options.priceOverrides);
-    const priced = this.#options.priceSnapshot?.(record, current) ?? current;
+    const recordForPricing = this.#options.apiEquivalent
+      ? { ...record, reportedCostUsd: null }
+      : record;
+    const current = priceUsage(this.#options.rates, recordForPricing, this.#options.priceOverrides);
+    const priced = this.#options.priceSnapshot?.(recordForPricing, current) ?? current;
 
     const totals = bucket.totals;
     totals.uncachedInputTokens += record.totals.uncachedInputTokens;
@@ -367,7 +400,7 @@ export class UsageAggregator {
     bucket.speedPremiumUsd += priced.speedPremiumUsd;
     bucket.cacheSavingsUsd += cacheSavingsUsd(
       this.#options.rates,
-      record,
+      recordForPricing,
       this.#options.priceOverrides,
     );
     bucket.records += 1;
@@ -440,10 +473,21 @@ export class UsageAggregator {
   }
 
   finish(): AggregateResult {
-    for (const { record, bucket } of this.#seen.values()) {
-      if (bucket !== null) this.#accumulate(bucket, record);
+    const acceptedRecords: Array<AggregatedUsageRecord> | undefined =
+      this.#options.retainAcceptedRecords === true ? [...this.#acceptedUnkeyed] : undefined;
+    for (const { record, bucket, instanceIds } of this.#seen.values()) {
+      if (bucket !== null) {
+        this.#accumulate(bucket, record);
+        if (acceptedRecords !== undefined) {
+          acceptedRecords.push({
+            record,
+            ...(instanceIds.size > 0 ? { instanceIds: [...instanceIds] } : {}),
+          });
+        }
+      }
     }
     this.#seen.clear();
+    this.#acceptedUnkeyed.length = 0;
     const buckets: UsageBucket[] = [];
     for (const [key, bucket] of this.#buckets) {
       const [day = "", hourStart = "", provider = "", model = "", sourcePath = ""] =
@@ -493,6 +537,7 @@ export class UsageAggregator {
       buckets,
       duplicatesDropped: this.#duplicatesDropped,
       outOfWindow: this.#outOfWindow,
+      ...(acceptedRecords === undefined ? {} : { acceptedRecords }),
     };
   }
 }

@@ -2,6 +2,7 @@ import {
   IsoDateTime,
   type AttemptModelEvidence,
   type BillingCyclePlanRecord,
+  type BillingModeResolutionSource,
   type BillingPeriodActualItem,
   type BillingPeriodActualLedger,
   type ConnectionModelRateSnapshot,
@@ -17,6 +18,7 @@ import {
   type ModelTierClass,
   type ProviderInstanceId,
   type RunId,
+  type ServerProvider,
   type TaskAccountingAttemptEntry,
   type TaskAccountingCompleteness,
   type TaskAccountingCoverageScope,
@@ -28,6 +30,7 @@ import {
   type ThreadId,
 } from "@cobyte/contracts";
 import * as DateTime from "effect/DateTime";
+import { canonicalizeObservedModel } from "./coordinatorEvidence.ts";
 import { intervalDuration } from "./threadUsage.ts";
 
 function isoFromMillis(ms: number): IsoDateTime {
@@ -150,6 +153,7 @@ export interface TaskUsageObservationInput {
   /** Optional tier frozen at invocation time. */
   readonly tierClassAtInvocation?: ModelTierClass | undefined;
   readonly billingMode?: "subscription" | "pay_as_you_go" | "hybrid" | "unknown" | undefined;
+  readonly billingModeSource?: BillingModeResolutionSource | undefined;
   readonly billingAccountId?: string | null | undefined;
   readonly nativeRequestId?: string | null | undefined;
   /** Deduplication key shared across streaming snapshots and terminal replays of the same request. */
@@ -161,10 +165,16 @@ export interface TaskUsageObservationInput {
   readonly overlapAmbiguous?: boolean | undefined;
   /** When true, represents a manual ledger/invoice backfill that supersedes provisional estimates on the same dedupeKey. */
   readonly isBackfill?: boolean | undefined;
+  /** Authority rank of `reportedCost` so lower-authority replays never undo terminal or invoice corrections. */
+  readonly reportedCostAuthority?: "provisional" | "final" | "invoice_correction" | undefined;
+  /** Monotonic revision within the same cost authority (higher revision wins, including downward corrections). */
+  readonly reportedCostRevision?: number | undefined;
   readonly tokens: RawTokenInput;
   readonly reportedCost?: CurrencyAmount | null | undefined;
   readonly publicApiEquivalentUsd?: number | null | undefined;
   readonly connectionRateSnapshot?: ConnectionModelRateSnapshot | null | undefined;
+  /** When true, invocation-time capture confirmed no rate was configured (preventing retroactive repricing). */
+  readonly rateUnavailableAtInvocation?: boolean | undefined;
   readonly startedAtMs?: number | null | undefined;
   readonly completedAtMs?: number | null | undefined;
   readonly status: string;
@@ -315,6 +325,7 @@ export function classifyModelTierForAccounting(input: {
 }
 
 export interface InvocationAccountingSnapshot {
+  readonly canonicalModelAtInvocation?: string | undefined;
   readonly tierClassAtInvocation?: ModelTierClass | undefined;
   readonly billingModeAtInvocation?:
     | "subscription"
@@ -322,8 +333,10 @@ export interface InvocationAccountingSnapshot {
     | "hybrid"
     | "unknown"
     | undefined;
+  readonly billingModeSourceAtInvocation?: BillingModeResolutionSource | undefined;
   readonly billingAccountIdAtInvocation?: string | undefined;
   readonly connectionRateSnapshot?: ConnectionModelRateSnapshot | undefined;
+  readonly rateUnavailableAtInvocation?: boolean | undefined;
 }
 
 /**
@@ -333,17 +346,48 @@ export interface InvocationAccountingSnapshot {
 export function captureInvocationAccountingSnapshot(input: {
   readonly providerInstanceId: ProviderInstanceId;
   readonly model: string;
+  readonly canonicalModel?: string | undefined;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly modelAliases?:
+    | Readonly<Record<string, string>>
+    | ReadonlyMap<string, string>
+    | undefined;
   readonly modelProfiles?: Readonly<Record<string, CoordinatorModelProfile>> | undefined;
   readonly billingPlans?: ReadonlyArray<BillingCyclePlanRecord> | undefined;
   readonly timestampMs?: number | null | undefined;
 }): InvocationAccountingSnapshot {
-  const profile = lookupModelProfile(input.providerInstanceId, input.model, input.modelProfiles);
-  const tierResult = classifyModelTierForAccounting({
-    providerInstanceId: input.providerInstanceId,
-    observedModel: input.model,
-    observationSource: "provider_turn_receipt",
-    modelProfiles: input.modelProfiles,
-  });
+  const resolvedCanonical =
+    input.canonicalModel?.trim() ||
+    canonicalizeObservedModel(input.model, {
+      providerInstanceId: input.providerInstanceId,
+      providers: input.providers,
+      modelAliases: input.modelAliases,
+    }).canonicalModel;
+  // Prefer an exact profile matching the canonical model slug before checking raw alias or wildcard.
+  const exactCanonicalProfile =
+    input.modelProfiles !== undefined
+      ? Object.values(input.modelProfiles).find(
+          (candidate) =>
+            candidate.providerInstanceId === input.providerInstanceId &&
+            candidate.model.toLowerCase() === resolvedCanonical.toLowerCase(),
+        )
+      : undefined;
+  const profile =
+    exactCanonicalProfile ??
+    lookupModelProfile(input.providerInstanceId, input.model, input.modelProfiles) ??
+    lookupModelProfile(input.providerInstanceId, resolvedCanonical, input.modelProfiles);
+  const tierResult =
+    profile !== undefined
+      ? {
+          tier: profile.tierClass,
+          criterion: `profile:${profile.providerInstanceId}/${profile.model}=${profile.tierClass}`,
+        }
+      : classifyModelTierForAccounting({
+          providerInstanceId: input.providerInstanceId,
+          observedModel: resolvedCanonical,
+          observationSource: "provider_turn_receipt",
+          modelProfiles: input.modelProfiles,
+        });
   const matchingPlan = (input.billingPlans ?? []).find((plan) => {
     if (!plan.providerInstanceIds.includes(input.providerInstanceId)) return false;
     if (input.timestampMs == null) return true;
@@ -357,17 +401,26 @@ export function captureInvocationAccountingSnapshot(input: {
     );
   });
   const billingAccountId = profile?.billingAccountId ?? matchingPlan?.billingAccountId;
-  const billingMode =
-    profile !== undefined && profile.billingMode !== "unknown"
-      ? profile.billingMode
-      : matchingPlan !== undefined
-        ? "subscription"
-        : undefined;
+  let billingMode: InvocationAccountingSnapshot["billingModeAtInvocation"];
+  let billingModeSource: BillingModeResolutionSource | undefined;
+  if (profile !== undefined && profile.billingMode !== "unknown") {
+    billingMode = profile.billingMode;
+    billingModeSource = "profile";
+  } else if (matchingPlan !== undefined) {
+    billingMode = "subscription";
+    billingModeSource = "plan_inference";
+  }
   return {
+    ...(resolvedCanonical.length > 0 ? { canonicalModelAtInvocation: resolvedCanonical } : {}),
     ...(tierResult.tier === "unknown" ? {} : { tierClassAtInvocation: tierResult.tier }),
     ...(billingMode === undefined ? {} : { billingModeAtInvocation: billingMode }),
+    ...(billingModeSource === undefined
+      ? {}
+      : { billingModeSourceAtInvocation: billingModeSource }),
     ...(billingAccountId === undefined ? {} : { billingAccountIdAtInvocation: billingAccountId }),
-    ...(profile?.rate === undefined ? {} : { connectionRateSnapshot: profile.rate }),
+    ...(profile?.rate === undefined
+      ? { rateUnavailableAtInvocation: true }
+      : { connectionRateSnapshot: profile.rate }),
   };
 }
 
@@ -482,13 +535,17 @@ function computeCriticalPathMs(
     visiting.add(id);
     const selfDuration = Math.max(0, span.endedAtMs - span.startedAtMs);
     let predecessorDuration = 0;
-    if (span.parentSpanId && byId.has(span.parentSpanId)) {
-      predecessorDuration = Math.max(predecessorDuration, longestTo(span.parentSpanId, visiting));
+    if (span.parentSpanId) {
+      predecessorDuration = Math.max(
+        predecessorDuration,
+        longestBefore(span.parentSpanId, span.startedAtMs, visiting),
+      );
     }
     for (const depId of span.dependsOn ?? []) {
-      if (byId.has(depId)) {
-        predecessorDuration = Math.max(predecessorDuration, longestTo(depId, visiting));
-      }
+      predecessorDuration = Math.max(
+        predecessorDuration,
+        longestBefore(depId, span.startedAtMs, visiting),
+      );
     }
     visiting.delete(id);
     const total = predecessorDuration + selfDuration;
@@ -496,11 +553,56 @@ function computeCriticalPathMs(
     return total;
   };
 
+  /**
+   * Computes the longest critical-path work completed along `id`'s dependency chain UP TO `cutoffMs`,
+   * clipping any concurrent overlap tail (e.g. a child spawned midway through a still-running parent).
+   */
+  const longestBefore = (id: string, cutoffMs: number, visiting: Set<string>): number => {
+    const dep = byId.get(id);
+    if (!dep || visiting.has(id)) return 0;
+    if (dep.endedAtMs <= cutoffMs) {
+      return longestTo(id, visiting);
+    }
+    if (dep.startedAtMs < cutoffMs) {
+      const depPath = longestTo(id, visiting);
+      return Math.max(0, depPath - (dep.endedAtMs - cutoffMs));
+    }
+    visiting.add(id);
+    let bestPred = 0;
+    if (dep.parentSpanId) {
+      bestPred = Math.max(bestPred, longestBefore(dep.parentSpanId, cutoffMs, visiting));
+    }
+    for (const predId of dep.dependsOn ?? []) {
+      bestPred = Math.max(bestPred, longestBefore(predId, cutoffMs, visiting));
+    }
+    visiting.delete(id);
+    return bestPred;
+  };
+
   let best = 0;
   for (const span of phaseSpans) {
     best = Math.max(best, longestTo(span.id, new Set()));
   }
   return best > 0 ? Math.min(endToEndMs, Math.round(best)) : endToEndMs;
+}
+
+function reportedCostAuthorityRank(obs: TaskUsageObservationInput): number {
+  if (obs.reportedCostAuthority === "invoice_correction" || obs.isBackfill === true) {
+    return 3;
+  }
+  if (obs.reportedCostAuthority === "final") {
+    return 2;
+  }
+  if (obs.reportedCostAuthority === "provisional") {
+    return 1;
+  }
+  return obs.status === "running" ? 1 : 2;
+}
+
+function reportedCostRevisionOf(obs: TaskUsageObservationInput): number {
+  return typeof obs.reportedCostRevision === "number" && Number.isFinite(obs.reportedCostRevision)
+    ? obs.reportedCostRevision
+    : 0;
 }
 
 /**
@@ -531,6 +633,8 @@ export function buildTaskAccountingLedger(
     tokens: ExclusiveTokenBreakdown;
     cacheCreation1hTokens: number;
     reportedCost: CurrencyAmount | null;
+    reportedCostAuthorityRank: number;
+    reportedCostRevision: number;
     publicApiEquivalentUsd: number | null;
   }
 
@@ -552,6 +656,8 @@ export function buildTaskAccountingLedger(
       obs.tokens.cacheCreation1hTokens > 0
         ? Math.trunc(obs.tokens.cacheCreation1hTokens)
         : 0;
+    const incomingCostRank = obs.reportedCost != null ? reportedCostAuthorityRank(obs) : 0;
+    const incomingCostRevision = obs.reportedCost != null ? reportedCostRevisionOf(obs) : 0;
 
     if (obs.dedupeKey != null && obs.dedupeKey.length > 0) {
       const existing = dedupedByKey.get(obs.dedupeKey);
@@ -559,8 +665,8 @@ export function buildTaskAccountingLedger(
         duplicatesDropped += 1;
         existing.tokens = maxExclusiveTokens(existing.tokens, normalized);
         existing.cacheCreation1hTokens = Math.max(existing.cacheCreation1hTokens, cache1h);
-        // Upgrade observation identity/status when a terminal replay or late backfill supersedes
-        // an earlier streaming snapshot with unverified model identity or incomplete status.
+        // Upgrade observation identity/status AND reconcile billing identity/rates when a terminal
+        // replay or late backfill supersedes an earlier streaming snapshot.
         const existingVerified =
           existing.observation.observedModel !== null &&
           isVerifiedSource(existing.observation.observationSource);
@@ -569,7 +675,63 @@ export function buildTaskAccountingLedger(
         const upgradesModelIdentity = !existingVerified && incomingVerified;
         const upgradesTerminalState =
           existing.observation.status === "running" && obs.status !== "running";
-        if (upgradesModelIdentity || upgradesTerminalState || obs.isBackfill === true) {
+        const upgradesBillingEvidence =
+          (existing.observation.billingMode === undefined ||
+            existing.observation.billingMode === "unknown" ||
+            existing.observation.billingModeSource === "plan_inference") &&
+          obs.billingMode !== undefined &&
+          obs.billingMode !== "unknown" &&
+          (obs.billingModeSource === "provider_hint" ||
+            obs.billingModeSource === "profile" ||
+            obs.isBackfill === true);
+        if (
+          upgradesModelIdentity ||
+          upgradesTerminalState ||
+          obs.isBackfill === true ||
+          upgradesBillingEvidence
+        ) {
+          const modelChangedOnUpgrade =
+            incomingVerified &&
+            obs.observedModel !== null &&
+            existing.observation.observedModel !== null &&
+            existing.observation.observedModel.toLowerCase() !== obs.observedModel.toLowerCase();
+          const shouldClearStaleProvisionalModelFields =
+            upgradesModelIdentity || modelChangedOnUpgrade;
+          const nextBillingMode =
+            obs.billingMode !== undefined &&
+            (obs.billingMode !== "unknown" || obs.isBackfill === true)
+              ? obs.billingMode
+              : existing.observation.billingMode;
+          const nextBillingModeSource =
+            obs.billingModeSource !== undefined
+              ? obs.billingModeSource
+              : obs.billingMode !== undefined && obs.billingMode !== "unknown"
+                ? undefined
+                : existing.observation.billingModeSource;
+          const nextBillingAccountId =
+            obs.billingAccountId !== undefined && obs.billingAccountId !== null
+              ? obs.billingAccountId
+              : existing.observation.billingAccountId;
+          const nextTierClass =
+            obs.tierClassAtInvocation !== undefined && obs.tierClassAtInvocation !== "unknown"
+              ? obs.tierClassAtInvocation
+              : shouldClearStaleProvisionalModelFields
+                ? undefined
+                : existing.observation.tierClassAtInvocation;
+          const nextRateSnapshot =
+            obs.connectionRateSnapshot != null
+              ? obs.connectionRateSnapshot
+              : shouldClearStaleProvisionalModelFields
+                ? undefined
+                : existing.observation.connectionRateSnapshot;
+          const nextRateUnavailable =
+            nextRateSnapshot != null
+              ? undefined
+              : obs.rateUnavailableAtInvocation !== undefined
+                ? obs.rateUnavailableAtInvocation
+                : shouldClearStaleProvisionalModelFields
+                  ? undefined
+                  : existing.observation.rateUnavailableAtInvocation;
           existing.observation = {
             ...existing.observation,
             ...(incomingVerified
@@ -579,12 +741,14 @@ export function buildTaskAccountingLedger(
                   observationSource: obs.observationSource,
                 }
               : {}),
-            ...(obs.tierClassAtInvocation !== undefined && obs.tierClassAtInvocation !== "unknown"
-              ? { tierClassAtInvocation: obs.tierClassAtInvocation }
-              : {}),
-            ...(obs.connectionRateSnapshot != null
-              ? { connectionRateSnapshot: obs.connectionRateSnapshot }
-              : {}),
+            tierClassAtInvocation: nextTierClass,
+            connectionRateSnapshot: nextRateSnapshot,
+            rateUnavailableAtInvocation: nextRateUnavailable,
+            ...(nextBillingMode === undefined ? {} : { billingMode: nextBillingMode }),
+            billingModeSource: nextBillingModeSource,
+            ...(nextBillingAccountId === undefined
+              ? {}
+              : { billingAccountId: nextBillingAccountId }),
             ...(obs.completedAtMs != null &&
             (existing.observation.completedAtMs == null ||
               obs.completedAtMs > existing.observation.completedAtMs)
@@ -594,14 +758,31 @@ export function buildTaskAccountingLedger(
             ...(obs.evidence !== undefined ? { evidence: obs.evidence } : {}),
           };
         }
-        if (
-          obs.reportedCost != null &&
-          (obs.isBackfill === true ||
-            existing.reportedCost === null ||
-            (existing.reportedCost.currency === obs.reportedCost.currency &&
-              obs.reportedCost.amount > existing.reportedCost.amount))
-        ) {
-          existing.reportedCost = obs.reportedCost;
+        if (obs.reportedCost != null) {
+          let acceptCost = false;
+          if (existing.reportedCost === null) {
+            acceptCost = true;
+          } else if (incomingCostRank > existing.reportedCostAuthorityRank) {
+            acceptCost = true;
+          } else if (incomingCostRank === existing.reportedCostAuthorityRank) {
+            if (incomingCostRevision > existing.reportedCostRevision) {
+              acceptCost = true;
+            } else if (incomingCostRevision === existing.reportedCostRevision) {
+              if (incomingCostRank >= 3) {
+                acceptCost = true;
+              } else if (
+                existing.reportedCost.currency === obs.reportedCost.currency &&
+                obs.reportedCost.amount > existing.reportedCost.amount
+              ) {
+                acceptCost = true;
+              }
+            }
+          }
+          if (acceptCost) {
+            existing.reportedCost = obs.reportedCost;
+            existing.reportedCostAuthorityRank = incomingCostRank;
+            existing.reportedCostRevision = incomingCostRevision;
+          }
         }
         if (
           obs.publicApiEquivalentUsd != null &&
@@ -617,6 +798,8 @@ export function buildTaskAccountingLedger(
         tokens: normalized,
         cacheCreation1hTokens: cache1h,
         reportedCost: obs.reportedCost ?? null,
+        reportedCostAuthorityRank: incomingCostRank,
+        reportedCostRevision: incomingCostRevision,
         publicApiEquivalentUsd: obs.publicApiEquivalentUsd ?? null,
       });
     } else {
@@ -625,6 +808,8 @@ export function buildTaskAccountingLedger(
         tokens: normalized,
         cacheCreation1hTokens: cache1h,
         reportedCost: obs.reportedCost ?? null,
+        reportedCostAuthorityRank: incomingCostRank,
+        reportedCostRevision: incomingCostRevision,
         publicApiEquivalentUsd: obs.publicApiEquivalentUsd ?? null,
       });
     }
@@ -707,7 +892,9 @@ export function buildTaskAccountingLedger(
     );
     const billingMode = obs.billingMode ?? profile?.billingMode ?? "unknown";
     const billingAccountId = obs.billingAccountId ?? profile?.billingAccountId ?? null;
-    const connectionRate = obs.connectionRateSnapshot ?? profile?.rate ?? null;
+    const connectionRate =
+      obs.connectionRateSnapshot ??
+      (obs.rateUnavailableAtInvocation === true ? null : (profile?.rate ?? null));
 
     if (item.publicApiEquivalentUsd !== null && Number.isFinite(item.publicApiEquivalentUsd)) {
       publicApiEquivalentUsdTotal += item.publicApiEquivalentUsd;
@@ -1090,8 +1277,9 @@ export function buildBillingPeriodActualLedger(input: {
     readonly status?: BillingPeriodActualItem["status"] | undefined;
     readonly reason?: string | undefined;
   }>;
+  readonly extraUnknownReasons?: ReadonlyArray<string> | undefined;
 }): BillingPeriodActualLedger {
-  const unknownReasons = new Set<string>();
+  const unknownReasons = new Set<string>(input.extraUnknownReasons ?? []);
   const items: Array<BillingPeriodActualItem> = [];
   const totalByCurrency = new Map<CurrencyCode, number>();
 
@@ -1125,7 +1313,7 @@ export function buildBillingPeriodActualLedger(input: {
   const charges: Array<ActualChargeEntry> = [];
   let publicApiEquivalentUsd = 0;
   let hasPublicApiEquivalent = false;
-  let hasEstimatedOrUnknown = false;
+  let hasEstimatedOrUnknown = (input.extraUnknownReasons?.length ?? 0) > 0;
 
   for (const extra of input.extraApiSpendByAccount ?? []) {
     if (!Number.isFinite(extra.amount.amount) || extra.amount.amount <= 0) continue;
