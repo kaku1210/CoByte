@@ -140,6 +140,20 @@ jobs:
       COBYTE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ inputs.clerk_cli_oauth_client_id }}
       COBYTE_RELAY_URL: ${{ inputs.relay_url }}
     steps:
+      - name: Validate macOS target
+        if: inputs.platform == 'mac'
+        shell: bash
+        env:
+          ARCH: ${{ inputs.arch }}
+          TARGET: ${{ inputs.target }}
+          RUST_TARGET: ${{ inputs.rust_target }}
+          RESOURCE_KEY: ${{ inputs.resource_key }}
+        run: |
+          case "$TARGET:$ARCH:$RUST_TARGET:$RESOURCE_KEY" in
+            dmg:arm64:aarch64-apple-darwin:darwin-arm64|dmg:x64:x86_64-apple-darwin:darwin-x64) ;;
+            *) echo '::error::Expected a single-architecture macOS DMG with matching native targets.'; exit 1 ;;
+          esac
+
       # The launch check and the CLI archive smoke test both run the bundle.
       - name: Reject running an untrusted bundle
         if: inputs.untrusted_bundle && (inputs.launch_check || inputs.cli_archive)
@@ -179,7 +193,7 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=@cobyte/desktop... --filter=t3... --filter=@cobyte/scripts...
+          install-args: --filter=@cobyte/desktop... --filter=cobyte... --filter=@cobyte/scripts...
           save-pnpm-store: ${{ inputs.save_pnpm_store }}
         env:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
@@ -401,10 +415,10 @@ jobs:
             echo "macOS CLI signing disabled (missing CSC_LINK); the archive is signed ad hoc."
             exit 0
           fi
-          keychain="$RUNNER_TEMP/t3-cli-signing.keychain-db"
+          keychain="$RUNNER_TEMP/cobyte-cli-signing.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
-          cert_path="$RUNNER_TEMP/t3-cli-signing.p12"
-          printf '%s' "$CSC_LINK" | base64 --decode > "$cert_path"
+          cert_path="$RUNNER_TEMP/cobyte-cli-signing.p12"
+          printf '%s' "$CSC_LINK" | base64 -D > "$cert_path"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -464,7 +478,7 @@ jobs:
           extra_args=()
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
             if [[ -n "${APPLE_API_KEY:-}" ]]; then
-              key_dir="$(mktemp -d "$RUNNER_TEMP/t3-cli-notary.XXXXXXXX")"
+              key_dir="$(mktemp -d "$RUNNER_TEMP/cobyte-cli-notary.XXXXXXXX")"
               trap 'rm -rf "$key_dir"' EXIT
               key_path="$key_dir/AuthKey.p8"
               (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
@@ -473,7 +487,7 @@ jobs:
             # Older release refs lack deferred notarization and still wait here.
             cli_help="$(node scripts/build-cli-archive.ts --help)"
             if [[ "$cli_help" == *--notary-submission-file* ]]; then
-              extra_args=(--notary-submission-file "$RUNNER_TEMP/t3-cli-notary-submission")
+              extra_args=(--notary-submission-file "$RUNNER_TEMP/cobyte-cli-notary-submission")
               echo "deferred_notarization=true" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -625,6 +639,7 @@ jobs:
             return 0
           }
 
+          mac_signed=false
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
             if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER"; then
               if ! has_all "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
@@ -633,7 +648,8 @@ jobs:
               fi
 
               key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-              printf '%s' "$APPLE_API_KEY" > "$key_path"
+              trap 'rm -f "$key_path"' EXIT
+              (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
               export APPLE_API_KEY="$key_path"
 
               profile_path="$RUNNER_TEMP/cobyte.provisionprofile"
@@ -643,7 +659,12 @@ jobs:
               export COBYTE_MACOS_PROVISIONING_PROFILE="$profile_path"
 
               echo "macOS signing enabled."
+              mac_signed=true
               args+=(--signed)
+            elif [[ "${{ inputs.untrusted_bundle }}" == "true" ||
+                    ( "$GITHUB_REPOSITORY" == "kaku1210/CoByte" && "${{ inputs.release_channel }}" == "stable" ) ]]; then
+              echo '::error::Developer ID signing and notarization credentials are required.'
+              exit 1
             else
               echo "macOS signing disabled (missing one or more Apple signing secrets)."
             fi
@@ -661,6 +682,9 @@ jobs:
               "$AZURE_TRUSTED_SIGNING_PUBLISHER_NAME"; then
               echo "Windows signing enabled (Azure Trusted Signing)."
               args+=(--signed)
+            elif [[ "$GITHUB_REPOSITORY" == "kaku1210/CoByte" && "${{ inputs.release_channel }}" == "stable" ]]; then
+              echo '::error::Azure Trusted Signing credentials are required for stable Windows releases.'
+              exit 1
             else
               echo "Windows signing disabled (missing one or more Azure Trusted Signing secrets)."
             fi
@@ -669,6 +693,29 @@ jobs:
           fi
 
           vp run dist:desktop:artifact "${args[@]}"
+
+          # The builder checks the staged Mach-O files and packaged resources.
+          # Check the app in the final signed DMG without launching its bundle.
+          if [[ "$mac_signed" == "true" ]]; then
+            dmg="$GITHUB_WORKSPACE/release/CoByte-${{ inputs.version }}-${{ inputs.arch }}.dmg"
+            mount="$(mktemp -d "$RUNNER_TEMP/cobyte-dmg.XXXXXXXX")"
+            trap 'hdiutil detach "$mount" >/dev/null || true; rm -f "$key_path"' EXIT
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+            shopt -s nullglob
+            apps=("$mount"/*.app)
+            if (( ${#apps[@]} != 1 )); then
+              echo '::error::Expected exactly one app in the signed DMG.'
+              exit 1
+            fi
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${apps[0]}/Contents/Info.plist")
+            expected_arch="${{ inputs.arch == 'arm64' && 'arm64' || 'x86_64' }}"
+            if [[ "$(lipo -archs "${apps[0]}/Contents/MacOS/$executable")" != "$expected_arch" ]]; then
+              echo "::error::The final DMG must contain a thin $expected_arch app."
+              exit 1
+            fi
+            codesign --verify --deep --strict "${apps[0]}"
+            xcrun stapler validate "${apps[0]}"
+          fi
 
       # The CLI was submitted without waiting so Apple reviews it while the
       # desktop builds. Notarization does not change the archive bytes, but
@@ -684,14 +731,14 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${APPLE_API_KEY:-}" ]]; then
-            key_dir="$(mktemp -d "$RUNNER_TEMP/t3-cli-notary.XXXXXXXX")"
+            key_dir="$(mktemp -d "$RUNNER_TEMP/cobyte-cli-notary.XXXXXXXX")"
             trap 'rm -rf "$key_dir"' EXIT
             key_path="$key_dir/AuthKey.p8"
             (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
             export APPLE_API_KEY="$key_path"
           fi
           node scripts/build-cli-archive.ts await-notarization \
-            --submission-file "$RUNNER_TEMP/t3-cli-notary-submission"
+            --submission-file "$RUNNER_TEMP/cobyte-cli-notary-submission"
 
       - name: Upload notarized CLI archive
         if: inputs.cli_archive && inputs.platform == 'mac'

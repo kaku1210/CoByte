@@ -57,7 +57,7 @@ jobs:
           run-install: false
 
       - name: Install bundle dependencies
-        run: vp install --filter=t3... --filter=@cobyte/web... --filter=@cobyte/desktop... --filter=@cobyte/scripts...
+        run: vp install --filter=cobyte... --filter=@cobyte/web... --filter=@cobyte/desktop... --filter=@cobyte/scripts...
 
       # The publish workflow derives the same version from this run's number,
       # so the version baked into the bundle matches the packaged app.
