@@ -275,17 +275,26 @@ describe("ExternalTunnelService runtime", () => {
               Effect.gen(function* () {
                 const svc = yield* ExternalTunnelService;
 
-                // 1st transient failure (e.g. during server restart): degraded, no global alert yet.
+                // 1st and 2nd transient failures: degraded, no global alert yet.
                 setStatus(502);
                 const first = yield* svc.action({ action: "check" });
                 expect(first.running).toBe(false);
                 expect(first.healthState).toBe("degraded");
                 expect(first.alert).toBeNull();
 
-                // 2nd consecutive failure: unhealthy, raises health_check_failed alert.
                 const second = yield* svc.action({ action: "check" });
-                expect(second.healthState).toBe("unhealthy");
-                expect(second.alert?.code).toBe("health_check_failed");
+                expect(second.healthState).toBe("degraded");
+                expect(second.alert).toBeNull();
+
+                // 3rd consecutive failure: unhealthy, raises health_check_failed alert.
+                const third = yield* svc.action({ action: "check" });
+                expect(third.healthState).toBe("unhealthy");
+                expect(third.alert?.code).toBe("health_check_failed");
+                expect(third.alert?.acknowledgedAt).toBeNull();
+
+                // Acknowledging suppresses re-alerting the same failure code across brief flaps.
+                const acked = yield* svc.action({ action: "acknowledgeAlert" });
+                expect(acked.alert?.acknowledgedAt).not.toBeNull();
 
                 // Recovery to HTTP 200: must clear alert even though entryPath is set and pid is null.
                 setStatus(200);
@@ -293,6 +302,15 @@ describe("ExternalTunnelService runtime", () => {
                 expect(recovered.healthState).toBe("healthy");
                 expect(recovered.healthStatusCode).toBe(200);
                 expect(recovered.alert).toBeNull();
+
+                // Flapping back to 502 within the cooldown keeps the same alert code acknowledged.
+                setStatus(502);
+                yield* svc.action({ action: "check" });
+                yield* svc.action({ action: "check" });
+                const flapped = yield* svc.action({ action: "check" });
+                expect(flapped.healthState).toBe("unhealthy");
+                expect(flapped.alert?.code).toBe("health_check_failed");
+                expect(flapped.alert?.acknowledgedAt).not.toBeNull();
               }).pipe(Effect.provide(testLayer)),
             );
           }),

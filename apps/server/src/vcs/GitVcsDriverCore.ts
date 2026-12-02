@@ -62,6 +62,10 @@ import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+// Windows antivirus scanning and concurrent multi-repo worktree checkouts can stall
+// short Git metadata probes (`rev-parse`, `show-ref`, `remote`) past 5s.
+const FAST_PROBE_TIMEOUT_MS = 5_000;
+const WINDOWS_FAST_PROBE_TIMEOUT_MS = 15_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
 /**
@@ -1043,6 +1047,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
+  const fastProbeTimeoutMs =
+    hostPlatform === "win32" ? WINDOWS_FAST_PROBE_TIMEOUT_MS : FAST_PROBE_TIMEOUT_MS;
   const serviceScope = yield* Effect.scope;
   const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
   type StatusFetchState = {
@@ -1413,7 +1419,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ["show-ref", "--verify", "--quiet", `refs/heads/${refName}`],
       {
         allowNonZeroExit: true,
-        timeoutMs: 5_000,
+        timeoutMs: fastProbeTimeoutMs,
       },
     ).pipe(Effect.map((result) => result.exitCode === 0));
 
@@ -1722,7 +1728,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       cwd,
       ["rev-parse", "--git-common-dir"],
       {
-        timeoutMs: 5_000,
+        timeoutMs: fastProbeTimeoutMs,
         allowNonZeroExit: true,
       },
     );
@@ -1758,7 +1764,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       cwd,
       ["rev-parse", "--show-toplevel"],
       {
-        timeoutMs: 5_000,
+        timeoutMs: fastProbeTimeoutMs,
         allowNonZeroExit: true,
       },
     );
@@ -1771,7 +1777,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const readCurrentBranch = (operation: string, cwd: string) =>
     executeGit(operation, cwd, ["symbolic-ref", "--quiet", "HEAD"], {
-      timeoutMs: 5_000,
+      timeoutMs: fastProbeTimeoutMs,
       allowNonZeroExit: true,
     }).pipe(
       Effect.map((result) => (result.exitCode === 0 ? branchNameFromHeadRef(result.stdout) : null)),
@@ -1784,7 +1790,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "GitVcsDriver.resolveRepositoryPaths.layout",
       cwd,
       ["rev-parse", "--git-common-dir", "--show-toplevel"],
-      { timeoutMs: 5_000, allowNonZeroExit: true },
+      { timeoutMs: fastProbeTimeoutMs, allowNonZeroExit: true },
     );
     // --show-toplevel fails outside a work tree (a bare repository), and a newline in either
     // path splits the output further; both fall back to separate reads.
@@ -5431,12 +5437,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "refs/remotes/origin/HEAD",
           ],
           {
-            timeoutMs: 5_000,
+            timeoutMs: fastProbeTimeoutMs,
             allowNonZeroExit: true,
           },
         ),
         executeGit("GitVcsDriver.listRefs.remoteNames", fetchCwd, [...gitDirArgs, "remote"], {
-          timeoutMs: 5_000,
+          timeoutMs: fastProbeTimeoutMs,
           allowNonZeroExit: true,
         }),
       ],
@@ -6871,7 +6877,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             input.cwd,
             ["show-ref", "--verify", "--quiet", `refs/heads/${input.refName}`],
             {
-              timeoutMs: 5_000,
+              timeoutMs: fastProbeTimeoutMs,
               allowNonZeroExit: true,
             },
           ).pipe(Effect.map((result) => result.exitCode === 0)),
@@ -6880,7 +6886,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             input.cwd,
             ["show-ref", "--verify", "--quiet", `refs/remotes/${input.refName}`],
             {
-              timeoutMs: 5_000,
+              timeoutMs: fastProbeTimeoutMs,
               allowNonZeroExit: true,
             },
           ).pipe(Effect.map((result) => result.exitCode === 0)),
@@ -6896,7 +6902,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               // `:short` prefixes a name a tag shares with `heads/`, so names are unambiguous here.
               ["for-each-ref", "--format=%(refname:lstrip=2)\t%(upstream)", "refs/heads"],
               {
-                timeoutMs: 5_000,
+                timeoutMs: fastProbeTimeoutMs,
                 allowNonZeroExit: true,
               },
             ).pipe(
@@ -6911,7 +6917,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const localTrackedBranchCandidate =
         remoteExists && !localInputExists && !localTrackingBranch
           ? yield* executeGit("GitVcsDriver.switchRef.remoteNames", input.cwd, ["remote"], {
-              timeoutMs: 5_000,
+              timeoutMs: fastProbeTimeoutMs,
               allowNonZeroExit: true,
             }).pipe(
               Effect.map((result) => {
@@ -6930,7 +6936,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               input.cwd,
               ["show-ref", "--verify", "--quiet", `refs/heads/${localTrackedBranchCandidate}`],
               {
-                timeoutMs: 5_000,
+                timeoutMs: fastProbeTimeoutMs,
                 allowNonZeroExit: true,
               },
             ).pipe(Effect.map((result) => result.exitCode === 0))

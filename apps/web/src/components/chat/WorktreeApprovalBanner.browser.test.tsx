@@ -99,12 +99,20 @@ describe("selectVisibleWorktreeApprovals", () => {
 
     const visible = selectVisibleWorktreeApprovals(
       [pending, approved, failedExpired],
-      new Set([failedExpired.requestId]),
+      new Set([approved.requestId, failedExpired.requestId]),
     );
     expect(visible.map((item) => item.requestId)).toEqual([
       pending.requestId,
       failedExpired.requestId,
     ]);
+
+    // Locally resolved requests vanish immediately before the next subscription push arrives.
+    const afterLocalResolve = selectVisibleWorktreeApprovals(
+      [pending, approved, failedExpired],
+      new Set([failedExpired.requestId]),
+      new Set([pending.requestId]),
+    );
+    expect(afterLocalResolve.map((item) => item.requestId)).toEqual([failedExpired.requestId]);
   });
 });
 
