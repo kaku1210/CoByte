@@ -46,6 +46,7 @@ function makeCoordinatorTestLayer(
     readonly supportsNativeCoordinatorInstructions?: true;
     readonly capturedTurns?: Array<ProviderAdapter.ProviderAdapterV2TurnInput>;
     readonly providers?: ReadonlyArray<ServerProvider>;
+    readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   },
 ) {
   const driver = ProviderDriverKind.make("codex");
@@ -129,9 +130,10 @@ function makeCoordinatorTestLayer(
   };
 
   const layerDb = SqlitePersistence.layerMemory;
-  const layerServerSettings = ServerSettings.layerTest({ responseStreamingMode: "turn" }).pipe(
-    Layer.orDie,
-  );
+  const layerServerSettings = ServerSettings.layerTest({
+    responseStreamingMode: "turn",
+    ...options?.serverSettings,
+  }).pipe(Layer.orDie);
   const layerProviderRegistry =
     options?.providers === undefined
       ? Layer.empty
@@ -1298,6 +1300,82 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
         assert.include(childTurn.message.text, "Implement the feature directly");
         assert.notInclude(childTurn.message.text, "<cobyte_coordinator_instructions>");
         assert.notInclude(childTurn.message.text, "Sub-Coordinator Mode");
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "injects pay-as-you-go anti-fragmentation rules into L0 coordinator instructions when the main model profile is pay_as_you_go or premium",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const instanceId = ProviderInstanceId.make("codex");
+      const { modelSelection, layer } = makeCoordinatorTestLayer("coordinator-payg-rules", {
+        capturedTurns,
+        providers: sampleProviders(instanceId),
+        serverSettings: {
+          coordinatorModelProfiles: {
+            "codex/model-alpha": {
+              providerInstanceId: instanceId,
+              model: "model-alpha",
+              tierClass: "premium",
+              allowedRoles: ["plan", "execute"],
+              reviewOnly: false,
+              billingMode: "pay_as_you_go",
+            },
+          },
+        },
+      });
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectId = ProjectId.make("proj:coord-payg");
+        const threadId = ThreadId.make("thread:coord-payg-l0");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-payg-l0"),
+          threadId,
+          projectId,
+          title: "PAYG L0 Coordinator",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            tierModelOverrides: {
+              L1: { instanceId, model: "model-beta" },
+              L2: { instanceId, model: "model-gamma" },
+            },
+          },
+          branch: "main",
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:start-payg-l0"),
+          threadId,
+          messageId: MessageId.make("msg:payg-l0"),
+          text: "Investigate and implement the feature cleanly",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* drainWorker;
+
+        assert.strictEqual(capturedTurns.length, 1);
+        const turn = capturedTurns[0]!;
+        assert.isDefined(turn.coordinatorInstructions);
+        assert.include(turn.coordinatorInstructions!, "Cost discipline (pay-as-you-go/premium L0");
+        assert.include(turn.coordinatorInstructions!, "1 L2 recon subtask");
+        assert.include(turn.coordinatorInstructions!, "<=1500 chars");
+        assert.include(turn.coordinatorInstructions!, "<=80 lines");
+        assert.include(turn.message.text, "<cobyte_coordinator_instructions>");
+        assert.include(turn.message.text, "Cost discipline (pay-as-you-go/premium L0");
       }).pipe(Effect.provide(layer));
     },
   );

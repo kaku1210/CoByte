@@ -20,6 +20,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import type { ProviderInstance } from "@cobyte/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
+import { withDefaultExternalCompactionReasoningOption } from "./TextGenerationPresets.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 import * as TextGenerationOperations from "@cobyte/provider-core/server/textGenerationOperations";
 
@@ -357,9 +358,18 @@ export const make = Effect.gen(function* () {
           selection,
           input.projectId,
         );
+        const snapshot = yield* instance.snapshot.getSnapshot;
+        const modelInfo = snapshot.models.find((candidate) => candidate.slug === selection.model);
+        const effectiveSelection = withDefaultExternalCompactionReasoningOption(selection, {
+          driverKind: instance.driverKind,
+          optionDescriptors: modelInfo?.capabilities?.optionDescriptors,
+        });
         return yield* installationGate.execute(
-          selection.instanceId,
-          instance.textGeneration.generateContinuationSummary(input),
+          effectiveSelection.instanceId,
+          instance.textGeneration.generateContinuationSummary({
+            ...input,
+            modelSelection: effectiveSelection,
+          }),
         );
       },
     ),

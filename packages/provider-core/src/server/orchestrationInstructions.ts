@@ -1,11 +1,16 @@
 import {
   isLegacyThreadCoordinatorMode,
   resolveThreadCoordinatorStrategy,
+  type CoordinatorModelProfile,
   type ProviderInteractionMode,
   type ResolvedCoordinatorConfiguration,
   type ResolvedCoordinatorTierModel,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import {
+  buildPayAsYouGoAntiFragmentationRules,
+  isPayAsYouGoOrPremiumMainModel,
+} from "@cobyte/shared/coordinator";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const COBYTE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -86,6 +91,13 @@ export interface BuildCoordinatorInstructionsOptions {
   readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
   readonly reviewOnlyInstanceIds?: ReadonlyArray<string> | undefined;
+  readonly mainModelBillingMode?:
+    | "subscription"
+    | "pay_as_you_go"
+    | "hybrid"
+    | "unknown"
+    | undefined;
+  readonly mainModelTierClass?: CoordinatorModelProfile["tierClass"] | undefined;
 }
 
 /**
@@ -204,10 +216,20 @@ export function buildCoordinatorInstructions(
         ]
       : [];
 
+  const costDisciplineLines =
+    tierView === "L0" &&
+    isPayAsYouGoOrPremiumMainModel({
+      billingMode: options?.mainModelBillingMode,
+      tierClass: options?.mainModelTierClass,
+    })
+      ? buildPayAsYouGoAntiFragmentationRules(sceneMode)
+      : [];
+
   const baseLines = [
     heading,
     ...(description ? [description] : []),
     ...roleLines,
+    ...costDisciplineLines,
     ...(config.templateFallbackUsed
       ? [
           `- Note: requested template \`${sanitizeInlineLine(config.requestedTemplateId, 80)}\` was unavailable; using \`${sanitizeInlineLine(template.id, 80)}\`.`,

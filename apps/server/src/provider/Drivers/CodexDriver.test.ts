@@ -434,7 +434,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         "bundled-marketplaces",
         "openai-bundled",
       );
-      expect(codexAppServerArgs(settings.launchArgs)).toEqual([
+      expect(codexAppServerArgs(settings.launchArgs, "linux")).toEqual([
         "app-server",
         "-c",
         "thread_unload_delay_secs=0",

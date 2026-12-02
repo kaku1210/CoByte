@@ -30,6 +30,7 @@ import { it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -1711,5 +1712,166 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
           ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
         ),
       ),
+  );
+
+  it.effect(
+    "defaults external compaction summarizer to lightweight thought_level while respecting explicit user overrides and emitting actionable timeout diagnostics",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:compaction-thought-level");
+        const receivedSelections: ContinuationSummaryGenerationInput["modelSelection"][] = [];
+        const settingsWithNeonDriver: ServerSettingsContract = {
+          ...makeFableSettings(),
+          providerInstances: {
+            ...makeFableSettings().providerInstances,
+            [NEON_ID]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+            },
+          },
+        };
+        const baseItems = [
+          makeUserItem({
+            threadId,
+            runId: RunId.make("run:1"),
+            ordinal: 1,
+            text: "Summarize our work so far.",
+          }),
+        ];
+        const basePolicy = {
+          enabled: true,
+          triggerContextTokens: 85_000,
+          rawToolOutputRecentTurns: 2,
+          summaryMaxTokens: 36_000,
+          triggerSource: "provider_instance" as const,
+          providerTriggerContextTokens: 85_000,
+          templateTriggerOverrideTokens: null,
+        };
+
+        const successLayer = ContextHandoffService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              ServerSettings.layerTest(settingsWithNeonDriver),
+              Layer.mock(TextGeneration.TextGeneration)({
+                generateContinuationSummary: (input) =>
+                  Effect.sync(() => {
+                    receivedSelections.push(input.modelSelection);
+                    return {
+                      goalAndHardConstraints: "Goal",
+                      completedChangesAndFiles: "Files",
+                      openIssuesAndVerification: "Open",
+                      nextConcreteSteps: "Next",
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+
+        // 1. No explicit options -> injects thought_level: "low" for Antigravity summarizer.
+        const defaultResult = yield* Effect.gen(function* () {
+          const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+          return yield* service.prepareExternalCompactionHandoff({
+            threadId,
+            threadTitle: "Compaction defaults",
+            targetRunId: RunId.make("run:2"),
+            transferId: ContextTransferId.make("transfer:default-low"),
+            fromProviderThreadIds: [ProviderThreadId.make("pt:1")],
+            toProviderThreadId: ProviderThreadId.make("pt:2"),
+            fromProviderInstanceId: FABLE_ID,
+            toProviderInstanceId: FABLE_ID,
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "full_thread_summary",
+            reason: "external_compaction",
+            items: baseItems,
+            policy: { ...basePolicy, modelSelection: NEON_SELECTION },
+            createdAt: at(),
+          });
+        }).pipe(Effect.provide(successLayer));
+
+        expect(defaultResult.summarizerModel.options).toEqual([
+          { id: "thought_level", value: "low" },
+        ]);
+        expect(receivedSelections[0]?.options).toEqual([{ id: "thought_level", value: "low" }]);
+
+        // 2. Explicit user thought_level: "high" -> respected verbatim.
+        const explicitHighSelection = {
+          ...NEON_SELECTION,
+          options: [{ id: "thought_level", value: "high" as const }],
+        };
+        const explicitResult = yield* Effect.gen(function* () {
+          const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+          return yield* service.prepareExternalCompactionHandoff({
+            threadId,
+            threadTitle: "Compaction explicit high",
+            targetRunId: RunId.make("run:3"),
+            transferId: ContextTransferId.make("transfer:explicit-high"),
+            fromProviderThreadIds: [ProviderThreadId.make("pt:2")],
+            toProviderThreadId: ProviderThreadId.make("pt:3"),
+            fromProviderInstanceId: FABLE_ID,
+            toProviderInstanceId: FABLE_ID,
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "full_thread_summary",
+            reason: "external_compaction",
+            items: baseItems,
+            policy: { ...basePolicy, modelSelection: explicitHighSelection },
+            createdAt: at(),
+          });
+        }).pipe(Effect.provide(successLayer));
+
+        expect(explicitResult.summarizerModel.options).toEqual([
+          { id: "thought_level", value: "high" },
+        ]);
+        expect(receivedSelections[1]?.options).toEqual([{ id: "thought_level", value: "high" }]);
+
+        // 3. Timeout under explicit high thinking level surfaces actionable diagnostic hint.
+        const enteredSummarizer = yield* Deferred.make<void>();
+        const timeoutLayer = ContextHandoffService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              ServerSettings.layerTest(settingsWithNeonDriver),
+              Layer.mock(TextGeneration.TextGeneration)({
+                generateContinuationSummary: () =>
+                  Deferred.succeed(enteredSummarizer, undefined).pipe(Effect.andThen(Effect.never)),
+              }),
+            ),
+          ),
+        );
+        const timeoutFiber = yield* Effect.gen(function* () {
+          const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+          return yield* service
+            .prepareExternalCompactionHandoff({
+              threadId,
+              threadTitle: "Compaction timeout hint",
+              targetRunId: RunId.make("run:4"),
+              transferId: ContextTransferId.make("transfer:timeout-hint"),
+              fromProviderThreadIds: [ProviderThreadId.make("pt:3")],
+              toProviderThreadId: ProviderThreadId.make("pt:4"),
+              fromProviderInstanceId: FABLE_ID,
+              toProviderInstanceId: FABLE_ID,
+              coveredRunOrdinals: { from: 1, to: 1 },
+              strategy: "full_thread_summary",
+              reason: "external_compaction",
+              items: baseItems,
+              policy: { ...basePolicy, modelSelection: explicitHighSelection },
+              timeoutMs: 60_000,
+              createdAt: at(),
+            })
+            .pipe(Effect.flip);
+        }).pipe(Effect.provide(timeoutLayer), Effect.forkChild);
+
+        yield* Deferred.await(enteredSummarizer);
+        yield* TestClock.adjust("60 seconds");
+        const timeoutErr = yield* Fiber.join(timeoutFiber);
+        expect(timeoutErr._tag).toBe("ExternalCompactionSummarizationError");
+        if (timeoutErr._tag === "ExternalCompactionSummarizationError") {
+          expect(timeoutErr.reason).toBe("timeout");
+          expect(timeoutErr.detail).toContain("60000ms");
+          expect(timeoutErr.detail).toContain("thought_level=high");
+          expect(timeoutErr.detail).toContain("gemini-4-hydrogen");
+        }
+      }),
   );
 });

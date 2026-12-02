@@ -293,4 +293,39 @@ describe("coordinator instructions", () => {
       "<cobyte_coordinator_instructions>\n## Title\nBody\n</cobyte_coordinator_instructions>",
     );
   });
+
+  it("injects compact anti-fragmentation cost rules only for pay-as-you-go or premium L0 coordinators", () => {
+    const base = makeCoordinatorConfig();
+    const paygL0 = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      mainModelBillingMode: "pay_as_you_go",
+      mainModelTierClass: "standard",
+    });
+    assert.include(paygL0, "Cost discipline (pay-as-you-go/premium L0");
+    assert.include(paygL0, "1 L2 recon subtask");
+    assert.include(paygL0, "<=1500 chars");
+    assert.include(paygL0, "<=80 lines");
+    assert.isAtMost(new TextEncoder().encode(paygL0).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+
+    const premiumL0 = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      mainModelBillingMode: "subscription",
+      mainModelTierClass: "premium",
+    });
+    assert.include(premiumL0, "Cost discipline (pay-as-you-go/premium L0");
+
+    const subscriptionStandardL0 = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      mainModelBillingMode: "subscription",
+      mainModelTierClass: "standard",
+    });
+    assert.notInclude(subscriptionStandardL0, "Cost discipline (pay-as-you-go/premium L0");
+
+    const paygL1 = buildCoordinatorInstructions(base, {
+      tierView: "L1",
+      mainModelBillingMode: "pay_as_you_go",
+      mainModelTierClass: "premium",
+    });
+    assert.notInclude(paygL1, "Cost discipline (pay-as-you-go/premium L0");
+  });
 });

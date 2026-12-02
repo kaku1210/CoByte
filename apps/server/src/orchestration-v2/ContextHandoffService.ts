@@ -51,6 +51,11 @@ import { createOrchestrationV2TurnItemVisibility } from "@cobyte/shared/orchestr
 import { resolveProjectSettings } from "@cobyte/shared/projectSettings";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import {
+  findExplicitHighThinkingOption,
+  formatExternalCompactionTimeoutDiagnostic,
+  withDefaultExternalCompactionReasoningOption,
+} from "../textGeneration/TextGenerationPresets.ts";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import {
   EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
@@ -1044,8 +1049,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     const prepareExternalCompactionHandoff: ContextHandoffServiceV2Shape["prepareExternalCompactionHandoff"] =
       Effect.fn("orchestrationV2.contextHandoff.prepareExternalCompactionHandoff")(
         function* (input) {
-          const summarizerModel = input.policy.modelSelection;
-          if (summarizerModel === null) {
+          const configuredSummarizerModel = input.policy.modelSelection;
+          if (configuredSummarizerModel === null) {
             return yield* new ExternalCompactionSummarizationError({
               reason: "missing_model_selection",
               detail: `External compaction is enabled for '${input.toProviderInstanceId}', but no external compaction model is configured.`,
@@ -1057,6 +1062,19 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               detail: "Text generation service is unavailable for external compaction.",
             });
           }
+          const summarizerDriver = Option.isSome(serverSettingsOption)
+            ? yield* serverSettingsOption.value.getSettings.pipe(
+                Effect.map(
+                  (settings) =>
+                    settings.providerInstances[configuredSummarizerModel.instanceId]?.driver,
+                ),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
+          const summarizerModel = withDefaultExternalCompactionReasoningOption(
+            configuredSummarizerModel,
+            { driverKind: summarizerDriver },
+          );
           const folded = foldOldToolOutputs({
             items: input.items,
             runs: input.runs,
@@ -1103,13 +1121,37 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               ),
               Effect.timeoutOrElse({
                 duration: Duration.millis(timeoutMs),
-                orElse: () =>
-                  Effect.fail(
-                    new ExternalCompactionSummarizationError({
-                      reason: "timeout",
-                      detail: `External continuation summary timed out after ${timeoutMs}ms.`,
-                    }),
-                  ),
+                orElse: () => {
+                  const highThinkingOption = findExplicitHighThinkingOption(summarizerModel);
+                  const detail = formatExternalCompactionTimeoutDiagnostic({
+                    timeoutMs,
+                    modelSelection: summarizerModel,
+                  });
+                  return Effect.logWarning(
+                    "External continuation summary timed out; recommend lower thinking level or faster model",
+                    {
+                      threadId: input.threadId,
+                      instanceId: summarizerModel.instanceId,
+                      model: summarizerModel.model,
+                      timeoutMs,
+                      ...(highThinkingOption
+                        ? {
+                            thinkingOptionId: highThinkingOption.id,
+                            thinkingOptionValue: highThinkingOption.value,
+                          }
+                        : {}),
+                    },
+                  ).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new ExternalCompactionSummarizationError({
+                          reason: "timeout",
+                          detail,
+                        }),
+                      ),
+                    ),
+                  );
+                },
               }),
             );
           const handoffId = yield* idAllocator.allocate

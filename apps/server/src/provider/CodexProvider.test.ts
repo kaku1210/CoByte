@@ -18,9 +18,12 @@ import {
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
+import { WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG } from "./codexLaunchArgs.ts";
 
 function makeFakeCodexAppServers() {
   const helpers: Array<{
+    readonly args: ReadonlyArray<string>;
+    readonly commandText: string;
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
     readonly requests: Array<unknown>;
@@ -35,6 +38,11 @@ function makeFakeCodexAppServers() {
         Effect.asVoid,
       );
       const helper = {
+        args: command._tag === "StandardCommand" ? command.args.map(String) : [],
+        commandText:
+          command._tag === "StandardCommand"
+            ? [command.command, ...command.args.map(String)].join(" ")
+            : "",
         codexHome: command._tag === "StandardCommand" ? command.options.env?.CODEX_HOME : undefined,
         crash,
         requests: [] as Array<unknown>,
@@ -340,3 +348,39 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
 });
+
+it.effect("passes unelevated Windows sandbox config to codex app-server only on win32", () =>
+  Effect.gen(function* () {
+    const winServers = makeFakeCodexAppServers();
+    const winScope = yield* Scope.make();
+    const winProbe = yield* makeCodexSkillsProbe().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, winServers.spawner),
+      Scope.provide(winScope),
+    );
+    yield* winProbe({
+      binaryPath: "codex.exe",
+      homePath: "/home-win",
+      cwd: "/repo",
+      environment: {},
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+    yield* Scope.close(winScope, Exit.void);
+    assert.strictEqual(winServers.helpers.length, 1);
+    assert.include(winServers.helpers[0]!.args, WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG);
+
+    const linuxServers = makeFakeCodexAppServers();
+    const linuxScope = yield* Scope.make();
+    const linuxProbe = yield* makeCodexSkillsProbe().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, linuxServers.spawner),
+      Scope.provide(linuxScope),
+    );
+    yield* linuxProbe({
+      binaryPath: "/usr/bin/codex",
+      homePath: "/home-linux",
+      cwd: "/repo",
+      environment: {},
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+    yield* Scope.close(linuxScope, Exit.void);
+    assert.strictEqual(linuxServers.helpers.length, 1);
+    assert.notInclude(linuxServers.helpers[0]!.commandText, WINDOWS_CODEX_DEFAULT_SANDBOX_CONFIG);
+  }),
+);
