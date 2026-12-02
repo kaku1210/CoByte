@@ -64,6 +64,18 @@ provider cannot roll back its conversation, reject the revert before touching th
 Thread settlement is server-owned. Clients render persisted settlement state rather than deriving it
 from local clocks or PR caches.
 
+### Parallel delegated results
+
+Asynchronous app-owned tasks requested by the same parent run can share a completion message.
+When a task succeeds while a sibling is active, the server claims its result in the parent run's
+durable delivery record. Later successes join that generation in task ID order. Delivery waits for
+the siblings and the active parent turn to settle. A failed or interrupted result, a child question
+or escalation, or a new user message can wake the parent earlier. Cancelling the last active sibling
+releases the waiting results. A single task keeps its immediate wake.
+
+Startup reconciliation reads the same delivery record. Retries retain its message ID, and provider
+acceptance marks the results carried by that generation as delivered.
+
 ## Desktop process isolation
 
 Native modules never load on the Electron main process startup path. Native capabilities that can
