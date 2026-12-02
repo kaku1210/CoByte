@@ -35,7 +35,9 @@ concurrency:
 jobs:
   shell-checks:
     name: Shell checks (Linux)
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # TEMPORARY: blacksmith self-hosted runners are offline (repo shows 0 registered);
+    # hosted ubuntu-24.04 same image. Restore to blacksmith-2vcpu-ubuntu-2404 when back online.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
