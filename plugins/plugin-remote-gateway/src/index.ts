@@ -401,13 +401,19 @@ export class RemoteGateway {
       if (!signed) throw new RemoteError(404, "Module unavailable");
       result = signed;
     } else if (op === "push.config") {
+      const vapidPublicKey = this.options.push?.vapidPublicKey?.trim() || null;
+      const supported = Boolean(this.options.push?.subscribe && vapidPublicKey);
       result = {
-        supported: true,
-        vapidPublicKey: this.options.push?.vapidPublicKey ?? null,
-        subscribed: Boolean(device.pushSubscription),
+        supported,
+        vapidPublicKey: supported ? vapidPublicKey : null,
+        subscribed: supported && Boolean(device.pushSubscription),
         privacyMode: device.pushSubscription?.privacyMode ?? "redacted",
       };
     } else if (op === "push.subscribe") {
+      const vapidPublicKey = this.options.push?.vapidPublicKey?.trim() || null;
+      if (!this.options.push?.subscribe || !vapidPublicKey) {
+        throw new RemoteError(503, "Web Push delivery is not configured on this host.");
+      }
       let subscription: WebPushSubscriptionPayload;
       try {
         subscription = validatePushSubscription(
@@ -419,7 +425,7 @@ export class RemoteGateway {
           error instanceof Error ? error.message : "Invalid push subscription",
         );
       }
-      await this.options.push?.subscribe?.(wire.deviceId, subscription);
+      await this.options.push.subscribe(wire.deviceId, subscription);
       device.pushSubscription = subscription;
       await this.options.audit("remote.push.subscribed", wire.deviceId);
       result = { ok: true, subscribed: true, privacyMode: subscription.privacyMode ?? "redacted" };

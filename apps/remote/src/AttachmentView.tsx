@@ -12,6 +12,7 @@ export function requestMediaBlob(
   attachmentId: string,
   original: boolean,
   request: (action: Action) => void,
+  scope?: { hostId?: string | undefined; threadId?: string | undefined },
 ): Promise<{ blob: Blob | null; error?: string }> {
   return new Promise((resolve) => {
     const id = crypto.randomUUID();
@@ -24,7 +25,14 @@ export function requestMediaBlob(
       tickets.delete(id);
       resolve({ blob: notice.blob, ...(notice.error ? { error: notice.error } : {}) });
     });
-    request({ type: "media", attachmentId, original, ticket: id });
+    request({
+      type: "media",
+      attachmentId,
+      original,
+      ticket: id,
+      ...(scope?.hostId ? { hostId: scope.hostId } : {}),
+      ...(scope?.threadId ? { threadId: scope.threadId } : {}),
+    });
   });
 }
 

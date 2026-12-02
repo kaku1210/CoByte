@@ -29,6 +29,30 @@ describe("shared first-batch on-demand UI modules", () => {
     expect(resolveRemoteModuleId("ui.unknown")).toBeNull();
   });
 
+  it("loads modules from an explicit packaged COBYTE_UI_MODULES_DIR root", async () => {
+    const prev = process.env.COBYTE_UI_MODULES_DIR;
+    const NodeFS = await import("node:fs");
+    const NodeOS = await import("node:os");
+    const NodePath = await import("node:path");
+    const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-ui-mod-pkg-"));
+    try {
+      for (const dir of ["diff-viewer", "quick-commands", "media-viewer", "terminal-lite"]) {
+        NodeFS.mkdirSync(NodePath.join(tmpRoot, dir), { recursive: true });
+        NodeFS.copyFileSync(
+          NodePath.resolve(import.meta.dirname, "../../../packages/ui-modules", dir, "index.mjs"),
+          NodePath.join(tmpRoot, dir, "index.mjs"),
+        );
+      }
+      process.env.COBYTE_UI_MODULES_DIR = tmpRoot;
+      const modules = await listRemoteUiModules();
+      expect(modules).toHaveLength(4);
+    } finally {
+      if (prev === undefined) delete process.env.COBYTE_UI_MODULES_DIR;
+      else process.env.COBYTE_UI_MODULES_DIR = prev;
+      NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it("parses unified diffs with line numbers and per-file stats", () => {
     const diff = [
       "diff --git a/src/app.ts b/src/app.ts",

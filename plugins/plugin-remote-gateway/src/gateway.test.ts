@@ -258,6 +258,22 @@ describe("consented remote sessions", () => {
 
     await gateway.kick(session.deviceId);
     expect(unsubscribe).toHaveBeenCalledWith(session.deviceId, subPayload.endpoint);
+
+    // Gateway without a configured push delivery adapter must advertise supported:false and reject subscribe with 503.
+    const { gateway: noPushGateway } = host();
+    const { session: noPushSession } = await paired(noPushGateway);
+    const noPushCfgWire = await sealRequest(noPushSession, "push.config", {});
+    expect(
+      await openReply(noPushSession, noPushCfgWire, await noPushGateway.handle(noPushCfgWire)),
+    ).toEqual({
+      supported: false,
+      vapidPublicKey: null,
+      subscribed: false,
+      privacyMode: "redacted",
+    });
+    await expect(
+      noPushGateway.handle(await sealRequest(noPushSession, "push.subscribe", subPayload)),
+    ).rejects.toMatchObject({ status: 503 });
   });
   it("encrypts separately addressed 64 KiB media chunks", async () => {
     const { gateway } = host({

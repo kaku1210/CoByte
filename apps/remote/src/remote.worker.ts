@@ -10,10 +10,13 @@ import {
 } from "@cobyte/surface-bridge/remote";
 import { decodeRemoteReply, encodeRemoteRequest } from "@cobyte/surface-bridge/transport";
 import {
+  activeVaultScope,
   cacheValue,
   cached,
+  deriveSigningKeyHostId,
   discard,
   eraseVault,
+  findSavedHostSigningKey,
   listCachedModuleIds,
   listSavedHosts,
   purgeCachedModule,
@@ -24,6 +27,7 @@ import {
   toHostSummary,
   writeCachedModule,
   type Connection,
+  type VaultScope,
 } from "./vault";
 import { parseMessage } from "./markdown";
 import {
@@ -57,11 +61,13 @@ let stream: AbortController | undefined;
 let streamThread: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let moduleGeneration = 0;
+let sessionGeneration = 0;
 let consecutiveFailures = 0;
 let moduleCatalog: RemoteUiModuleDescriptor[] = [];
 let activeModuleId: RemoteUiModuleId | null = null;
 let flushing = false;
 let inFlightCommandId: string | null = null;
+const activeMediaControllers = new Set<AbortController>();
 
 class HttpError extends Error {
   status: number;
@@ -98,6 +104,13 @@ function abortStream() {
   status();
 }
 
+function abortActiveMedia() {
+  for (const controller of activeMediaControllers) {
+    controller.abort();
+  }
+  activeMediaControllers.clear();
+}
+
 function resolveEndpointOrigin(raw: string | null): string {
   const trimmed = raw?.trim() ?? "";
   if (!trimmed) return apiOrigin;
@@ -110,10 +123,36 @@ function resolveEndpointOrigin(raw: string | null): string {
   }
 }
 
-function request(path: string, body: BodyInit, signal: AbortSignal) {
+function resolveInviteEndpointOrigin(
+  pastedUrlOrigin: string | null,
+  fragmentOrigin: string | null,
+): string {
+  // Always honor an explicit API/relay origin inside the invite fragment first.
+  if (fragmentOrigin && fragmentOrigin.trim()) {
+    return resolveEndpointOrigin(fragmentOrigin);
+  }
+  // In split-origin deployments (e.g. static Pages client + separate relay apiOrigin),
+  // pasting a client URL on our own static origin must use the configured apiOrigin,
+  // matching direct link navigation instead of POSTing to the static origin.
+  const selfOrigin =
+    typeof self.location?.origin === "string" && self.location.origin !== "null"
+      ? self.location.origin
+      : "";
+  if (pastedUrlOrigin && (!selfOrigin || pastedUrlOrigin !== selfOrigin)) {
+    return resolveEndpointOrigin(pastedUrlOrigin);
+  }
+  return apiOrigin;
+}
+
+function requestFor(
+  targetConn: Connection | undefined,
+  path: string,
+  body: BodyInit,
+  signal: AbortSignal,
+) {
   const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
-  if (connection?.routeToken) headers.Authorization = "Bearer " + connection.routeToken;
-  const base = connection?.endpointOrigin || apiOrigin;
+  if (targetConn?.routeToken) headers.Authorization = "Bearer " + targetConn.routeToken;
+  const base = targetConn?.endpointOrigin || apiOrigin;
   return fetch(base + "/v1/remote/" + path, {
     method: "POST",
     body,
@@ -126,16 +165,37 @@ function request(path: string, body: BodyInit, signal: AbortSignal) {
   });
 }
 
-async function rpc<T>(op: string, args: unknown, freshProof = true): Promise<T> {
-  if (!connection) throw new Error("Pair with the host first.");
-  const activeConn = connection;
+function request(path: string, body: BodyInit, signal: AbortSignal) {
+  return requestFor(connection, path, body, signal);
+}
+
+async function rpcFor<T>(
+  activeConn: Connection,
+  op: string,
+  args: unknown,
+  signal?: AbortSignal,
+  freshProof = true,
+): Promise<T> {
   const session = activeConn.session;
   const wire = await sealRequest(session, op, args);
-  const response = await request("exchange", encodeRemoteRequest(wire), AbortSignal.timeout(12000));
+  const timeoutSignal = AbortSignal.timeout(12000);
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const response = await requestFor(
+    activeConn,
+    "exchange",
+    encodeRemoteRequest(wire),
+    combinedSignal,
+  );
   if (!response.ok) {
     // A browser may retry an interrupted fetch with its old nonce. Re-sign once with the same command ID.
-    if (response.status === 401 && paired && freshProof && connection === activeConn) {
-      return rpc<T>(op, args, false);
+    if (
+      response.status === 401 &&
+      paired &&
+      freshProof &&
+      connection === activeConn &&
+      !signal?.aborted
+    ) {
+      return rpcFor<T>(activeConn, op, args, signal, false);
     }
     if (
       (response.status === 401 || (op === "hb" && response.status === 403)) &&
@@ -150,6 +210,11 @@ async function rpc<T>(op: string, args: unknown, freshProof = true): Promise<T> 
   }
   const reply = decodeRemoteReply(new Uint8Array(await response.arrayBuffer()));
   return (await openReply(session, wire, reply)) as T;
+}
+
+async function rpc<T>(op: string, args: unknown, freshProof = true): Promise<T> {
+  if (!connection) throw new Error("Pair with the host first.");
+  return rpcFor<T>(connection, op, args, undefined, freshProof);
 }
 
 let queue: Promise<void> = Promise.resolve();
@@ -398,6 +463,8 @@ async function flush() {
 function resetHostSessionView() {
   clearTimeout(timer);
   abortStream();
+  abortActiveMedia();
+  sessionGeneration++;
   moduleGeneration++;
   activeModuleId = null;
   moduleCatalog = [];
@@ -413,10 +480,13 @@ function resetHostSessionView() {
 
 async function ready() {
   if (!connection) throw new Error("Open a pairing link.");
+  const activeConn = connection;
+  const gen = sessionGeneration;
   paired = true;
   consecutiveFailures = 0;
-  post({ type: "paired", tier: connection.tier, host: toHostSummary(connection) });
+  post({ type: "paired", tier: activeConn.tier, host: toHostSummary(activeConn) });
   await publishHosts();
+  if (sessionGeneration !== gen || connection !== activeConn) return;
   shell = (await cached<Shell>("shell")) ?? emptyShell;
   post({ type: "shell", value: shell });
   outbox = (await cached<Command[]>("outbox")) ?? [];
@@ -424,15 +494,24 @@ async function ready() {
   schedule();
   wake();
   // Discover optional on-demand modules and push config lazily without delaying shell paint.
-  void rpc<{ modules: RemoteUiModuleDescriptor[] }>("module.list", {})
+  void rpcFor<{ modules: RemoteUiModuleDescriptor[] }>(activeConn, "module.list", {})
     .then(async (res) => {
+      if (sessionGeneration !== gen || connection !== activeConn) return;
       moduleCatalog = res.modules ?? [];
       await publishModules();
     })
     .catch(() => undefined);
-  void rpc<HostPushConfig>("push.config", {})
-    .then((config) => post({ type: "push", config }))
+  void rpcFor<HostPushConfig>(activeConn, "push.config", {})
+    .then((config) => {
+      if (sessionGeneration !== gen || connection !== activeConn) return;
+      post({ type: "push", config });
+    })
     .catch(() => undefined);
+}
+
+function matchesExpectedHost(expectedHostId?: string): boolean {
+  if (!expectedHostId) return true;
+  return Boolean(connection && connection.hostId === expectedHostId);
 }
 
 async function handle(action: Action) {
@@ -466,11 +545,19 @@ async function handle(action: Action) {
       };
       const result = await beginPair(invite);
       const environmentId = f.get("environmentId")?.trim() || undefined;
-      const endpointOrigin = resolveEndpointOrigin(originFromUrl ?? f.get("origin"));
+      const endpointOrigin = resolveInviteEndpointOrigin(
+        originFromUrl,
+        f.get("apiOrigin") ?? f.get("origin"),
+      );
       const label =
         f.get("hostLabel")?.trim() ||
         (endpointOrigin ? new URL(endpointOrigin).host : "CoByte Host");
-      const hostId = environmentId || invite.signingKey.slice(0, 16) || result.session.deviceId;
+      // Always derive default local identity from the SHA-256 digest of the full Ed25519 SPKI key
+      // so distinct hosts never collide on the common SPKI header prefix.
+      const hostId = environmentId || (await deriveSigningKeyHostId(invite.signingKey));
+      const existingSigningKey =
+        action.tier > 0 ? await findSavedHostSigningKey(hostId) : undefined;
+      const keyReplaced = Boolean(existingSigningKey && existingSigningKey !== invite.signingKey);
       resetHostSessionView();
       paired = false;
       connection = {
@@ -489,7 +576,12 @@ async function handle(action: Action) {
         AbortSignal.timeout(12000),
       );
       if (!res.ok) throw new HttpError(res.status);
-      post({ type: "sas", value: result.sas, hostLabel: label });
+      post({
+        type: "sas",
+        value: result.sas,
+        hostLabel: label,
+        ...(keyReplaced ? { keyReplaced: true } : {}),
+      });
       return;
     }
     case "confirm": {
@@ -533,7 +625,7 @@ async function handle(action: Action) {
         resetHostSessionView();
         paired = false;
         connection = undefined;
-        post({ type: "hosts", items: [], activeHostId: null });
+        post({ type: "host.removed", hostId: action.hostId, items: [], activeHostId: null });
         post({ type: "locked", reason: "Saved device removed." });
         return;
       }
@@ -543,7 +635,13 @@ async function handle(action: Action) {
         connection = await restoreConnection();
         await ready();
       } else {
-        await publishHosts();
+        const { items, activeHostId } = await listSavedHosts();
+        post({
+          type: "host.removed",
+          hostId: action.hostId,
+          items,
+          activeHostId: connection?.hostId ?? activeHostId,
+        });
       }
       return;
     }
@@ -556,16 +654,20 @@ async function handle(action: Action) {
       post({ type: "locked", reason: "Saved device removed." });
       return;
     case "select": {
+      if (!matchesExpectedHost(action.hostId)) return;
       const id = action.id;
       if (id !== selected) return;
       thread = id ? ((await cached<Thread>("thread:" + id)) ?? emptyThread) : emptyThread;
-      if (id === selected && id) {
+      if (id === selected && id && matchesExpectedHost(action.hostId)) {
         publishThread(id);
         await refreshThread();
       }
       return;
     }
     case "resolve-write": {
+      if (!matchesExpectedHost(action.hostId)) {
+        throw new Error("Active host changed; ignored stale write action.");
+      }
       const item = outbox.find((c) => c.args.commandId === action.id);
       if (!item) return;
       if (action.retry) {
@@ -581,23 +683,53 @@ async function handle(action: Action) {
       return;
     }
     case "write": {
-      if (!paired) throw new Error("Pair before sending.");
-      if (outbox.length >= 100) throw new Error("Outbox is full. Reconnect before sending more.");
-      if (!outbox.some((item) => item.args.commandId === action.command.args.commandId)) {
-        outbox.push({
-          ...action.command,
-          state: "queued",
-          attempts: 0,
-          queuedAt: Date.now(),
-        });
+      const commandId = action.command.args.commandId;
+      const rejectWrite = (message: string) => {
+        post({ type: "outbox.rejected", commandId, message });
+      };
+      if (!paired || !connection) {
+        rejectWrite("Pair before sending.");
+        return;
       }
-      await cacheValue("outbox", outbox);
+      if (!matchesExpectedHost(action.hostId)) {
+        rejectWrite("Active host changed before this message could be queued.");
+        return;
+      }
+      if (!outbox.some((item) => item.args.commandId === commandId) && outbox.length >= 100) {
+        rejectWrite("Outbox is full. Reconnect before sending more.");
+        return;
+      }
+      const nextOutbox = outbox.some((item) => item.args.commandId === commandId)
+        ? outbox
+        : [
+            ...outbox,
+            {
+              ...action.command,
+              state: "queued" as const,
+              attempts: 0,
+              queuedAt: Date.now(),
+            },
+          ];
+      try {
+        await cacheValue("outbox", nextOutbox);
+      } catch (error) {
+        rejectWrite(error instanceof Error ? error.message : "Could not persist queued command.");
+        return;
+      }
+      outbox = nextOutbox;
+      post({
+        type: "outbox.enqueued",
+        commandId,
+        hostId: connection.hostId,
+        threadId: action.command.args.threadId,
+      });
       post({ type: "outbox", items: outbox.map((entry) => ({ ...entry })) });
       status();
       await refresh();
       return;
     }
     case "history":
+      if (!matchesExpectedHost(action.hostId)) return;
       if (thread.historyCursor) await refreshThread(true);
       return;
     case "refresh":
@@ -616,7 +748,11 @@ async function handle(action: Action) {
       return;
     }
     case "module": {
+      if (!matchesExpectedHost(action.hostId)) {
+        throw new Error("Active host changed; ignored stale module action.");
+      }
       const generation = moduleGeneration;
+      const capturedGen = sessionGeneration;
       const targetId: RemoteUiModuleId = action.moduleId ?? activeModuleId ?? "ui.quick-commands";
       if (!action.open) {
         activeModuleId = null;
@@ -626,25 +762,60 @@ async function handle(action: Action) {
         return;
       }
       if (!connection || !paired) throw new Error("Pair before opening modules.");
-      const allowCache = connection.tier > 0;
+      const activeConn = connection;
+      const allowCache = activeConn.tier > 0;
+      const catalogEntry = moduleCatalog.find((entry) => entry.id === targetId);
+
+      const verifyBundleForTarget = async (
+        candidate: SignedModule,
+        checkCatalog: boolean,
+      ): Promise<Uint8Array<ArrayBuffer>> => {
+        const verifiedBytes = await verifySignedModule(activeConn.session.signingKey, candidate);
+        if (candidate.manifest.pluginId !== targetId) {
+          throw new Error(
+            `Signed module manifest (${candidate.manifest.pluginId}) does not match requested module (${targetId}).`,
+          );
+        }
+        if (checkCatalog && catalogEntry) {
+          const entryAsset = candidate.manifest.assets.find(
+            (a) => a.path === candidate.manifest.entryPath,
+          );
+          if (
+            candidate.manifest.version !== catalogEntry.version ||
+            entryAsset?.sha256 !== catalogEntry.sha256
+          ) {
+            throw new Error("Cached module is obsolete against the authenticated host catalog.");
+          }
+        }
+        return verifiedBytes;
+      };
+
       let fromCache = false;
-      let bundle = allowCache ? await readCachedModule(connection.hostId, targetId) : undefined;
+      let bundle = allowCache ? await readCachedModule(activeConn.hostId, targetId) : undefined;
+      let bytes: Uint8Array<ArrayBuffer> | undefined;
       if (bundle) {
-        fromCache = true;
-      } else {
-        bundle = await rpc<SignedModule>("module.load", { moduleId: targetId });
+        try {
+          bytes = await verifyBundleForTarget(bundle, true);
+          fromCache = true;
+        } catch {
+          await purgeCachedModule(activeConn.hostId, targetId);
+          bundle = undefined;
+        }
       }
-      // Always dual-verify host Ed25519 signature + SHA-256 digest even when restored from Cache Storage.
-      let bytes: Uint8Array<ArrayBuffer>;
-      try {
-        bytes = await verifySignedModule(connection.session.signingKey, bundle);
-      } catch (error) {
-        if (fromCache) await purgeCachedModule(connection.hostId, targetId);
-        throw error;
+      if (!bundle || !bytes) {
+        bundle = await rpcFor<SignedModule>(activeConn, "module.load", { moduleId: targetId });
+        bytes = await verifyBundleForTarget(bundle, false);
+        fromCache = false;
       }
-      if (generation !== moduleGeneration) return;
+      if (
+        generation !== moduleGeneration ||
+        capturedGen !== sessionGeneration ||
+        connection !== activeConn
+      ) {
+        return;
+      }
       if (allowCache && !fromCache) {
-        await writeCachedModule(connection.hostId, targetId, bundle);
+        await writeCachedModule(activeConn.hostId, targetId, bundle);
       }
       activeModuleId = targetId;
       await publishModules();
@@ -667,16 +838,25 @@ async function handle(action: Action) {
     }
     case "push.subscribe": {
       if (!connection || !paired) throw new Error("Pair before enabling notifications.");
+      if (!matchesExpectedHost(action.hostId)) {
+        throw new Error("Active host changed before push registration completed.");
+      }
       await rpc("push.subscribe", { subscription: action.subscription });
       const config = await rpc<HostPushConfig>("push.config", {});
-      post({ type: "push", config });
+      post({
+        type: "push",
+        config,
+        note: config.subscribed
+          ? "Redacted Web Push subscription registered with host."
+          : "Host did not confirm push registration.",
+      });
       return;
     }
     case "push.unsubscribe": {
-      if (!connection || !paired) return;
+      if (!connection || !paired || !matchesExpectedHost(action.hostId)) return;
       await rpc("push.unsubscribe", action.endpoint ? { endpoint: action.endpoint } : {});
       const config = await rpc<HostPushConfig>("push.config", {});
-      post({ type: "push", config });
+      post({ type: "push", config, note: "Push notifications disabled." });
       return;
     }
   }
@@ -689,22 +869,48 @@ let downloading = 0;
 
 async function loadMedia(action: MediaAction) {
   const { ticket, attachmentId, original } = action;
-  const id = selected;
+  const capturedGen = sessionGeneration;
+  const capturedConn = connection;
+  const capturedScope: VaultScope | undefined = activeVaultScope();
+  const id = action.threadId ?? selected;
   const key = JSON.stringify(["media", attachmentId, original]);
+  const controller = new AbortController();
+  activeMediaControllers.add(controller);
+
+  const isStillCurrent = () =>
+    !controller.signal.aborted &&
+    paired &&
+    visible &&
+    sessionGeneration === capturedGen &&
+    connection === capturedConn &&
+    Boolean(capturedConn) &&
+    (!action.hostId || capturedConn!.hostId === action.hostId) &&
+    id !== null &&
+    id === selected;
+
   try {
-    if (!paired || !id || !visible) throw new Error("Conversation closed.");
-    const allowCache = Boolean(connection && connection.tier >= (original ? 2 : 1));
+    if (!isStillCurrent() || !capturedConn) throw new Error("Conversation closed.");
+    const allowCache = Boolean(
+      capturedConn.tier >= (original ? 2 : 1) && capturedScope !== undefined,
+    );
     let chunks: Chunk[] | undefined;
-    if (allowCache) chunks = await cached<Chunk[]>(key);
+    if (allowCache && capturedScope) chunks = await cached<Chunk[]>(key, capturedScope);
+    if (!isStillCurrent()) throw new Error("Conversation closed.");
     if (!chunks) {
       chunks = [];
       let total = 1;
       for (let index = 0; index < total; index++) {
-        if (id !== selected || !visible) throw new Error("Conversation closed.");
-        const chunk = await rpc<Chunk>(original ? "media.chunk" : "media.thumb", {
-          attachmentId,
-          index,
-        });
+        if (!isStillCurrent()) throw new Error("Conversation closed.");
+        const chunk = await rpcFor<Chunk>(
+          capturedConn,
+          original ? "media.chunk" : "media.thumb",
+          {
+            attachmentId,
+            index,
+          },
+          controller.signal,
+        );
+        if (!isStillCurrent()) throw new Error("Conversation closed.");
         if (
           chunk.index !== index ||
           !Number.isSafeInteger(chunk.total) ||
@@ -718,8 +924,12 @@ async function loadMedia(action: MediaAction) {
         chunks.push(chunk);
         total = chunk.total;
       }
-      if (allowCache) await cacheValue(key, chunks);
+      if (!isStillCurrent()) throw new Error("Conversation closed.");
+      if (allowCache && capturedScope) {
+        await cacheValue(key, chunks, capturedScope);
+      }
     }
+    if (!isStillCurrent()) throw new Error("Conversation closed.");
     post({
       type: "media",
       ticket,
@@ -735,6 +945,8 @@ async function loadMedia(action: MediaAction) {
       blob: null,
       error: error instanceof Error ? error.message : "Image unavailable.",
     });
+  } finally {
+    activeMediaControllers.delete(controller);
   }
 }
 
@@ -751,6 +963,10 @@ function nextMedia() {
 worker.onmessage = (event: MessageEvent<Action>) => {
   const action = event.data;
   if (action.type === "media") {
+    if (action.hostId && connection?.hostId !== action.hostId) {
+      post({ type: "media", ticket: action.ticket, blob: null, error: "Host changed." });
+      return;
+    }
     if (downloads.length >= 32) {
       post({ type: "media", ticket: action.ticket, blob: null, error: "Image queue is full." });
       return;
@@ -760,16 +976,23 @@ worker.onmessage = (event: MessageEvent<Action>) => {
     return;
   }
   // Cancel long-lived transports immediately, even while a previous RPC is waiting on a weak network.
-  if (action.type === "select") {
-    threadHead = -1;
-    selected = action.id;
+  if (action.type === "host.switch") {
     abortStream();
+    abortActiveMedia();
+  }
+  if (action.type === "select") {
+    if (!action.hostId || connection?.hostId === action.hostId) {
+      threadHead = -1;
+      selected = action.id;
+      abortStream();
+    }
   }
   if (action.type === "visible") {
     visible = action.active;
     if (!visible) {
       clearTimeout(timer);
       abortStream();
+      abortActiveMedia();
     }
     status();
   }

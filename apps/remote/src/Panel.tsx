@@ -9,6 +9,22 @@ export interface ModuleBridgeData {
   readonly attachments: { id: string; name?: string; mimeType: string }[];
 }
 
+function projectModuleData(
+  moduleId: LoadedModule["moduleId"],
+  data: ModuleBridgeData,
+): ModuleBridgeData {
+  switch (moduleId) {
+    case "ui.diff-viewer":
+      return { diffs: data.diffs, logs: [], attachments: [] };
+    case "ui.quick-commands":
+      return { diffs: [], logs: [], attachments: [] };
+    case "ui.media-viewer":
+      return { diffs: [], logs: [], attachments: data.attachments };
+    case "ui.terminal-lite":
+      return { diffs: [], logs: data.logs, attachments: [] };
+  }
+}
+
 export function Panel({
   node,
   act,
@@ -159,7 +175,7 @@ export function ModuleFrame({
             version: loaded.version,
             bytes: loaded.bytes,
             theme: themeRef.current,
-            data: dataRef.current,
+            data: projectModuleData(loaded.moduleId, dataRef.current),
           },
           "*",
         );
@@ -195,6 +211,15 @@ export function ModuleFrame({
           return;
         }
         if (method === "media.fetch" && typeof params.attachmentId === "string") {
+          if (loaded.moduleId !== "ui.media-viewer") {
+            reply({ ok: false, error: "Media access is not granted to this module." });
+            return;
+          }
+          const exposed = dataRef.current.attachments.some((att) => att.id === params.attachmentId);
+          if (!exposed) {
+            reply({ ok: false, error: "Attachment is not in the active conversation." });
+            return;
+          }
           void fetchMediaRef
             .current(params.attachmentId, params.original === true)
             .then(async (res) => {
@@ -227,10 +252,14 @@ export function ModuleFrame({
     const frame = ref.current;
     if (!frame || !readyRef.current || !nonceRef.current) return;
     frame.contentWindow?.postMessage(
-      { type: "theme.sync", nonce: nonceRef.current, payload: { theme, data } },
+      {
+        type: "theme.sync",
+        nonce: nonceRef.current,
+        payload: { theme, data: projectModuleData(loaded.moduleId, data) },
+      },
       "*",
     );
-  }, [theme, data]);
+  }, [loaded.moduleId, theme, data]);
 
   return (
     <iframe

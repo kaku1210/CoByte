@@ -100,6 +100,20 @@ const buildCmd = Command.make(
       } else {
         yield* Effect.logWarning("[cli] Web dist not found. Skipping client bundle.");
       }
+
+      // Stage signed on-demand remote UI module sources alongside dist/ so packaged servers can serve them.
+      const uiModulesSource = path.join(repoRoot, "packages/ui-modules");
+      const uiModulesTarget = path.join(serverDir, "dist/ui-modules");
+      for (const moduleDir of ["diff-viewer", "quick-commands", "media-viewer", "terminal-lite"]) {
+        const srcEntry = path.join(uiModulesSource, moduleDir, "index.mjs");
+        if (!(yield* fs.exists(srcEntry))) {
+          return yield* new ServerCliBuildAssetMissingError({ assetPath: srcEntry });
+        }
+        const dstDir = path.join(uiModulesTarget, moduleDir);
+        yield* fs.makeDirectory(dstDir, { recursive: true });
+        yield* fs.copyFile(srcEntry, path.join(dstDir, "index.mjs"));
+      }
+      yield* Effect.log("[cli] Staged on-demand UI modules into dist/ui-modules");
     }),
 ).pipe(Command.withDescription("Build the server package (tsdown + bundle web client)."));
 

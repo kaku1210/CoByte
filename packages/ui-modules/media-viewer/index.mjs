@@ -49,6 +49,11 @@ export function mount(container, context) {
   const thumbUrls = new Map();
   const fullUrls = new Map();
   const pending = new Set();
+  const failed = new Map();
+  const thumbQueue = [];
+  const queuedThumbs = new Set();
+  let activeThumbLoads = 0;
+  const MAX_CONCURRENT_THUMBS = 2;
 
   function revokeAll() {
     for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
@@ -57,9 +62,47 @@ export function mount(container, context) {
     fullUrls.clear();
   }
 
+  function drainThumbQueue() {
+    while (!disposed && activeThumbLoads < MAX_CONCURRENT_THUMBS && thumbQueue.length > 0) {
+      const nextId = thumbQueue.shift();
+      queuedThumbs.delete(nextId);
+      if (!attachments.some((a) => a.id === nextId)) continue;
+      if (
+        thumbUrls.has(nextId) ||
+        pending.has(`${nextId}:thumb`) ||
+        failed.has(`${nextId}:thumb`)
+      ) {
+        continue;
+      }
+      activeThumbLoads++;
+      void fetchAsset(nextId, false).finally(() => {
+        activeThumbLoads--;
+        drainThumbQueue();
+      });
+    }
+  }
+
+  function scheduleThumbnails() {
+    if (disposed) return;
+    for (const item of attachments) {
+      const key = `${item.id}:thumb`;
+      if (
+        !thumbUrls.has(item.id) &&
+        !pending.has(key) &&
+        !failed.has(key) &&
+        !queuedThumbs.has(item.id)
+      ) {
+        queuedThumbs.add(item.id);
+        thumbQueue.push(item.id);
+      }
+    }
+    drainThumbQueue();
+  }
+
   async function fetchAsset(attachmentId, original) {
     const key = `${attachmentId}:${original ? "full" : "thumb"}`;
     if (pending.has(key)) return;
+    failed.delete(key);
     pending.add(key);
     render();
     try {
@@ -74,9 +117,12 @@ export function mount(container, context) {
       const previous = map.get(attachmentId);
       if (previous) URL.revokeObjectURL(previous);
       map.set(attachmentId, url);
+      failed.delete(key);
       if (original) activeId = attachmentId;
-    } catch {
-      // Keep UI responsive; thumbnail/full-res button stays retryable.
+    } catch (error) {
+      if (!disposed) {
+        failed.set(key, error instanceof Error ? error.message : "Image unavailable.");
+      }
     } finally {
       pending.delete(key);
       if (!disposed) render();
@@ -106,6 +152,18 @@ export function mount(container, context) {
       img.src = fullUrl || thumbUrl;
       img.alt = active.name || "Encrypted image";
       frame.append(img);
+    } else if (failed.has(`${active.id}:thumb`)) {
+      const errText = document.createElement("p");
+      errText.className = "mod-meta";
+      errText.textContent = failed.get(`${active.id}:thumb`) || "Preview unavailable.";
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "mod-btn";
+      retryBtn.textContent = "Retry preview";
+      retryBtn.addEventListener("click", () => {
+        void fetchAsset(active.id, false);
+      });
+      frame.append(errText, retryBtn);
     } else {
       const placeholder = document.createElement("p");
       placeholder.className = "mod-meta";
@@ -167,9 +225,7 @@ export function mount(container, context) {
 
     for (const item of attachments) {
       const thumbUrl = thumbUrls.get(item.id);
-      if (!thumbUrl && !pending.has(`${item.id}:thumb`)) {
-        void fetchAsset(item.id, false);
-      }
+      const thumbFailed = failed.has(`${item.id}:thumb`);
 
       const card = document.createElement("button");
       card.type = "button";
@@ -189,7 +245,11 @@ export function mount(container, context) {
       } else {
         const loading = document.createElement("span");
         loading.className = "mod-meta";
-        loading.textContent = pending.has(`${item.id}:thumb`) ? "Decrypting…" : "360px WebP";
+        loading.textContent = pending.has(`${item.id}:thumb`)
+          ? "Decrypting…"
+          : thumbFailed
+            ? "Unavailable (tap to retry)"
+            : "360px WebP";
         thumbBox.append(loading);
       }
 
@@ -202,6 +262,10 @@ export function mount(container, context) {
         activeId = item.id;
         zoomed = false;
         zoomBtn.textContent = "Zoom: Fit";
+        if (thumbFailed && !pending.has(`${item.id}:thumb`)) {
+          void fetchAsset(item.id, false);
+          return;
+        }
         render();
       });
       grid.append(card);
@@ -219,10 +283,12 @@ export function mount(container, context) {
     if (update?.data) {
       attachments = selectImageAttachments(update.data);
       render();
+      scheduleThumbnails();
     }
   });
 
   render();
+  scheduleThumbnails();
   return () => {
     disposed = true;
     unsubscribe?.();

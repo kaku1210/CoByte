@@ -1,4 +1,4 @@
-import type { RemoteSession, SignedModule } from "@cobyte/surface-bridge/remote";
+import { base64url, type RemoteSession, type SignedModule } from "@cobyte/surface-bridge/remote";
 import type { HostSummary, Tier } from "./model";
 
 const databaseName = "cobyte-remote";
@@ -15,14 +15,20 @@ export interface Connection {
   tier: Tier;
 }
 
+export interface VaultScope {
+  readonly hostId: string;
+  readonly key: CryptoKey;
+  readonly budget: number;
+}
+
 interface StoredHostRecord {
   meta: HostSummary;
   device: Omit<Connection, "routeToken">;
   key: CryptoKey;
 }
 
-type Row = { name: string; bytes: Uint8Array; iv: Uint8Array };
-type Meta = { name: string; size: number; stamp: number };
+type Row = { name: string; hostId?: string; bytes: Uint8Array; iv: Uint8Array };
+type Meta = { name: string; hostId?: string; size: number; stamp: number };
 
 function request<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -43,12 +49,68 @@ let activeKey: CryptoKey | undefined;
 let activeHostId = "";
 let budget = 0;
 
+function budgetForTier(tier: Tier): number {
+  return tier === 1 ? 50 * 1024 * 1024 : 200 * 1024 * 1024;
+}
+
 function hostRecordKey(hostId: string) {
   return "host:" + hostId;
 }
 
 function scopedKey(name: string, hostId = activeHostId) {
+  return hostId ? `${encodeURIComponent(hostId)}\0${name}` : name;
+}
+
+function legacyScopedKey(name: string, hostId = activeHostId) {
   return hostId ? `${hostId}::${name}` : name;
+}
+
+function rowBelongsToHost(row: { name: string; hostId?: string }, hostId: string): boolean {
+  if (typeof row.hostId === "string") return row.hostId === hostId;
+  return row.name.startsWith(`${encodeURIComponent(hostId)}\0`);
+}
+
+export function activeVaultScope(): VaultScope | undefined {
+  if (!activeKey || !activeHostId) return undefined;
+  return { hostId: activeHostId, key: activeKey, budget };
+}
+
+export async function deriveSigningKeyHostId(signingKey: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signingKey));
+  return "key:" + base64url(digest).slice(0, 22);
+}
+
+async function encryptRow(
+  fullName: string,
+  hostId: string,
+  key: CryptoKey,
+  value: unknown,
+): Promise<{ row: Row; meta: Meta }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const bytes = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(fullName) },
+      key,
+      new TextEncoder().encode(JSON.stringify(value)),
+    ),
+  );
+  return {
+    row: { name: fullName, hostId, bytes, iv },
+    meta: { name: fullName, hostId, size: bytes.byteLength, stamp: Date.now() },
+  };
+}
+
+async function decryptRow<T>(row: Row, key: CryptoKey): Promise<T> {
+  const bytes = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: new Uint8Array(row.iv),
+      additionalData: new TextEncoder().encode(row.name),
+    },
+    key,
+    new Uint8Array(row.bytes),
+  );
+  return JSON.parse(new TextDecoder().decode(bytes)) as T;
 }
 
 function moduleCacheName(hostId: string) {
@@ -209,29 +271,109 @@ export async function listSavedHosts(): Promise<{
   };
 }
 
+export async function findSavedHostSigningKey(hostId: string): Promise<string | undefined> {
+  if (!hostId || !(await hasDatabase())) return undefined;
+  const database = await openVault();
+  const existing = (await request(
+    database.transaction("device").objectStore("device").get(hostRecordKey(hostId)),
+  )) as StoredHostRecord | undefined;
+  return existing?.device?.session?.signingKey;
+}
+
 export async function saveConnection(conn: Connection) {
   if (conn.tier === 0) return;
   const database = await openVault();
-  // Every host receives its own non-extractable AES-256-GCM vault key to prevent cross-host cache decryption.
-  const hostKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
-  activeKey = hostKey;
-  activeHostId = conn.hostId;
-  budget = conn.tier === 1 ? 50 * 1024 * 1024 : 200 * 1024 * 1024;
-  const tx = database.transaction("device", "readwrite");
-  const { routeToken, ...device } = conn;
+  const existing = (await request(
+    database.transaction("device").objectStore("device").get(hostRecordKey(conn.hostId)),
+  )) as StoredHostRecord | undefined;
+
+  const sameIdentity =
+    existing !== undefined &&
+    existing.device?.session?.signingKey === conn.session.signingKey &&
+    existing.key !== undefined;
+
+  // Reuse the verified host's vault key when re-pairing the same host identity so cached snapshots
+  // and queued outbox commands stay decryptable. On key replacement, migrate any decryptable outbox
+  // rows into a fresh key and purge stale ciphertext/modules atomically.
+  let hostKey: CryptoKey;
+  let migratedOutbox: unknown | undefined;
+  const replaceExistingCiphertext = existing !== undefined && !sameIdentity;
+
+  if (sameIdentity) {
+    hostKey = existing.key;
+  } else {
+    if (replaceExistingCiphertext) {
+      await purgeHostModuleCaches(conn.hostId);
+      const oldScope: VaultScope = {
+        hostId: conn.hostId,
+        key: existing.key,
+        budget: budgetForTier(existing.device.tier),
+      };
+      try {
+        migratedOutbox = await cached("outbox", oldScope);
+      } catch {
+        migratedOutbox = undefined;
+      }
+    }
+    hostKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+  }
+
+  const routeEntry = await encryptRow(
+    scopedKey("route", conn.hostId),
+    conn.hostId,
+    hostKey,
+    conn.routeToken,
+  );
+  const outboxEntry =
+    migratedOutbox !== undefined
+      ? await encryptRow(scopedKey("outbox", conn.hostId), conn.hostId, hostKey, migratedOutbox)
+      : undefined;
+
+  const { routeToken: _routeToken, ...device } = conn;
   const record: StoredHostRecord = {
     meta: toHostSummary(conn),
     device,
     key: hostKey,
   };
-  const store = tx.objectStore("device");
-  store.put(record, hostRecordKey(conn.hostId));
-  store.put(conn.hostId, "activeHostId");
+
+  // Commit the device record, active host pointer, encrypted route, and any migrated outbox atomically.
+  const tx = database.transaction(["device", "cache", "metadata"], "readwrite");
+  const deviceStore = tx.objectStore("device");
+  const cacheStore = tx.objectStore("cache");
+  const metaStore = tx.objectStore("metadata");
+
+  if (replaceExistingCiphertext) {
+    const legacyPrefix = conn.hostId + "::";
+    const cursor = cacheStore.openCursor();
+    cursor.onsuccess = () => {
+      const c = cursor.result;
+      if (!c) return;
+      const row = c.value as Row;
+      const keyStr = typeof c.key === "string" ? c.key : "";
+      if (rowBelongsToHost(row, conn.hostId) || (!row.hostId && keyStr.startsWith(legacyPrefix))) {
+        c.delete();
+        metaStore.delete(c.key);
+      }
+      c.continue();
+    };
+  }
+
+  deviceStore.put(record, hostRecordKey(conn.hostId));
+  deviceStore.put(conn.hostId, "activeHostId");
+  cacheStore.put(routeEntry.row);
+  metaStore.put(routeEntry.meta);
+  if (outboxEntry) {
+    cacheStore.put(outboxEntry.row);
+    metaStore.put(outboxEntry.meta);
+  }
   await done(tx);
-  await cacheValue("route", routeToken);
+
+  activeKey = hostKey;
+  activeHostId = conn.hostId;
+  budget = budgetForTier(conn.tier);
 }
 
 export async function restoreConnection(requestedHostId?: string): Promise<Connection> {
@@ -240,53 +382,126 @@ export async function restoreConnection(requestedHostId?: string): Promise<Conne
   const store = database.transaction("device").objectStore("device");
   const savedActive = (await request(store.get("activeHostId"))) as string | undefined;
   const records = await readAllHostRecords(database);
-  const targetId = requestedHostId ?? savedActive ?? records[0]?.meta.hostId;
-  let record = targetId ? records.find((r) => r.meta.hostId === targetId) : undefined;
 
-  if (!record) {
-    // Support seamless upgrade from single-host v1 "connection" entry if present.
-    const legacy = (await request(
-      database.transaction("device").objectStore("device").get("connection"),
-    )) as
-      | {
-          device: { session: RemoteSession; tier: Tier };
-          key: CryptoKey;
-        }
-      | undefined;
-    if (!legacy) {
-      if (!records.length) await eraseVault();
-      throw new Error("No saved device on this browser.");
+  if (requestedHostId) {
+    const explicit = records.find((r) => r.meta.hostId === requestedHostId);
+    if (!explicit) {
+      throw new Error("Saved host not found on this browser.");
     }
-    activeKey = legacy.key;
-    activeHostId = "";
-    budget = legacy.device.tier === 1 ? 50 * 1024 * 1024 : 200 * 1024 * 1024;
-    const legacyRoute = await cached<string>("route");
-    if (legacyRoute === undefined)
-      throw new Error("Saved connection is incomplete. Pair this device again.");
-    const migrated: Connection = {
-      hostId: legacy.device.session.deviceId,
-      label: "CoByte Host",
-      endpointOrigin: "",
-      addedAt: Date.now(),
-      session: legacy.device.session,
-      tier: legacy.device.tier,
-      routeToken: legacyRoute,
-    };
-    await saveConnection(migrated);
-    return migrated;
+    return activateHostRecord(database, explicit, savedActive);
   }
 
+  const targetId = savedActive ?? records[0]?.meta.hostId;
+  const record = targetId ? records.find((r) => r.meta.hostId === targetId) : undefined;
+  if (record) {
+    return activateHostRecord(database, record, savedActive);
+  }
+
+  // Upgrade single-host v1 "connection" entry ONLY when no v2 host records exist.
+  // Migrate route, outbox (preserving command IDs), and cached rows, then delete legacy credentials atomically.
+  const legacy = (await request(
+    database.transaction("device").objectStore("device").get("connection"),
+  )) as
+    | {
+        device: { session: RemoteSession; tier: Tier };
+        key: CryptoKey;
+      }
+    | undefined;
+  if (!legacy) {
+    if (!records.length) await eraseVault();
+    throw new Error("No saved device on this browser.");
+  }
+
+  const migratedHostId = legacy.device.session.signingKey
+    ? await deriveSigningKeyHostId(legacy.device.session.signingKey)
+    : legacy.device.session.deviceId;
+  const allLegacyRows = (await request(
+    database.transaction("cache").objectStore("cache").getAll(),
+  )) as Row[];
+  const legacyRows = allLegacyRows.filter(
+    (row) => !row.hostId && !row.name.includes("\0") && !row.name.includes("::"),
+  );
+
+  let legacyRoute: string | undefined;
+  const migratedEntries: Array<{ row: Row; meta: Meta }> = [];
+  for (const oldRow of legacyRows) {
+    try {
+      const value = await decryptRow<unknown>(oldRow, legacy.key);
+      if (oldRow.name === "route" && typeof value === "string") {
+        legacyRoute = value;
+      }
+      migratedEntries.push(
+        await encryptRow(scopedKey(oldRow.name, migratedHostId), migratedHostId, legacy.key, value),
+      );
+    } catch {
+      // Drop corrupted legacy entries rather than stranding migration.
+    }
+  }
+  if (legacyRoute === undefined) {
+    throw new Error("Saved connection is incomplete. Pair this device again.");
+  }
+
+  const migrated: Connection = {
+    hostId: migratedHostId,
+    label: "CoByte Host",
+    endpointOrigin: "",
+    addedAt: Date.now(),
+    session: legacy.device.session,
+    tier: legacy.device.tier,
+    routeToken: legacyRoute,
+  };
+  const { routeToken: _migratedRoute, ...migratedDevice } = migrated;
+  const migratedRecord: StoredHostRecord = {
+    meta: toHostSummary(migrated),
+    device: migratedDevice,
+    key: legacy.key,
+  };
+
+  const migrateTx = database.transaction(["device", "cache", "metadata"], "readwrite");
+  const deviceStore = migrateTx.objectStore("device");
+  const cacheStore = migrateTx.objectStore("cache");
+  const metaStore = migrateTx.objectStore("metadata");
+  deviceStore.put(migratedRecord, hostRecordKey(migratedHostId));
+  deviceStore.put(migratedHostId, "activeHostId");
+  deviceStore.delete("connection");
+  for (const oldRow of legacyRows) {
+    cacheStore.delete(oldRow.name);
+    metaStore.delete(oldRow.name);
+  }
+  for (const entry of migratedEntries) {
+    cacheStore.put(entry.row);
+    metaStore.put(entry.meta);
+  }
+  await done(migrateTx);
+
+  activeKey = legacy.key;
+  activeHostId = migratedHostId;
+  budget = budgetForTier(migrated.tier);
+  return migrated;
+}
+
+async function activateHostRecord(
+  database: IDBDatabase,
+  record: StoredHostRecord,
+  savedActive: string | undefined,
+): Promise<Connection> {
+  const scope: VaultScope = {
+    hostId: record.meta.hostId,
+    key: record.key,
+    budget: budgetForTier(record.device.tier),
+  };
+  const routeToken = await cached<string>("route", scope);
+  if (routeToken === undefined) {
+    throw new Error("Saved connection is incomplete. Pair this device again.");
+  }
   activeKey = record.key;
   activeHostId = record.meta.hostId;
-  budget = record.device.tier === 1 ? 50 * 1024 * 1024 : 200 * 1024 * 1024;
+  budget = scope.budget;
   if (savedActive !== activeHostId) {
     const tx = database.transaction("device", "readwrite");
     tx.objectStore("device").put(activeHostId, "activeHostId");
     await done(tx);
   }
-  const routeToken = await cached<string>("route");
-  if (routeToken === undefined)
-    throw new Error("Saved connection is incomplete. Pair this device again.");
   return { ...record.device, routeToken };
 }
 
@@ -294,7 +509,6 @@ export async function removeHostConnection(hostId: string): Promise<number> {
   await purgeHostModuleCaches(hostId);
   if (!(await hasDatabase())) return 0;
   const database = await openVault();
-  const prefix = hostId + "::";
   const tx = database.transaction(["device", "cache", "metadata"], "readwrite");
   const deviceStore = tx.objectStore("device");
   const cacheStore = tx.objectStore("cache");
@@ -305,7 +519,8 @@ export async function removeHostConnection(hostId: string): Promise<number> {
   cursor.onsuccess = () => {
     const c = cursor.result;
     if (!c) return;
-    if (typeof c.key === "string" && c.key.startsWith(prefix)) {
+    const row = c.value as Row;
+    if (rowBelongsToHost(row, hostId)) {
       c.delete();
       metaStore.delete(c.key);
     }
@@ -328,76 +543,79 @@ export async function removeHostConnection(hostId: string): Promise<number> {
   return remaining.length;
 }
 
-export async function cached<T>(name: string): Promise<T | undefined> {
-  if (!db || !activeKey) return;
-  const fullName = scopedKey(name);
-  const row = (await request(db.transaction("cache").objectStore("cache").get(fullName))) as
+export async function cached<T>(name: string, scope?: VaultScope): Promise<T | undefined> {
+  const effective = scope ?? activeVaultScope();
+  if (!db || !effective) return;
+  const fullName = scopedKey(name, effective.hostId);
+  let row = (await request(db.transaction("cache").objectStore("cache").get(fullName))) as
     | Row
     | undefined;
+  if (!row) {
+    const legacyName = legacyScopedKey(name, effective.hostId);
+    const legacyCandidate = (await request(
+      db.transaction("cache").objectStore("cache").get(legacyName),
+    )) as Row | undefined;
+    if (
+      legacyCandidate &&
+      (legacyCandidate.hostId === undefined || legacyCandidate.hostId === effective.hostId)
+    ) {
+      row = legacyCandidate;
+    }
+  }
   if (!row) return;
-  const bytes = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv: new Uint8Array(row.iv),
-      additionalData: new TextEncoder().encode(fullName),
-    },
-    activeKey,
-    new Uint8Array(row.bytes),
-  );
+  const value = await decryptRow<T>(row, effective.key);
   if (db) {
     const tx = db.transaction("metadata", "readwrite");
     tx.objectStore("metadata").put({
-      name: fullName,
+      name: row.name,
+      hostId: effective.hostId,
       size: row.bytes.byteLength,
       stamp: Date.now(),
     });
     await done(tx);
   }
-  return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  return value;
 }
 
-export async function discard(name: string) {
-  if (!db) return;
-  const fullName = scopedKey(name);
+export async function discard(name: string, scope?: VaultScope) {
+  const effective = scope ?? activeVaultScope();
+  if (!db || !effective) return;
+  const fullName = scopedKey(name, effective.hostId);
   const tx = db.transaction(["cache", "metadata"], "readwrite");
   tx.objectStore("cache").delete(fullName);
   tx.objectStore("metadata").delete(fullName);
   await done(tx);
 }
 
-export async function cacheValue(name: string, value: unknown) {
-  if (!db || !activeKey) return;
-  const fullName = scopedKey(name);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = new Uint8Array(
-    await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(fullName) },
-      activeKey,
-      new TextEncoder().encode(JSON.stringify(value)),
-    ),
-  );
+export async function cacheValue(name: string, value: unknown, scope?: VaultScope) {
+  const effective = scope ?? activeVaultScope();
+  if (!db || !effective) return;
+  const fullName = scopedKey(name, effective.hostId);
+  const { row, meta } = await encryptRow(fullName, effective.hostId, effective.key, value);
   const database = db;
   if (!database) return;
   const tx = database.transaction(["cache", "metadata"], "readwrite");
   const store = tx.objectStore("cache");
   const metadata = tx.objectStore("metadata");
-  store.put({ name: fullName, bytes, iv });
-  metadata.put({ name: fullName, size: bytes.byteLength, stamp: Date.now() });
-  // Scan metadata by recency, discarding the oldest encrypted snapshots. Route tokens and unsent commands are never evicted.
+  store.put(row);
+  metadata.put(meta);
+  const protectedRoute = scopedKey("route", effective.hostId);
+  const protectedOutbox = scopedKey("outbox", effective.hostId);
+  // Constrain budget accounting and eviction strictly to the target host's own rows.
   let used = 0;
   const cursor = metadata.index("stamp").openCursor(null, "prev");
   cursor.onsuccess = () => {
     const c = cursor.result;
     if (!c) return;
-    const row = c.value as Meta;
-    used += row.size;
-    const protectedRow =
-      row.name === "outbox" ||
-      row.name === "route" ||
-      row.name.endsWith("::outbox") ||
-      row.name.endsWith("::route");
-    if (used > budget && !protectedRow) {
-      store.delete(row.name);
+    const entry = c.value as Meta;
+    if (!rowBelongsToHost(entry, effective.hostId)) {
+      c.continue();
+      return;
+    }
+    used += entry.size;
+    const protectedRow = entry.name === protectedOutbox || entry.name === protectedRoute;
+    if (used > effective.budget && !protectedRow) {
+      store.delete(entry.name);
       c.delete();
     }
     c.continue();

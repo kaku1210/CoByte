@@ -58,32 +58,71 @@ function buildTargetUrl(target) {
   return dest.href;
 }
 
+const REDACTED_TEMPLATES = {
+  approval: { title: "CoByte", body: "An approval request is waiting for your review." },
+  question: { title: "CoByte", body: "A conversation is waiting for your answer." },
+  completed: { title: "CoByte", body: "A remote task has finished." },
+  error: { title: "CoByte", body: "A remote task needs attention." },
+  message: { title: "CoByte", body: "New activity in your remote workspace." },
+  activity: { title: "CoByte", body: "A remote conversation needs your attention." },
+};
+
+function sanitizeTarget(raw) {
+  const target = {};
+  if (!raw || typeof raw !== "object") return target;
+  if (typeof raw.hostId === "string" && raw.hostId.length > 0 && raw.hostId.length <= 128) {
+    target.hostId = raw.hostId;
+  }
+  if (typeof raw.threadId === "string" && raw.threadId.length > 0 && raw.threadId.length <= 128) {
+    target.threadId = raw.threadId;
+  }
+  if (
+    typeof raw.requestId === "string" &&
+    raw.requestId.length > 0 &&
+    raw.requestId.length <= 128
+  ) {
+    target.requestId = raw.requestId;
+  }
+  if (raw.view === "thread" || raw.view === "approval" || raw.view === "plugins") {
+    target.view = raw.view;
+  }
+  return target;
+}
+
 addEventListener("push", (event) => {
-  let payload = {
-    title: "CoByte",
-    body: "A remote conversation needs your attention.",
-    tag: "cobyte-remote",
-    target: {},
-  };
+  // Always render redacted lock-screen text from local templates selected by a validated event type;
+  // never echo arbitrary sender-supplied title/body text onto the lock screen.
+  let eventType = "activity";
+  let tag = "cobyte-remote";
+  let target = {};
   try {
     const parsed = event.data?.json();
     if (parsed && typeof parsed === "object") {
-      payload = {
-        title: typeof parsed.title === "string" && parsed.title ? parsed.title : payload.title,
-        body: typeof parsed.body === "string" ? parsed.body : payload.body,
-        tag: typeof parsed.tag === "string" ? parsed.tag : payload.tag,
-        target: parsed.target && typeof parsed.target === "object" ? parsed.target : {},
-      };
+      if (
+        typeof parsed.eventType === "string" &&
+        Object.prototype.hasOwnProperty.call(REDACTED_TEMPLATES, parsed.eventType)
+      ) {
+        eventType = parsed.eventType;
+      } else if (parsed.target && typeof parsed.target === "object") {
+        if (parsed.target.view === "approval" || parsed.target.requestId) {
+          eventType = "approval";
+        }
+      }
+      if (typeof parsed.tag === "string" && /^[a-zA-Z0-9._:-]{1,64}$/u.test(parsed.tag)) {
+        tag = parsed.tag;
+      }
+      target = sanitizeTarget(parsed.target);
     }
   } catch {
     // Keep redacted fallback notification when push payload is empty or non-JSON.
   }
+  const template = REDACTED_TEMPLATES[eventType];
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      tag: payload.tag,
+    self.registration.showNotification(template.title, {
+      body: template.body,
+      tag,
       icon: new URL("icon.svg", self.registration.scope).href,
-      data: { target: payload.target },
+      data: { target },
     }),
   );
 });

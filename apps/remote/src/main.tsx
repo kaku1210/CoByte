@@ -11,6 +11,7 @@ import { Timeline } from "./Timeline";
 import { receivedMedia, requestMediaBlob } from "./AttachmentView";
 import { clearOfflineShell, enableOfflineShell } from "./offline";
 import {
+  forgetHostPushOwnership,
   getNotificationPermission,
   listenServiceWorkerDeepLinks,
   readInitialDeepLink,
@@ -41,12 +42,15 @@ if (location.hash) history.replaceState(null, "", location.pathname + location.s
 const hasInvite = signal(Boolean(fragment));
 const paired = signal(false);
 const busy = signal(false);
+const switchingHost = signal(false);
 const sas = signal("");
 const sasHostLabel = signal("");
+const sasKeyReplaced = signal(false);
 const error = signal("");
 const tier = signal<Tier>(matchMedia("(max-width: 720px)").matches ? 1 : 0);
 const theme = signal<"light" | "dark">("light");
 const hosts = signal<HostSummary[]>([]);
+const hostsLoaded = signal(false);
 const activeHost = signal<HostSummary | null>(null);
 const shell = signal(emptyShell);
 const selected = signal<string | null>(null);
@@ -76,6 +80,25 @@ let nextFrame = 0;
 let pendingThread: Thread | undefined;
 let lastCommit = 0;
 let deadline = 0;
+const pendingDraftClears = new Map<
+  string,
+  { hostId: string; threadId: string; clearQuote: () => void }
+>();
+
+function draftKey(hostId: string | undefined, threadId: string): string {
+  return `${hostId ?? ""}\0${threadId}`;
+}
+
+function clearHostDrafts(hostId?: string) {
+  if (!hostId) {
+    draftsByThread.clear();
+    return;
+  }
+  const prefix = `${hostId}\0`;
+  for (const key of Array.from(draftsByThread.keys())) {
+    if (key.startsWith(prefix)) draftsByThread.delete(key);
+  }
+}
 
 function applyTheme(next: "light" | "dark") {
   theme.value = next;
@@ -90,6 +113,7 @@ function drive(action: Action) {
     worker.onmessage = (e: MessageEvent<Notice>) => receive(e.data);
     worker.onerror = () => {
       busy.value = false;
+      switchingHost.value = false;
       error.value = "The secure worker could not complete the request.";
     };
   }
@@ -116,6 +140,34 @@ function clearFrame() {
   pendingThread = undefined;
 }
 
+function clearActiveConversationView() {
+  clearFrame();
+  pendingDraftClears.clear();
+  batch(() => {
+    shell.value = emptyShell;
+    thread.value = emptyThread;
+    outbox.value = [];
+    modules.value = [];
+    activeModule.value = null;
+    selected.value = null;
+    project.value = "";
+    openPanel.value = false;
+    composerDraft.value = "";
+    focusedRequestId.value = null;
+    pushNote.value = "";
+  });
+}
+
+function switchHost(hostId: string) {
+  if (!hostId || activeHost.value?.hostId === hostId) return;
+  clearActiveConversationView();
+  switchingHost.value = true;
+  busy.value = true;
+  error.value = "";
+  drive({ type: "host.switch", hostId });
+  activity();
+}
+
 function lock(reason: string) {
   worker?.terminate();
   worker = undefined;
@@ -123,12 +175,17 @@ function lock(reason: string) {
   deadline = 0;
   clearTimeout(expireTimer);
   clearFrame();
+  // Always clear in-memory drafts on lock so private or locked drafts cannot leak to another host or user.
+  clearHostDrafts();
+  pendingDraftClears.clear();
   batch(() => {
     paired.value = false;
     busy.value = false;
+    switchingHost.value = false;
     hasInvite.value = false;
     sas.value = "";
     sasHostLabel.value = "";
+    sasKeyReplaced.value = false;
     activeHost.value = null;
     shell.value = emptyShell;
     thread.value = emptyThread;
@@ -150,23 +207,27 @@ function select(id: string | null) {
   clearFrame();
   thread.value = emptyThread;
   selected.value = id;
-  composerDraft.value = id ? (draftsByThread.get(id) ?? "") : "";
+  const hostId = activeHost.value?.hostId;
+  composerDraft.value = id ? (draftsByThread.get(draftKey(hostId, id)) ?? "") : "";
   openPanel.value = false;
   if (!id) focusedRequestId.value = null;
-  drive({ type: "select", id });
+  drive({ type: "select", id, ...(hostId ? { hostId } : {}) });
 }
 
 function applyDeepLinkIfReady() {
   const target = pendingDeepLink.value;
-  if (!target || !paired.value) return;
-  if (
-    target.hostId &&
-    activeHost.value &&
-    target.hostId !== activeHost.value.hostId &&
-    hosts.value.some((h) => h.hostId === target.hostId)
-  ) {
-    drive({ type: "host.switch", hostId: target.hostId });
-    return;
+  if (!target || !paired.value || switchingHost.value) return;
+  if (target.hostId) {
+    if (activeHost.value?.hostId !== target.hostId) {
+      if (!hostsLoaded.value) return;
+      if (hosts.value.some((h) => h.hostId === target.hostId)) {
+        switchHost(target.hostId);
+        return;
+      }
+      pendingDeepLink.value = null;
+      error.value = "Target host from notification is not paired on this browser.";
+      return;
+    }
   }
   if (target.view === "plugins") {
     openPanel.value = true;
@@ -202,20 +263,25 @@ function receive(msg: Notice) {
   switch (msg.type) {
     case "sas":
       busy.value = false;
+      switchingHost.value = false;
       sas.value = msg.value;
       sasHostLabel.value = msg.hostLabel;
+      sasKeyReplaced.value = Boolean(msg.keyReplaced);
       addingHost.value = false;
       paired.value = false;
       activity();
       break;
     case "paired":
+      clearActiveConversationView();
       batch(() => {
         paired.value = true;
         busy.value = false;
+        switchingHost.value = false;
         tier.value = msg.tier;
         activeHost.value = msg.host;
         sas.value = "";
         sasHostLabel.value = "";
+        sasKeyReplaced.value = false;
         addingHost.value = false;
         error.value = "";
       });
@@ -230,7 +296,22 @@ function receive(msg: Notice) {
       applyDeepLinkIfReady();
       break;
     case "hosts":
-      hosts.value = msg.items;
+      batch(() => {
+        hosts.value = msg.items;
+        hostsLoaded.value = true;
+        if (!paired.value) busy.value = false;
+      });
+      applyDeepLinkIfReady();
+      break;
+    case "host.removed":
+      clearHostDrafts(msg.hostId);
+      forgetHostPushOwnership(msg.hostId);
+      batch(() => {
+        hosts.value = msg.items;
+        hostsLoaded.value = true;
+        busy.value = false;
+        switchingHost.value = false;
+      });
       applyDeepLinkIfReady();
       break;
     case "shell":
@@ -247,6 +328,26 @@ function receive(msg: Notice) {
     case "outbox":
       outbox.value = msg.items;
       break;
+    case "outbox.enqueued": {
+      const clearEntry = pendingDraftClears.get(msg.commandId);
+      pendingDraftClears.delete(msg.commandId);
+      if (clearEntry) {
+        draftsByThread.delete(draftKey(clearEntry.hostId, clearEntry.threadId));
+        if (
+          activeHost.value?.hostId === clearEntry.hostId &&
+          selected.value === clearEntry.threadId
+        ) {
+          composerDraft.value = "";
+          clearEntry.clearQuote();
+        }
+      }
+      break;
+    }
+    case "outbox.rejected":
+      pendingDraftClears.delete(msg.commandId);
+      outbox.value = outbox.value.filter((item) => item.args.commandId !== msg.commandId);
+      error.value = msg.message;
+      break;
     case "status":
       status.value = msg.value;
       break;
@@ -262,12 +363,14 @@ function receive(msg: Notice) {
       break;
     case "push":
       pushConfig.value = msg.config;
+      if (msg.note) pushNote.value = msg.note;
       break;
     case "locked":
       lock(msg.reason);
       break;
     case "error":
       busy.value = false;
+      switchingHost.value = false;
       error.value = msg.message;
       break;
   }
@@ -303,16 +406,21 @@ if (!fragment && typeof indexedDB !== "undefined") {
     if (
       indexedDB.databases &&
       !(await indexedDB.databases()).some((d) => d.name === "cobyte-remote")
-    )
+    ) {
+      hostsLoaded.value = true;
       return;
+    }
     drive({ type: "hosts.list" });
   })();
+} else {
+  hostsLoaded.value = true;
 }
 
 function start(action: Action) {
   busy.value = true;
   error.value = "";
   if (action.type === "forget" || (action.type === "begin" && action.tier === 0)) {
+    clearHostDrafts();
     void clearOfflineShell()
       .then(() => {
         drive(action);
@@ -328,25 +436,40 @@ function start(action: Action) {
   }
 }
 
-function send(command: Command) {
-  if (!paired.value) return;
+function send(command: Command, onAcceptedClearQuote?: () => void) {
+  const hostId = activeHost.value?.hostId;
+  if (!paired.value || switchingHost.value || !hostId) return;
   error.value = "";
+  if (onAcceptedClearQuote) {
+    pendingDraftClears.set(command.args.commandId, {
+      hostId,
+      threadId: command.args.threadId,
+      clearQuote: onAcceptedClearQuote,
+    });
+  }
   if (!outbox.value.some((c) => c.args.commandId === command.args.commandId)) {
     outbox.value = [...outbox.value, { ...command, state: "queued", attempts: 0 }];
   }
-  drive({ type: "write", command });
+  drive({ type: "write", hostId, command });
 }
 
 function openModule(moduleId: RemoteUiModuleId) {
-  if (busy.value) return;
+  const hostId = activeHost.value?.hostId;
+  if (busy.value || switchingHost.value || !hostId) return;
   openPanel.value = true;
   busy.value = true;
   error.value = "";
-  drive({ type: "module", moduleId, open: true });
+  drive({ type: "module", hostId, moduleId, open: true });
 }
 
 function disableModule(moduleId?: RemoteUiModuleId) {
-  drive({ type: "module", moduleId: moduleId ?? activeModule.value?.moduleId, open: false });
+  const hostId = activeHost.value?.hostId;
+  drive({
+    type: "module",
+    ...(hostId ? { hostId } : {}),
+    moduleId: moduleId ?? activeModule.value?.moduleId,
+    open: false,
+  });
 }
 
 function extractModuleData(current: Thread): ModuleBridgeData {
@@ -394,6 +517,12 @@ function Pair() {
                 : "the desktop Control Center"}
               .
             </p>
+            {sasKeyReplaced.value && (
+              <p role="alert">
+                This host is presenting a new signing key. Confirming replaces the previously saved
+                key and clears cached modules for this host.
+              </p>
+            )}
             <output class="digits">{sas.value}</output>
             <button
               type="button"
@@ -540,7 +669,7 @@ function Pair() {
 function RequestCard({ card, focused }: { card: Card; focused: boolean }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const cardRef = useRef<HTMLElement>(null);
-  const disabled = outbox.value.some((c) => c.args.requestId === card.id);
+  const disabled = switchingHost.value || outbox.value.some((c) => c.args.requestId === card.id);
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView({ block: "nearest" });
@@ -648,21 +777,31 @@ function Conversation() {
     }));
 
   function updateDraft(next: string) {
-    if (id) draftsByThread.set(id, next);
+    const hostId = activeHost.value?.hostId;
+    if (id && hostId) draftsByThread.set(draftKey(hostId, id), next);
     composerDraft.value = next;
   }
 
   function submit(e: Event) {
     e.preventDefault();
     const body = draft.trim();
-    if (!body || !id) return;
+    if (!body || !id || switchingHost.value) return;
     const text = quote ? `> ${quote}\n\n${body}` : body;
-    send({ op: "message.send", args: { threadId: id, commandId: crypto.randomUUID(), text } });
-    updateDraft("");
-    setQuote("");
+    // Keep the draft intact until the worker confirms local outbox persistence (`outbox.enqueued`).
+    send({ op: "message.send", args: { threadId: id, commandId: crypto.randomUUID(), text } }, () =>
+      setQuote(""),
+    );
   }
 
   const focusTarget = focusedRequestId.value;
+  const activeHostId = activeHost.value?.hostId;
+  const driveScoped = (action: Action) => {
+    if (action.type === "media" && activeHostId) {
+      drive({ ...action, hostId: activeHostId, threadId: id });
+      return;
+    }
+    drive(action);
+  };
 
   return (
     <>
@@ -689,8 +828,12 @@ function Conversation() {
         )}
         <Timeline
           messages={[...messages, ...pending]}
-          drive={drive}
-          older={thread.value.historyCursor ? () => drive({ type: "history" }) : null}
+          drive={driveScoped}
+          older={
+            thread.value.historyCursor
+              ? () => drive({ type: "history", ...(activeHostId ? { hostId: activeHostId } : {}) })
+              : null
+          }
           onQuote={(m) => {
             const snippet = m.text.replace(/\s+/gu, " ").trim().slice(0, 120);
             if (snippet) {
@@ -720,13 +863,29 @@ function Conversation() {
             <div class="row">
               <button
                 type="button"
-                onClick={() => drive({ type: "resolve-write", id: c.args.commandId, retry: true })}
+                disabled={switchingHost.value}
+                onClick={() =>
+                  drive({
+                    type: "resolve-write",
+                    id: c.args.commandId,
+                    retry: true,
+                    ...(activeHostId ? { hostId: activeHostId } : {}),
+                  })
+                }
               >
                 Retry
               </button>
               <button
                 type="button"
-                onClick={() => drive({ type: "resolve-write", id: c.args.commandId, retry: false })}
+                disabled={switchingHost.value}
+                onClick={() =>
+                  drive({
+                    type: "resolve-write",
+                    id: c.args.commandId,
+                    retry: false,
+                    ...(activeHostId ? { hostId: activeHostId } : {}),
+                  })
+                }
               >
                 Discard
               </button>
@@ -756,6 +915,7 @@ function Conversation() {
           type="button"
           class="slash-btn"
           aria-label="Quick commands"
+          disabled={switchingHost.value}
           onClick={() => openModule("ui.quick-commands")}
         >
           /
@@ -764,11 +924,12 @@ function Conversation() {
           ref={inputRef}
           aria-label="Message"
           value={draft}
+          disabled={switchingHost.value}
           onInput={(e) => updateDraft(e.currentTarget.value)}
           placeholder="Message your host…"
           maxLength={16384}
         />
-        <button type="submit" class="primary" disabled={!draft.trim()}>
+        <button type="submit" class="primary" disabled={switchingHost.value || !draft.trim()}>
           Send
         </button>
       </form>
@@ -830,23 +991,28 @@ function DeviceSheet() {
 
   async function togglePush() {
     pushNote.value = "";
+    const hostId = currentHost?.hostId;
+    if (!hostId) return;
     if (tier.value === 0) {
       pushNote.value =
         "Push notifications require Light or Offline storage so private tabs stay 0-byte.";
       return;
     }
+    if (!pushConfig.value.supported) {
+      pushNote.value = "This host does not have a Web Push delivery adapter configured.";
+      return;
+    }
     if (pushConfig.value.subscribed) {
-      const endpoint = await unsubscribeBrowserPush().catch(() => undefined);
-      drive({ type: "push.unsubscribe", ...(endpoint ? { endpoint } : {}) });
-      pushNote.value = "Push notifications disabled.";
+      const endpoint = await unsubscribeBrowserPush(hostId).catch(() => undefined);
+      drive({ type: "push.unsubscribe", hostId, ...(endpoint ? { endpoint } : {}) });
       return;
     }
     try {
-      const result = await subscribeBrowserPush(pushConfig.value.vapidPublicKey);
+      const result = await subscribeBrowserPush(hostId, pushConfig.value.vapidPublicKey);
       pushPermission.value = result.permission;
       if (result.subscription) {
-        drive({ type: "push.subscribe", subscription: result.subscription });
-        pushNote.value = "Redacted Web Push subscription registered with host.";
+        pushNote.value = "Registering push subscription with host…";
+        drive({ type: "push.subscribe", hostId, subscription: result.subscription });
       } else if (result.note) {
         pushNote.value = result.note;
       }
@@ -883,7 +1049,7 @@ function DeviceSheet() {
               <select
                 aria-label="Switch host"
                 value={currentHost?.hostId ?? ""}
-                onChange={(e) => drive({ type: "host.switch", hostId: e.currentTarget.value })}
+                onChange={(e) => switchHost(e.currentTarget.value)}
               >
                 {hosts.value.map((h) => (
                   <option key={h.hostId} value={h.hostId}>
@@ -1006,12 +1172,17 @@ function DeviceSheet() {
                 onInsertPrompt={(text) => {
                   const prev = composerDraft.value;
                   const next = prev.trim() ? `${prev.trimEnd()}\n${text}` : text;
-                  if (selected.value) draftsByThread.set(selected.value, next);
+                  if (selected.value && currentHost?.hostId) {
+                    draftsByThread.set(draftKey(currentHost.hostId, selected.value), next);
+                  }
                   composerDraft.value = next;
                   openPanel.value = false;
                 }}
                 onFetchMedia={(attachmentId, original) =>
-                  requestMediaBlob(attachmentId, original, drive)
+                  requestMediaBlob(attachmentId, original, drive, {
+                    hostId: currentHost?.hostId,
+                    threadId: selected.value ?? undefined,
+                  })
                 }
               />
             </div>
@@ -1023,15 +1194,21 @@ function DeviceSheet() {
           <p class="sheet-meta">
             Permission: <strong>{pushPermission.value}</strong> · Host bridge:{" "}
             <strong>
-              {pushConfig.value.subscribed
-                ? `Subscribed (${pushConfig.value.privacyMode})`
-                : "Not subscribed"}
+              {!pushConfig.value.supported
+                ? "Unavailable on host"
+                : pushConfig.value.subscribed
+                  ? `Subscribed (${pushConfig.value.privacyMode})`
+                  : "Not subscribed"}
             </strong>
           </p>
           <div class="row">
             <button
               type="button"
-              disabled={tier.value === 0 || pushPermission.value === "unsupported"}
+              disabled={
+                tier.value === 0 ||
+                pushPermission.value === "unsupported" ||
+                !pushConfig.value.supported
+              }
               onClick={() => void togglePush()}
             >
               {pushConfig.value.subscribed ? "Disable notifications" : "Enable push notifications"}
@@ -1077,7 +1254,7 @@ function Workspace() {
             <select
               aria-label="Active host"
               value={currentHost?.hostId ?? ""}
-              onChange={(e) => drive({ type: "host.switch", hostId: e.currentTarget.value })}
+              onChange={(e) => switchHost(e.currentTarget.value)}
             >
               {hosts.value.map((h) => (
                 <option key={h.hostId} value={h.hostId}>
@@ -1132,7 +1309,7 @@ function Workspace() {
               class="mobile-host"
               aria-label="Mobile active host"
               value={currentHost?.hostId ?? ""}
-              onChange={(e) => drive({ type: "host.switch", hostId: e.currentTarget.value })}
+              onChange={(e) => switchHost(e.currentTarget.value)}
             >
               {hosts.value.map((h) => (
                 <option key={h.hostId} value={h.hostId}>

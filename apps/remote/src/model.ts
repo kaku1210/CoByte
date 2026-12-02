@@ -113,30 +113,49 @@ export type Action =
   | { type: "forget" }
   | { type: "refresh" }
   | { type: "visible"; active: boolean }
-  | { type: "select"; id: string | null }
-  | { type: "history" }
-  | { type: "resolve-write"; id: string; retry: boolean }
-  | { type: "write"; command: Command }
-  | { type: "media"; attachmentId: string; original: boolean; ticket: string }
+  | { type: "select"; id: string | null; hostId?: string | undefined }
+  | { type: "history"; hostId?: string | undefined }
+  | { type: "resolve-write"; id: string; retry: boolean; hostId?: string | undefined }
+  | { type: "write"; command: Command; hostId?: string | undefined }
+  | {
+      type: "media";
+      attachmentId: string;
+      original: boolean;
+      ticket: string;
+      hostId?: string | undefined;
+      threadId?: string | undefined;
+    }
   | { type: "module.list" }
-  | { type: "module"; moduleId?: RemoteUiModuleId | undefined; open: boolean }
+  | {
+      type: "module";
+      moduleId?: RemoteUiModuleId | undefined;
+      open: boolean;
+      hostId?: string | undefined;
+    }
   | { type: "push.config" }
-  | { type: "push.subscribe"; subscription: WebPushSubscriptionPayload }
-  | { type: "push.unsubscribe"; endpoint?: string };
+  | {
+      type: "push.subscribe";
+      subscription: WebPushSubscriptionPayload;
+      hostId?: string | undefined;
+    }
+  | { type: "push.unsubscribe"; endpoint?: string; hostId?: string | undefined };
 
 export type Notice =
-  | { type: "sas"; value: string; hostLabel: string }
+  | { type: "sas"; value: string; hostLabel: string; keyReplaced?: boolean | undefined }
   | { type: "paired"; tier: Tier; host: HostSummary }
   | { type: "hosts"; items: HostSummary[]; activeHostId: string | null }
+  | { type: "host.removed"; hostId: string; items: HostSummary[]; activeHostId: string | null }
   | { type: "locked"; reason: string }
   | { type: "shell"; value: Shell }
   | { type: "thread"; id: string; value: Thread }
   | { type: "outbox"; items: Command[] }
+  | { type: "outbox.enqueued"; commandId: string; hostId: string; threadId: string }
+  | { type: "outbox.rejected"; commandId: string; message: string }
   | { type: "status"; value: ConnectionStatus }
   | { type: "media"; ticket: string; blob: Blob | null; error?: string }
   | { type: "modules"; items: RemoteModuleItem[] }
   | { type: "module"; loaded: LoadedModule | null }
-  | { type: "push"; config: HostPushConfig }
+  | { type: "push"; config: HostPushConfig; note?: string | undefined }
   | { type: "error"; message: string };
 
 export const emptyShell: Shell = { seq: 0, projects: [], threads: [] };

@@ -67,7 +67,14 @@ const loadedCache = new Map<RemoteUiModuleId, Promise<LoadedModule>>();
 
 async function resolveModuleSource(dir: string): Promise<Uint8Array> {
   const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+  const envDir = process.env.COBYTE_UI_MODULES_DIR?.trim();
   const candidates = [
+    ...(envDir ? [NodePath.resolve(envDir, dir, "index.mjs")] : []),
+    // Packaged server distribution layouts (apps/server/dist/ui-modules and SEA sibling directory)
+    NodePath.resolve(here, "ui-modules", dir, "index.mjs"),
+    NodePath.resolve(here, "../ui-modules", dir, "index.mjs"),
+    NodePath.resolve(NodePath.dirname(process.execPath), "ui-modules", dir, "index.mjs"),
+    // Source-tree monorepo checkout layouts
     NodePath.resolve(here, "../../../packages/ui-modules", dir, "index.mjs"),
     NodePath.resolve(here, "../../packages/ui-modules", dir, "index.mjs"),
   ];
@@ -76,7 +83,7 @@ async function resolveModuleSource(dir: string): Promise<Uint8Array> {
       const buf = await NodeFSP.readFile(candidate);
       return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     } catch {
-      // Try next relative root.
+      // Try next candidate directory.
     }
   }
   throw new Error(`UI module source missing for ${dir}`);
