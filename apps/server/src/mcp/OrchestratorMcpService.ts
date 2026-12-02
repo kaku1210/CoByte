@@ -4783,6 +4783,11 @@ const make = Effect.gen(function* () {
         parent.thread.id !== input.threadId &&
         parent.thread.lineage.parentThreadId === input.threadId &&
         isTaskChildLineage(parent.thread.lineage);
+      const isDirectParentToTaskChild =
+        parent !== undefined &&
+        parent.thread.id !== input.threadId &&
+        target.thread.lineage.parentThreadId === parent.thread.id &&
+        isTaskChildLineage(target.thread.lineage);
       const isReportingToParent =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
@@ -4804,16 +4809,58 @@ const make = Effect.gen(function* () {
         parent === undefined
           ? undefined
           : yield* threadManagement
-              .getThreadRecords(parent.thread.id, ["runs", "messages"])
+              .getThreadRecords(parent.thread.id, ["runs", "messages", "contextTransfers"])
               .pipe(Effect.mapError(threadManagementFailure));
       const callerLatestRun =
         callerRecords === undefined ? undefined : callerEffectiveRun(callerRecords);
       const callerRunId = callerLatestRun?.id;
-      const callerIncomingChain =
+      const callerTriggerMessage =
         callerLatestRun === undefined
           ? undefined
-          : callerRecords?.messages.find((message) => message.id === callerLatestRun.userMessageId)
-              ?.causationChain;
+          : callerRecords?.messages.find((message) => message.id === callerLatestRun.userMessageId);
+      const callerIncomingChain = callerTriggerMessage?.causationChain;
+      const triggeredByInterimTransfer =
+        callerLatestRun !== undefined &&
+        (callerRecords?.contextTransfers.some(
+          (transfer) =>
+            transfer.type === "subagent_result" &&
+            transfer.targetRunId === callerLatestRun.id &&
+            transfer.sourceThreadId === input.threadId &&
+            transfer.reportKind === "interim",
+        ) ??
+          false);
+      const triggeredByChildInterimOrQuestion =
+        isDirectParentToTaskChild &&
+        (triggeredByInterimTransfer ||
+          (callerTriggerMessage?.notification?.source.kind === "delegated_task" &&
+            callerTriggerMessage.notification.source.childThreadId === input.threadId &&
+            callerTriggerMessage.notification.outcome === "updated"));
+      const recentInterimReportsFromTarget = (() => {
+        if (!triggeredByChildInterimOrQuestion || callerRecords === undefined) return 0;
+        const userMessageIds = new Set(
+          callerRecords.messages
+            .filter((message) => message.createdBy === "user")
+            .map((message) => message.id),
+        );
+        let lastUserRunOrdinal = -1;
+        const runOrdinalById = new Map<RunId, number>();
+        for (const run of callerRecords.runs) {
+          runOrdinalById.set(run.id, run.ordinal);
+          if (run.userMessageId !== null && userMessageIds.has(run.userMessageId)) {
+            lastUserRunOrdinal = Math.max(lastUserRunOrdinal, run.ordinal);
+          }
+        }
+        return callerRecords.contextTransfers.filter(
+          (transfer) =>
+            transfer.type === "subagent_result" &&
+            transfer.sourceThreadId === input.threadId &&
+            transfer.reportKind === "interim" &&
+            transfer.targetRunId !== null &&
+            (runOrdinalById.get(transfer.targetRunId) ?? -1) > lastUserRunOrdinal,
+        ).length;
+      })();
+      const allowParentReply =
+        triggeredByChildInterimOrQuestion && recentInterimReportsFromTarget <= 3;
       const callerAncestorThreadIds: Array<ThreadId> = [];
       if (parent !== undefined && isDirectTaskChildToParent) {
         let cursorParentId: ThreadId | null = parent.thread.lineage.parentThreadId;
@@ -4837,7 +4884,11 @@ const make = Effect.gen(function* () {
         targetThreadId: input.threadId,
         callerIncomingChain,
         explicitChain: input.causationChain,
-        intent: isDirectTaskChildToParent ? "child_report" : "send",
+        intent: isDirectTaskChildToParent
+          ? "child_report"
+          : allowParentReply
+            ? "parent_reply"
+            : "send",
         callerAncestorThreadIds,
       });
       if (computedChain.loopDetected) {

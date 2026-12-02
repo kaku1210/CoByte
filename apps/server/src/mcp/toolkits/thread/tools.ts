@@ -130,6 +130,13 @@ const question = Schema.Struct({
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
+const pendingRequestRespondResult = Schema.Struct({
+  ...OrchestrationV2DispatchCommandResult.fields,
+  threadId: Schema.optional(ThreadId),
+  requestId: Schema.optional(RuntimeRequestId),
+  questionTextById: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  answers: Schema.optional(ProviderUserInputAnswers),
+});
 const PendingRequestTool = Tool.make("cobyte_pending_request", {
   ...commandTool,
   description:
@@ -144,7 +151,7 @@ const PendingRequestTool = Tool.make("cobyte_pending_request", {
   success: Schema.Union([
     Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
-    OrchestrationV2DispatchCommandResult,
+    pendingRequestRespondResult,
   ]),
 })
   .annotate(Tool.Destructive, true)

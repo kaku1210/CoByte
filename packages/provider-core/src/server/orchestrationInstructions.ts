@@ -230,6 +230,7 @@ export function buildCoordinatorInstructions(
     ...(description ? [description] : []),
     ...roleLines,
     ...costDisciplineLines,
+    '- Handle child questions directly via `cobyte_pending_request` (`action: "respond"`) or `cobyte_thread_send` for interim questions whenever resolvable from context; only ask the user when a genuine user decision is missing.',
     ...(config.templateFallbackUsed
       ? [
           `- Note: requested template \`${sanitizeInlineLine(config.requestedTemplateId, 80)}\` was unavailable; using \`${sanitizeInlineLine(template.id, 80)}\`.`,

@@ -145,7 +145,7 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("keeps a live subagent question inside the parent without flagging its thread", () => {
+  it("keeps a normal live subagent question with the parent instead of prompting the user", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;
     const child = {
@@ -168,7 +168,7 @@ describe("v2 thread shell lists", () => {
     const inputs = threads.childThreadInputsAtom({ environmentId, threadId: root.id });
     const dispose = registry.mount(inputs);
     registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, child] });
-    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([child.id]);
+    expect(registry.get(inputs)).toEqual([]);
     expect(
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
@@ -177,7 +177,7 @@ describe("v2 thread shell lists", () => {
       ...v2ShellSnapshot,
       threads: [root, { ...child, status: "queued" as const }],
     });
-    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([child.id]);
+    expect(registry.get(inputs)).toEqual([]);
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
       threads: [root, { ...child, status: "completed" as const, activityRunStatus: null }],
@@ -189,7 +189,17 @@ describe("v2 thread shell lists", () => {
       threads: [root, { ...legacyChild, status: "completed" as const }],
     });
     expect(registry.get(inputs)).toEqual([]);
-    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, child] });
+    // User-only cards (secret/link) and approvals still bubble into the parent's attention list.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        root,
+        {
+          ...child,
+          pendingRuntimeRequest: { ...child.pendingRuntimeRequest, userOnly: true },
+        },
+      ],
+    });
     expect(registry.get(inputs).map((thread) => thread.id)).toEqual([child.id]);
     dispose();
     registry.dispose();
@@ -443,7 +453,7 @@ describe("v2 thread shell lists", () => {
       ],
     });
     expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBeNull();
-    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([helper.id]);
+    expect(registry.get(inputs)).toEqual([]);
 
     // A secret card needs the user, so it still reaches the parent here.
     registry.set(snapshotAtom(remoteEnvironmentId), {
@@ -459,6 +469,7 @@ describe("v2 thread shell lists", () => {
     expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
       "user_input",
     );
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([helper.id]);
 
     // A task whose parent is gone there is listed on its own, as is one whose
     // parent's environment is switched off.

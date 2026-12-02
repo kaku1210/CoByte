@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { summarizeCoByteToolCalls, type CoByteToolSummaryCall } from "./cobyteToolSummary.ts";
+import {
+  extractAnsweredPendingQuestion,
+  summarizeCoByteToolCalls,
+  type CoByteToolSummaryCall,
+} from "./cobyteToolSummary.ts";
 
 function completed(input: unknown, output?: unknown): CoByteToolSummaryCall {
   return { input, output, outcome: "completed" };
@@ -177,5 +181,80 @@ describe("summarizeCoByteToolCalls", () => {
       label: "Tried to update the task list 1 time",
       failedCount: 1,
     });
+  });
+
+  it("extracts answered child question Q&A only from completed respond calls", () => {
+    expect(
+      extractAnsweredPendingQuestion({
+        toolName: "mcp__cobyte__cobyte_pending_request",
+        status: "completed",
+        input: {
+          action: "respond",
+          threadId: "child-1",
+          requestId: "req-1",
+          answers: { scope: "Keep legacy" },
+        },
+        output: {
+          structuredContent: {
+            sequence: 7,
+            threadId: "child-1",
+            requestId: "req-1",
+            questionTextById: { scope: "Should we keep legacy support?" },
+            answers: { scope: "Keep legacy" },
+          },
+        },
+      }),
+    ).toEqual({
+      requestId: "req-1",
+      threadId: "child-1",
+      questionTextById: { scope: "Should we keep legacy support?" },
+      answers: { scope: "Keep legacy" },
+    });
+
+    // Historical respond outputs only carry `{ sequence }`, so fall back to call input.
+    expect(
+      extractAnsweredPendingQuestion({
+        toolName: "cobyte_pending_request",
+        status: "completed",
+        input: {
+          action: "respond",
+          threadId: "child-2",
+          requestId: "req-2",
+          answers: { q0: "Option B" },
+        },
+        output: { sequence: 9 },
+      }),
+    ).toEqual({
+      requestId: "req-2",
+      threadId: "child-2",
+      answers: { q0: "Option B" },
+    });
+
+    expect(
+      extractAnsweredPendingQuestion({
+        toolName: "cobyte_pending_request",
+        status: "completed",
+        input: { action: "read", threadId: "child-1", requestId: "req-1" },
+        output: { requestId: "req-1", questions: [] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractAnsweredPendingQuestion({
+        toolName: "cobyte_pending_request",
+        status: "running",
+        input: { action: "respond", threadId: "child-1", requestId: "req-1", answers: { q0: "A" } },
+        output: undefined,
+      }),
+    ).toBeNull();
+
+    expect(
+      extractAnsweredPendingQuestion({
+        toolName: "cobyte_pending_request",
+        status: "completed",
+        input: { action: "respond", threadId: "child-1", requestId: "req-1", answers: { q0: "A" } },
+        output: { isError: true, content: [{ type: "text", text: "already answered" }] },
+      }),
+    ).toBeNull();
   });
 });

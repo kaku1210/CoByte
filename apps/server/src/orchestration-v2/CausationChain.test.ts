@@ -85,4 +85,49 @@ describe("CausationChain", () => {
     });
     assert.equal(explicitOverride.loopDetected, true);
   });
+
+  it("allows parent_reply to a direct child trigger while blocking self-cycles, indirect chains, and explicit overrides", () => {
+    const directReply = computeOutboundCausationChain({
+      callerThreadId: l0,
+      targetThreadId: l1a,
+      callerIncomingChain: [l1a],
+      intent: "parent_reply",
+    });
+    assert.equal(directReply.loopDetected, false);
+    assert.deepEqual(directReply.causationChain, [l0]);
+
+    const preservingPriorHop = computeOutboundCausationChain({
+      callerThreadId: l0,
+      targetThreadId: l1a,
+      callerIncomingChain: [peer, l1a],
+      intent: "parent_reply",
+    });
+    assert.equal(preservingPriorHop.loopDetected, false);
+    assert.deepEqual(preservingPriorHop.causationChain, [peer, l0]);
+
+    const selfCycle = computeOutboundCausationChain({
+      callerThreadId: l0,
+      targetThreadId: l1a,
+      callerIncomingChain: [l0, l1a],
+      intent: "parent_reply",
+    });
+    assert.equal(selfCycle.loopDetected, true);
+
+    const nonTailChild = computeOutboundCausationChain({
+      callerThreadId: l0,
+      targetThreadId: l1a,
+      callerIncomingChain: [l1a, l1b],
+      intent: "parent_reply",
+    });
+    assert.equal(nonTailChild.loopDetected, true);
+
+    const explicitOverride = computeOutboundCausationChain({
+      callerThreadId: l0,
+      targetThreadId: l1a,
+      callerIncomingChain: [l1a],
+      explicitChain: [l1a],
+      intent: "parent_reply",
+    });
+    assert.equal(explicitOverride.loopDetected, true);
+  });
 });

@@ -1,6 +1,9 @@
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
-import type { CoByteMcpToolSummaryAction } from "@cobyte/shared/cobyteMcpToolPresentation";
+import {
+  resolveCoByteMcpToolDefinition,
+  type CoByteMcpToolSummaryAction,
+} from "@cobyte/shared/cobyteMcpToolPresentation";
 
 export interface CoByteToolSummaryCall {
   readonly input: unknown;
@@ -68,6 +71,51 @@ function readInput(value: unknown): Record<string, unknown> | undefined {
 /** MCP errors can be returned as data even when the provider completed the tool call. */
 export function cobyteToolResultIndicatesFailure(output: unknown): boolean {
   return readResult(output).failed;
+}
+
+export interface AnsweredPendingQuestionSummary {
+  readonly requestId: string;
+  readonly threadId?: string | undefined;
+  readonly answers: Record<string, unknown>;
+  readonly questionTextById?: Record<string, string> | undefined;
+}
+
+/** Extracts read-only Q&A details from a completed `cobyte_pending_request` respond call. */
+export function extractAnsweredPendingQuestion(input: {
+  readonly toolName: string | null | undefined;
+  readonly input: unknown;
+  readonly output: unknown;
+  readonly status: string | undefined;
+}): AnsweredPendingQuestionSummary | null {
+  if (input.status !== "completed") return null;
+  const parsedInput = readInput(input.input);
+  const definition = resolveCoByteMcpToolDefinition(input.toolName, parsedInput);
+  if (definition?.summaryAction !== "question-respond") return null;
+  const action = id(parsedInput?.action);
+  if (action !== undefined && action !== "respond") return null;
+  const result = readResult(input.output);
+  if (result.failed) return null;
+  const requestId = id(result.data?.requestId) ?? id(parsedInput?.requestId);
+  const answers = asRecord(result.data?.answers) ?? asRecord(parsedInput?.answers);
+  if (requestId === undefined || answers === undefined || Object.keys(answers).length === 0) {
+    return null;
+  }
+  const threadId = id(result.data?.threadId) ?? id(parsedInput?.threadId);
+  const rawQuestions = asRecord(result.data?.questionTextById);
+  const questionEntries = rawQuestions
+    ? Object.entries(rawQuestions).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === "string" && entry[1].trim().length > 0,
+      )
+    : [];
+  const questionTextById =
+    questionEntries.length > 0 ? Object.fromEntries(questionEntries) : undefined;
+  return {
+    requestId,
+    ...(threadId ? { threadId } : {}),
+    answers,
+    ...(questionTextById ? { questionTextById } : {}),
+  };
 }
 
 function countEntities(ids: ReadonlyArray<string | undefined>): number {

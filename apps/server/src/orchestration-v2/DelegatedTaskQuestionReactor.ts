@@ -1,11 +1,11 @@
 import {
   CommandId,
-  MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type RuntimeRequestId,
   type ThreadId,
+  type UserInputQuestion,
 } from "@cobyte/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,8 +17,53 @@ import { reportLabel } from "@cobyte/provider-core/server/notification";
 import * as KeyedLock from "@cobyte/shared/KeyedLock";
 
 import { forkParked } from "../serverActivation.ts";
+import {
+  delegatedTaskQuestionCatchupMessageId,
+  delegatedTaskQuestionMessageId,
+} from "./delegatedTaskQuestionIds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+const INLINE_QUESTION_MAX_TOTAL_CHARS = 1_600;
+const INLINE_QUESTION_MAX_TEXT_CHARS = 280;
+const INLINE_QUESTION_MAX_OPTION_CHARS = 80;
+const INLINE_QUESTION_MAX_OPTIONS = 6;
+
+function compactInlineText(value: string, maxChars: number): string {
+  const normalized = value.replace(/\s+/gu, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function formatInlineQuestionSummary(
+  questions: ReadonlyArray<UserInputQuestion>,
+): string | undefined {
+  if (questions.length === 0) return undefined;
+  const lines = ["Question(s) from delegated task:"];
+  let totalChars = lines[0]!.length;
+  for (const question of questions) {
+    const prompt = compactInlineText(question.question, INLINE_QUESTION_MAX_TEXT_CHARS);
+    const optionLabels = question.options
+      .slice(0, INLINE_QUESTION_MAX_OPTIONS)
+      .map((option) => compactInlineText(option.label, INLINE_QUESTION_MAX_OPTION_CHARS))
+      .filter((label) => label.length > 0);
+    const remainingOptions = question.options.length - optionLabels.length;
+    const optionsSuffix =
+      optionLabels.length > 0
+        ? ` (options: ${optionLabels.join(", ")}${remainingOptions > 0 ? `, +${remainingOptions} more` : ""})`
+        : "";
+    const line = `- [id: ${JSON.stringify(question.id)}] ${prompt}${optionsSuffix}`;
+    if (totalChars + line.length + 1 > INLINE_QUESTION_MAX_TOTAL_CHARS) {
+      lines.push(
+        `- ... (${questions.length - (lines.length - 1)} more question(s); read via action "read")`,
+      );
+      break;
+    }
+    lines.push(line);
+    totalChars += line.length + 1;
+  }
+  return lines.join("\n");
+}
 
 export class DelegatedTaskQuestionReactor extends Context.Service<
   DelegatedTaskQuestionReactor,
@@ -35,20 +80,47 @@ const make = Effect.gen(function* () {
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
+    options?: { readonly catchup?: boolean },
   ) {
     if (task.childThreadId === null) return;
+    const catchup = options?.catchup === true;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const situation =
+    const baseSituation =
       request.responseCapability.type === "message"
         ? `Delegated task ${task.id} asked a question and is still working.`
         : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
+    const situation = catchup
+      ? `Still pending after your previous turn finished: ${baseSituation}`
+      : baseSituation;
+    const childItems = yield* projections.getThreadRecords(task.childThreadId, ["turnItems"]).pipe(
+      Effect.map((records) => records.turnItems),
+      Effect.orElseSucceed(() => []),
+    );
+    const questionItem = childItems.find(
+      (item) => item.type === "user_input_request" && item.requestId === request.id,
+    );
+    const inlineQuestions =
+      questionItem?.type === "user_input_request"
+        ? formatInlineQuestionSummary(questionItem.questions)
+        : undefined;
+    const actionGuidance = `Answer it directly with cobyte_pending_request (action: "respond", threadId: "${task.childThreadId}", requestId: "${request.id}", answers keyed by question id; load cobyte_pending_request via ToolSearch/tool_search if deferred) whenever the answer follows from the task, codebase, or user's instructions, and do not bounce routine child questions to the user. If you need full option details or previews first, read it with cobyte_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Only ask the user if a genuine user decision is missing, then forward the user's answer to the child. If it is no longer pending, it was answered or dismissed.`;
+    const text =
+      inlineQuestions === undefined
+        ? `${situation} ${actionGuidance}`
+        : `${situation}\n${inlineQuestions}\n${actionGuidance}`;
     yield* engine.dispatch({
       type: "message.dispatch",
-      commandId: CommandId.make(`server:delegated-task-question:${key}`),
+      commandId: CommandId.make(
+        catchup
+          ? `server:delegated-task-question-catchup:${key}`
+          : `server:delegated-task-question:${key}`,
+      ),
       threadId: task.threadId,
-      messageId: MessageId.make(`message:delegated-task-question:${key}`),
-      text: `${situation} Read it with cobyte_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+      messageId: catchup
+        ? delegatedTaskQuestionCatchupMessageId(task.threadId, request.id)
+        : delegatedTaskQuestionMessageId(task.threadId, request.id),
+      text,
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",
@@ -68,27 +140,38 @@ const make = Effect.gen(function* () {
     const parent = yield* projections.getThreadRecords(parentThreadId, ["runs"]);
     for (const requestId of requestIds) {
       const key = `${parentThreadId}:${requestId}`;
-      const messageId = MessageId.make(`message:delegated-task-question:${key}`);
-      const queued = parent.runs.find(
-        (run) => run.status === "queued" && run.userMessageId === messageId,
-      );
-      if (queued === undefined) continue;
-      yield* engine
-        .dispatch({
-          type: "queued-run.cancel",
-          commandId: CommandId.make(`server:delegated-task-question-cancel:${key}`),
-          threadId: parentThreadId,
-          runId: queued.id,
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("cancelling a delegated task question wake failed", {
-              threadId: parentThreadId,
-              requestId,
-              cause,
-            }),
-          ),
+      const candidates = [
+        {
+          messageId: delegatedTaskQuestionMessageId(parentThreadId, requestId),
+          cancelCommandId: CommandId.make(`server:delegated-task-question-cancel:${key}`),
+        },
+        {
+          messageId: delegatedTaskQuestionCatchupMessageId(parentThreadId, requestId),
+          cancelCommandId: CommandId.make(`server:delegated-task-question-catchup-cancel:${key}`),
+        },
+      ];
+      for (const { messageId, cancelCommandId } of candidates) {
+        const queued = parent.runs.find(
+          (run) => run.status === "queued" && run.userMessageId === messageId,
         );
+        if (queued === undefined) continue;
+        yield* engine
+          .dispatch({
+            type: "queued-run.cancel",
+            commandId: cancelCommandId,
+            threadId: parentThreadId,
+            runId: queued.id,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("cancelling a delegated task question wake failed", {
+                threadId: parentThreadId,
+                requestId,
+                cause,
+              }),
+            ),
+          );
+      }
     }
   });
 
@@ -97,33 +180,76 @@ const make = Effect.gen(function* () {
     function* (event) {
       if (event.type === "run.updated") {
         if (!["completed", "failed", "waiting"].includes(event.payload.status)) return;
-        const parent = yield* projections.getThreadRecords(event.threadId, ["subagents"]);
+        const parent = yield* projections.getThreadRecords(event.threadId, [
+          "subagents",
+          "messages",
+          "runtimeRequests",
+        ]);
         if (parent.thread.archivedAt !== null || parent.thread.deletedAt !== null) return;
+        const parentAwaitingUser = parent.runtimeRequests.some(
+          (request) => request.status === "pending",
+        );
         for (const task of parent.subagents) {
           if (
             task.origin !== "app_owned" ||
-            task.runId !== event.payload.id ||
-            task.completionWake !== "settled_only" ||
             task.completionDelivery?.state === "disposed" ||
             task.childThreadId === null ||
             ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
           ) {
             continue;
           }
+          const settledOnlyCatchupEligible =
+            task.runId === event.payload.id && task.completionWake === "settled_only";
+          const hasSteeredWakeForTask = parent.messages.some(
+            (message) =>
+              message.runId === event.payload.id &&
+              event.payload.userMessageId !== message.id &&
+              message.notification?.source.kind === "delegated_task" &&
+              message.notification.source.taskIds.includes(task.id) &&
+              message.id.startsWith(`message:delegated-task-question:${event.threadId}:`),
+          );
+          if (!settledOnlyCatchupEligible && (!hasSteeredWakeForTask || parentAwaitingUser)) {
+            continue;
+          }
           const child = yield* projections.getThreadRecords(task.childThreadId, [
             "runtimeRequests",
           ]);
           for (const request of child.runtimeRequests) {
-            if (
-              request.kind !== "user_input" ||
-              request.status !== "pending" ||
-              request.responseCapability.type !== "live"
-            ) {
+            if (request.kind !== "user_input" || request.status !== "pending") {
               continue;
             }
-            yield* wakeParent(task, request).pipe(
+            if (settledOnlyCatchupEligible && request.responseCapability.type === "live") {
+              yield* wakeParent(task, request).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("catching up a delegated task question failed", {
+                    taskId: task.id,
+                    requestId: request.id,
+                    cause,
+                  }),
+                ),
+              );
+              continue;
+            }
+            if (parentAwaitingUser) continue;
+            const initialMessageId = delegatedTaskQuestionMessageId(event.threadId, request.id);
+            const initialMessage = parent.messages.find(
+              (message) => message.id === initialMessageId,
+            );
+            const steeredIntoFinishedRun =
+              initialMessage !== undefined &&
+              initialMessage.runId === event.payload.id &&
+              event.payload.userMessageId !== initialMessage.id &&
+              initialMessage.notification?.source.kind === "delegated_task" &&
+              initialMessage.notification.source.taskIds.includes(task.id);
+            if (!steeredIntoFinishedRun) continue;
+            const catchupMessageId = delegatedTaskQuestionCatchupMessageId(
+              event.threadId,
+              request.id,
+            );
+            if (parent.messages.some((message) => message.id === catchupMessageId)) continue;
+            yield* wakeParent(task, request, { catchup: true }).pipe(
               Effect.catchCause((cause) =>
-                Effect.logWarning("catching up a delegated task question failed", {
+                Effect.logWarning("catching up a steered delegated task question failed", {
                   taskId: task.id,
                   requestId: request.id,
                   cause,

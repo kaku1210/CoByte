@@ -147,8 +147,13 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
   return kind === "user_input" ? "user_input" : "approval";
 }
 
-const asksParent = (thread: OrchestrationV2ThreadShell) =>
-  subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
+// Normal subagent questions are answered by the parent session; only approvals, user-only cards
+// (secret/link), and side-chat prompts need the user's attention in the parent thread.
+const asksParent = (thread: OrchestrationV2ThreadShell) => {
+  if (sideChatRequest(thread) !== null) return true;
+  const request = rolledUpRequest(thread, subagentRequest(thread));
+  return request !== null && request !== "user_input";
+};
 
 /**
  * The threads to flag for a subagent's live approval, up its

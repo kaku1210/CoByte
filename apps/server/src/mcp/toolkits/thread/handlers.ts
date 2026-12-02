@@ -320,7 +320,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { threads, projection, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
@@ -333,7 +333,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             answers,
           })
           .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
+        const questionTextById = Object.fromEntries(
+          item.questions.map((question) => [question.id, question.question]),
+        );
+        return {
+          sequence: result.sequence,
+          threadId: projection.thread.id,
+          requestId,
+          questionTextById,
+          answers,
+        };
       }),
     ),
   ),
