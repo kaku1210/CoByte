@@ -186,6 +186,24 @@ it.effect("cancels pending requests by parent task scope and updates thread stre
   }).pipe(Effect.provide(makeLayer())),
 );
 
+it.effect("streamForThread pushes expired transitions when a pending request hits TTL", () =>
+  Effect.gen(function* () {
+    const service = yield* WorktreeApproval.WorktreeApprovalService;
+    yield* service.ensureRequest(makeEnsureInput());
+
+    const streamFiber = yield* service
+      .streamForThread(ThreadId.make("thread:parent"))
+      .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
+    yield* Effect.yieldNow;
+
+    yield* TestClock.adjust(Duration.seconds(61));
+    const events = Array.from(yield* Fiber.join(streamFiber));
+    assert.equal(events.length, 2);
+    assert.equal(events[0]?.requests[0]?.status, "pending");
+    assert.equal(events[1]?.requests[0]?.status, "expired");
+  }).pipe(Effect.provide(makeLayer(60_000))),
+);
+
 it.effect(
   "withProvisionLock creates worktree at most once across concurrent and replayed callers",
   () =>

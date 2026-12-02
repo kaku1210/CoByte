@@ -88,6 +88,21 @@ function formatFailureMessage(cause: unknown): string {
   return m(msg("Failed to update worktree approval request."));
 }
 
+function isAlreadyResolvedFailure(cause: unknown): boolean {
+  if (
+    typeof cause === "object" &&
+    cause !== null &&
+    "reason" in cause &&
+    (cause as { readonly reason?: unknown }).reason === "already_resolved"
+  ) {
+    return true;
+  }
+  if (cause instanceof Error) {
+    return /already\s+(?:approved|denied|resolved)/i.test(cause.message);
+  }
+  return false;
+}
+
 function isSwipeIgnoredTarget(target: EventTarget | null, pointerType: string): boolean {
   if (!(target instanceof Element)) return false;
   const selector =
@@ -105,10 +120,13 @@ function clampDragOffset(delta: number): number {
 export function selectVisibleWorktreeApprovals(
   requests: ReadonlyArray<WorktreeApprovalRequest>,
   retainedIds: ReadonlySet<WorktreeApprovalRequestId>,
+  locallyResolvedIds?: ReadonlySet<WorktreeApprovalRequestId>,
 ): ReadonlyArray<WorktreeApprovalRequest> {
-  return requests.filter(
-    (request) => request.status === "pending" || retainedIds.has(request.requestId),
-  );
+  return requests.filter((request) => {
+    if (locallyResolvedIds?.has(request.requestId)) return false;
+    if (request.status === "approved" || request.status === "denied") return false;
+    return request.status === "pending" || retainedIds.has(request.requestId);
+  });
 }
 
 export interface WorktreeApprovalBannerViewProps {
@@ -509,22 +527,21 @@ export function WorktreeApprovalBannerView({
   );
 }
 
-export function WorktreeApprovalBanner({
-  threadRef,
-}: {
-  readonly threadRef: ScopedThreadRef | null;
-}) {
-  // Retain resolved requests only after a failed submit so users can read the alert and dismiss it.
+function ThreadWorktreeApprovalBanner({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  // Retain failed non-terminal/expired submissions so users can read the alert and dismiss it.
   const [retainedIds, setRetainedIds] = useState<ReadonlySet<WorktreeApprovalRequestId>>(
     () => new Set(),
   );
+  // Hide requests immediately once this client resolves them (or learns they are already resolved)
+  // so WebSocket stream lag cannot leave a stale card visible or invite duplicate clicks.
+  const [locallyResolvedIds, setLocallyResolvedIds] = useState<
+    ReadonlySet<WorktreeApprovalRequestId>
+  >(() => new Set());
   const query = useEnvironmentQuery(
-    threadRef === null
-      ? null
-      : vcsEnvironment.worktreeApprovals({
-          environmentId: threadRef.environmentId,
-          input: { threadId: threadRef.threadId },
-        }),
+    vcsEnvironment.worktreeApprovals({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId },
+    }),
   );
   const resolveApproval = useAtomCommand(vcsEnvironment.resolveWorktreeApproval, {
     label: "resolve worktree approval",
@@ -533,14 +550,28 @@ export function WorktreeApprovalBanner({
   });
 
   const allRequests = query.data?.requests ?? [];
-  const visibleRequests = selectVisibleWorktreeApprovals(allRequests, retainedIds);
-  if (threadRef === null || visibleRequests.length === 0) return null;
+  const visibleRequests = selectVisibleWorktreeApprovals(
+    allRequests,
+    retainedIds,
+    locallyResolvedIds,
+  );
+  if (visibleRequests.length === 0) return null;
 
   const dropRetainedId = (requestId: WorktreeApprovalRequestId) => {
     setRetainedIds((current) => {
       if (!current.has(requestId)) return current;
       const next = new Set(current);
       next.delete(requestId);
+      return next;
+    });
+  };
+
+  const markLocallyResolved = (requestId: WorktreeApprovalRequestId) => {
+    dropRetainedId(requestId);
+    setLocallyResolvedIds((current) => {
+      if (current.has(requestId)) return current;
+      const next = new Set(current);
+      next.add(requestId);
       return next;
     });
   };
@@ -555,18 +586,39 @@ export function WorktreeApprovalBanner({
           input: { requestId, decision },
         });
         if (result._tag === "Success") {
-          dropRetainedId(requestId);
+          markLocallyResolved(requestId);
           return null;
         }
         if (isAtomCommandInterrupted(result)) return null;
+        const failure = squashAtomCommandFailure(result);
+        if (isAlreadyResolvedFailure(failure)) {
+          markLocallyResolved(requestId);
+          return null;
+        }
         setRetainedIds((current) => {
           if (current.has(requestId)) return current;
           const next = new Set(current);
           next.add(requestId);
           return next;
         });
-        return formatFailureMessage(squashAtomCommandFailure(result));
+        return formatFailureMessage(failure);
       }}
+    />
+  );
+}
+
+export function WorktreeApprovalBanner({
+  threadRef,
+}: {
+  readonly threadRef: ScopedThreadRef | null;
+}) {
+  if (threadRef === null) return null;
+  // Key by thread so retained errors, deck selection, and locally resolved ids never leak across
+  // thread switches inside the unkeyed ChatView.
+  return (
+    <ThreadWorktreeApprovalBanner
+      key={`${threadRef.environmentId}:${threadRef.threadId}`}
+      threadRef={threadRef}
     />
   );
 }

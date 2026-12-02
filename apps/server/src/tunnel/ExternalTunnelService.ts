@@ -73,6 +73,10 @@ interface MonitorRuntimeState {
   readonly status: ExternalTunnelStatus;
   readonly consecutiveHealthFailures: number;
   readonly acknowledgedAlertId: string | null;
+  readonly acknowledgedCodeCooldown: {
+    readonly code: ExternalTunnelAlertCode;
+    readonly untilMs: number;
+  } | null;
   readonly lastObservedAlertCode: ExternalTunnelAlertCode | null;
   readonly pid: number | null;
   readonly startedAt: string | null;
@@ -109,7 +113,9 @@ const FRP_DEFAULT_VERSION = "0.72.0";
 const MAX_SCAN_DIRS = 4000;
 const MAX_SCAN_CANDIDATES = 60;
 const SCAN_YIELD_EVERY_DIRS = 25;
-const HEALTH_TIMEOUT_MS = 8_000;
+const HEALTH_TIMEOUT_MS = 15_000;
+const UNHEALTHY_CONSECUTIVE_FAILURES = 3;
+const ACKNOWLEDGED_ALERT_COOLDOWN_MS = 10 * 60_000;
 const RECENT_LOG_LINES = 80;
 
 const SKIP_SCAN_DIR_NAMES = new Set([
@@ -1167,6 +1173,7 @@ const make = Effect.gen(function* () {
     status: initialStatus,
     consecutiveHealthFailures: 0,
     acknowledgedAlertId: null,
+    acknowledgedCodeCooldown: null,
     lastObservedAlertCode: null,
     pid: initialPid,
     startedAt: initialPid !== null ? persisted.startedAt : null,
@@ -1209,13 +1216,13 @@ const make = Effect.gen(function* () {
     let lastCheckedAt = current.status.lastCheckedAt;
     let consecutiveHealthFailures = current.consecutiveHealthFailures;
     let healthErrorMessage: string | null = null;
+    const nowMs = yield* Clock.currentTimeMillis;
 
     if (healthUrl.length > 0 && (options?.runHealthProbe ?? true)) {
       const probe = yield* Effect.promise(() => probeHealthUrl(healthUrl));
       healthLatencyMs = probe.latencyMs;
       healthStatusCode = probe.statusCode;
-      const nowMs = yield* Clock.currentTimeMillis;
-      lastCheckedAt = formatIsoFromMs(nowMs);
+      lastCheckedAt = formatIsoFromMs(yield* Clock.currentTimeMillis);
       if (probe.ok) {
         healthState = "healthy";
         consecutiveHealthFailures = 0;
@@ -1223,7 +1230,9 @@ const make = Effect.gen(function* () {
         consecutiveHealthFailures += 1;
         healthErrorMessage = probe.errorMessage;
         healthState =
-          consecutiveHealthFailures >= 2 || (wasRunning && !alive) ? "unhealthy" : "degraded";
+          consecutiveHealthFailures >= UNHEALTHY_CONSECUTIVE_FAILURES || (wasRunning && !alive)
+            ? "unhealthy"
+            : "degraded";
       }
     } else if (healthUrl.length === 0) {
       healthState = alive ? "healthy" : configured ? "unknown" : "unknown";
@@ -1262,6 +1271,22 @@ const make = Effect.gen(function* () {
       nextAlert = null;
     }
 
+    const activeCooldown =
+      current.acknowledgedCodeCooldown !== null && nowMs < current.acknowledgedCodeCooldown.untilMs
+        ? current.acknowledgedCodeCooldown
+        : null;
+    if (
+      nextAlert !== null &&
+      nextAlert.acknowledgedAt === null &&
+      activeCooldown !== null &&
+      activeCooldown.code === nextAlert.code
+    ) {
+      nextAlert = {
+        ...nextAlert,
+        acknowledgedAt: formatIsoFromMs(nowMs),
+      };
+    }
+
     const nextStatus: ExternalTunnelStatus = {
       configured,
       running: alive,
@@ -1287,6 +1312,7 @@ const make = Effect.gen(function* () {
           : nextAlert.acknowledgedAt !== null
             ? nextAlert.id
             : current.acknowledgedAlertId,
+      acknowledgedCodeCooldown: activeCooldown,
       lastObservedAlertCode: nextAlert?.code ?? null,
       pid,
       startedAt,
@@ -1387,6 +1413,7 @@ const make = Effect.gen(function* () {
         pid: spawned,
         startedAt,
         consecutiveHealthFailures: 0,
+        acknowledgedCodeCooldown: null,
       }));
 
       // Give the launcher a brief moment to detect immediate exit / startup logs.
@@ -1426,7 +1453,8 @@ const make = Effect.gen(function* () {
   );
 
   const acknowledgeAlert: Effect.Effect<ExternalTunnelStatus> = Effect.gen(function* () {
-    const now = formatIsoFromMs(yield* Clock.currentTimeMillis);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const now = formatIsoFromMs(nowMs);
     const updated = yield* Ref.modify(stateRef, (s) => {
       if (s.status.alert === null) {
         return [s.status, s] as const;
@@ -1444,6 +1472,10 @@ const make = Effect.gen(function* () {
         {
           ...s,
           acknowledgedAlertId: nextAlert.id,
+          acknowledgedCodeCooldown: {
+            code: nextAlert.code,
+            untilMs: nowMs + ACKNOWLEDGED_ALERT_COOLDOWN_MS,
+          },
           status: nextStatus,
         },
       ] as const;

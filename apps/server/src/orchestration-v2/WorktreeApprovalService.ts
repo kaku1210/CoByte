@@ -20,6 +20,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -658,13 +659,49 @@ const makeWithConfig = Effect.fn("WorktreeApprovalService.makeWithConfig")(funct
       )
       .pipe(Effect.orElseSucceed(() => []));
 
+  const nextPendingExpiryMs = (requests: ReadonlyArray<WorktreeApprovalRequest>): number | null => {
+    let earliest: number | null = null;
+    for (const request of requests) {
+      if (request.status !== "pending") continue;
+      const expiryMs = Date.parse(request.expiresAt);
+      if (!Number.isFinite(expiryMs)) continue;
+      if (earliest === null || expiryMs < earliest) {
+        earliest = expiryMs;
+      }
+    }
+    return earliest;
+  };
+
   const streamForThread: WorktreeApprovalService["Service"]["streamForThread"] = (threadId) =>
     Stream.callback<WorktreeApprovalStreamEvent>(
       (mailbox) =>
         Effect.gen(function* () {
           const subscription = yield* PubSub.subscribe(changes);
+          const expiryFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+
+          const armExpiryCheck = Effect.fn("WorktreeApprovalService.armExpiryCheck")(function* (
+            requests: ReadonlyArray<WorktreeApprovalRequest>,
+          ) {
+            const previous = yield* Ref.getAndSet(expiryFiberRef, null);
+            if (previous !== null) {
+              yield* Fiber.interrupt(previous);
+            }
+            const earliest = nextPendingExpiryMs(requests);
+            if (earliest === null) return;
+            const nowMs = yield* Clock.currentTimeMillis;
+            const delayMs = Math.max(0, earliest - nowMs);
+            // When the earliest pending approval expires, listForThread runs expireRowIfDue
+            // which persists the transition and publishes on `changes`, waking the stream below.
+            const fiber = yield* Effect.sleep(Duration.millis(delayMs)).pipe(
+              Effect.andThen(Effect.asVoid(listForThread(threadId))),
+              Effect.forkScoped,
+            );
+            yield* Ref.set(expiryFiberRef, fiber);
+          });
+
           const initial = yield* listForThread(threadId);
           Queue.offerUnsafe(mailbox, { requests: initial });
+          yield* armExpiryCheck(initial);
           yield* Stream.fromSubscription(subscription).pipe(
             Stream.filter(
               (change) => change.childThreadId === threadId || change.parentThreadId === threadId,
@@ -672,7 +709,9 @@ const makeWithConfig = Effect.fn("WorktreeApprovalService.makeWithConfig")(funct
             Stream.runForEach(() =>
               listForThread(threadId).pipe(
                 Effect.tap((requests) =>
-                  Effect.sync(() => Queue.offerUnsafe(mailbox, { requests })),
+                  Effect.sync(() => Queue.offerUnsafe(mailbox, { requests })).pipe(
+                    Effect.andThen(armExpiryCheck(requests)),
+                  ),
                 ),
               ),
             ),

@@ -58,9 +58,10 @@ import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
-// Each worktree is a checkout: enough at once to finish four repositories together, few enough
-// to leave Git's server-wide process slots to running threads.
+// Each worktree is a checkout: limit Windows to two at once so concurrent checkouts and
+// Defender scans do not starve Git metadata probes across multi-repository workspaces.
 const REPOSITORY_CONCURRENCY = 4;
+const WINDOWS_REPOSITORY_CONCURRENCY = 2;
 const LAYOUT_COMMAND_TIMEOUT_MS = 600_000;
 const BRANCH_NAME_ATTEMPTS = 50;
 
@@ -329,6 +330,7 @@ const make = Effect.gen(function* () {
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const onWindows = yield* HostProcess.isWindows;
+  const repositoryConcurrency = onWindows ? WINDOWS_REPOSITORY_CONCURRENCY : REPOSITORY_CONCURRENCY;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
@@ -644,7 +646,7 @@ const make = Effect.gen(function* () {
       repositories,
       (folder) =>
         git.hasCommit({ cwd: folder.path, refName: "HEAD" }).pipe(Effect.orElseSucceed(() => true)),
-      { concurrency: REPOSITORY_CONCURRENCY },
+      { concurrency: repositoryConcurrency },
     );
     return {
       projectId: project.projectId,
@@ -658,7 +660,7 @@ const make = Effect.gen(function* () {
 
   const branchNames = (cwds: ReadonlyArray<string>) =>
     Effect.forEach(cwds, (cwd) => git.listLocalBranchNames(cwd), {
-      concurrency: REPOSITORY_CONCURRENCY,
+      concurrency: repositoryConcurrency,
     });
   // Git stores branches as files, so a name also collides with one it nests under or contains.
   const collides = (existing: string, candidate: string) =>
@@ -1304,7 +1306,7 @@ const make = Effect.gen(function* () {
                 Effect.mapError(fail("create", `Could not create the ${repository.name} worktree`)),
                 Effect.exit,
               ),
-            { concurrency: REPOSITORY_CONCURRENCY },
+            { concurrency: repositoryConcurrency },
           ).pipe(Effect.uninterruptible);
           const failed = exits.find(Exit.isFailure);
           if (failed !== undefined) return yield* Effect.failCause(failed.cause);
@@ -1345,7 +1347,7 @@ const make = Effect.gen(function* () {
               Effect.forEach(
                 checkedOutFrom,
                 (cwd) => git.pruneWorktrees({ cwd }).pipe(Effect.ignoreCause({ log: true })),
-                { concurrency: REPOSITORY_CONCURRENCY, discard: true },
+                { concurrency: repositoryConcurrency, discard: true },
               ),
             ),
             // Only now that no checkout is registered on it; most went with their checkout.
@@ -1354,7 +1356,7 @@ const make = Effect.gen(function* () {
                 branchMadeIn,
                 (cwd) =>
                   git.deleteLocalBranch({ cwd, refName: branch, force: true }).pipe(Effect.ignore),
-                { concurrency: REPOSITORY_CONCURRENCY, discard: true },
+                { concurrency: repositoryConcurrency, discard: true },
               ),
             ),
           ),
