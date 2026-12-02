@@ -91,6 +91,7 @@ import {
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
   resolveCoordinatorReviewTarget,
+  resolveHostDefaultLocale,
   resolveReviewOnlyInstanceIds,
 } from "@cobyte/shared/coordinator";
 import { collectRunAttemptEvidence } from "@cobyte/shared/coordinatorEvidence";
@@ -4389,6 +4390,7 @@ const make = Effect.gen(function* () {
                       settings: yield* serverSettings.getSettings.pipe(
                         Effect.orElseSucceed(() => undefined),
                       ),
+                      defaultLocale: resolveHostDefaultLocale(),
                     });
               const created = yield* threadManagement
                 .dispatch({

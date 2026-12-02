@@ -10,7 +10,10 @@ import {
 } from "@cobyte/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { buildThreadCoordinatorModeFromConfig } from "@cobyte/shared/coordinator";
+import {
+  buildThreadCoordinatorModeFromConfig,
+  resolveHostDefaultLocale,
+} from "@cobyte/shared/coordinator";
 import { modelSelectionCommandType } from "@cobyte/shared/model";
 import { topOfPinnedRunOrderKey } from "@cobyte/shared/pinOrderKey";
 
@@ -277,6 +280,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             currentMode: thread.coordinatorMode,
             rootModelSelection: input.modelSelection ?? thread.modelSelection,
             settings,
+            defaultLocale: resolveHostDefaultLocale(),
           });
           const result = yield* threads
             .dispatch({
@@ -284,6 +288,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               threadId: thread.id,
               commandId: yield* newCommandId(),
               coordinatorMode,
+              ...(coordinatorMode.preferredLocale !== undefined
+                ? { clientLocale: coordinatorMode.preferredLocale }
+                : {}),
             })
             .pipe(Effect.mapError(dispatchFailure));
           sequence = result.sequence;

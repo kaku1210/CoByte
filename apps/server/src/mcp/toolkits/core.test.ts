@@ -1074,6 +1074,7 @@ it.effect("cobyte_thread_configure reads and updates coordinator and AI Review s
         strategy: "auto",
         planReview: "single_turn",
         deliveryReview: "deep",
+        preferredLocale: "zh-CN",
       },
     });
     expect(writeRes.isError).toBe(false);
@@ -1082,9 +1083,11 @@ it.effect("cobyte_thread_configure reads and updates coordinator and AI Review s
     expect(configuredCommands[0]).toMatchObject({
       type: "thread.coordinator-mode.set",
       threadId: "coord-config-thread",
+      clientLocale: "zh-CN",
       coordinatorMode: {
         enabled: true,
         strategy: "auto",
+        preferredLocale: "zh-CN",
         residentMainModelSelection: { instanceId: "fableAI", model: "claude-fable-5-2" },
         reviewSettings: {
           planReview: "single_turn",

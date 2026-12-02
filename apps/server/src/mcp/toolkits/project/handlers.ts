@@ -33,7 +33,10 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@cobyte/shared/usageLimits";
-import { buildThreadCoordinatorModeFromConfig } from "@cobyte/shared/coordinator";
+import {
+  buildThreadCoordinatorModeFromConfig,
+  resolveHostDefaultLocale,
+} from "@cobyte/shared/coordinator";
 import {
   resolveProjectFileBackedSetting,
   resolveProjectSettings,
@@ -503,6 +506,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                     Effect.flatMap((settings) => settings.getSettings),
                     Effect.orElseSucceed(() => undefined),
                   )),
+                defaultLocale: resolveHostDefaultLocale(),
               });
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,

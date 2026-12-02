@@ -1243,6 +1243,19 @@ export function resolveCoordinatorReviewTarget(
 }
 
 /**
+ * Best-effort host runtime locale (for example `"zh-CN"` or `"en-US"`) used as a fallback when an
+ * MCP caller enables coordinator mode without supplying an explicit `preferredLocale`.
+ */
+export function resolveHostDefaultLocale(): string | undefined {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale?.trim();
+    return locale && locale.length > 0 ? locale : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Merges an ergonomic MCP coordinator/AI-Review configuration input onto an existing thread's
  * `ThreadCoordinatorMode` (or initializes one for a new thread), preserving runtime state.
  */
@@ -1253,8 +1266,9 @@ export function buildThreadCoordinatorModeFromConfig(input: {
   readonly settings?:
     | Pick<ServerSettings, "defaultCoordinatorRoleTemplateId" | "coordinatorReviewDefaults">
     | undefined;
+  readonly defaultLocale?: string | undefined;
 }): ThreadCoordinatorMode {
-  const { config, currentMode, rootModelSelection, settings } = input;
+  const { config, currentMode, rootModelSelection, settings, defaultLocale } = input;
 
   let enabled: boolean;
   let strategy: CoordinatorStrategy;
@@ -1323,6 +1337,11 @@ export function buildThreadCoordinatorModeFromConfig(input: {
       : (rootModelSelection ?? currentMode?.residentMainModelSelection ?? undefined)
     : currentMode?.residentMainModelSelection;
 
+  const preferredLocale =
+    config.preferredLocale ??
+    currentMode?.preferredLocale ??
+    (defaultLocale?.trim() ? defaultLocale.trim() : undefined);
+
   return {
     ...currentMode,
     enabled,
@@ -1333,6 +1352,7 @@ export function buildThreadCoordinatorModeFromConfig(input: {
       ? { tierModelOverrides }
       : { tierModelOverrides: undefined }),
     ...(residentMainModelSelection !== undefined ? { residentMainModelSelection } : {}),
+    ...(preferredLocale !== undefined ? { preferredLocale } : {}),
     ...(reviewSettings !== undefined ? { reviewSettings } : {}),
   };
 }

@@ -853,5 +853,33 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
     });
     expect(disabled.enabled).toBe(false);
     expect(disabled.strategy).toBe("off");
+
+    // Locale precedence: explicit config.preferredLocale > currentMode.preferredLocale > defaultLocale.
+    const withDefaultLocale = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "auto" },
+      currentMode: null,
+      rootModelSelection: rootModel,
+      settings,
+      defaultLocale: "zh-CN",
+    });
+    expect(withDefaultLocale.preferredLocale).toBe("zh-CN");
+
+    const preservedLocale = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "model_relay" },
+      currentMode: withDefaultLocale,
+      rootModelSelection: rootModel,
+      settings,
+      defaultLocale: "en-US",
+    });
+    expect(preservedLocale.preferredLocale).toBe("zh-CN");
+
+    const overriddenLocale = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "auto", preferredLocale: "ja-JP" },
+      currentMode: withDefaultLocale,
+      rootModelSelection: rootModel,
+      settings,
+      defaultLocale: "en-US",
+    });
+    expect(overriddenLocale.preferredLocale).toBe("ja-JP");
   });
 });
