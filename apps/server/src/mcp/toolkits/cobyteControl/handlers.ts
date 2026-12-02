@@ -3,17 +3,24 @@ import {
   DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   IsoDateTime,
   isCoordinatorEligibleThread,
+  isDeliveredProviderTurn,
+  isOrchestrationV2WorkActive,
   isTaskChildLineage,
   MessageId,
   OrchestratorMcpFailure,
   ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
   type CoordinatorReviewStage,
+  type ModelObservationSource,
   type ModelSelection,
   type ModelTargetOrigin,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
-import { computeReviewQuestionDigest } from "@cobyte/shared/aiReview";
+import {
+  computeReviewQuestionDigest,
+  mapReviewStageToKind,
+  parseStructuredReviewVerdict,
+} from "@cobyte/shared/aiReview";
 import {
   isReviewOnlyModelTarget,
   resolveCoordinatorDelegationTarget,
@@ -771,6 +778,8 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             needsWorkspaceInspection: params.needsWorkspaceInspection,
             userAuthorizedRepair: params.userAuthorizedRepair,
             authorizedRepairScope: params.authorizedRepairScope,
+            // Repair authorization is strictly host-owned; MCP callers cannot self-mint grants.
+            hostAuthorizedRepairGrant: reviewModeBase.reviewSettings?.authorizedRepairGrant ?? null,
             forceRerun: params.forceRerun,
             clientLocale: params.clientLocale,
             now,
@@ -794,8 +803,10 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                     task: req.packet,
                     title: `AI Deep Review (${req.stage})`,
                     modelSelection: req.target,
-                    runtimeMode: req.readOnly ? "approval-required" : thread.runtimeMode,
-                    interactionMode: req.readOnly ? "plan" : "default",
+                    runtimeMode: req.runtimeMode,
+                    interactionMode: req.interactionMode,
+                    sandboxPolicy: req.sandboxPolicy,
+                    approvalPolicy: req.approvalPolicy,
                     coordinatorTaskId: req.taskId,
                     coordinatorStepKind: req.stage === "design" ? "review_plan" : "review_delivery",
                     expectedTarget: req.target,
@@ -814,16 +825,43 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                   taskEvent && taskEvent.event.type === "subagent.updated"
                     ? taskEvent.event.payload
                     : undefined;
+                if (!subagent?.id || !subagent.childThreadId) {
+                  return yield* Effect.fail({
+                    message:
+                      "Deep review delegation did not produce a verified host subagent child projection.",
+                  });
+                }
                 return {
-                  reviewRunId: subagent?.id ?? req.attemptId,
-                  ...(subagent?.childThreadId ? { childThreadId: subagent.childThreadId } : {}),
+                  reviewRunId: subagent.id,
+                  childThreadId: subagent.childThreadId,
                 };
               }),
             },
+            checkPendingReviewRunLive: (pendingReceipt) =>
+              threadManagement.getThreadRecords(threadId, ["subagents"]).pipe(
+                Effect.map((fresh) => {
+                  const sub = fresh.subagents.find(
+                    (candidate) =>
+                      candidate.id === pendingReceipt.reviewRunId ||
+                      (pendingReceipt.childThreadId != null &&
+                        candidate.childThreadId === pendingReceipt.childThreadId),
+                  );
+                  if (!sub) return "missing" as const;
+                  if (isOrchestrationV2WorkActive(sub.status)) {
+                    return "live" as const;
+                  }
+                  return "terminal" as const;
+                }),
+                Effect.mapError((error) => ({
+                  message: `Unable to inspect live pending deep review state: ${String(error)}`,
+                })),
+              ),
             readLatestMode: () =>
               threadManagement.getThreadRecords(threadId, []).pipe(
                 Effect.map((r) => r.thread.coordinatorMode),
-                Effect.orElseSucceed(() => undefined),
+                Effect.mapError((error) => ({
+                  message: `Unable to read latest thread review state: ${String(error)}`,
+                })),
               ),
             persistMode: (nextMode) =>
               threadManagement
@@ -833,8 +871,21 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                   threadId,
                   coordinatorMode: { ...nextMode, source: "model_auto" },
                 })
-                .pipe(Effect.asVoid, Effect.ignore),
-          });
+                .pipe(
+                  Effect.asVoid,
+                  Effect.mapError((error) => ({
+                    message: `Unable to persist AI Review state: ${String(error)}`,
+                  })),
+                ),
+          }).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          );
 
           return {
             status: outcome.decision === "blocked" ? ("ok" as const) : ("applied" as const),
@@ -871,35 +922,139 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           });
         }
         const stage: CoordinatorReviewStage = rawPhase === "delivery" ? "delivery" : "design";
+        const expectedKind = mapReviewStageToKind(stage);
+        const expectedStepKind = stage === "design" ? "review_plan" : "review_delivery";
         const hasReviewerModel =
           params.providerInstanceId !== undefined &&
           params.providerInstanceId.trim().length > 0 &&
           params.model !== undefined &&
           params.model.trim().length > 0;
-        const hasReviewRunId =
-          params.reviewRunId !== undefined && params.reviewRunId.trim().length > 0;
-        const hostVerifiedRun =
-          hasReviewRunId &&
-          (records.runs.some((run) => run.id === params.reviewRunId!.trim()) ||
-            records.subagents.some(
-              (sub) =>
-                sub.id === params.reviewRunId!.trim() ||
-                sub.childThreadId === params.reviewRunId!.trim(),
-            ) ||
-            (reviewModeBase.reviewReceipts ?? []).some(
-              (receipt) => receipt.reviewRunId === params.reviewRunId!.trim(),
-            ));
+        const trimmedRunId = params.reviewRunId?.trim() || "";
+        const hasReviewRunId = trimmedRunId.length > 0;
 
-        if (
-          reviewStatus === "passed" &&
-          params.manualHandoff !== true &&
-          !hasReviewerModel &&
-          !hasReviewRunId
-        ) {
+        // Verify review execution strictly from host storage: matching pending/dispatched receipt
+        // (task, stage, artifactVersion, scope, reviewer) + matching completed review subagent
+        // + real child provider turn observations. Arbitrary runs or caller claims NEVER verify.
+        const matchedReceipt = hasReviewRunId
+          ? ((reviewModeBase.reviewReceipts ?? [])
+              .slice()
+              .reverse()
+              .find(
+                (receipt) =>
+                  (receipt.reviewRunId === trimmedRunId ||
+                    receipt.childThreadId === trimmedRunId) &&
+                  receipt.taskId === reviewTaskId &&
+                  receipt.kind === expectedKind &&
+                  receipt.artifactVersion === artifactVersion &&
+                  receipt.provenanceSource !== "caller_unverified" &&
+                  (params.artifactScope === undefined ||
+                    receipt.identity?.artifactScope === params.artifactScope.trim()) &&
+                  (!hasReviewerModel ||
+                    (receipt.providerInstanceId === params.providerInstanceId!.trim() &&
+                      receipt.model === params.model!.trim())),
+              ) ?? null)
+          : null;
+
+        const matchedSubagent =
+          matchedReceipt !== null
+            ? (records.subagents.find(
+                (sub) =>
+                  (sub.id === matchedReceipt.reviewRunId ||
+                    (matchedReceipt.childThreadId != null &&
+                      sub.childThreadId === matchedReceipt.childThreadId)) &&
+                  sub.coordinatorStepKind === expectedStepKind &&
+                  (sub.coordinatorTaskId === undefined || sub.coordinatorTaskId === reviewTaskId) &&
+                  (matchedReceipt.providerInstanceId == null ||
+                    sub.providerInstanceId === matchedReceipt.providerInstanceId) &&
+                  (matchedReceipt.model == null ||
+                    sub.model === matchedReceipt.model ||
+                    sub.modelSelection?.model === matchedReceipt.model),
+              ) ?? null)
+            : null;
+
+        let observedModel: string | null = null;
+        let observedRawModel: string | null = null;
+        let observationSource: ModelObservationSource = "unknown";
+        let observedProviderCalls = 0;
+
+        const subagentCompleted = matchedSubagent?.status === "completed";
+        if (matchedSubagent !== null && subagentCompleted && matchedSubagent.childThreadId) {
+          const childRecords = yield* threadManagement
+            .getThreadRecords(matchedSubagent.childThreadId, ["runs", "attempts", "providerTurns"])
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: `Unable to verify completed review child ${matchedSubagent.childThreadId}: ${String(error)}`,
+                  }),
+              ),
+            );
+          const deliveredTurns = childRecords.providerTurns.filter((turn) =>
+            isDeliveredProviderTurn(turn),
+          );
+          observedProviderCalls = deliveredTurns.length;
+          const latestObservedTurn = [...deliveredTurns]
+            .reverse()
+            .find((turn) => turn.model !== undefined || turn.observedModelRaw !== undefined);
+          const latestObservedAttempt = [...childRecords.attempts]
+            .reverse()
+            .find(
+              (attempt) =>
+                attempt.modelEvidence?.observedModel != null ||
+                attempt.modelEvidence?.observedRawModel != null,
+            );
+          if (latestObservedTurn) {
+            observedModel = latestObservedTurn.model ?? latestObservedTurn.observedModelRaw ?? null;
+            observedRawModel =
+              latestObservedTurn.observedModelRaw ?? latestObservedTurn.model ?? null;
+            observationSource =
+              latestObservedTurn.observationSource ??
+              (observedModel !== null ? "provider_turn_receipt" : "unknown");
+          } else if (latestObservedAttempt?.modelEvidence) {
+            observedModel =
+              latestObservedAttempt.modelEvidence.observedModel ??
+              latestObservedAttempt.modelEvidence.observedRawModel ??
+              null;
+            observedRawModel =
+              latestObservedAttempt.modelEvidence.observedRawModel ??
+              latestObservedAttempt.modelEvidence.observedModel ??
+              null;
+            observationSource = latestObservedAttempt.modelEvidence.observationSource;
+          } else if (matchedSubagent.executedModel) {
+            observedModel = matchedSubagent.executedModel;
+            observedRawModel = matchedSubagent.executedModel;
+            observationSource = "provider_turn_receipt";
+          }
+        }
+
+        const singlePassReceiptVerified =
+          matchedReceipt !== null &&
+          matchedReceipt.provenanceSource === "host_single_pass_adapter" &&
+          matchedReceipt.status !== "pending" &&
+          (reviewStatus !== "passed" ||
+            (matchedReceipt.status === "passed" && matchedReceipt.stale !== true));
+        const parsedSubagentVerdict =
+          matchedSubagent !== null &&
+          subagentCompleted &&
+          typeof matchedSubagent.result === "string"
+            ? parseStructuredReviewVerdict(matchedSubagent.result)
+            : null;
+        const deepSubagentVerified =
+          matchedReceipt !== null &&
+          matchedSubagent !== null &&
+          subagentCompleted &&
+          (reviewStatus !== "passed" ||
+            (parsedSubagentVerdict !== null &&
+              parsedSubagentVerdict.ok &&
+              parsedSubagentVerdict.parsed.verdict === "pass"));
+        const hostVerifiedRun = singlePassReceiptVerified || deepSubagentVerified;
+
+        if (reviewStatus === "passed" && params.manualHandoff !== true && !hostVerifiedRun) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message:
-              "Recording a passed review requires attributable reviewer evidence (providerInstanceId + model, host-verified reviewRunId, or explicit manualHandoff).",
+              "Recording a formal passed review requires a host-verified completed review attempt matching this task, stage, artifact version, and bound reviewer.",
           });
         }
 
@@ -922,16 +1077,24 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           missingEvidence: params.missingEvidence,
           currentDependencyVersions: params.dependencyVersions,
           currentArtifactFingerprint: params.currentArtifactFingerprint,
+          requireCurrentArtifactFreshness: true,
           reviewerModelSelection: hasReviewerModel
             ? {
                 instanceId: ProviderInstanceId.make(params.providerInstanceId!.trim()),
                 model: params.model!.trim(),
               }
-            : undefined,
-          reviewRunId: hasReviewRunId ? params.reviewRunId!.trim() : undefined,
+            : (matchedReceipt?.resolvedBinding ?? undefined),
+          reviewRunId: hasReviewRunId ? trimmedRunId : undefined,
+          childThreadId: matchedSubagent?.childThreadId ?? matchedReceipt?.childThreadId ?? null,
+          verifiedPendingReceipt: matchedReceipt,
           hostVerifiedRun,
+          observedModel,
+          observedRawModel,
+          observationSource,
+          observedProviderCalls,
           manualHandoff: params.manualHandoff,
-          manualHandoffVerifiedOrigin: params.manualHandoffVerifiedOrigin,
+          // Manual origin verification must come from a trusted host user action, never an MCP caller.
+          manualHandoffVerifiedOrigin: false,
           interactionMode: thread.interactionMode,
           forceRerun: params.forceRerun,
           now,

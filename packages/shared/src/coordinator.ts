@@ -28,7 +28,10 @@ import {
   type TextGeneratorKind,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
-import { computeResolvedBindingRevision } from "./aiReview.ts";
+import {
+  computeResolvedBindingRevision,
+  supportsDeepReviewSandboxEnforcement,
+} from "./aiReview.ts";
 import { createModelSelection } from "./model.ts";
 
 export type CoordinatorTemplateSettingsSlice = Pick<
@@ -851,7 +854,9 @@ export type ReviewTargetBlockedCode =
   | "binding_unavailable"
   | "unsupported_isolation"
   | "workspace_capability_required"
-  | "review_only_write_forbidden";
+  | "review_only_write_forbidden"
+  | "repair_authorization_required"
+  | "unsupported_sandbox_enforcement";
 
 export interface ResolveCoordinatorReviewTargetInput {
   readonly method: CoordinatorReviewMethod;
@@ -1078,13 +1083,26 @@ export function resolveCoordinatorReviewTarget(
   }
 
   const provider = providers.find((item) => item.instanceId === tier.modelSelection!.instanceId);
+  const driverKind = provider?.driver ?? "unknown";
+  if (!supportsDeepReviewSandboxEnforcement(driverKind, input.requireWriteAccess === true)) {
+    return {
+      ok: false,
+      method,
+      blockedCode: "unsupported_sandbox_enforcement",
+      requestedBinding: candidate,
+      reason:
+        input.requireWriteAccess === true
+          ? `Provider driver "${driverKind}" cannot machine-enforce exclusive per-path write boundaries for scoped repair; dispatch was blocked to prevent broader write access.`
+          : `Provider driver "${driverKind}" cannot machine-enforce a read-only workspace sandbox for deep review; dispatch was blocked.`,
+    };
+  }
   const enforcedAccessMode: CoordinatorReviewEnforcedAccessMode =
     input.requireWriteAccess === true ? "authorized_scoped_repair" : "scoped_readonly_workspace";
   const bindingRevision = computeResolvedBindingRevision({
     transportKind: "workspace_agent",
     providerInstanceId: tier.modelSelection.instanceId,
     model: tier.modelSelection.model,
-    driverKind: provider?.driver,
+    driverKind,
     enforcedAccessMode,
     options: tier.modelSelection.options,
   });
@@ -1097,7 +1115,7 @@ export function resolveCoordinatorReviewTarget(
     resolvedBinding: tier.modelSelection,
     bindingRevision,
     enforcedAccessMode,
-    driverKind: provider?.driver ?? "unknown",
+    driverKind,
     bindingLabel: `${provider?.displayName ?? tier.modelSelection.instanceId} / ${tier.modelSelection.model}`,
     resolvedConfig,
   };

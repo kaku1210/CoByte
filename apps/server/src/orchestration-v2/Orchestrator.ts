@@ -11930,6 +11930,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.sourceAnchor === undefined ? {} : { sourceAnchor: command.sourceAnchor }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.sandboxPolicy === undefined ? {} : { sandboxPolicy: command.sandboxPolicy }),
+        ...(command.approvalPolicy === undefined ? {} : { approvalPolicy: command.approvalPolicy }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const inheritedCoordinatorTaskId =

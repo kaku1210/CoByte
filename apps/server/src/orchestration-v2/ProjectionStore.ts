@@ -1964,6 +1964,12 @@ export function threadShellFromProjection(
     modelSelection: projection.thread.modelSelection,
     runtimeMode: projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
+    ...(projection.thread.sandboxPolicy === undefined
+      ? {}
+      : { sandboxPolicy: projection.thread.sandboxPolicy }),
+    ...(projection.thread.approvalPolicy === undefined
+      ? {}
+      : { approvalPolicy: projection.thread.approvalPolicy }),
     ...(projection.thread.coordinatorMode === undefined
       ? {}
       : { coordinatorMode: projection.thread.coordinatorMode }),
@@ -2291,6 +2297,12 @@ function shellFromState(input: {
     modelSelection: input.state.thread.modelSelection,
     runtimeMode: input.state.thread.runtimeMode,
     interactionMode: input.state.thread.interactionMode,
+    ...(input.state.thread.sandboxPolicy === undefined
+      ? {}
+      : { sandboxPolicy: input.state.thread.sandboxPolicy }),
+    ...(input.state.thread.approvalPolicy === undefined
+      ? {}
+      : { approvalPolicy: input.state.thread.approvalPolicy }),
     ...(input.state.thread.coordinatorMode === undefined
       ? {}
       : { coordinatorMode: input.state.thread.coordinatorMode }),

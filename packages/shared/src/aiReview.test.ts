@@ -30,6 +30,7 @@ import {
   parseStructuredReviewVerdict,
   resolveReviewLocalizedString,
   routeReviewFindingsToOwner,
+  supportsDeepReviewSandboxEnforcement,
 } from "./aiReview.ts";
 import { resolveCoordinatorReviewTarget } from "./coordinator.ts";
 import { resolveAiReviewPolicySwitchInstruction } from "./coordinatorSwitchInstructions.ts";
@@ -571,5 +572,94 @@ describe("review packet, verdict parser, ownership routing, and locale fallback"
     });
     expect(repeated.routingKind).toBe("escalate_parent_decision_stop_redispatch");
     expect(repeated.stopRedispatching).toBe(true);
+  });
+
+  it("changes content fingerprint when packet evidence or verification lines change (Astra High #3)", () => {
+    const passFp = computeReviewContentFingerprint({
+      stage: "delivery",
+      artifactScope: "src/auth.ts",
+      question: "Verify auth guard",
+      evidence: ["diff: added check"],
+      verification: ["vp test auth.test.ts: PASS"],
+    });
+    const failFp = computeReviewContentFingerprint({
+      stage: "delivery",
+      artifactScope: "src/auth.ts",
+      question: "Verify auth guard",
+      evidence: ["diff: added check"],
+      verification: ["vp test auth.test.ts: FAIL (1 assertion failed)"],
+    });
+    const changedEvidenceFp = computeReviewContentFingerprint({
+      stage: "delivery",
+      artifactScope: "src/auth.ts",
+      question: "Verify auth guard",
+      evidence: ["diff: bypassed check"],
+      verification: ["vp test auth.test.ts: PASS"],
+    });
+    expect(failFp).not.toBe(passFp);
+    expect(changedEvidenceFp).not.toBe(passFp);
+  });
+
+  it("fails closed when inspectedDependencies exist and currentDependencyVersions is omitted (Astra High #4)", () => {
+    const deps = [{ reference: "packages/contracts/src/auth.ts", observedVersion: "sha256:v1" }];
+    const omitted = checkInspectedDependenciesCurrent(deps, undefined);
+    expect(omitted.valid).toBe(false);
+    expect(omitted.staleDependencies).toEqual([
+      "packages/contracts/src/auth.ts (current version unverified)",
+    ]);
+
+    const identity = buildReviewIdentity({
+      rootTaskId: "task:1",
+      stage: "delivery",
+      artifactScope: "auth",
+      contentFingerprint: "sha256:fp1",
+      questionDigest: "sha256:q1",
+      method: "deep",
+      resolvedBindingRevision: "sha256:b1",
+      protocolRevision: AI_REVIEW_PROTOCOL_REVISION,
+    });
+    const identityKey = computeReviewIdentityKey(identity);
+    const receipt: CoordinatorReviewRecord = {
+      reviewId: "review:dep-1",
+      taskId: "task:1",
+      kind: "delivery",
+      mode: "deep",
+      artifactVersion: "sha256:fp1",
+      identityKey,
+      identity,
+      status: "passed",
+      verdict: "pass",
+      provenanceSource: "host_provider_run",
+      inspectedDependencies: deps,
+      createdAt: IsoDateTime.make("2026-12-02T09:00:00.000Z"),
+      completedAt: IsoDateTime.make("2026-12-02T09:01:00.000Z"),
+    };
+
+    const lookupOmitted = findMatchingReusableReviewReceipt({
+      receipts: [receipt],
+      identityKey,
+    });
+    expect(lookupOmitted.matched).toBeNull();
+    expect(lookupOmitted.invalidatedReason).toContain("current version unverified");
+
+    const lookupVerified = findMatchingReusableReviewReceipt({
+      receipts: [receipt],
+      identityKey,
+      currentDependencyVersions: { "packages/contracts/src/auth.ts": "sha256:v1" },
+    });
+    expect(lookupVerified.matched?.reviewId).toBe("review:dep-1");
+  });
+
+  it("enforces sandbox capability requirements for read-only deep review and exclusive scoped repair (Astra Blocker #2)", () => {
+    expect(supportsDeepReviewSandboxEnforcement("codex", false)).toBe(true);
+    expect(supportsDeepReviewSandboxEnforcement("claudeAgent", false)).toBe(true);
+    expect(supportsDeepReviewSandboxEnforcement("antigravity", false)).toBe(true);
+    expect(supportsDeepReviewSandboxEnforcement("unsupported-driver", false)).toBe(false);
+
+    // Exclusive per-path write scoping is machine-enforced only on ACP clientPolicy drivers.
+    expect(supportsDeepReviewSandboxEnforcement("antigravity", true)).toBe(true);
+    expect(supportsDeepReviewSandboxEnforcement("acpRegistry", true)).toBe(true);
+    expect(supportsDeepReviewSandboxEnforcement("codex", true)).toBe(false);
+    expect(supportsDeepReviewSandboxEnforcement("claudeAgent", true)).toBe(false);
   });
 });

@@ -151,4 +151,90 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
     expect(evaluated.coordinatorMode?.stageModelSelection).toBeNull();
     expect(evaluated.coordinatorMode?.tierModelOverrides).toBeUndefined();
   });
+
+  it("rejects caller-supplied formal pass without explicit hostVerifiedRun and preserves concurrent receipts/policy edits on model_auto", () => {
+    const baseMode: ThreadCoordinatorMode = {
+      enabled: false,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      strategy: "off",
+      policyVersion: 3,
+      reviewSettings: { planReview: "deep", deliveryReview: "single_turn" },
+      reviewReceipts: [
+        {
+          reviewId: "review:existing",
+          attemptId: "attempt:existing:1",
+          taskId: "task-1",
+          kind: "plan",
+          mode: "single_turn",
+          artifactVersion: "v1",
+          status: "passed",
+          verdict: "pass",
+          provenanceSource: "host_single_pass_adapter",
+          createdAt: "2026-10-01T11:00:00.000Z" as never,
+          completedAt: "2026-10-01T11:01:00.000Z" as never,
+        },
+      ],
+    };
+
+    // Unverified formal pass must NOT infer host verification from reviewRunId or model alone.
+    const spoofed = evaluateCoordinatorReviewAction({
+      mode: baseMode,
+      taskId: "task-1",
+      kind: "delivery",
+      artifactVersion: "v2",
+      status: "passed",
+      verdictSummary: "Caller claims passed.",
+      reviewRunId: "run:unrelated-1",
+      reviewerModelSelection: { instanceId: INSTANCE_ID, model: "gpt-6.2-astra" },
+      interactionMode: "default",
+      now: NOW,
+    });
+    expect(spoofed.record?.provenanceSource).toBe("caller_unverified");
+    expect(spoofed.record?.status).toBe("blocked");
+    expect(spoofed.record?.verdict).toBeNull();
+
+    // Concurrent model_auto receipt persistence preserves user-updated policy and existing sibling receipts.
+    const thread = {
+      id: ThreadId.make("thread:route-2"),
+      modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5" },
+      coordinatorMode: baseMode,
+    } as unknown as OrchestrationV2AppThread;
+
+    const merged = evaluateCoordinatorModeSwitch({
+      thread,
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: false,
+      activeSteeringInterruptsTools: false,
+      nextMode: {
+        enabled: false,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        strategy: "off",
+        source: "model_auto",
+        reviewSettings: { planReview: "off", deliveryReview: "off" },
+        reviewReceipts: [
+          {
+            reviewId: "review:sibling",
+            attemptId: "attempt:sibling:1",
+            taskId: "task-1",
+            kind: "delivery",
+            mode: "single_turn",
+            artifactVersion: "v2",
+            status: "changes_requested",
+            verdict: "changes_required",
+            provenanceSource: "host_single_pass_adapter",
+            createdAt: "2026-10-01T12:00:00.000Z" as never,
+            completedAt: "2026-10-01T12:01:00.000Z" as never,
+          },
+        ],
+      },
+      now: NOW,
+    });
+    expect(merged.coordinatorMode?.reviewSettings?.planReview).toBe("deep");
+    expect(merged.coordinatorMode?.reviewSettings?.deliveryReview).toBe("single_turn");
+    expect(merged.coordinatorMode?.reviewReceipts?.map((r) => r.reviewId)).toEqual([
+      "review:existing",
+      "review:sibling",
+    ]);
+  });
 });

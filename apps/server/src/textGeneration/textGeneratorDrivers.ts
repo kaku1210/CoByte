@@ -107,10 +107,21 @@ const describeStatus = (label: string, status: number, message: string | undefin
 const endpoint = (connection: TextGeneratorConnection, path: string) =>
   `${connection.baseUrl.replace(/\/+$/, "")}${path}`;
 
-/** Sends a request and decodes a 2xx JSON body alongside response headers; anything else becomes a readable error. */
+interface ExtractedRawObservedMeta {
+  readonly observedModel: string | null;
+  readonly providerRequestId: string | null;
+  readonly usage: TextGeneratorObservedUsage | null;
+}
+
+/** Sends a request and decodes a 2xx JSON body alongside response headers; preserves verifiable raw accounting metadata on decode or HTTP errors. */
 const sendJsonWithMeta = Effect.fn("TextGenerator.sendJsonWithMeta")(function* <
   S extends Schema.Top,
->(label: string, request: HttpClientRequest.HttpClientRequest, schema: S) {
+>(
+  label: string,
+  request: HttpClientRequest.HttpClientRequest,
+  schema: S,
+  extractRawMeta?: (body: unknown, headerRequestId: string | null) => ExtractedRawObservedMeta,
+) {
   const http = yield* HttpClient.HttpClient;
   const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
     // A redirect could carry the key to another origin.
@@ -130,6 +141,9 @@ const sendJsonWithMeta = Effect.fn("TextGenerator.sendJsonWithMeta")(function* <
     response.headers["openai-request-id"] ??
     null;
   const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
+  const rawMeta = extractRawMeta
+    ? extractRawMeta(body, headerRequestId)
+    : { observedModel: null, providerRequestId: headerRequestId, usage: null };
   if (response.status < 200 || response.status >= 300) {
     const message = decodeApiErrorBody(body).pipe((option) =>
       option._tag === "Some" ? option.value.error.message : undefined,
@@ -137,7 +151,9 @@ const sendJsonWithMeta = Effect.fn("TextGenerator.sendJsonWithMeta")(function* <
     return yield* new TextGeneratorRequestError({
       detail: describeStatus(label, response.status, message),
       httpStatus: response.status,
-      ...(headerRequestId ? { providerRequestId: headerRequestId } : {}),
+      ...(rawMeta.observedModel ? { observedModel: rawMeta.observedModel } : {}),
+      ...(rawMeta.providerRequestId ? { providerRequestId: rawMeta.providerRequestId } : {}),
+      ...(rawMeta.usage ? { usage: rawMeta.usage } : {}),
     });
   }
   const decoded = yield* Schema.decodeUnknownEffect(schema)(body).pipe(
@@ -147,7 +163,9 @@ const sendJsonWithMeta = Effect.fn("TextGenerator.sendJsonWithMeta")(function* <
           detail: `${label} returned a reply CoByte couldn't read.`,
           cause,
           httpStatus: response.status,
-          ...(headerRequestId ? { providerRequestId: headerRequestId } : {}),
+          ...(rawMeta.observedModel ? { observedModel: rawMeta.observedModel } : {}),
+          ...(rawMeta.providerRequestId ? { providerRequestId: rawMeta.providerRequestId } : {}),
+          ...(rawMeta.usage ? { usage: rawMeta.usage } : {}),
         }),
     ),
   );
@@ -256,6 +274,73 @@ function extractOpenAiObservedUsage(
   };
 }
 
+function extractRawRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readTrimmedString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function readOptionalFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function extractRawOpenAiMeta(
+  body: unknown,
+  headerRequestId: string | null,
+): ExtractedRawObservedMeta {
+  const obj = extractRawRecord(body);
+  if (!obj) {
+    return { observedModel: null, providerRequestId: headerRequestId, usage: null };
+  }
+  const observedModel = readTrimmedString(obj.model);
+  const providerRequestId = readTrimmedString(obj.id) ?? headerRequestId;
+  const rawUsage = extractRawRecord(obj.usage);
+  if (!rawUsage) {
+    return { observedModel, providerRequestId, usage: null };
+  }
+  const promptDetails = extractRawRecord(rawUsage.prompt_tokens_details);
+  const completionDetails = extractRawRecord(rawUsage.completion_tokens_details);
+  const usage = extractOpenAiObservedUsage({
+    prompt_tokens: readOptionalFiniteNumber(rawUsage.prompt_tokens),
+    completion_tokens: readOptionalFiniteNumber(rawUsage.completion_tokens),
+    cost: readOptionalFiniteNumber(rawUsage.cost),
+    prompt_tokens_details: promptDetails
+      ? { cached_tokens: readOptionalFiniteNumber(promptDetails.cached_tokens) }
+      : undefined,
+    completion_tokens_details: completionDetails
+      ? { reasoning_tokens: readOptionalFiniteNumber(completionDetails.reasoning_tokens) }
+      : undefined,
+  });
+  return { observedModel, providerRequestId, usage };
+}
+
+function extractRawAnthropicMeta(
+  body: unknown,
+  headerRequestId: string | null,
+): ExtractedRawObservedMeta {
+  const obj = extractRawRecord(body);
+  if (!obj) {
+    return { observedModel: null, providerRequestId: headerRequestId, usage: null };
+  }
+  const observedModel = readTrimmedString(obj.model);
+  const providerRequestId = readTrimmedString(obj.id) ?? headerRequestId;
+  const rawUsage = extractRawRecord(obj.usage);
+  if (!rawUsage) {
+    return { observedModel, providerRequestId, usage: null };
+  }
+  const usage = extractAnthropicObservedUsage({
+    input_tokens: readOptionalFiniteNumber(rawUsage.input_tokens),
+    output_tokens: readOptionalFiniteNumber(rawUsage.output_tokens),
+    cache_read_input_tokens: readOptionalFiniteNumber(rawUsage.cache_read_input_tokens),
+    cache_creation_input_tokens: readOptionalFiniteNumber(rawUsage.cache_creation_input_tokens),
+  });
+  return { observedModel, providerRequestId, usage };
+}
+
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
   generate: (connection, model, prompt) =>
@@ -267,7 +352,7 @@ const openAICompatible: TextGeneratorDriver = {
       HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
     );
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJsonWithMeta(label, request, ChatCompletion).pipe(
+    return sendJsonWithMeta(label, request, ChatCompletion, extractRawOpenAiMeta).pipe(
       Effect.flatMap(({ data: completion, headerRequestId }) => {
         const choice = completion.choices[0];
         const observedModel =
@@ -401,7 +486,7 @@ const anthropic: TextGeneratorDriver = {
       ),
       connection.apiKey,
     );
-    return sendJsonWithMeta(label, request, AnthropicMessage).pipe(
+    return sendJsonWithMeta(label, request, AnthropicMessage, extractRawAnthropicMeta).pipe(
       Effect.flatMap(({ data: message, headerRequestId }) => {
         const observedModel =
           typeof message.model === "string" && message.model.trim().length > 0

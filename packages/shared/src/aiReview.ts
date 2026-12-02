@@ -82,6 +82,8 @@ export interface ReviewContentManifest {
   readonly judgmentInstructions?: ReadonlyArray<string> | undefined;
   readonly baseline?: string | undefined;
   readonly criteria?: ReadonlyArray<string> | undefined;
+  readonly evidence?: ReadonlyArray<string> | undefined;
+  readonly verification?: ReadonlyArray<string> | undefined;
   readonly inputs?: ReadonlyArray<ReviewManifestInputEntry> | undefined;
   readonly verifications?: ReadonlyArray<ReviewManifestVerificationEntry> | undefined;
   readonly dependencyVersions?: Readonly<Record<string, string>> | undefined;
@@ -90,7 +92,8 @@ export interface ReviewContentManifest {
 /**
  * Computes the deterministic SHA-256 content fingerprint of a review manifest outside the reviewer.
  * Excludes transport timestamps, request IDs, and unrelated workspace state while covering
- * working contents, deleted inputs, verification outputs, question, and criteria.
+ * working contents, deleted inputs, packet evidence/verification lines, structured verifications,
+ * question, and criteria.
  */
 export function computeReviewContentFingerprint(manifest: ReviewContentManifest): string {
   const sortedInputs = [...(manifest.inputs ?? [])]
@@ -114,6 +117,14 @@ export function computeReviewContentFingerprint(manifest: ReviewContentManifest)
     }))
     .sort((left, right) => (left.ref < right.ref ? -1 : left.ref > right.ref ? 1 : 0));
 
+  const normalizedEvidence = (manifest.evidence ?? [])
+    .map((line) => line.replace(/\r\n/g, "\n").trim())
+    .filter((line) => line.length > 0);
+
+  const normalizedVerification = (manifest.verification ?? [])
+    .map((line) => line.replace(/\r\n/g, "\n").trim())
+    .filter((line) => line.length > 0);
+
   const sortedDependencies = manifest.dependencyVersions
     ? Object.entries(manifest.dependencyVersions)
         .map(([ref, version]) => ({ ref: ref.trim(), version: version.trim() }))
@@ -132,6 +143,8 @@ export function computeReviewContentFingerprint(manifest: ReviewContentManifest)
       criteria: (manifest.criteria ?? [])
         .map((item) => item.trim())
         .filter((item) => item.length > 0),
+      ...(normalizedEvidence.length > 0 ? { evidence: normalizedEvidence } : {}),
+      ...(normalizedVerification.length > 0 ? { verification: normalizedVerification } : {}),
       inputs: sortedInputs,
       verifications: sortedVerifications,
       dependencies: sortedDependencies,
@@ -246,9 +259,42 @@ export function isReusableReviewStatus(status: CoordinatorReviewStatus): boolean
   return status === "passed" || status === "changes_requested" || status === "needs_evidence";
 }
 
+const DEEP_REVIEW_READONLY_SANDBOX_DRIVERS = new Set<string>([
+  "codex",
+  "claudeAgent",
+  "antigravity",
+  "acpRegistry",
+  "opencode",
+  "cursor",
+  "kiro",
+  "fx",
+]);
+
+const DEEP_REVIEW_EXCLUSIVE_SCOPED_WRITE_DRIVERS = new Set<string>([
+  "antigravity",
+  "acpRegistry",
+  "kiro",
+  "fx",
+]);
+
+/**
+ * Reports whether the selected provider driver machine-enforces the required deep-review
+ * filesystem/tool boundary (read-only sandbox by default, or exclusive per-path writable roots
+ * for user-authorized scoped repair).
+ */
+export function supportsDeepReviewSandboxEnforcement(
+  driverKind: string,
+  requireWriteAccess: boolean,
+): boolean {
+  return requireWriteAccess
+    ? DEEP_REVIEW_EXCLUSIVE_SCOPED_WRITE_DRIVERS.has(driverKind)
+    : DEEP_REVIEW_READONLY_SANDBOX_DRIVERS.has(driverKind);
+}
+
 /**
  * Rechecks inspected dependencies recorded by a deep review receipt against current observed
  * dependency versions before permitting receipt reuse or acceptance.
+ * Fails closed when the receipt recorded inspected dependencies but current versions are omitted.
  */
 export function checkInspectedDependenciesCurrent(
   inspectedDependencies: ReadonlyArray<CoordinatorReviewDependencyVersion> | undefined,
@@ -258,7 +304,12 @@ export function checkInspectedDependenciesCurrent(
     return { valid: true, staleDependencies: [] };
   }
   if (!currentDependencyVersions) {
-    return { valid: true, staleDependencies: [] };
+    return {
+      valid: false,
+      staleDependencies: inspectedDependencies.map(
+        (dep) => `${dep.reference} (current version unverified)`,
+      ),
+    };
   }
   const stale: Array<string> = [];
   for (const dep of inspectedDependencies) {

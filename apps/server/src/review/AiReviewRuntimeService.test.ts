@@ -1,12 +1,19 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { it as effectIt } from "@effect/vitest";
 import {
   DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
+  IsoDateTime,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
+  type CoordinatorAuthorizedRepairGrant,
   type ServerProvider,
   type ServerSettings,
   type TextGeneratorConfig,
@@ -857,6 +864,7 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
         });
         expect(manualRecorded.record?.provenanceSource).toBe("manual_handoff");
         expect(manualRecorded.record?.status).toBe("blocked");
+        expect(manualRecorded.record?.verdict).toBeNull();
         expect(manualRecorded.record?.observedModel ?? null).toBeNull();
         expect(manualRecorded.record?.observedUsage ?? null).toBeNull();
 
@@ -915,6 +923,698 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
         const unknownModelAttempt = reviewAttempts.find((a) => a.observedModel === null);
         expect(unknownModelAttempt).toBeDefined();
         expect(unknownModelAttempt?.tokens.totalTokens).toBe(0);
+      }),
+  );
+});
+
+describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Medium #9-#10)", () => {
+  effectIt.effect(
+    "Medium #9: preserves billed request id, observed model, and usage on malformed completion decode error",
+    () =>
+      Effect.gen(function* () {
+        const fetchMock = vi.fn<typeof fetch>(async () => {
+          return new Response(
+            JSON.stringify({
+              id: "chatcmpl_malformed_billing_1",
+              model: "gpt-5.4-mini-2026-04-01",
+              choices: "not-an-array-triggers-schema-decode-failure",
+              usage: {
+                prompt_tokens: 900,
+                completion_tokens: 120,
+                prompt_tokens_details: { cached_tokens: 100 },
+              },
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json", "x-request-id": "req_hdr_m9" },
+            },
+          );
+        });
+        const svc = yield* TextGenerators.TextGenerators;
+        const result = yield* Effect.result(
+          svc
+            .generateSinglePassIsolated({
+              instanceId: FABLE_ID,
+              model: "gpt-5.4-mini",
+              prompt: "Review packet text only",
+            })
+            .pipe(Effect.provideService(FetchHttpClient.Fetch, fetchMock)),
+        );
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure.providerRequestId).toBe("chatcmpl_malformed_billing_1");
+          expect(result.failure.observedModel).toBe("gpt-5.4-mini-2026-04-01");
+          expect(result.failure.usage).toEqual({
+            uncachedInputTokens: 800,
+            cachedInputTokens: 100,
+            cacheCreationTokens: 0,
+            outputTokens: 120,
+            reasoningTokens: 0,
+            reportedCostUsd: null,
+          });
+        }
+      }).pipe(Effect.provide(makeTextGeneratorLayer(FABLE_ID, {}))),
+  );
+
+  effectIt.effect(
+    "Blocker #1 + High #4 + Medium #10: recordFullIdentityReviewOutcome rejects unverified/missing-freshness passes and clears verdict on blocked/stale records",
+    () =>
+      Effect.sync(() => {
+        const now = DateTime.makeUnsafe("2026-12-02T10:15:00.000Z");
+        const mode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: ROOT_THREAD_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: null,
+          },
+          deliveryReview: "single_turn",
+        });
+
+        // 1. Caller-unverified formal pass is rejected to blocked with verdict: null
+        const unverified = recordFullIdentityReviewOutcome({
+          mode,
+          taskId: mode.activeTaskId!,
+          stage: "delivery",
+          method: "single_turn",
+          artifactScope: "auth-module",
+          contentFingerprint: "sha256:v1",
+          status: "passed",
+          verdict: "pass",
+          verdictSummary: "Caller claims passed.",
+          reviewerModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+          reviewRunId: "unverified-run-1",
+          hostVerifiedRun: false,
+          currentArtifactFingerprint: "sha256:v1",
+          requireCurrentArtifactFreshness: true,
+          interactionMode: "default",
+          now,
+        });
+        expect(unverified.record?.status).toBe("blocked");
+        expect(unverified.record?.verdict).toBeNull();
+        expect(unverified.record?.provenanceSource).toBe("caller_unverified");
+
+        // 2. Host-verified run still fails closed when freshness is required but currentArtifactFingerprint omitted
+        const missingFreshness = recordFullIdentityReviewOutcome({
+          mode,
+          taskId: mode.activeTaskId!,
+          stage: "delivery",
+          method: "deep",
+          artifactScope: "auth-module",
+          contentFingerprint: "sha256:v1",
+          status: "passed",
+          verdict: "pass",
+          verdictSummary: "Deep reviewer passed v1.",
+          reviewerModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+          reviewRunId: "subagent:deep-1",
+          hostVerifiedRun: true,
+          requireCurrentArtifactFreshness: true,
+          interactionMode: "default",
+          now,
+        });
+        expect(missingFreshness.record?.status).toBe("blocked");
+        expect(missingFreshness.record?.verdict).toBeNull();
+
+        // 3. Host-verified run with matching currentArtifactFingerprint succeeds, then late older verdict is marked stale with verdict: null
+        const validV2 = recordFullIdentityReviewOutcome({
+          mode,
+          taskId: mode.activeTaskId!,
+          stage: "delivery",
+          method: "deep",
+          artifactScope: "auth-module",
+          contentFingerprint: "sha256:v2",
+          status: "passed",
+          verdict: "pass",
+          verdictSummary: "Deep reviewer passed v2.",
+          reviewerModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+          reviewRunId: "subagent:deep-2",
+          hostVerifiedRun: true,
+          observedModel: "claude-opus-4-6",
+          observedProviderCalls: 1,
+          currentArtifactFingerprint: "sha256:v2",
+          requireCurrentArtifactFreshness: true,
+          interactionMode: "default",
+          now: DateTime.makeUnsafe("2026-12-02T10:16:00.000Z"),
+        });
+        expect(validV2.record?.status).toBe("passed");
+        expect(validV2.record?.verdict).toBe("pass");
+        expect(validV2.record?.billingProvenanceVerified).toBe(true);
+
+        const lateOlderV1 = recordFullIdentityReviewOutcome({
+          mode: validV2.updatedMode,
+          taskId: mode.activeTaskId!,
+          stage: "delivery",
+          method: "deep",
+          artifactScope: "auth-module",
+          contentFingerprint: "sha256:v1",
+          status: "passed",
+          verdict: "pass",
+          verdictSummary: "Late verdict for superseded v1.",
+          reviewerModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+          reviewRunId: "subagent:deep-1-late",
+          hostVerifiedRun: true,
+          interactionMode: "default",
+          now: DateTime.makeUnsafe("2026-12-02T10:17:00.000Z"),
+        });
+        expect(lateOlderV1.stale).toBe(true);
+        expect(lateOlderV1.record?.status).toBe("stale");
+        expect(lateOlderV1.record?.verdict).toBeNull();
+      }),
+  );
+
+  effectIt.effect(
+    "Blocker #2 + High #8: deep repair requires host grant and ACP exclusive-write enforcement; async deep dispatch reports 0 observed calls until execution",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cobyte-review-repair-"));
+        try {
+          const targetFile = NodePath.join(tempDir, "src", "app.ts");
+          NodeFS.mkdirSync(NodePath.dirname(targetFile), { recursive: true });
+          NodeFS.writeFileSync(targetFile, "export const value = 1;\n", "utf8");
+          const canonicalTarget = NodeFS.realpathSync(targetFile);
+
+          const acpReviewerId = ProviderInstanceId.make("antigravity-reviewer");
+          const codexReviewerId = ProviderInstanceId.make("codex-reviewer");
+          const providers: ReadonlyArray<ServerProvider> = [
+            ...PROVIDERS,
+            makeProvider("antigravity-reviewer", ["gemini-4-carbon"], {
+              driver: ProviderDriverKind.make("antigravity"),
+            }),
+            makeProvider("codex-reviewer", ["gpt-5.4-pro"], {
+              driver: ProviderDriverKind.make("codex"),
+            }),
+          ];
+
+          const now = DateTime.makeUnsafe("2026-12-02T10:20:00.000Z");
+          let mode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+            thread: {
+              id: ROOT_THREAD_ID,
+              modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+              coordinatorMode: null,
+            },
+            deliveryReview: "deep",
+          });
+
+          const grant: CoordinatorAuthorizedRepairGrant = {
+            grantId: "grant-repair-1",
+            stage: "delivery",
+            artifactScope: "repair-scope",
+            allowedPaths: ["src/app.ts"],
+            grantedBy: "user",
+            grantedAt: IsoDateTime.make("2026-12-02T10:19:00.000Z"),
+            expiresAt: IsoDateTime.make("2026-12-02T10:30:00.000Z"),
+          };
+
+          const acpSettings = makeSettings({
+            coordinatorModelProfiles: {},
+            coordinatorReviewDefaults: {
+              ...DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+              singleTurnModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+              deepReviewModelSelection: createModelSelection(acpReviewerId, "gemini-4-carbon"),
+            },
+          });
+
+          // 1. Self-asserted userAuthorizedRepair WITHOUT host grant is blocked
+          const noGrant = yield* dispatchAiReview({
+            thread: {
+              id: ROOT_THREAD_ID,
+              projectId: TEST_PROJECT_ID,
+              modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+              interactionMode: "default",
+              worktreePath: tempDir,
+              coordinatorMode: mode,
+            },
+            settings: acpSettings,
+            providers,
+            workspaceCwd: tempDir,
+            stage: "delivery",
+            artifactScope: "repair-scope",
+            question: "Fix scoped bug",
+            manifestInputs: [{ ref: "src/app.ts", content: "export const value = 1;" }],
+            userAuthorizedRepair: true,
+            authorizedRepairScope: ["src/app.ts"],
+            hostAuthorizedRepairGrant: null,
+            now,
+          });
+          expect(noGrant.decision).toBe("blocked");
+          expect(noGrant.blockedCode).toBe("repair_authorization_required");
+          expect(noGrant.providerCalls).toBe(0);
+
+          // 2. Non-ACP driver (codex) cannot enforce exclusive per-file write roots -> blocked
+          const codexSettings = makeSettings({
+            coordinatorModelProfiles: {},
+            coordinatorReviewDefaults: {
+              ...DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+              singleTurnModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+              deepReviewModelSelection: createModelSelection(codexReviewerId, "gpt-5.4-pro"),
+            },
+          });
+          const unsupportedDriver = yield* dispatchAiReview({
+            thread: {
+              id: ROOT_THREAD_ID,
+              projectId: TEST_PROJECT_ID,
+              modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+              interactionMode: "default",
+              worktreePath: tempDir,
+              coordinatorMode: mode,
+            },
+            settings: codexSettings,
+            providers,
+            workspaceCwd: tempDir,
+            stage: "delivery",
+            artifactScope: "repair-scope",
+            question: "Fix scoped bug",
+            manifestInputs: [{ ref: "src/app.ts", content: "export const value = 1;" }],
+            userAuthorizedRepair: true,
+            authorizedRepairScope: ["src/app.ts"],
+            hostAuthorizedRepairGrant: grant,
+            now,
+          });
+          expect(unsupportedDriver.decision).toBe("blocked");
+          expect(unsupportedDriver.blockedCode).toBe("unsupported_sandbox_enforcement");
+          expect(unsupportedDriver.providerCalls).toBe(0);
+
+          // 3. Valid host grant + ACP driver dispatches with exclusiveWritableRoots & approvalPolicy:"never"
+          //    and async pending deep dispatch records 0 observed provider calls & unverified billing.
+          const capturedRequests: Array<
+            Parameters<
+              NonNullable<Parameters<typeof dispatchAiReview>[0]["deepDispatcher"]>["dispatchDeep"]
+            >[0]
+          > = [];
+          const dispatched = yield* dispatchAiReview({
+            thread: {
+              id: ROOT_THREAD_ID,
+              projectId: TEST_PROJECT_ID,
+              modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+              interactionMode: "default",
+              worktreePath: tempDir,
+              coordinatorMode: mode,
+            },
+            settings: acpSettings,
+            providers,
+            workspaceCwd: tempDir,
+            stage: "delivery",
+            artifactScope: "repair-scope",
+            question: "Fix scoped bug",
+            manifestInputs: [{ ref: "src/app.ts", content: "export const value = 1;" }],
+            userAuthorizedRepair: true,
+            authorizedRepairScope: ["src/app.ts"],
+            hostAuthorizedRepairGrant: grant,
+            now,
+            deepDispatcher: {
+              dispatchDeep: (req) =>
+                Effect.sync(() => {
+                  capturedRequests.push(req);
+                  return {
+                    reviewRunId: "subagent:deep-repair-1",
+                    childThreadId: "thread:child-deep-repair-1",
+                  };
+                }),
+            },
+            persistMode: (next) =>
+              Effect.sync(() => {
+                mode = next;
+              }),
+          });
+          expect(dispatched.decision).toBe("dispatched");
+          expect(dispatched.providerCalls).toBe(0);
+          expect(dispatched.record?.observedProviderCalls).toBe(0);
+          expect(dispatched.record?.billingProvenanceVerified).toBe(false);
+          expect(dispatched.record?.childThreadId).toBe("thread:child-deep-repair-1");
+          expect(capturedRequests).toHaveLength(1);
+          expect(capturedRequests[0]!.runtimeMode).toBe("approval-required");
+          expect(capturedRequests[0]!.approvalPolicy).toBe("never");
+          expect(capturedRequests[0]!.sandboxPolicy).toEqual({
+            type: "workspaceWrite",
+            writableRoots: [canonicalTarget],
+            exclusiveWritableRoots: true,
+            networkAccess: false,
+          });
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  effectIt.effect(
+    "High #3, #5, #6, #7: verification changes fingerprint, one-time override consumed on reuse, concurrent writes preserve UI edits & sibling receipts, persist errors propagate, and persistent live deep run joins across fresh registry",
+    () =>
+      Effect.gen(function* () {
+        const settings = makeSettings();
+        const now = DateTime.makeUnsafe("2026-12-02T10:30:00.000Z");
+
+        // High #3 + High #7: verification PASS -> FAIL invalidates reuse, and one-time override is consumed on reuse
+        let mode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: ROOT_THREAD_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: null,
+          },
+          deliveryReview: "off",
+          oneTimeOverride: {
+            stage: "delivery",
+            method: "single_turn",
+            artifactScope: "verif-scope",
+            requestedAt: IsoDateTime.make("2026-12-02T10:29:00.000Z"),
+          },
+        });
+        expect(mode.reviewSettings?.oneTimeOverride?.overrideId).toBeTruthy();
+
+        let singleCalls = 0;
+        const passTransport = {
+          runIsolated: () =>
+            Effect.sync(() => {
+              singleCalls += 1;
+              return {
+                text: '{"verdict":"pass","summary":"Verified.","findings":[],"missing_evidence":[]}',
+                observedModel: "gpt-5.4-mini-2026-04-01",
+                providerRequestId: `req_h3_${singleCalls}`,
+                finishReason: "stop",
+                usage: null,
+              };
+            }),
+        };
+
+        const first = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "explicit_user_once",
+          requestedMethod: "single_turn",
+          artifactScope: "verif-scope",
+          question: "Check delivery",
+          manifestInputs: [{ ref: "src/x.ts", content: "same-code" }],
+          verification: ["vp test: PASS (10 passed)"],
+          now,
+          singlePassTransport: passTransport,
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(first.decision).toBe("dispatched");
+        expect(singleCalls).toBe(1);
+        expect(mode.reviewSettings?.oneTimeOverride?.consumedAt).toBeTruthy();
+
+        // Set a fresh one-time override and re-dispatch identical verification -> reused AND override consumed!
+        mode = applyReviewPolicyUpdate({
+          thread: {
+            id: ROOT_THREAD_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: mode,
+          },
+          oneTimeOverride: {
+            stage: "delivery",
+            method: "single_turn",
+            artifactScope: "verif-scope",
+            requestedAt: IsoDateTime.make("2026-12-02T10:30:30.000Z"),
+          },
+        });
+        expect(mode.reviewSettings?.oneTimeOverride?.consumedAt).toBeUndefined();
+        const reusedWithOverride = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "explicit_user_once",
+          requestedMethod: "single_turn",
+          artifactScope: "verif-scope",
+          question: "Check delivery",
+          manifestInputs: [{ ref: "src/x.ts", content: "same-code" }],
+          verification: ["vp test: PASS (10 passed)"],
+          now,
+          singlePassTransport: passTransport,
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(reusedWithOverride.decision).toBe("reused");
+        expect(singleCalls).toBe(1);
+        expect(mode.reviewSettings?.oneTimeOverride?.consumedAt).toBeTruthy();
+
+        // Changing verification PASS -> FAIL invalidates fingerprint and triggers fresh review call
+        const afterVerifFail = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "explicit_user_once",
+          requestedMethod: "single_turn",
+          artifactScope: "verif-scope",
+          question: "Check delivery",
+          manifestInputs: [{ ref: "src/x.ts", content: "same-code" }],
+          verification: ["vp test: FAIL (1 failed)"],
+          now,
+          singlePassTransport: passTransport,
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(afterVerifFail.decision).toBe("dispatched");
+        expect(singleCalls).toBe(2);
+
+        // High #5: concurrent UI policy edit + newer override during in-flight dispatch are preserved
+        const releaseGate = yield* Deferred.make<void>();
+        const startedGate = yield* Deferred.make<void>();
+        const concurrentThreadId = ThreadId.make("thread:concurrent-review-1");
+        let sharedMode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: concurrentThreadId,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: null,
+          },
+          planReview: "single_turn",
+          deliveryReview: "single_turn",
+        });
+
+        const fiberA = yield* Effect.forkChild(
+          dispatchAiReview({
+            thread: {
+              id: concurrentThreadId,
+              projectId: TEST_PROJECT_ID,
+              modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+              interactionMode: "default",
+              worktreePath: null,
+              coordinatorMode: sharedMode,
+            },
+            settings,
+            providers: PROVIDERS,
+            stage: "delivery",
+            artifactScope: "scope-A",
+            question: "Review A",
+            manifestInputs: [{ ref: "a.ts", content: "A" }],
+            now,
+            singlePassTransport: {
+              runIsolated: () =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(startedGate, undefined);
+                  yield* Deferred.await(releaseGate);
+                  return {
+                    text: '{"verdict":"pass","summary":"A passed","findings":[],"missing_evidence":[]}',
+                    observedModel: "gpt-5.4-mini",
+                    providerRequestId: "req_conc_A",
+                    finishReason: "stop",
+                    usage: null,
+                  };
+                }),
+            },
+            readLatestMode: () => Effect.succeed(sharedMode),
+            persistMode: (next) =>
+              Effect.sync(() => {
+                sharedMode = next;
+              }),
+          }),
+        );
+
+        yield* Deferred.await(startedGate);
+        // While A is in flight, user changes planReview -> deep & sets a newer oneTimeOverride,
+        // AND sibling review B runs to completion.
+        sharedMode = applyReviewPolicyUpdate({
+          thread: {
+            id: concurrentThreadId,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: sharedMode,
+          },
+          planReview: "deep",
+          oneTimeOverride: {
+            stage: "design",
+            method: "deep",
+            artifactScope: "newer-design-override",
+            requestedAt: IsoDateTime.make("2026-12-02T10:31:00.000Z"),
+          },
+        });
+        yield* dispatchAiReview({
+          thread: {
+            id: concurrentThreadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: sharedMode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "scope-B",
+          question: "Review B",
+          manifestInputs: [{ ref: "b.ts", content: "B" }],
+          now,
+          singlePassTransport: passTransport,
+          readLatestMode: () => Effect.succeed(sharedMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              sharedMode = next;
+            }),
+        });
+
+        yield* Deferred.succeed(releaseGate, undefined);
+        yield* Fiber.join(fiberA);
+
+        expect(sharedMode.reviewSettings?.planReview).toBe("deep");
+        expect(sharedMode.reviewSettings?.oneTimeOverride?.artifactScope).toBe(
+          "newer-design-override",
+        );
+        const scopes = new Set(sharedMode.reviewReceipts?.map((r) => r.identity?.artifactScope));
+        expect(scopes.has("scope-A")).toBe(true);
+        expect(scopes.has("scope-B")).toBe(true);
+
+        // High #5: persistence failure propagates instead of being silently swallowed
+        const persistFailure = yield* Effect.result(
+          dispatchAiReview({
+            thread: {
+              id: concurrentThreadId,
+              projectId: TEST_PROJECT_ID,
+              modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+              interactionMode: "default",
+              worktreePath: null,
+              coordinatorMode: sharedMode,
+            },
+            settings,
+            providers: PROVIDERS,
+            stage: "delivery",
+            artifactScope: "scope-persist-fail",
+            question: "Review persist error",
+            manifestInputs: [{ ref: "p.ts", content: "P" }],
+            now,
+            singlePassTransport: passTransport,
+            readLatestMode: () => Effect.succeed(sharedMode),
+            persistMode: () => Effect.fail({ message: "simulated storage write failure" }),
+          }),
+        );
+        expect(persistFailure._tag).toBe("Failure");
+
+        // High #6: live pending deep review joins across a fresh InFlightReviewRegistry with 0 duplicate spawns
+        let deepMode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: ThreadId.make("thread:deep-join-1"),
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: null,
+          },
+          deliveryReview: "deep",
+        });
+        let deepSpawnCount = 0;
+        const firstDeep = yield* dispatchAiReview({
+          thread: {
+            id: ThreadId.make("thread:deep-join-1"),
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: deepMode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "deep-join-scope",
+          question: "Deep join test",
+          manifestInputs: [{ ref: "d.ts", content: "deep-v1" }],
+          now,
+          inFlightRegistry: new InFlightReviewRegistry(),
+          deepDispatcher: {
+            dispatchDeep: () =>
+              Effect.sync(() => {
+                deepSpawnCount += 1;
+                return {
+                  reviewRunId: "subagent:deep-live-1",
+                  childThreadId: "thread:deep-live-child-1",
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(deepMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              deepMode = next;
+            }),
+        });
+        expect(firstDeep.decision).toBe("dispatched");
+        expect(deepSpawnCount).toBe(1);
+
+        // Simulate restart / separate turn with fresh empty InFlightReviewRegistry
+        const secondDeepJoin = yield* dispatchAiReview({
+          thread: {
+            id: ThreadId.make("thread:deep-join-1"),
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: deepMode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "deep-join-scope",
+          question: "Deep join test",
+          manifestInputs: [{ ref: "d.ts", content: "deep-v1" }],
+          now,
+          inFlightRegistry: new InFlightReviewRegistry(),
+          checkPendingReviewRunLive: (pending) =>
+            Effect.succeed(pending.reviewRunId === "subagent:deep-live-1" ? "live" : "missing"),
+          deepDispatcher: {
+            dispatchDeep: () =>
+              Effect.sync(() => {
+                deepSpawnCount += 1;
+                return {
+                  reviewRunId: "subagent:should-not-spawn",
+                  childThreadId: "thread:should-not-spawn",
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(deepMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              deepMode = next;
+            }),
+        });
+        expect(secondDeepJoin.decision).toBe("joined");
+        expect(secondDeepJoin.joinedInFlight).toBe(true);
+        expect(secondDeepJoin.providerCalls).toBe(0);
+        expect(deepSpawnCount).toBe(1);
       }),
   );
 });

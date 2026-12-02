@@ -585,6 +585,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Optional host-enforced sandbox policy override persisted on bounded delegated threads (e.g. deep review). */
+  sandboxPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  /** Optional host-enforced approval policy override persisted on bounded delegated threads. */
+  approvalPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
   coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorMode)),
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
@@ -2527,6 +2531,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Optional host-enforced sandbox policy override persisted on bounded delegated threads (e.g. deep review). */
+  sandboxPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  /** Optional host-enforced approval policy override persisted on bounded delegated threads. */
+  approvalPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
   coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorMode)),
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
@@ -3938,6 +3946,10 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
+    /** Optional host-enforced sandbox policy bound into the delegated child thread runtime boundary. */
+    sandboxPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
+    /** Optional host-enforced approval policy bound into the delegated child thread runtime boundary. */
+    approvalPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
@@ -4363,6 +4375,10 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Optional host-enforced sandbox policy override persisted on bounded delegated threads (e.g. deep review). */
+  sandboxPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  /** Optional host-enforced approval policy override persisted on bounded delegated threads. */
+  approvalPolicy: Schema.optional(Schema.NullOr(Schema.Unknown)),
   coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorMode)),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   initialMessage: Schema.optional(

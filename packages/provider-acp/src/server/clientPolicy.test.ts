@@ -99,6 +99,42 @@ describe("acpPermissionDisposition", () => {
     assert.equal(acpPermissionDisposition(policy, permissionRequest("execute")), "deny");
   });
 
+  it("enforces exclusiveWritableRoots by denying sibling cwd and extraRoots mutations for scoped repair", () => {
+    const allowedFile = NodePath.join(cwd, "src", "target.ts");
+    const siblingFile = NodePath.join(cwd, "src", "other.ts");
+    const extraRootFile = NodePath.join(writableRoot, "extra.ts");
+    const exclusivePolicy: AcpRuntimePolicy = {
+      runtimeMode: "approval-required",
+      cwd,
+      approvalPolicy: "never",
+      sandboxPolicy: {
+        type: "workspaceWrite",
+        writableRoots: [allowedFile],
+        exclusiveWritableRoots: true,
+        networkAccess: false,
+      },
+      workspace: { extraRoots: [writableRoot] },
+    };
+
+    assert.equal(
+      acpPermissionDisposition(exclusivePolicy, permissionRequest("edit", [{ path: allowedFile }])),
+      "allow",
+    );
+    assert.equal(
+      acpPermissionDisposition(exclusivePolicy, permissionRequest("edit", [{ path: siblingFile }])),
+      "deny",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        exclusivePolicy,
+        permissionRequest("edit", [{ path: extraRootFile }]),
+      ),
+      "deny",
+    );
+    assert.equal(acpPermissionDisposition(exclusivePolicy, permissionRequest("execute")), "deny");
+    assert.equal(acpPermissionDisposition(exclusivePolicy, permissionRequest("read")), "allow");
+  });
+
   it("auto-accept-edits approves file changes without locations and asks for the rest", () => {
     const autoAcceptEdits: AcpRuntimePolicy = { runtimeMode: "auto-accept-edits", cwd };
     for (const kind of ["edit", "delete", "move"] as const) {

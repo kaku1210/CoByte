@@ -290,6 +290,7 @@ export type CoordinatorReviewEnforcedAccessMode = typeof CoordinatorReviewEnforc
  * stored separately from persistent milestone policies so applying it never mutates saved choices.
  */
 export const CoordinatorOneTimeReviewOverride = Schema.Struct({
+  overrideId: Schema.optional(TrimmedNonEmptyString),
   stage: CoordinatorReviewStage,
   method: Schema.optional(Schema.NullOr(CoordinatorReviewMethod)),
   artifactScope: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -297,6 +298,22 @@ export const CoordinatorOneTimeReviewOverride = Schema.Struct({
   consumedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type CoordinatorOneTimeReviewOverride = typeof CoordinatorOneTimeReviewOverride.Type;
+
+/**
+ * Host-owned user authorization granting a bounded deep-review scoped repair over explicit
+ * canonical workspace paths. Agents and MCP callers cannot self-mint this grant.
+ */
+export const CoordinatorAuthorizedRepairGrant = Schema.Struct({
+  grantId: TrimmedNonEmptyString,
+  stage: CoordinatorReviewStage,
+  artifactScope: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  allowedPaths: Schema.Array(TrimmedNonEmptyString),
+  grantedBy: Schema.Literal("user"),
+  grantedAt: IsoDateTime,
+  expiresAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  consumedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type CoordinatorAuthorizedRepairGrant = typeof CoordinatorAuthorizedRepairGrant.Type;
 
 export const CoordinatorReviewSettings = Schema.Struct({
   planReview: CoordinatorReviewMode.pipe(
@@ -311,6 +328,7 @@ export const CoordinatorReviewSettings = Schema.Struct({
   planReviewSource: Schema.optional(CoordinatorPolicySource),
   deliveryReviewSource: Schema.optional(CoordinatorPolicySource),
   oneTimeOverride: Schema.optional(Schema.NullOr(CoordinatorOneTimeReviewOverride)),
+  authorizedRepairGrant: Schema.optional(Schema.NullOr(CoordinatorAuthorizedRepairGrant)),
   singleTurnModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   deepReviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
@@ -388,6 +406,7 @@ export const CoordinatorReviewRecord = Schema.Struct({
   providerInstanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
   model: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   reviewRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  childThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   reusedFromReviewId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   identityKey: Schema.optional(TrimmedNonEmptyString),
   identity: Schema.optional(CoordinatorReviewIdentity),

@@ -40,6 +40,59 @@ import {
 import * as DateTime from "effect/DateTime";
 import { recordFullIdentityReviewOutcome } from "../review/AiReviewRuntimeService.ts";
 
+function mergeReviewReceiptsByKey(
+  previous: ReadonlyArray<CoordinatorReviewRecord> | undefined,
+  incoming: ReadonlyArray<CoordinatorReviewRecord> | undefined,
+): Array<CoordinatorReviewRecord> | undefined {
+  if (previous === undefined && incoming === undefined) return undefined;
+  const merged = [...(previous ?? [])];
+  for (const next of incoming ?? []) {
+    const idx = merged.findIndex(
+      (entry) =>
+        entry.reviewId === next.reviewId && (entry.attemptId ?? "") === (next.attemptId ?? ""),
+    );
+    if (idx >= 0) {
+      merged[idx] = next;
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged.slice(-48);
+}
+
+function mergeReviewAttemptsById(
+  previous: ThreadCoordinatorMode["reviewAttempts"],
+  incoming: ThreadCoordinatorMode["reviewAttempts"],
+): ThreadCoordinatorMode["reviewAttempts"] {
+  if (previous === undefined && incoming === undefined) return undefined;
+  const merged = [...(previous ?? [])];
+  for (const next of incoming ?? []) {
+    const idx = merged.findIndex((entry) => entry.attemptId === next.attemptId);
+    if (idx >= 0) {
+      merged[idx] = next;
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged.slice(-96);
+}
+
+function sameOneTimeOverrideIdentity(
+  left: CoordinatorReviewSettings["oneTimeOverride"],
+  right: CoordinatorReviewSettings["oneTimeOverride"],
+): boolean {
+  if (!left || !right) return false;
+  if (left.overrideId && right.overrideId) {
+    return left.overrideId === right.overrideId;
+  }
+  return (
+    left.requestedAt === right.requestedAt &&
+    left.stage === right.stage &&
+    (left.method ?? null) === (right.method ?? null) &&
+    (left.artifactScope ?? null) === (right.artifactScope ?? null)
+  );
+}
+
 const ACTIVE_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "preparing",
   "starting",
@@ -289,26 +342,84 @@ export function evaluateCoordinatorModeSwitch(
         JSON.stringify(previousMode.tierModelOverrides ?? null) !==
           JSON.stringify(nextMode.tierModelOverrides ?? null)));
 
-  // Internal route/stage/review receipt persistence should not trigger a mid-run steer.
+  // Internal route/stage/review receipt persistence should not trigger a mid-run steer,
+  // and must preserve concurrent user policy edits plus sibling review receipts/attempts.
   const isPolicyMetadataOnlyUpdate =
     nextMode !== null &&
     (nextMode.source === "model_auto" || (!collaborationChanged && !reviewPolicyChanged));
   if (isPolicyMetadataOnlyUpdate) {
+    const preserveUserOwnedFields = nextMode.source === "model_auto" && previousMode !== null;
+    const prevSettings = previousMode?.reviewSettings;
+    const nextSettings = nextMode.reviewSettings;
+    let mergedReviewSettings: CoordinatorReviewSettings | undefined =
+      preserveUserOwnedFields && prevSettings !== undefined
+        ? { ...prevSettings }
+        : nextSettings !== undefined
+          ? { ...prevSettings, ...nextSettings }
+          : prevSettings;
+    if (preserveUserOwnedFields && prevSettings !== undefined && nextSettings !== undefined) {
+      // Allow model_auto only to mark the exact matching oneTimeOverride/authorizedRepairGrant consumed.
+      if (
+        prevSettings.oneTimeOverride &&
+        nextSettings.oneTimeOverride &&
+        nextSettings.oneTimeOverride.consumedAt !== undefined &&
+        sameOneTimeOverrideIdentity(prevSettings.oneTimeOverride, nextSettings.oneTimeOverride)
+      ) {
+        mergedReviewSettings = {
+          ...mergedReviewSettings!,
+          oneTimeOverride: {
+            ...prevSettings.oneTimeOverride,
+            consumedAt: nextSettings.oneTimeOverride.consumedAt,
+          },
+        };
+      }
+      if (
+        prevSettings.authorizedRepairGrant &&
+        nextSettings.authorizedRepairGrant &&
+        nextSettings.authorizedRepairGrant.consumedAt !== undefined &&
+        prevSettings.authorizedRepairGrant.grantId === nextSettings.authorizedRepairGrant.grantId
+      ) {
+        mergedReviewSettings = {
+          ...mergedReviewSettings!,
+          authorizedRepairGrant: {
+            ...prevSettings.authorizedRepairGrant,
+            consumedAt: nextSettings.authorizedRepairGrant.consumedAt,
+          },
+        };
+      }
+    }
+    const mergedReceipts = mergeReviewReceiptsByKey(
+      previousMode?.reviewReceipts,
+      nextMode.reviewReceipts,
+    );
+    const mergedAttempts = mergeReviewAttemptsById(
+      previousMode?.reviewAttempts,
+      nextMode.reviewAttempts,
+    );
     const merged: ThreadCoordinatorMode = {
       ...previousMode,
       ...nextMode,
+      ...(preserveUserOwnedFields
+        ? {
+            enabled: previousMode.enabled,
+            strategy: previousMode.strategy,
+            templateId: previousMode.templateId,
+            ...(previousMode.tierModelOverrides !== undefined
+              ? { tierModelOverrides: previousMode.tierModelOverrides }
+              : {}),
+            ...(previousMode.scope !== undefined ? { scope: previousMode.scope } : {}),
+            ...(previousMode.source !== undefined ? { source: previousMode.source } : {}),
+          }
+        : {}),
+      ...(mergedReviewSettings !== undefined ? { reviewSettings: mergedReviewSettings } : {}),
       policyVersion: previousMode?.policyVersion ?? nextMode.policyVersion ?? 1,
       residentMainModelSelection:
         nextMode.residentMainModelSelection ??
         previousMode?.residentMainModelSelection ??
         thread.modelSelection,
       preferredLocale: effectiveLocale,
-      ...(nextMode.reviewReceipts === undefined && previousMode?.reviewReceipts !== undefined
-        ? { reviewReceipts: previousMode.reviewReceipts }
-        : {}),
-      ...(nextMode.reviewAttempts === undefined && previousMode?.reviewAttempts !== undefined
-        ? { reviewAttempts: previousMode.reviewAttempts }
-        : {}),
+      ...(mergedReceipts !== undefined ? { reviewReceipts: mergedReceipts } : {}),
+      ...(mergedAttempts !== undefined ? { reviewAttempts: mergedAttempts } : {}),
     };
     return {
       coordinatorMode: merged,
@@ -374,6 +485,14 @@ export function evaluateCoordinatorModeSwitch(
       updatedAt: nowIso,
     };
 
+    const mergedReceipts = mergeReviewReceiptsByKey(
+      previousMode?.reviewReceipts,
+      nextMode.reviewReceipts,
+    );
+    const mergedAttempts = mergeReviewAttemptsById(
+      previousMode?.reviewAttempts,
+      nextMode.reviewAttempts,
+    );
     const merged: ThreadCoordinatorMode = {
       ...previousMode,
       ...nextMode,
@@ -382,19 +501,22 @@ export function evaluateCoordinatorModeSwitch(
       templateId:
         previousMode?.templateId ?? nextMode.templateId ?? DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       policyVersion,
-      reviewSettings: nextReview,
+      reviewSettings: {
+        ...previousMode?.reviewSettings,
+        ...nextReview,
+        ...(previousMode?.reviewSettings?.authorizedRepairGrant !== undefined &&
+        nextReview.authorizedRepairGrant === undefined
+          ? { authorizedRepairGrant: previousMode.reviewSettings.authorizedRepairGrant }
+          : {}),
+      },
       residentMainModelSelection:
         previousMode?.residentMainModelSelection ??
         nextMode.residentMainModelSelection ??
         thread.modelSelection,
       preferredLocale: effectiveLocale,
       switchReceipt,
-      ...(previousMode?.reviewReceipts !== undefined && nextMode.reviewReceipts === undefined
-        ? { reviewReceipts: previousMode.reviewReceipts }
-        : {}),
-      ...(previousMode?.reviewAttempts !== undefined && nextMode.reviewAttempts === undefined
-        ? { reviewAttempts: previousMode.reviewAttempts }
-        : {}),
+      ...(mergedReceipts !== undefined ? { reviewReceipts: mergedReceipts } : {}),
+      ...(mergedAttempts !== undefined ? { reviewAttempts: mergedAttempts } : {}),
       ...(previousMode?.latestReview !== undefined && nextMode.latestReview === undefined
         ? { latestReview: previousMode.latestReview }
         : {}),
@@ -828,9 +950,7 @@ export function evaluateCoordinatorReviewAction(
     currentArtifactFingerprint: input.currentArtifactFingerprint,
     reviewerModelSelection: input.reviewerModelSelection,
     reviewRunId: input.reviewRunId,
-    hostVerifiedRun:
-      input.hostVerifiedRun ??
-      (input.reviewRunId !== undefined || input.reviewerModelSelection !== undefined),
+    hostVerifiedRun: input.hostVerifiedRun === true,
     manualHandoff: input.manualHandoff,
     manualHandoffVerifiedOrigin: input.manualHandoffVerifiedOrigin,
     interactionMode,

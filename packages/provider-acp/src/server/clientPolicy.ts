@@ -40,33 +40,61 @@ function acpPathIsWithinRoot(path: string, root: string): boolean {
 
 // Canonicalize existing ancestors for symlink-aware checks of new paths; fail closed on errors.
 function acpCanonicalPathForContainment(path: string): string | undefined {
-  // realpath must resolve symlinks before ..; lexical normalization can hide traversal.
-  let candidate = path;
-  const missingSuffix: Array<string> = [];
-
-  while (true) {
-    try {
-      return NodePath.resolve(NodeFS.realpathSync.native(candidate), ...missingSuffix);
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-        return undefined;
-      }
-    }
-
-    try {
-      NodeFS.lstatSync(candidate);
-      return undefined;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-        return undefined;
-      }
-    }
-
-    const parent = NodePath.dirname(candidate);
-    if (parent === candidate) return undefined;
-    missingSuffix.unshift(NodePath.basename(candidate));
-    candidate = parent;
+  // Walk segment-by-segment so symlinks are resolved physically before `..` segments
+  // (on Windows, realpathSync.native resolves `symlink/..` lexically first).
+  const parsed = NodePath.parse(path);
+  if (parsed.root.length === 0) return undefined;
+  let current: string;
+  try {
+    current = NodeFS.realpathSync.native(parsed.root);
+  } catch {
+    current = parsed.root;
   }
+  const segments = path
+    .slice(parsed.root.length)
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  for (const segment of segments) {
+    if (segment === ".") continue;
+    if (segment === "..") {
+      try {
+        current = NodeFS.realpathSync.native(current);
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+          return undefined;
+        }
+        try {
+          NodeFS.lstatSync(current);
+          return undefined;
+        } catch (lstatCause) {
+          if ((lstatCause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+            return undefined;
+          }
+        }
+      }
+      current = NodePath.dirname(current);
+      continue;
+    }
+
+    const next = NodePath.join(current, segment);
+    try {
+      current = NodeFS.realpathSync.native(next);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+        return undefined;
+      }
+      try {
+        NodeFS.lstatSync(next);
+        return undefined;
+      } catch (lstatCause) {
+        if ((lstatCause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+          return undefined;
+        }
+      }
+      current = next;
+    }
+  }
+  return current;
 }
 
 interface AcpPolicyOperation {
@@ -107,14 +135,15 @@ function acpWorkspaceWriteAllowsMutation(
     typeof runtimePolicy.cwd === "string" && runtimePolicy.cwd.trim().length > 0
       ? (resolveAcpPermissionPath(runtimePolicy.cwd, process.cwd()) ?? null)
       : null;
+  const exclusiveWritableRoots = sandboxPolicy.exclusiveWritableRoots === true;
   const roots: Array<string> = [];
-  if (cwd !== null) {
+  if (!exclusiveWritableRoots && cwd !== null) {
     const canonicalCwd = acpCanonicalPathForContainment(cwd);
     if (canonicalCwd !== undefined) roots.push(canonicalCwd);
   }
   const writableRoots = [
     ...(Array.isArray(sandboxPolicy.writableRoots) ? sandboxPolicy.writableRoots : []),
-    ...(runtimePolicy.workspace?.extraRoots ?? []),
+    ...(exclusiveWritableRoots ? [] : (runtimePolicy.workspace?.extraRoots ?? [])),
   ];
   for (const writableRoot of writableRoots) {
     if (typeof writableRoot !== "string") continue;

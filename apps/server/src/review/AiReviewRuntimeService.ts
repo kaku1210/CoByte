@@ -1,7 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import {
   DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   IsoDateTime,
+  type CoordinatorAuthorizedRepairGrant,
   type CoordinatorOneTimeReviewOverride,
   type CoordinatorPolicySource,
   type CoordinatorReviewAttemptAccountingRecord,
@@ -21,6 +26,7 @@ import {
   type OrchestrationV2Run,
   type ProviderInteractionMode,
   type ProviderInstanceId,
+  type RuntimeMode,
   type ServerProvider,
   type ServerSettings,
   type ThreadCoordinatorMode,
@@ -50,6 +56,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 
 import { verifyStageHandoffFiles } from "../orchestration-v2/coordinatorRouting.ts";
 import type {
@@ -59,6 +66,17 @@ import type {
 
 const MAX_REVIEW_RECEIPTS = 48;
 const MAX_REVIEW_ATTEMPTS = 96;
+
+export interface ReviewPersistenceError {
+  readonly message: string;
+}
+
+export interface DeepReviewSandboxPolicy {
+  readonly type: "readOnly" | "workspaceWrite";
+  readonly writableRoots?: ReadonlyArray<string> | undefined;
+  readonly exclusiveWritableRoots?: boolean | undefined;
+  readonly networkAccess: false;
+}
 
 export interface SinglePassReviewTransport {
   readonly runIsolated: (input: {
@@ -76,7 +94,12 @@ export interface DeepReviewDispatchRequest {
   readonly target: ModelSelection;
   readonly packet: string;
   readonly readOnly: boolean;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly approvalPolicy: "never";
+  readonly sandboxPolicy: DeepReviewSandboxPolicy;
   readonly authorizedRepairScope: ReadonlyArray<string>;
+  readonly writableRoots: ReadonlyArray<string>;
 }
 
 export interface DeepReviewDispatchResult {
@@ -86,6 +109,7 @@ export interface DeepReviewDispatchResult {
   readonly observedModel?: string | null | undefined;
   readonly observedRawModel?: string | null | undefined;
   readonly providerRequestId?: string | null | undefined;
+  readonly observedProviderCalls?: number | undefined;
 }
 
 export interface DeepReviewDispatcher {
@@ -122,7 +146,7 @@ export interface DispatchAiReviewOutcome {
 interface InFlightEntry {
   readonly reviewId: string;
   readonly attemptId: string;
-  readonly deferred: Deferred.Deferred<DispatchAiReviewOutcome>;
+  readonly deferred: Deferred.Deferred<DispatchAiReviewOutcome, ReviewPersistenceError>;
 }
 
 /**
@@ -141,7 +165,7 @@ export class InFlightReviewRegistry {
     key: string,
     reviewId: string,
     attemptId: string,
-    deferred: Deferred.Deferred<DispatchAiReviewOutcome>,
+    deferred: Deferred.Deferred<DispatchAiReviewOutcome, ReviewPersistenceError>,
   ):
     | { readonly owned: true; readonly entry: InFlightEntry }
     | { readonly owned: false; readonly entry: InFlightEntry } {
@@ -162,6 +186,239 @@ export class InFlightReviewRegistry {
 }
 
 const defaultInFlightReviewRegistry = new InFlightReviewRegistry();
+const threadModePersistLocks = new Map<string, Semaphore.Semaphore>();
+let oneTimeOverrideCounter = 0;
+
+function getThreadModePersistLock(threadId: string): Semaphore.Semaphore {
+  let lock = threadModePersistLocks.get(threadId);
+  if (!lock) {
+    lock = Semaphore.makeUnsafe(1);
+    threadModePersistLocks.set(threadId, lock);
+  }
+  return lock;
+}
+
+function sameOneTimeOverride(
+  left: CoordinatorOneTimeReviewOverride | null | undefined,
+  right: CoordinatorOneTimeReviewOverride | null | undefined,
+): boolean {
+  if (!left || !right) return false;
+  if (left.overrideId && right.overrideId) {
+    return left.overrideId === right.overrideId;
+  }
+  return (
+    left.requestedAt === right.requestedAt &&
+    left.stage === right.stage &&
+    (left.method ?? null) === (right.method ?? null) &&
+    (left.artifactScope ?? null) === (right.artifactScope ?? null)
+  );
+}
+
+function canonicalizeWithinWorkspace(
+  workspaceCwd: string | null | undefined,
+  rawPaths: ReadonlyArray<string>,
+): { readonly ok: true; readonly canonicalPaths: ReadonlyArray<string> } | { readonly ok: false } {
+  const cwd = workspaceCwd?.trim();
+  if (!cwd) return { ok: false };
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = NodeFS.realpathSync(NodePath.resolve(cwd));
+  } catch {
+    return { ok: false };
+  }
+  const canonicalPaths: Array<string> = [];
+  for (const raw of rawPaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: false };
+    try {
+      const candidate = NodeFS.realpathSync(NodePath.resolve(canonicalRoot, trimmed));
+      const rel = NodePath.relative(canonicalRoot, candidate);
+      if (rel === "" || rel.startsWith("..") || NodePath.isAbsolute(rel)) {
+        return { ok: false };
+      }
+      canonicalPaths.push(candidate);
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, canonicalPaths: [...new Set(canonicalPaths)] };
+}
+
+function isCanonicalPathCovered(candidate: string, allowed: ReadonlyArray<string>): boolean {
+  const normalize = (p: string) => (NodePath.sep === "\\" ? p.toLowerCase() : p);
+  const normCandidate = normalize(candidate);
+  return allowed.some((root) => {
+    const normRoot = normalize(root);
+    if (normCandidate === normRoot) return true;
+    const rel = NodePath.relative(normRoot, normCandidate);
+    return rel !== "" && !rel.startsWith("..") && !NodePath.isAbsolute(rel);
+  });
+}
+
+function validateHostAuthorizedRepairGrant(input: {
+  readonly grant: CoordinatorAuthorizedRepairGrant | null | undefined;
+  readonly stage: CoordinatorReviewStage;
+  readonly artifactScope: string;
+  readonly workspaceCwd: string | null | undefined;
+  readonly requestedPaths: ReadonlyArray<string>;
+  readonly now: DateTime.Utc;
+}):
+  | {
+      readonly ok: true;
+      readonly grant: CoordinatorAuthorizedRepairGrant;
+      readonly canonicalWritableRoots: ReadonlyArray<string>;
+    }
+  | { readonly ok: false; readonly reason: string } {
+  const grant = input.grant;
+  if (!grant) {
+    return {
+      ok: false,
+      reason:
+        "User-authorized deep review repair requires a host-owned user repair grant (agents cannot self-authorize write scope).",
+    };
+  }
+  if (grant.grantedBy !== "user") {
+    return {
+      ok: false,
+      reason: "Deep review repair grant was not issued by an explicit user action.",
+    };
+  }
+  if (grant.consumedAt !== undefined) {
+    return {
+      ok: false,
+      reason: `Host repair grant "${grant.grantId}" has already been consumed.`,
+    };
+  }
+  if (grant.stage !== input.stage) {
+    return {
+      ok: false,
+      reason: `Host repair grant "${grant.grantId}" applies to stage "${grant.stage}", not "${input.stage}".`,
+    };
+  }
+  if (
+    grant.artifactScope !== undefined &&
+    grant.artifactScope !== null &&
+    grant.artifactScope.trim() !== input.artifactScope.trim()
+  ) {
+    return {
+      ok: false,
+      reason: `Host repair grant "${grant.grantId}" applies to artifact "${grant.artifactScope}", not "${input.artifactScope}".`,
+    };
+  }
+  if (grant.expiresAt !== undefined && grant.expiresAt !== null) {
+    const expiresMs = Date.parse(grant.expiresAt);
+    if (!Number.isFinite(expiresMs) || expiresMs <= DateTime.toEpochMillis(input.now)) {
+      return {
+        ok: false,
+        reason: `Host repair grant "${grant.grantId}" expired at ${grant.expiresAt}.`,
+      };
+    }
+  }
+  if (grant.allowedPaths.length === 0) {
+    return {
+      ok: false,
+      reason: `Host repair grant "${grant.grantId}" has no allowed paths.`,
+    };
+  }
+  const canonicalGranted = canonicalizeWithinWorkspace(input.workspaceCwd, grant.allowedPaths);
+  if (!canonicalGranted.ok) {
+    return {
+      ok: false,
+      reason: `Host repair grant "${grant.grantId}" contains paths outside the canonical workspace root or missing files.`,
+    };
+  }
+  const canonicalRequested = canonicalizeWithinWorkspace(input.workspaceCwd, input.requestedPaths);
+  if (!canonicalRequested.ok) {
+    return {
+      ok: false,
+      reason:
+        "Authorized deep review repair scope contains paths outside the canonical workspace root or missing files.",
+    };
+  }
+  const outOfGrant = canonicalRequested.canonicalPaths.filter(
+    (candidate) => !isCanonicalPathCovered(candidate, canonicalGranted.canonicalPaths),
+  );
+  if (outOfGrant.length > 0) {
+    return {
+      ok: false,
+      reason: `Requested repair scope exceeds host user grant "${grant.grantId}": ${outOfGrant.join(", ")}.`,
+    };
+  }
+  return {
+    ok: true,
+    grant,
+    canonicalWritableRoots: canonicalRequested.canonicalPaths,
+  };
+}
+
+/**
+ * Atomically merges a review receipt/attempt/override-consumption delta into the latest
+ * persisted `ThreadCoordinatorMode`, preserving unrelated collaboration settings, concurrent
+ * Composer policy edits, sibling receipts, and sibling attempts.
+ */
+function mergeReviewStateIntoLatestCoordinatorMode(
+  latestBase: ThreadCoordinatorMode,
+  delta: {
+    readonly activeTaskId?: string | undefined;
+    readonly latestReview?: CoordinatorReviewRecord | undefined;
+    readonly upsertReceiptRecord?: CoordinatorReviewRecord | undefined;
+    readonly appendAttemptRecord?: CoordinatorReviewAttemptAccountingRecord | undefined;
+    readonly consumeOneTimeOverride?: CoordinatorOneTimeReviewOverride | null | undefined;
+    readonly consumeRepairGrantId?: string | null | undefined;
+    readonly consumedAt?: IsoDateTime | undefined;
+  },
+): ThreadCoordinatorMode {
+  let nextReviewSettings = latestBase.reviewSettings;
+  if (
+    delta.consumeOneTimeOverride &&
+    delta.consumedAt &&
+    nextReviewSettings?.oneTimeOverride &&
+    nextReviewSettings.oneTimeOverride.consumedAt === undefined &&
+    sameOneTimeOverride(nextReviewSettings.oneTimeOverride, delta.consumeOneTimeOverride)
+  ) {
+    nextReviewSettings = {
+      ...nextReviewSettings,
+      oneTimeOverride: {
+        ...nextReviewSettings.oneTimeOverride,
+        consumedAt: delta.consumedAt,
+      },
+    };
+  }
+  if (
+    delta.consumeRepairGrantId &&
+    delta.consumedAt &&
+    nextReviewSettings?.authorizedRepairGrant &&
+    nextReviewSettings.authorizedRepairGrant.consumedAt === undefined &&
+    nextReviewSettings.authorizedRepairGrant.grantId === delta.consumeRepairGrantId
+  ) {
+    nextReviewSettings = {
+      ...nextReviewSettings,
+      authorizedRepairGrant: {
+        ...nextReviewSettings.authorizedRepairGrant,
+        consumedAt: delta.consumedAt,
+      },
+    };
+  }
+  return {
+    ...latestBase,
+    ...(latestBase.activeTaskId === undefined && delta.activeTaskId !== undefined
+      ? { activeTaskId: delta.activeTaskId }
+      : {}),
+    ...(nextReviewSettings !== undefined ? { reviewSettings: nextReviewSettings } : {}),
+    ...(delta.latestReview !== undefined ? { latestReview: delta.latestReview } : {}),
+    ...(delta.upsertReceiptRecord !== undefined
+      ? { reviewReceipts: upsertReceipt(latestBase.reviewReceipts, delta.upsertReceiptRecord) }
+      : {}),
+    ...(delta.appendAttemptRecord !== undefined
+      ? {
+          reviewAttempts: appendAccountingAttempt(
+            latestBase.reviewAttempts,
+            delta.appendAttemptRecord,
+          ),
+        }
+      : {}),
+  };
+}
 
 /**
  * Ensures a thread has a base `ThreadCoordinatorMode` carrier (keeping `enabled: false` and
@@ -241,7 +498,19 @@ export function applyReviewPolicyUpdate(input: {
         }
       : {}),
     ...(input.scope !== undefined ? { scope: input.scope } : {}),
-    ...(input.oneTimeOverride !== undefined ? { oneTimeOverride: input.oneTimeOverride } : {}),
+    ...(input.oneTimeOverride !== undefined
+      ? {
+          oneTimeOverride:
+            input.oneTimeOverride === null
+              ? null
+              : {
+                  ...input.oneTimeOverride,
+                  overrideId:
+                    input.oneTimeOverride.overrideId ??
+                    `override:${input.oneTimeOverride.stage}:${input.oneTimeOverride.requestedAt}:${++oneTimeOverrideCounter}`,
+                },
+        }
+      : {}),
   };
   return {
     ...mode,
@@ -347,6 +616,8 @@ export interface DispatchAiReviewInput {
   readonly needsWorkspaceInspection?: boolean | undefined;
   readonly userAuthorizedRepair?: boolean | undefined;
   readonly authorizedRepairScope?: ReadonlyArray<string> | undefined;
+  /** Host-owned user repair grant; agents/MCP callers cannot self-mint write authorization. */
+  readonly hostAuthorizedRepairGrant?: CoordinatorAuthorizedRepairGrant | null | undefined;
   readonly forceRerun?: boolean | undefined;
   readonly clientLocale?: string | undefined;
   readonly ownerRef?: string | undefined;
@@ -357,23 +628,32 @@ export interface DispatchAiReviewInput {
   readonly singlePassTransport?: SinglePassReviewTransport | undefined;
   readonly deepDispatcher?: DeepReviewDispatcher | undefined;
   readonly inFlightRegistry?: InFlightReviewRegistry | undefined;
-  /** Optional callback invoked to read the thread's latest persisted `ThreadCoordinatorMode` right before finalizing a late response. */
-  readonly readLatestMode?:
-    | (() => Effect.Effect<ThreadCoordinatorMode | null | undefined>)
+  /** Optional callback invoked to check whether a persisted pending deep-review child is still live across return/reconnect/restart. */
+  readonly checkPendingReviewRunLive?:
+    | ((
+        receipt: CoordinatorReviewRecord,
+      ) => Effect.Effect<"live" | "terminal" | "missing", ReviewPersistenceError>)
     | undefined;
-  /** Optional callback to persist intermediate (`pending`) and terminal `ThreadCoordinatorMode` updates. */
-  readonly persistMode?: ((nextMode: ThreadCoordinatorMode) => Effect.Effect<void>) | undefined;
+  /** Optional callback invoked to read the thread's latest persisted `ThreadCoordinatorMode` atomically under per-thread lock. */
+  readonly readLatestMode?:
+    | (() => Effect.Effect<ThreadCoordinatorMode | null | undefined, ReviewPersistenceError>)
+    | undefined;
+  /** Optional callback to persist intermediate (`pending`) and terminal `ThreadCoordinatorMode` updates; failures propagate cleanly. */
+  readonly persistMode?:
+    | ((nextMode: ThreadCoordinatorMode) => Effect.Effect<void, ReviewPersistenceError>)
+    | undefined;
   /** Optional hook allowing callers/tests to inspect the current artifact fingerprint at completion time to flag late results stale. */
   readonly readCurrentArtifactFingerprint?: (() => Effect.Effect<string | null>) | undefined;
 }
 
 /**
  * Dispatches an AI Review in ordinary chat or coordinator mode with strict zero-fallback target
- * resolution, atomic 8-tuple receipt/in-flight deduplication, and observed task-accounting capture.
+ * resolution, atomic 8-tuple receipt/in-flight deduplication, host-owned repair boundaries,
+ * and observed task-accounting capture.
  */
 export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiReview")(function* (
   input: DispatchAiReviewInput,
-): Effect.fn.Return<DispatchAiReviewOutcome> {
+): Effect.fn.Return<DispatchAiReviewOutcome, ReviewPersistenceError> {
   const { mode: initialMode, taskId } = ensureReviewThreadCoordinatorMode({
     thread: input.thread,
     activeRun: input.activeRun,
@@ -387,6 +667,39 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     input.stage === "design" ? reviewSettings.planReview : reviewSettings.deliveryReview;
   const trigger: CoordinatorReviewTrigger = input.trigger ?? "policy";
   const effectiveLocale = input.clientLocale ?? initialMode.preferredLocale ?? "en";
+
+  const matchedOneTimeOverride: CoordinatorOneTimeReviewOverride | null =
+    trigger === "explicit_user_once" &&
+    reviewSettings.oneTimeOverride !== undefined &&
+    reviewSettings.oneTimeOverride !== null &&
+    reviewSettings.oneTimeOverride.consumedAt === undefined &&
+    reviewSettings.oneTimeOverride.stage === input.stage
+      ? reviewSettings.oneTimeOverride
+      : null;
+
+  const persistLock = getThreadModePersistLock(input.thread.id);
+  const persistReviewDelta = (delta: {
+    readonly latestReview?: CoordinatorReviewRecord | undefined;
+    readonly upsertReceiptRecord?: CoordinatorReviewRecord | undefined;
+    readonly appendAttemptRecord?: CoordinatorReviewAttemptAccountingRecord | undefined;
+    readonly consumeOneTimeOverride?: CoordinatorOneTimeReviewOverride | null | undefined;
+    readonly consumeRepairGrantId?: string | null | undefined;
+    readonly consumedAt?: IsoDateTime | undefined;
+  }): Effect.Effect<ThreadCoordinatorMode, ReviewPersistenceError> =>
+    persistLock.withPermits(1)(
+      Effect.gen(function* () {
+        const latestPersisted = input.readLatestMode ? yield* input.readLatestMode() : undefined;
+        const baseMode = latestPersisted ?? initialMode;
+        const merged = mergeReviewStateIntoLatestCoordinatorMode(baseMode, {
+          activeTaskId: taskId,
+          ...delta,
+        });
+        if (input.persistMode) {
+          yield* input.persistMode(merged);
+        }
+        return merged;
+      }),
+    );
 
   // Step 1: Decision matrix (evidence-first, policy-aware, never mutates stored policies).
   const decision = evaluateReviewDecisionMatrix({
@@ -403,9 +716,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
   });
 
   if (decision.outcome === "skip") {
-    if (input.persistMode) {
-      yield* input.persistMode(initialMode);
-    }
+    const updatedMode = yield* persistReviewDelta({});
     return {
       decision: "skip",
       taskId,
@@ -420,7 +731,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       reason: decision.reason,
       missingEvidence: [],
       record: null,
-      updatedMode: initialMode,
+      updatedMode,
     };
   }
 
@@ -431,9 +742,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       affectedLeafThreadIds: input.affectedLeafThreadIds ?? [],
       verdict: "needs_evidence",
     });
-    if (input.persistMode) {
-      yield* input.persistMode(initialMode);
-    }
+    const updatedMode = yield* persistReviewDelta({});
     return {
       decision: "return_for_evidence",
       taskId,
@@ -448,7 +757,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       reason: `${decision.reason} Next owner: ${routing.nextOwnerLabel}.`,
       missingEvidence: decision.missingEvidence,
       record: null,
-      updatedMode: initialMode,
+      updatedMode,
     };
   }
 
@@ -463,17 +772,21 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       judgmentInstructions: input.judgmentInstructions,
       baseline: input.baseline,
       criteria: input.criteria,
+      evidence: input.evidence,
+      verification: input.verification,
       inputs: input.manifestInputs,
       verifications: input.manifestVerifications,
       dependencyVersions: input.dependencyVersions,
     });
   const questionDigest = computeReviewQuestionDigest(input.question, input.judgmentInstructions);
 
-  // Step 2: Validate user-authorized repair scope against canonical workspace root (if requested).
+  // Step 2: Validate user-authorized repair scope against BOTH canonical workspace root AND a host-owned user grant.
   const repairScope =
     method === "deep" && input.userAuthorizedRepair === true
       ? (input.authorizedRepairScope ?? []).map((p) => p.trim()).filter((p) => p.length > 0)
       : [];
+  let canonicalWritableRoots: ReadonlyArray<string> = [];
+  let verifiedRepairGrantId: string | null = null;
   if (method === "deep" && input.userAuthorizedRepair === true) {
     if (repairScope.length === 0) {
       const blockedReason =
@@ -498,12 +811,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         createdAt: nowIso,
         completedAt: nowIso,
       };
-      const updatedMode: ThreadCoordinatorMode = {
-        ...initialMode,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: blockedRecord,
-        reviewReceipts: upsertReceipt(initialMode.reviewReceipts, blockedRecord),
-      };
-      if (input.persistMode) yield* input.persistMode(updatedMode);
+        upsertReceiptRecord: blockedRecord,
+      });
       return {
         decision: "blocked",
         taskId,
@@ -522,8 +833,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         blockedCode: "invalid_repair_scope",
       };
     }
+    const workspaceRoot = input.workspaceCwd ?? input.thread.worktreePath;
     const check = verifyStageHandoffFiles({
-      workspaceCwd: input.workspaceCwd ?? input.thread.worktreePath,
+      workspaceCwd: workspaceRoot,
       referencedFiles: repairScope,
     });
     if (!check.ok) {
@@ -548,12 +860,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         createdAt: nowIso,
         completedAt: nowIso,
       };
-      const updatedMode: ThreadCoordinatorMode = {
-        ...initialMode,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: blockedRecord,
-        reviewReceipts: upsertReceipt(initialMode.reviewReceipts, blockedRecord),
-      };
-      if (input.persistMode) yield* input.persistMode(updatedMode);
+        upsertReceiptRecord: blockedRecord,
+      });
       return {
         decision: "blocked",
         taskId,
@@ -572,6 +882,60 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         blockedCode: "invalid_repair_scope",
       };
     }
+    const grantValidation = validateHostAuthorizedRepairGrant({
+      grant: input.hostAuthorizedRepairGrant ?? reviewSettings.authorizedRepairGrant,
+      stage: input.stage,
+      artifactScope: input.artifactScope,
+      workspaceCwd: workspaceRoot,
+      requestedPaths: repairScope,
+      now: input.now,
+    });
+    if (!grantValidation.ok) {
+      const blockedReason = grantValidation.reason;
+      const blockedRecord: CoordinatorReviewRecord = {
+        reviewId: `review:${taskId}:${input.stage}:blocked:${DateTime.toEpochMillis(input.now)}`,
+        taskId,
+        kind,
+        mode: method,
+        artifactVersion: contentFingerprint,
+        status: "blocked",
+        verdict: null,
+        verdictSummary: blockedReason,
+        blockedReason,
+        trigger,
+        provenanceSource: "host_deep_review_dispatch",
+        enforcedAccessMode: "scoped_readonly_workspace",
+        observedProviderCalls: 0,
+        observedToolCalls: 0,
+        workspaceAccessGranted: false,
+        responseLanguage: effectiveLocale,
+        createdAt: nowIso,
+        completedAt: nowIso,
+      };
+      const updatedMode = yield* persistReviewDelta({
+        latestReview: blockedRecord,
+        upsertReceiptRecord: blockedRecord,
+      });
+      return {
+        decision: "blocked",
+        taskId,
+        stage: input.stage,
+        method,
+        trigger,
+        storedPolicy,
+        providerCalls: 0,
+        reused: false,
+        joinedInFlight: false,
+        stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
+        reason: blockedReason,
+        missingEvidence: [],
+        record: blockedRecord,
+        updatedMode,
+        blockedCode: "repair_authorization_required",
+      };
+    }
+    canonicalWritableRoots = grantValidation.canonicalWritableRoots;
+    verifiedRepairGrantId = grantValidation.grant.grantId;
   }
 
   // Step 3: Strict method-specific target resolution with ZERO fallback to routine tiers.
@@ -647,12 +1011,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       createdAt: nowIso,
       completedAt: nowIso,
     };
-    const updatedMode: ThreadCoordinatorMode = {
-      ...initialMode,
+    const updatedMode = yield* persistReviewDelta({
       latestReview: blockedRecord,
-      reviewReceipts: upsertReceipt(initialMode.reviewReceipts, blockedRecord),
-    };
-    if (input.persistMode) yield* input.persistMode(updatedMode);
+      upsertReceiptRecord: blockedRecord,
+    });
     return {
       decision: "blocked",
       taskId,
@@ -673,7 +1035,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     };
   }
 
-  // Step 4: Build full 8-tuple review identity & perform versioned receipt lookup.
+  // Step 4: Build full 8-tuple review identity & perform versioned receipt + live pending deep-review lookup.
   const identity = buildReviewIdentity({
     rootTaskId: taskId,
     stage: input.stage,
@@ -686,9 +1048,12 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
   });
   const identityKey = computeReviewIdentityKey(identity);
 
+  const latestBeforeLookup =
+    (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? initialMode;
+
   if (input.forceRerun !== true) {
     const lookup = findMatchingReusableReviewReceipt({
-      receipts: initialMode.reviewReceipts,
+      receipts: latestBeforeLookup.reviewReceipts,
       identityKey,
       currentDependencyVersions: input.dependencyVersions,
     });
@@ -700,11 +1065,11 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         originalReviewId: original.originalReviewId ?? original.reviewId,
         originalAttemptId: original.originalAttemptId ?? original.attemptId,
       };
-      const updatedMode: ThreadCoordinatorMode = {
-        ...initialMode,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: reusedRecord,
-      };
-      if (input.persistMode) yield* input.persistMode(updatedMode);
+        consumeOneTimeOverride: matchedOneTimeOverride,
+        consumedAt: nowIso,
+      });
       return {
         decision: "reused",
         taskId,
@@ -722,23 +1087,62 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         updatedMode,
       };
     }
+
+    // Persistent deep in-flight join across dispatch return, reconnect, and server restart.
+    const pendingDeepReceipts = (latestBeforeLookup.reviewReceipts ?? []).filter(
+      (r) =>
+        r.identityKey === identityKey &&
+        r.status === "pending" &&
+        r.mode === "deep" &&
+        typeof r.reviewRunId === "string" &&
+        r.reviewRunId.trim().length > 0,
+    );
+    for (let idx = pendingDeepReceipts.length - 1; idx >= 0; idx -= 1) {
+      const pendingReceipt = pendingDeepReceipts[idx]!;
+      const liveness = input.checkPendingReviewRunLive
+        ? yield* input.checkPendingReviewRunLive(pendingReceipt)
+        : "live";
+      if (liveness === "live") {
+        const updatedMode = yield* persistReviewDelta({
+          latestReview: pendingReceipt,
+          consumeOneTimeOverride: matchedOneTimeOverride,
+          consumedAt: nowIso,
+        });
+        return {
+          decision: "joined",
+          taskId,
+          stage: input.stage,
+          method,
+          trigger,
+          storedPolicy,
+          providerCalls: 0,
+          reused: false,
+          joinedInFlight: true,
+          stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
+          reason: `Joined live pending deep review ${pendingReceipt.reviewRunId} (${pendingReceipt.attemptId ?? pendingReceipt.reviewId}) with zero duplicate child dispatches.`,
+          missingEvidence: [],
+          record: pendingReceipt,
+          updatedMode,
+        };
+      }
+    }
   }
 
   // Step 5: Atomic in-flight join BEFORE dispatching any provider call.
   const registry = input.inFlightRegistry ?? defaultInFlightReviewRegistry;
   const joinKey = `${input.thread.id}\0${identityKey}`;
-  const existingAttemptCount = (initialMode.reviewReceipts ?? []).filter(
+  const existingAttemptCount = (latestBeforeLookup.reviewReceipts ?? []).filter(
     (r) => r.identityKey === identityKey,
   ).length;
-  const existingLogicalReviewId = (initialMode.reviewReceipts ?? []).find(
+  const existingLogicalReviewId = (latestBeforeLookup.reviewReceipts ?? []).find(
     (r) => r.identityKey === identityKey,
   )?.originalReviewId;
   const attemptOrdinal = Math.max(
     1,
     existingAttemptCount + 1,
     nextAttemptOrdinalForIdentity(
-      initialMode.reviewReceipts,
-      initialMode.reviewAttempts,
+      latestBeforeLookup.reviewReceipts,
+      latestBeforeLookup.reviewAttempts,
       identityKey,
     ),
   );
@@ -746,16 +1150,23 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     existingLogicalReviewId ?? `review:${taskId}:${input.stage}:${identityKey.slice(7, 19)}`;
   const attemptId = `attempt:${reviewId}:${attemptOrdinal}:${DateTime.toEpochMillis(input.now)}`;
 
-  const deferred = yield* Deferred.make<DispatchAiReviewOutcome>();
+  const deferred = yield* Deferred.make<DispatchAiReviewOutcome, ReviewPersistenceError>();
   const acquired = registry.acquireOrJoin(joinKey, reviewId, attemptId, deferred);
   if (!acquired.owned) {
     const joinedResult = yield* Deferred.await(acquired.entry.deferred);
+    const updatedMode = matchedOneTimeOverride
+      ? yield* persistReviewDelta({
+          consumeOneTimeOverride: matchedOneTimeOverride,
+          consumedAt: nowIso,
+        })
+      : joinedResult.updatedMode;
     return {
       ...joinedResult,
       decision: "joined",
       providerCalls: 0,
       reused: false,
       joinedInFlight: true,
+      updatedMode,
       reason: `Joined live in-flight review attempt ${acquired.entry.attemptId} (${acquired.entry.reviewId}) with zero duplicate provider calls.`,
     };
   }
@@ -814,31 +1225,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       createdAt: nowIso,
     };
 
-    const modeWithPending: ThreadCoordinatorMode = {
-      ...initialMode,
+    yield* persistReviewDelta({
       latestReview: pendingRecord,
-      reviewReceipts: upsertReceipt(initialMode.reviewReceipts, pendingRecord),
-    };
-    if (input.persistMode) {
-      yield* input.persistMode(modeWithPending);
-    }
-
-    // Consume one-time override only on explicit_user_once dispatch without mutating stored policies!
-    const consumeOneTimeOverride = (base: ThreadCoordinatorMode): ThreadCoordinatorMode => {
-      if (trigger !== "explicit_user_once" || !base.reviewSettings?.oneTimeOverride) {
-        return base;
-      }
-      return {
-        ...base,
-        reviewSettings: {
-          ...base.reviewSettings,
-          oneTimeOverride: {
-            ...base.reviewSettings.oneTimeOverride,
-            consumedAt: nowIso,
-          },
-        },
-      };
-    };
+      upsertReceiptRecord: pendingRecord,
+    });
 
     if (method === "single_turn") {
       if (!input.singlePassTransport) {
@@ -846,19 +1236,16 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         const blockedRecord: CoordinatorReviewRecord = {
           ...pendingRecord,
           status: "blocked",
+          verdict: null,
           blockedReason: reason,
           verdictSummary: reason,
           manualHandoffPacket: packet,
           completedAt: nowIso,
         };
-        const latestBase =
-          (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? modeWithPending;
-        const updatedMode: ThreadCoordinatorMode = {
-          ...latestBase,
+        const updatedMode = yield* persistReviewDelta({
           latestReview: blockedRecord,
-          reviewReceipts: upsertReceipt(latestBase.reviewReceipts, blockedRecord),
-        };
-        if (input.persistMode) yield* input.persistMode(updatedMode);
+          upsertReceiptRecord: blockedRecord,
+        });
         return {
           decision: "blocked" as const,
           taskId,
@@ -887,8 +1274,6 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         }),
       );
       const completedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-      const latestBase =
-        (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? modeWithPending;
 
       if (callResult._tag === "Failure") {
         const err = callResult.failure;
@@ -944,13 +1329,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
             "Attempt remained unresolved; reconcile any known receipt before issuing an explicit retry with a distinct attempt ID.",
           completedAt,
         };
-        const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-          ...latestBase,
+        const updatedMode = yield* persistReviewDelta({
           latestReview: failedRecord,
-          reviewReceipts: upsertReceipt(latestBase.reviewReceipts, failedRecord),
-          reviewAttempts: appendAccountingAttempt(latestBase.reviewAttempts, attemptAccounting),
+          upsertReceiptRecord: failedRecord,
+          appendAttemptRecord: attemptAccounting,
+          consumeOneTimeOverride: matchedOneTimeOverride,
+          consumedAt: completedAt,
         });
-        if (input.persistMode) yield* input.persistMode(updatedMode);
         return {
           decision: "dispatched" as const,
           taskId,
@@ -1024,13 +1409,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
             "Reply was malformed; do not treat as passed. Issue an explicit retry with a distinct attempt ID if needed.",
           completedAt,
         };
-        const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-          ...latestBase,
+        const updatedMode = yield* persistReviewDelta({
           latestReview: failedRecord,
-          reviewReceipts: upsertReceipt(latestBase.reviewReceipts, failedRecord),
-          reviewAttempts: appendAccountingAttempt(latestBase.reviewAttempts, attemptAccounting),
+          upsertReceiptRecord: failedRecord,
+          appendAttemptRecord: attemptAccounting,
+          consumeOneTimeOverride: matchedOneTimeOverride,
+          consumedAt: completedAt,
         });
-        if (input.persistMode) yield* input.persistMode(updatedMode);
         return {
           decision: "dispatched" as const,
           taskId,
@@ -1058,8 +1443,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         currentFingerprint.trim().length > 0 &&
         currentFingerprint.trim() !== contentFingerprint;
 
+      const latestForRepeatCheck =
+        (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? latestBeforeLookup;
       const repeatedUnresolved = detectRepeatedUnresolvedFinding(
-        latestBase.reviewReceipts,
+        latestForRepeatCheck.reviewReceipts,
         input.stage,
         input.artifactScope,
         contentFingerprint,
@@ -1079,7 +1466,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       const terminalRecord: CoordinatorReviewRecord = {
         ...pendingRecord,
         status: terminalStatus,
-        verdict: verdictPayload.verdict,
+        verdict: isLateStale ? null : verdictPayload.verdict,
         verdictSummary: verdictPayload.summary,
         ...(verdictPayload.blockingFindings.length > 0
           ? { blockingFindings: [...verdictPayload.blockingFindings] }
@@ -1118,13 +1505,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           : {}),
         completedAt,
       };
-      const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-        ...latestBase,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: terminalRecord,
-        reviewReceipts: upsertReceipt(latestBase.reviewReceipts, terminalRecord),
-        reviewAttempts: appendAccountingAttempt(latestBase.reviewAttempts, attemptAccounting),
+        upsertReceiptRecord: terminalRecord,
+        appendAttemptRecord: attemptAccounting,
+        consumeOneTimeOverride: matchedOneTimeOverride,
+        consumedAt: completedAt,
       });
-      if (input.persistMode) yield* input.persistMode(updatedMode);
       return {
         decision: "dispatched" as const,
         taskId,
@@ -1151,19 +1538,16 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       const blockedRecord: CoordinatorReviewRecord = {
         ...pendingRecord,
         status: "blocked",
+        verdict: null,
         blockedReason: reason,
         verdictSummary: reason,
         manualHandoffPacket: packet,
         completedAt: nowIso,
       };
-      const latestBase =
-        (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? modeWithPending;
-      const updatedMode: ThreadCoordinatorMode = {
-        ...latestBase,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: blockedRecord,
-        reviewReceipts: upsertReceipt(latestBase.reviewReceipts, blockedRecord),
-      };
-      if (input.persistMode) yield* input.persistMode(updatedMode);
+        upsertReceiptRecord: blockedRecord,
+      });
       return {
         decision: "blocked" as const,
         taskId,
@@ -1184,6 +1568,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       };
     }
 
+    const isReadOnlyDeep = input.userAuthorizedRepair !== true;
+    const sandboxPolicy: DeepReviewSandboxPolicy = isReadOnlyDeep
+      ? { type: "readOnly", networkAccess: false }
+      : {
+          type: "workspaceWrite",
+          writableRoots: canonicalWritableRoots,
+          exclusiveWritableRoots: true,
+          networkAccess: false,
+        };
     const deepResult = yield* Effect.result(
       input.deepDispatcher.dispatchDeep({
         reviewId,
@@ -1192,13 +1585,16 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         stage: input.stage,
         target: targetResolution.resolvedBinding,
         packet,
-        readOnly: input.userAuthorizedRepair !== true,
+        readOnly: isReadOnlyDeep,
+        runtimeMode: "approval-required",
+        interactionMode: isReadOnlyDeep ? "plan" : "default",
+        approvalPolicy: "never",
+        sandboxPolicy,
         authorizedRepairScope: repairScope,
+        writableRoots: canonicalWritableRoots,
       }),
     );
     const completedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-    const latestBase =
-      (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? modeWithPending;
 
     if (deepResult._tag === "Failure") {
       const failedRecord: CoordinatorReviewRecord = {
@@ -1206,14 +1602,16 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         status: "failed",
         verdict: null,
         verdictSummary: `Deep review dispatch failed: ${deepResult.failure.message}`,
+        observedProviderCalls: 0,
+        billingProvenanceVerified: false,
         completedAt,
       };
-      const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-        ...latestBase,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: failedRecord,
-        reviewReceipts: upsertReceipt(latestBase.reviewReceipts, failedRecord),
+        upsertReceiptRecord: failedRecord,
+        consumeOneTimeOverride: matchedOneTimeOverride,
+        consumedAt: completedAt,
       });
-      if (input.persistMode) yield* input.persistMode(updatedMode);
       return {
         decision: "dispatched" as const,
         taskId,
@@ -1242,10 +1640,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         currentFingerprint !== null &&
         currentFingerprint.trim().length > 0 &&
         currentFingerprint.trim() !== contentFingerprint;
+      const observedCalls = dispatched.observedProviderCalls ?? 1;
+      const hasObservedBilling =
+        observedCalls > 0 &&
+        (dispatched.observedModel != null || dispatched.providerRequestId != null);
       if (!parsed.ok) {
         const failedRecord: CoordinatorReviewRecord = {
           ...pendingRecord,
           reviewRunId: dispatched.reviewRunId,
+          ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
           status: "failed",
           verdict: null,
           verdictSummary: `Deep review returned an unusable reply: ${parsed.reason}`,
@@ -1253,17 +1656,18 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           observedRawModel: dispatched.observedRawModel ?? dispatched.observedModel ?? null,
           observationSource: dispatched.observedModel != null ? "provider_turn_receipt" : "unknown",
           providerRequestId: dispatched.providerRequestId ?? null,
-          observedProviderCalls: 1,
+          observedProviderCalls: observedCalls,
           workspaceAccessGranted: true,
-          billingProvenanceVerified: true,
+          billingProvenanceVerified: hasObservedBilling,
           completedAt,
         };
-        const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-          ...latestBase,
+        const updatedMode = yield* persistReviewDelta({
           latestReview: failedRecord,
-          reviewReceipts: upsertReceipt(latestBase.reviewReceipts, failedRecord),
+          upsertReceiptRecord: failedRecord,
+          consumeOneTimeOverride: matchedOneTimeOverride,
+          consumeRepairGrantId: verifiedRepairGrantId,
+          consumedAt: completedAt,
         });
-        if (input.persistMode) yield* input.persistMode(updatedMode);
         return {
           decision: "dispatched" as const,
           taskId,
@@ -1271,7 +1675,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           method,
           trigger,
           storedPolicy,
-          providerCalls: 1,
+          providerCalls: observedCalls,
           reused: false,
           joinedInFlight: false,
           stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
@@ -1291,8 +1695,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       const terminalRecord: CoordinatorReviewRecord = {
         ...pendingRecord,
         reviewRunId: dispatched.reviewRunId,
+        ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
         status: isLateStale ? "stale" : mapReviewVerdictToStatus(verdictPayload.verdict),
-        verdict: verdictPayload.verdict,
+        verdict: isLateStale ? null : verdictPayload.verdict,
         verdictSummary: verdictPayload.summary,
         ...(verdictPayload.blockingFindings.length > 0
           ? { blockingFindings: [...verdictPayload.blockingFindings] }
@@ -1311,9 +1716,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         observedRawModel: dispatched.observedRawModel ?? dispatched.observedModel ?? null,
         observationSource: dispatched.observedModel != null ? "provider_turn_receipt" : "unknown",
         providerRequestId: dispatched.providerRequestId ?? null,
-        observedProviderCalls: 1,
+        observedProviderCalls: observedCalls,
         workspaceAccessGranted: true,
-        billingProvenanceVerified: true,
+        billingProvenanceVerified: hasObservedBilling,
         nextOwner: routing.nextOwnerLabel,
         nextAction:
           input.userAuthorizedRepair === true
@@ -1329,12 +1734,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           : {}),
         completedAt,
       };
-      const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-        ...latestBase,
+      const updatedMode = yield* persistReviewDelta({
         latestReview: terminalRecord,
-        reviewReceipts: upsertReceipt(latestBase.reviewReceipts, terminalRecord),
+        upsertReceiptRecord: terminalRecord,
+        consumeOneTimeOverride: matchedOneTimeOverride,
+        consumeRepairGrantId: verifiedRepairGrantId,
+        consumedAt: completedAt,
       });
-      if (input.persistMode) yield* input.persistMode(updatedMode);
       return {
         decision: "dispatched" as const,
         taskId,
@@ -1342,7 +1748,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         method,
         trigger,
         storedPolicy,
-        providerCalls: 1,
+        providerCalls: observedCalls,
         reused: false,
         joinedInFlight: false,
         stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
@@ -1353,20 +1759,23 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       };
     }
 
+    // Async child delegation proves dispatch only — NOT contacted provider calls or billing provenance.
     const activeDeepRecord: CoordinatorReviewRecord = {
       ...pendingRecord,
       reviewRunId: dispatched.reviewRunId,
-      observedProviderCalls: 1,
+      ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
+      observedProviderCalls: 0,
       workspaceAccessGranted: true,
-      billingProvenanceVerified: true,
-      verdictSummary: `Deep review dispatched (${targetResolution.bindingLabel}, run ${dispatched.reviewRunId}).`,
+      billingProvenanceVerified: false,
+      verdictSummary: `Deep review delegated (${targetResolution.bindingLabel}, run ${dispatched.reviewRunId}; awaiting child execution).`,
     };
-    const updatedMode: ThreadCoordinatorMode = consumeOneTimeOverride({
-      ...latestBase,
+    const updatedMode = yield* persistReviewDelta({
       latestReview: activeDeepRecord,
-      reviewReceipts: upsertReceipt(latestBase.reviewReceipts, activeDeepRecord),
+      upsertReceiptRecord: activeDeepRecord,
+      consumeOneTimeOverride: matchedOneTimeOverride,
+      consumeRepairGrantId: verifiedRepairGrantId,
+      consumedAt: completedAt,
     });
-    if (input.persistMode) yield* input.persistMode(updatedMode);
     return {
       decision: "dispatched" as const,
       taskId,
@@ -1374,7 +1783,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       method,
       trigger,
       storedPolicy,
-      providerCalls: 1,
+      providerCalls: 0,
       reused: false,
       joinedInFlight: false,
       stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
@@ -1387,6 +1796,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
 
   return yield* executeOwnedAttempt.pipe(
     Effect.tap((outcome) => Deferred.succeed(deferred, outcome)),
+    Effect.tapError((error) => Deferred.fail(deferred, error)),
     Effect.onInterrupt(() =>
       Deferred.succeed(deferred, {
         decision: "blocked",
@@ -1430,11 +1840,22 @@ export interface RecordReviewOutcomeInput {
   readonly inspectedDependencies?: ReadonlyArray<CoordinatorReviewDependencyVersion> | undefined;
   readonly currentDependencyVersions?: Readonly<Record<string, string>> | undefined;
   readonly currentArtifactFingerprint?: string | null | undefined;
+  /** When true, recording a formal `passed` verdict requires explicit freshness evidence matching `contentFingerprint`. */
+  readonly requireCurrentArtifactFreshness?: boolean | undefined;
   readonly reviewerModelSelection?: ModelSelection | null | undefined;
   readonly reviewRunId?: string | undefined;
-  /** Host-verified whether `reviewRunId` corresponds to an actual run or host attempt. */
+  readonly childThreadId?: string | null | undefined;
+  /** Host-verified pending review receipt matched from thread storage. */
+  readonly verifiedPendingReceipt?: CoordinatorReviewRecord | null | undefined;
+  /** Host-verified whether `reviewRunId` corresponds to a matching terminal review run on this thread. */
   readonly hostVerifiedRun?: boolean | undefined;
+  /** Host-observed provider model from actual provider turn/usage events (never caller claims). */
+  readonly observedModel?: string | null | undefined;
+  readonly observedRawModel?: string | null | undefined;
+  readonly observationSource?: CoordinatorReviewRecord["observationSource"] | undefined;
+  readonly observedProviderCalls?: number | undefined;
   readonly manualHandoff?: boolean | undefined;
+  /** Must ONLY be set by a trusted host user-confirmation action, never from an MCP caller flag. */
   readonly manualHandoffVerifiedOrigin?: boolean | undefined;
   readonly interactionMode: ProviderInteractionMode;
   readonly forceRerun?: boolean | undefined;
@@ -1455,7 +1876,8 @@ export interface RecordedReviewOutcome {
 
 /**
  * Records a full-identity review outcome with host-verified provenance, preserving stored
- * milestone policies, `needs_evidence` separation, and stale detection on superseded artifacts.
+ * milestone policies, `needs_evidence` separation, fail-closed formal-pass validation,
+ * and stale detection on superseded artifacts.
  */
 export function recordFullIdentityReviewOutcome(
   input: RecordReviewOutcomeInput,
@@ -1485,30 +1907,39 @@ export function recordFullIdentityReviewOutcome(
     };
   }
 
+  const pending = input.verifiedPendingReceipt ?? null;
   const method: CoordinatorReviewMethod =
-    input.method ?? (effectivePolicy === "deep" ? "deep" : "single_turn");
-  const artifactScope = input.artifactScope?.trim() || `${kind}:${contentFingerprint}`;
+    pending?.mode ?? input.method ?? (effectivePolicy === "deep" ? "deep" : "single_turn");
+  const artifactScope =
+    pending?.identity?.artifactScope ??
+    (input.artifactScope?.trim() || `${kind}:${contentFingerprint}`);
   const questionDigest =
-    input.questionDigest?.trim() ||
-    computeReviewQuestionDigest(`${stage} review of ${artifactScope}`);
+    pending?.identity?.questionDigest ??
+    (input.questionDigest?.trim() ||
+      computeReviewQuestionDigest(`${stage} review of ${artifactScope}`));
   const resolvedBindingRevision =
-    input.resolvedBindingRevision?.trim() ||
-    (input.reviewerModelSelection
-      ? `${input.reviewerModelSelection.instanceId}/${input.reviewerModelSelection.model}`
-      : "unverified-binding");
-  const protocolRevision = input.protocolRevision?.trim() || AI_REVIEW_PROTOCOL_REVISION;
+    pending?.identity?.resolvedBindingRevision ??
+    (input.resolvedBindingRevision?.trim() ||
+      (input.reviewerModelSelection
+        ? `${input.reviewerModelSelection.instanceId}/${input.reviewerModelSelection.model}`
+        : "unverified-binding"));
+  const protocolRevision =
+    pending?.identity?.protocolRevision ??
+    (input.protocolRevision?.trim() || AI_REVIEW_PROTOCOL_REVISION);
 
-  const identity = buildReviewIdentity({
-    rootTaskId: taskId,
-    stage,
-    artifactScope,
-    contentFingerprint,
-    questionDigest,
-    method: mapReviewMethodToMode(method),
-    resolvedBindingRevision,
-    protocolRevision,
-  });
-  const identityKey = computeReviewIdentityKey(identity);
+  const identity =
+    pending?.identity ??
+    buildReviewIdentity({
+      rootTaskId: taskId,
+      stage,
+      artifactScope,
+      contentFingerprint,
+      questionDigest,
+      method: mapReviewMethodToMode(method),
+      resolvedBindingRevision,
+      protocolRevision,
+    });
+  const identityKey = pending?.identityKey ?? computeReviewIdentityKey(identity);
 
   if (input.forceRerun !== true) {
     const lookup = findMatchingReusableReviewReceipt({
@@ -1544,11 +1975,26 @@ export function recordFullIdentityReviewOutcome(
     }
   }
 
+  // Freshness check: compare against explicit currentArtifactFingerprint OR any newer non-stale
+  // receipt recorded for the same (task, kind, artifactScope) in host storage.
+  const explicitCurrentFingerprint = input.currentArtifactFingerprint?.trim() || null;
+  const newerStoredReceipt = (mode.reviewReceipts ?? [])
+    .slice()
+    .reverse()
+    .find(
+      (candidate) =>
+        candidate.taskId === taskId &&
+        candidate.kind === kind &&
+        candidate.stale !== true &&
+        candidate.identity?.artifactScope === artifactScope &&
+        candidate.artifactVersion !== contentFingerprint &&
+        (pending === null || candidate.createdAt > pending.createdAt),
+    );
+  const authoritativeCurrentFingerprint =
+    explicitCurrentFingerprint ?? newerStoredReceipt?.artifactVersion ?? null;
   const isLateStale =
-    input.currentArtifactFingerprint !== undefined &&
-    input.currentArtifactFingerprint !== null &&
-    input.currentArtifactFingerprint.trim().length > 0 &&
-    input.currentArtifactFingerprint.trim() !== contentFingerprint;
+    authoritativeCurrentFingerprint !== null &&
+    authoritativeCurrentFingerprint !== contentFingerprint;
 
   const provenanceSource: CoordinatorReviewRecord["provenanceSource"] = input.manualHandoff
     ? "manual_handoff"
@@ -1556,38 +2002,70 @@ export function recordFullIdentityReviewOutcome(
       ? "host_provider_run"
       : "caller_unverified";
 
+  // Fail closed across EVERY entry point: neither unverified callers, unverified manual handoffs,
+  // nor passes lacking current-artifact freshness evidence may establish a formal pass.
+  const unverifiedCallerFormalPass =
+    input.status === "passed" && provenanceSource === "caller_unverified";
   const manualCannotEstablishFormalPass =
-    input.manualHandoff === true &&
     input.status === "passed" &&
+    provenanceSource === "manual_handoff" &&
     input.manualHandoffVerifiedOrigin !== true;
+  const missingFreshnessForFormalPass =
+    input.requireCurrentArtifactFreshness === true &&
+    input.status === "passed" &&
+    explicitCurrentFingerprint === null;
 
   const effectiveStatus: CoordinatorReviewStatus = isLateStale
     ? "stale"
-    : manualCannotEstablishFormalPass
+    : unverifiedCallerFormalPass || manualCannotEstablishFormalPass || missingFreshnessForFormalPass
       ? "blocked"
       : input.status;
 
-  const derivedVerdict: CoordinatorReviewVerdict | null =
-    input.verdict !== undefined
-      ? input.verdict
-      : input.status === "passed"
-        ? "pass"
-        : input.status === "changes_requested"
-          ? "changes_required"
-          : input.status === "needs_evidence"
-            ? "needs_evidence"
-            : null;
+  // Derive verdict strictly from effectiveStatus AFTER status validation so blocked/stale/failed
+  // records NEVER carry a contradicting `verdict: "pass"`.
+  const effectiveVerdict: CoordinatorReviewVerdict | null =
+    effectiveStatus === "passed"
+      ? "pass"
+      : effectiveStatus === "changes_requested"
+        ? "changes_required"
+        : effectiveStatus === "needs_evidence"
+          ? "needs_evidence"
+          : null;
 
   const attemptOrdinal =
     (mode.reviewReceipts ?? []).filter((entry) => entry.identityKey === identityKey).length + 1;
-  const reviewId = `review:${taskId}:${kind}:${DateTime.toEpochMillis(now)}`;
-  const attemptId = `attempt:${reviewId}:${attemptOrdinal}`;
+  const reviewId = pending?.reviewId ?? `review:${taskId}:${kind}:${DateTime.toEpochMillis(now)}`;
+  const attemptId = pending?.attemptId ?? `attempt:${reviewId}:${attemptOrdinal}`;
+
+  const blockedReason = unverifiedCallerFormalPass
+    ? "Formal pass rejected: reviewer execution, identity, and terminal result were not verified against host storage."
+    : manualCannotEstablishFormalPass
+      ? "Manual handoff response could not establish independent reviewer identity and access mode."
+      : missingFreshnessForFormalPass
+        ? "Formal pass withheld because current artifact freshness could not be verified (supply currentArtifactFingerprint matching the reviewed artifact)."
+        : undefined;
+
+  const observedModel =
+    provenanceSource === "host_provider_run" ? (input.observedModel ?? null) : null;
+  const observedRawModel =
+    provenanceSource === "host_provider_run"
+      ? (input.observedRawModel ?? input.observedModel ?? null)
+      : null;
+  const observationSource: CoordinatorReviewRecord["observationSource"] =
+    provenanceSource === "host_provider_run" && observedModel !== null
+      ? (input.observationSource ?? "provider_turn_receipt")
+      : "unknown";
+  const observedProviderCalls =
+    provenanceSource === "host_provider_run" ? (input.observedProviderCalls ?? 0) : 0;
+  const billingProvenanceVerified =
+    provenanceSource === "host_provider_run" && observedProviderCalls > 0 && observedModel !== null;
 
   const record: CoordinatorReviewRecord = {
+    ...pending,
     reviewId,
     attemptId,
-    originalReviewId: reviewId,
-    originalAttemptId: attemptId,
+    originalReviewId: pending?.originalReviewId ?? reviewId,
+    originalAttemptId: pending?.originalAttemptId ?? attemptId,
     taskId,
     kind,
     mode: method,
@@ -1595,16 +2073,17 @@ export function recordFullIdentityReviewOutcome(
     identityKey,
     identity,
     status: effectiveStatus,
-    verdict: derivedVerdict,
-    verdictSummary: manualCannotEstablishFormalPass
-      ? "Manual handoff lacked verifiable reviewer origin; recorded as advisory/blocked instead of passing."
-      : input.verdictSummary.trim().slice(0, 600),
+    verdict: effectiveVerdict,
+    verdictSummary:
+      blockedReason !== undefined ? blockedReason : input.verdictSummary.trim().slice(0, 600),
     trigger,
     provenanceSource,
-    // Manual handoffs NEVER claim provider-observed model or billing provenance from pasted text.
-    observedModel: null,
-    observationSource: "unknown",
-    billingProvenanceVerified: provenanceSource === "host_provider_run",
+    // Manual handoffs and unverified callers NEVER claim provider-observed model or billing provenance.
+    observedModel,
+    ...(observedRawModel !== null ? { observedRawModel } : {}),
+    observationSource,
+    observedProviderCalls,
+    billingProvenanceVerified,
     ...(input.blockingFindings && input.blockingFindings.length > 0
       ? { blockingFindings: input.blockingFindings.slice(0, 20) }
       : {}),
@@ -1628,19 +2107,17 @@ export function recordFullIdentityReviewOutcome(
     ...(input.reviewRunId !== undefined && input.reviewRunId.trim().length > 0
       ? { reviewRunId: input.reviewRunId.trim() }
       : {}),
+    ...(input.childThreadId !== undefined && input.childThreadId !== null
+      ? { childThreadId: input.childThreadId }
+      : {}),
     ...(isLateStale
       ? {
           stale: true,
-          staleReason: `Artifact moved on to ${input.currentArtifactFingerprint} before verdict for ${contentFingerprint} arrived.`,
+          staleReason: `Artifact moved on to ${authoritativeCurrentFingerprint} before verdict for ${contentFingerprint} arrived.`,
         }
       : {}),
-    ...(manualCannotEstablishFormalPass
-      ? {
-          blockedReason:
-            "Manual handoff response could not establish independent reviewer identity and access mode.",
-        }
-      : {}),
-    createdAt: nowIso,
+    ...(blockedReason !== undefined ? { blockedReason } : {}),
+    createdAt: pending?.createdAt ?? nowIso,
     completedAt: nowIso,
   };
 
