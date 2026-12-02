@@ -13472,5 +13472,9 @@
   "fff2176c30964955": "erkannt",
   "fff9316cf5e449b4": "Ein Issue erstellen",
   "fff9b7f838279ee3": "Kein Reset-Guthaben mehr.",
-  "fffd51054a4240ab": "{status, select, inProgress {Review-Leitfaden wird gelesen} completed {Review-Leitfaden gelesen} failed {Review-Leitfaden konnte nicht gelesen werden} declined {Lesen eines Review-Leitfadens abgelehnt} stopped {Lesen eines Review-Leitfadens abgebrochen} other {Review-Leitfaden wird gelesen}}"
+  "fffd51054a4240ab": "{status, select, inProgress {Review-Leitfaden wird gelesen} completed {Review-Leitfaden gelesen} failed {Review-Leitfaden konnte nicht gelesen werden} declined {Lesen eines Review-Leitfadens abgelehnt} stopped {Lesen eines Review-Leitfadens abgebrochen} other {Review-Leitfaden wird gelesen}}",
+  "249621b9d3e206f3": "{status, select, inProgress {Thread-Konfiguration wird aktualisiert} completed {Thread-Konfiguration aktualisiert} failed {Thread-Konfiguration konnte nicht aktualisiert werden} declined {Aktualisieren der Thread-Konfiguration abgelehnt} stopped {Aktualisieren der Thread-Konfiguration abgebrochen} other {Thread-Konfiguration wird aktualisiert}}",
+  "7b8e9d943958f777": "{count, plural, one {Thread-Konfiguration {count}-mal aktualisiert} other {Thread-Konfiguration {count}-mal aktualisiert}}",
+  "9f31052e6e7b45ce": "Thread-Konfiguration aktualisieren",
+  "d6ecad84b34275ff": "{count, plural, one {Versucht, die Thread-Konfiguration {count}-mal zu aktualisieren} other {Versucht, die Thread-Konfiguration {count}-mal zu aktualisieren}}"
 }

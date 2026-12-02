@@ -13479,5 +13479,9 @@
   "fff2176c30964955": "已检测到",
   "fff9316cf5e449b4": "提交 issue",
   "fff9b7f838279ee3": "没有可用的重置额度。",
-  "fffd51054a4240ab": "{status, select, inProgress {正在读取审查导览} completed {已读取审查导览} failed {读取审查导览失败} declined {已拒绝读取审查导览} stopped {已停止读取审查导览} other {正在读取审查导览}}"
+  "fffd51054a4240ab": "{status, select, inProgress {正在读取审查导览} completed {已读取审查导览} failed {读取审查导览失败} declined {已拒绝读取审查导览} stopped {已停止读取审查导览} other {正在读取审查导览}}",
+  "249621b9d3e206f3": "{status, select, inProgress {正在更新会话配置} completed {已更新会话配置} failed {更新会话配置失败} declined {已拒绝更新会话配置} stopped {已停止更新会话配置} other {正在更新会话配置}}",
+  "7b8e9d943958f777": "{count, plural, other {已更新会话配置 {count} 次}}",
+  "9f31052e6e7b45ce": "更新会话配置",
+  "d6ecad84b34275ff": "{count, plural, other {尝试更新会话配置 {count} 次}}"
 }

@@ -13479,5 +13479,9 @@
   "fff2176c30964955": "detected",
   "fff9316cf5e449b4": "File an issue",
   "fff9b7f838279ee3": "No reset credit left.",
-  "fffd51054a4240ab": "{status, select, inProgress {Reading a review guide} completed {Read a review guide} failed {Failed to read a review guide} declined {Declined to read a review guide} stopped {Stopped reading a review guide} other {Reading a review guide}}"
+  "fffd51054a4240ab": "{status, select, inProgress {Reading a review guide} completed {Read a review guide} failed {Failed to read a review guide} declined {Declined to read a review guide} stopped {Stopped reading a review guide} other {Reading a review guide}}",
+  "249621b9d3e206f3": "{status, select, inProgress {Updating thread configuration} completed {Updated thread configuration} failed {Failed to update thread configuration} declined {Declined to update thread configuration} stopped {Stopped updating thread configuration} other {Updating thread configuration}}",
+  "7b8e9d943958f777": "{count, plural, one {Updated thread configuration {count} time} other {Updated thread configuration {count} times}}",
+  "9f31052e6e7b45ce": "Update thread configuration",
+  "d6ecad84b34275ff": "{count, plural, one {Tried to update thread configuration {count} time} other {Tried to update thread configuration {count} times}}"
 }

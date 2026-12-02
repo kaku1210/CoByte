@@ -13409,5 +13409,9 @@
   "fff2176c30964955": "検出",
   "fff9316cf5e449b4": "Issue を作成",
   "fff9b7f838279ee3": "リセットクレジットが残っていません。",
-  "fffd51054a4240ab": "{status, select, inProgress {レビューガイドを読み取っています} completed {レビューガイドを読み取りました} failed {レビューガイドを読み取れませんでした} declined {レビューガイドの読み取りは拒否されました} stopped {レビューガイドの読み取りを中止しました} other {レビューガイドを読み取っています}}"
+  "fffd51054a4240ab": "{status, select, inProgress {レビューガイドを読み取っています} completed {レビューガイドを読み取りました} failed {レビューガイドを読み取れませんでした} declined {レビューガイドの読み取りは拒否されました} stopped {レビューガイドの読み取りを中止しました} other {レビューガイドを読み取っています}}",
+  "249621b9d3e206f3": "{status, select, inProgress {スレッドの構成を更新しています} completed {スレッドの構成を更新しました} failed {スレッドの構成を更新できませんでした} declined {スレッドの構成の更新は拒否されました} stopped {スレッドの構成の更新を中止しました} other {スレッドの構成を更新しています}}",
+  "7b8e9d943958f777": "{count, plural, other {スレッドの構成を {count} 回更新しました}}",
+  "9f31052e6e7b45ce": "スレッドの構成を更新",
+  "d6ecad84b34275ff": "{count, plural, other {スレッドの構成を {count} 回更新しようとしました}}"
 }

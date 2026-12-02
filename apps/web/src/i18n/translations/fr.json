@@ -13469,5 +13469,9 @@
   "fff2176c30964955": "détecté",
   "fff9316cf5e449b4": "Ouvrir un ticket",
   "fff9b7f838279ee3": "Plus aucun crédit de réinitialisation.",
-  "fffd51054a4240ab": "{status, select, inProgress {Lecture d’un guide de revue} completed {Guide de revue lu} failed {Impossible de lire un guide de revue} declined {Refus de lire un guide de revue} stopped {Arrêt de la lecture d’un guide de revue} other {Lecture d’un guide de revue}}"
+  "fffd51054a4240ab": "{status, select, inProgress {Lecture d’un guide de revue} completed {Guide de revue lu} failed {Impossible de lire un guide de revue} declined {Refus de lire un guide de revue} stopped {Arrêt de la lecture d’un guide de revue} other {Lecture d’un guide de revue}}",
+  "249621b9d3e206f3": "{status, select, inProgress {Mise à jour de la configuration du fil} completed {Configuration du fil mise à jour} failed {Impossible de mettre à jour la configuration du fil} declined {Refus de mettre à jour la configuration du fil} stopped {Arrêt de la mise à jour de la configuration du fil} other {Mise à jour de la configuration du fil}}",
+  "7b8e9d943958f777": "{count, plural, one {Configuration du fil mise à jour {count} fois} other {Configuration du fil mise à jour {count} fois}}",
+  "9f31052e6e7b45ce": "Mettre à jour la configuration du fil",
+  "d6ecad84b34275ff": "{count, plural, one {Tentative de mise à jour de la configuration du fil {count} fois} other {Tentative de mise à jour de la configuration du fil {count} fois}}"
 }

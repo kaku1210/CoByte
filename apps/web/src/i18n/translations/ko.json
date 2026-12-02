@@ -13407,5 +13407,9 @@
   "fff2176c30964955": "감지됨",
   "fff9316cf5e449b4": "이슈 작성",
   "fff9b7f838279ee3": "남은 초기화 크레딧이 없습니다.",
-  "fffd51054a4240ab": "{status, select, inProgress {검토 가이드 읽기 중} completed {검토 가이드 읽기 완료} failed {검토 가이드 읽기 실패} declined {검토 가이드 읽기 거부됨} stopped {검토 가이드 읽기 중지됨} other {검토 가이드 읽기 중}}"
+  "fffd51054a4240ab": "{status, select, inProgress {검토 가이드 읽기 중} completed {검토 가이드 읽기 완료} failed {검토 가이드 읽기 실패} declined {검토 가이드 읽기 거부됨} stopped {검토 가이드 읽기 중지됨} other {검토 가이드 읽기 중}}",
+  "249621b9d3e206f3": "{status, select, inProgress {스레드 구성 업데이트 중} completed {스레드 구성 업데이트 완료} failed {스레드 구성 업데이트 실패} declined {스레드 구성 업데이트 거부됨} stopped {스레드 구성 업데이트 중지됨} other {스레드 구성 업데이트 중}}",
+  "7b8e9d943958f777": "{count, plural, other {스레드 구성 {count}회 업데이트함}}",
+  "9f31052e6e7b45ce": "스레드 구성 업데이트",
+  "d6ecad84b34275ff": "{count, plural, other {스레드 구성 업데이트 {count}회 시도함}}"
 }

@@ -13469,5 +13469,9 @@
   "fff2176c30964955": "detectado",
   "fff9316cf5e449b4": "Abrir uma issue",
   "fff9b7f838279ee3": "Nenhum crédito de redefinição restante.",
-  "fffd51054a4240ab": "{status, select, inProgress {Lendo um guia de revisão} completed {Leu um guia de revisão} failed {Falha ao ler um guia de revisão} declined {Recusou-se a ler um guia de revisão} stopped {Parou de ler um guia de revisão} other {Lendo um guia de revisão}}"
+  "fffd51054a4240ab": "{status, select, inProgress {Lendo um guia de revisão} completed {Leu um guia de revisão} failed {Falha ao ler um guia de revisão} declined {Recusou-se a ler um guia de revisão} stopped {Parou de ler um guia de revisão} other {Lendo um guia de revisão}}",
+  "249621b9d3e206f3": "{status, select, inProgress {Atualizando a configuração da thread} completed {Atualizou a configuração da thread} failed {Falha ao atualizar a configuração da thread} declined {Recusou-se a atualizar a configuração da thread} stopped {Parou de atualizar a configuração da thread} other {Atualizando a configuração da thread}}",
+  "7b8e9d943958f777": "{count, plural, one {Atualizou a configuração da thread {count} vez} other {Atualizou a configuração da thread {count} vezes}}",
+  "9f31052e6e7b45ce": "Atualizar a configuração da thread",
+  "d6ecad84b34275ff": "{count, plural, one {Tentou atualizar a configuração da thread {count} vez} other {Tentou atualizar a configuração da thread {count} vezes}}"
 }

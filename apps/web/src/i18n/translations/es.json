@@ -13464,5 +13464,9 @@
   "fff2176c30964955": "detectado",
   "fff9316cf5e449b4": "Abrir una issue",
   "fff9b7f838279ee3": "No quedan créditos de restablecimiento.",
-  "fffd51054a4240ab": "{status, select, inProgress {Leyendo una guía de revisión} completed {Leyó una guía de revisión} failed {No se pudo leer una guía de revisión} declined {Se rechazó leer una guía de revisión} stopped {Se dejó de leer una guía de revisión} other {Leyendo una guía de revisión}}"
+  "fffd51054a4240ab": "{status, select, inProgress {Leyendo una guía de revisión} completed {Leyó una guía de revisión} failed {No se pudo leer una guía de revisión} declined {Se rechazó leer una guía de revisión} stopped {Se dejó de leer una guía de revisión} other {Leyendo una guía de revisión}}",
+  "249621b9d3e206f3": "{status, select, inProgress {Actualizando la configuración del hilo} completed {Actualizó la configuración del hilo} failed {No se pudo actualizar la configuración del hilo} declined {Se rechazó actualizar la configuración del hilo} stopped {Se dejó de actualizar la configuración del hilo} other {Actualizando la configuración del hilo}}",
+  "7b8e9d943958f777": "{count, plural, one {Actualizó la configuración del hilo {count} vez} other {Actualizó la configuración del hilo {count} veces}}",
+  "9f31052e6e7b45ce": "Actualizar la configuración del hilo",
+  "d6ecad84b34275ff": "{count, plural, one {Intentó actualizar la configuración del hilo {count} vez} other {Intentó actualizar la configuración del hilo {count} veces}}"
 }

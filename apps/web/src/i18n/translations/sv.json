@@ -13476,5 +13476,9 @@
   "fff2176c30964955": "identifierad",
   "fff9316cf5e449b4": "Skapa ett ärende",
   "fff9b7f838279ee3": "Ingen återställningskredit kvar.",
-  "fffd51054a4240ab": "{status, select, inProgress {Läser en granskningsguide} completed {Läste en granskningsguide} failed {Kunde inte läsa en granskningsguide} declined {Avböjde att läsa en granskningsguide} stopped {Slutade läsa en granskningsguide} other {Läser en granskningsguide}}"
+  "fffd51054a4240ab": "{status, select, inProgress {Läser en granskningsguide} completed {Läste en granskningsguide} failed {Kunde inte läsa en granskningsguide} declined {Avböjde att läsa en granskningsguide} stopped {Slutade läsa en granskningsguide} other {Läser en granskningsguide}}",
+  "249621b9d3e206f3": "{status, select, inProgress {Uppdaterar trådkonfigurationen} completed {Uppdaterade trådkonfigurationen} failed {Kunde inte uppdatera trådkonfigurationen} declined {Avböjde att uppdatera trådkonfigurationen} stopped {Slutade uppdatera trådkonfigurationen} other {Uppdaterar trådkonfigurationen}}",
+  "7b8e9d943958f777": "{count, plural, one {Uppdaterade trådkonfigurationen {count} gång} other {Uppdaterade trådkonfigurationen {count} gånger}}",
+  "9f31052e6e7b45ce": "Uppdatera trådkonfigurationen",
+  "d6ecad84b34275ff": "{count, plural, one {Försökte uppdatera trådkonfigurationen {count} gång} other {Försökte uppdatera trådkonfigurationen {count} gånger}}"
 }
