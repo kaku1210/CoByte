@@ -4005,7 +4005,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests
           ?.filter((link) => link.host === "git.cafe")
           .map((link) => link.url),
-        [21353, 21354].map((number) => `https://git.cafe/kaku1210/CoByte/pulls/${number}`),
+        [
+          "https://git.cafe/kaku1210/CoByte/pull/21353",
+          "https://git.cafe/kaku1210/CoByte/pulls/21354",
+        ],
       );
     }),
   );
@@ -4077,12 +4080,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 
       assert.deepEqual(
         yield* linkedNumbers("repository-pr-other", { repository: "pingdotgg/api", number: 7 }),
-        ["kaku1210/CoByte#1", "pingdotgg/api#7"],
+        ["kaku1210/cobyte#1", "pingdotgg/api#7"],
       );
       // A branch that moved on to a new pull request does not drag the old one along.
       assert.deepEqual(
         yield* linkedNumbers("repository-pr-same", { repository: "kaku1210/CoByte", number: 2 }),
-        ["kaku1210/CoByte#2"],
+        ["kaku1210/cobyte#2"],
       );
     }),
   );
@@ -4121,7 +4124,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const linked = yield* orchestrator.getThreadShell(threadId);
       assert.deepEqual(
         linked?.pullRequests?.map(({ host, repository, number }) => ({ host, repository, number })),
-        [1, 2].map((number) => ({ host: "github.com", repository: "kaku1210/CoByte", number })),
+        [1, 2].map((number) => ({ host: "github.com", repository: "kaku1210/cobyte", number })),
       );
       yield* orchestrator.dispatch({
         type: "thread.pull-request.unlink",

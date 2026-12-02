@@ -202,7 +202,12 @@ const make = Effect.gen(function* () {
                       providerInstanceId: thread.providerInstanceId,
                       occurredAt,
                       // Reclassification is not chat activity: retain dates, bindings and state.
-                      payload: { ...thread, projectId, sidebarProjectId: null, worktreePath },
+                      payload: {
+                        ...thread,
+                        projectId,
+                        ...(thread.sidebarProjectId && { sidebarProjectId: null }),
+                        worktreePath,
+                      },
                     },
                   ],
                 }),
