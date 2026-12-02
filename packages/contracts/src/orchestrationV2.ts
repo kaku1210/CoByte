@@ -835,6 +835,8 @@ export type OrchestrationV2DelegatedCompletionTaskDelivery =
   typeof OrchestrationV2DelegatedCompletionTaskDelivery.Type;
 
 export const OrchestrationV2DelegatedCompletionDelivery = Schema.Struct({
+  /** A reserved wake shared by concurrently running asynchronous delegates. */
+  waitForSiblings: Schema.optional(Schema.Literal(true)),
   generation: PositiveInt,
   messageId: MessageId,
   taskIds: Schema.Array(NodeId),
@@ -1168,6 +1170,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   acceptanceCriteria: Schema.optional(Schema.String),
   responsibleScope: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+  /** Only asynchronous delegate requests join the spawning run's completion barrier. */
+  completionGroup: Schema.optional(Schema.Literal("parent_run")),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
