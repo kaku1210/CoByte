@@ -1,0 +1,62 @@
+{
+  "id": "official.night-guard",
+  "name": "Night Guard & Morning Digest",
+  "description": "Quiet-hours notification gating, urgent breakthrough alerts, and idempotent morning digest cards for overnight agent runs.",
+  "version": "0.1.0",
+  "apiVersion": "0.1.0",
+  "minApiVersion": "0.1.0",
+  "execution": "trusted-worker",
+  "trust": "builtin",
+  "runtimeKind": "pure-js",
+  "defaultEnabled": false,
+  "entry": {
+    "server": "src/index.ts"
+  },
+  "permissions": {
+    "rpcScopes": ["orchestration:read", "orchestration:operate"],
+    "networkHosts": [],
+    "secretNamespaces": [],
+    "storage": "kv",
+    "hooks": [{ "name": "agent.turn.before", "onError": "pass", "timeoutMs": 200 }]
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "night-guard-digest",
+        "titleI18n": "nightGuard.panel.title",
+        "icon": "moon",
+        "mode": "declarative",
+        "defaultArea": "right"
+      }
+    ],
+    "settingsSection": {
+      "id": "night-guard",
+      "titleI18n": "nightGuard.settings.title",
+      "group": "plugins",
+      "icon": "moon"
+    },
+    "statusBarItems": [
+      {
+        "id": "night-guard-status",
+        "align": "right",
+        "priority": 50
+      }
+    ],
+    "timelineRenderers": [
+      {
+        "id": "night-guard-morning-digest",
+        "matchType": "plugin-card"
+      }
+    ],
+    "commands": [
+      {
+        "id": "night-guard.digestNow",
+        "titleI18n": "nightGuard.command.digestNow"
+      },
+      {
+        "id": "night-guard.toggleQuietNow",
+        "titleI18n": "nightGuard.command.toggleQuietNow"
+      }
+    ]
+  }
+}
