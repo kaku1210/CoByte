@@ -283,4 +283,348 @@ describe("taskAccounting regression fixes (B1c, B2, M2, M3)", () => {
       { currency: USD, amount: 24.5 },
     ]);
   });
+
+  it("3.1, 3.2 & 3.3: attributes post-cancel arrivals, freezes invocation snapshots across settings edits, and computes exact 12-minute parallel critical path", () => {
+    const CNY = "CNY" as CurrencyCode;
+    const min = 60_000;
+    const t0 = Date.parse("2026-10-12T08:00:00.000Z");
+
+    const branch1ThreadId = ThreadId.make("thread:branch-1");
+    const branch2ThreadId = ThreadId.make("thread:branch-2");
+    const planRunId = RunId.make("run:plan");
+    const b1RunId = RunId.make("run:branch-1");
+    const b2RunId = RunId.make("run:branch-2");
+    const integrateRunId = RunId.make("run:integrate");
+    const reworkRunId = RunId.make("run:rework");
+    const cancelledRunId = RunId.make("run:cancelled-task");
+
+    const attPlan = RunAttemptId.make("att:plan");
+    const attB1 = RunAttemptId.make("att:b1");
+    const attB2 = RunAttemptId.make("att:b2");
+    const attInt = RunAttemptId.make("att:integrate");
+    const attRework = RunAttemptId.make("att:rework");
+    const attCancelled = RunAttemptId.make("att:cancelled");
+
+    const ptRoot = ProviderThreadId.make("pt:root-12m");
+    const ptB1 = ProviderThreadId.make("pt:b1");
+    const ptB2 = ProviderThreadId.make("pt:b2");
+
+    const rootEntry: FamilyThreadAccountingRecords = {
+      thread: {
+        id: ROOT_THREAD_ID,
+        title: "Parallel + rework task",
+        createdAt: DateTime.makeUnsafe(t0),
+        coordinatorMode: {
+          enabled: true,
+          templateId: "default" as never,
+          strategy: "split_and_relay",
+          activeTaskId: "task:12m",
+        },
+        lineage: { rootThreadId: ROOT_THREAD_ID, parentThreadId: null, kind: "root" } as never,
+      },
+      runs: [
+        {
+          id: planRunId,
+          ordinal: 1,
+          status: "completed",
+          coordinatorTaskId: "task:12m",
+          coordinatorStepKind: "plan",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0),
+          startedAt: DateTime.makeUnsafe(t0),
+          workStartedAt: DateTime.makeUnsafe(t0),
+          completedAt: DateTime.makeUnsafe(t0 + 2 * min),
+        } as never,
+        {
+          id: integrateRunId,
+          ordinal: 2,
+          status: "completed",
+          coordinatorTaskId: "task:12m",
+          coordinatorStepKind: "verify",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0 + 8 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 8 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 8 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 10 * min),
+        } as never,
+        {
+          id: reworkRunId,
+          ordinal: 3,
+          status: "completed",
+          coordinatorTaskId: "task:12m",
+          coordinatorStepKind: "rework",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0 + 10 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 10 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 10 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 12 * min),
+        } as never,
+        {
+          id: cancelledRunId,
+          ordinal: 4,
+          status: "cancelled",
+          coordinatorTaskId: "task:cancelled",
+          coordinatorStepKind: "direct",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelA" },
+          requestedAt: DateTime.makeUnsafe(t0 + 20 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 20 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 20 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 20 * min + 5_000),
+        } as never,
+      ],
+      attempts: [
+        {
+          id: attPlan,
+          runId: planRunId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0),
+          completedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+          // Frozen invocation snapshot: premium + CNY connection rate even though current settings differ!
+          tierClassAtInvocation: "premium",
+          billingModeAtInvocation: "pay_as_you_go",
+          billingAccountIdAtInvocation: "acct-frozen",
+          connectionRateSnapshot: {
+            currency: CNY,
+            inputCostPerMillionTokens: 1_000,
+            outputCostPerMillionTokens: 2_000,
+            rateVersion: "frozen-v1",
+          },
+        } as never,
+        {
+          id: attInt,
+          runId: integrateRunId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 8 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 10 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+        } as never,
+        {
+          id: attRework,
+          runId: reworkRunId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 10 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 12 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+        } as never,
+        {
+          id: attCancelled,
+          runId: cancelledRunId,
+          attemptOrdinal: 1,
+          status: "cancelled",
+          startedAt: DateTime.makeUnsafe(t0 + 20 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 20 * min + 5_000),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelA" },
+        } as never,
+      ],
+      providerThreads: [
+        { id: ptRoot, driver: "codex", nativeThreadRef: { nativeId: "sess-root-12m" } } as never,
+      ],
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("turn:plan"),
+          providerThreadId: ptRoot,
+          runAttemptId: attPlan,
+          ordinal: 1,
+          startedAt: DateTime.makeUnsafe(t0),
+          completedAt: DateTime.makeUnsafe(t0 + 2 * min),
+        } as never,
+        {
+          id: ProviderTurnId.make("turn:cancelled"),
+          providerThreadId: ptRoot,
+          runAttemptId: attCancelled,
+          ordinal: 2,
+          status: "cancelled",
+          startedAt: DateTime.makeUnsafe(t0 + 20 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 20 * min + 5_000),
+        } as never,
+      ],
+      subagents: [
+        {
+          id: "sub-1",
+          runId: planRunId,
+          childThreadId: branch1ThreadId,
+          coordinatorTaskId: "task:12m",
+        } as never,
+        {
+          id: "sub-2",
+          runId: planRunId,
+          childThreadId: branch2ThreadId,
+          coordinatorTaskId: "task:12m",
+        } as never,
+      ],
+      nodes: [],
+      runtimeRequests: [],
+    };
+
+    const branch1Entry: FamilyThreadAccountingRecords = {
+      thread: {
+        id: branch1ThreadId,
+        title: "Branch 1",
+        createdAt: DateTime.makeUnsafe(t0 + 2 * min),
+        coordinatorMode: undefined,
+        lineage: { rootThreadId: ROOT_THREAD_ID, parentThreadId: ROOT_THREAD_ID } as never,
+      },
+      runs: [
+        {
+          id: b1RunId,
+          ordinal: 1,
+          status: "completed",
+          coordinatorTaskId: "task:12m",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelB" },
+          requestedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 6 * min),
+        } as never,
+      ],
+      attempts: [
+        {
+          id: attB1,
+          runId: b1RunId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 6 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelB" },
+        } as never,
+      ],
+      providerThreads: [
+        { id: ptB1, driver: "codex", nativeThreadRef: { nativeId: "sess-b1" } } as never,
+      ],
+      providerTurns: [],
+      subagents: [],
+      nodes: [],
+      runtimeRequests: [],
+    };
+
+    const branch2Entry: FamilyThreadAccountingRecords = {
+      thread: {
+        id: branch2ThreadId,
+        title: "Branch 2",
+        createdAt: DateTime.makeUnsafe(t0 + 2 * min),
+        coordinatorMode: undefined,
+        lineage: { rootThreadId: ROOT_THREAD_ID, parentThreadId: ROOT_THREAD_ID } as never,
+      },
+      runs: [
+        {
+          id: b2RunId,
+          ordinal: 1,
+          status: "completed",
+          coordinatorTaskId: "task:12m",
+          modelSelection: { instanceId: INSTANCE_ID, model: "modelB" },
+          requestedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          startedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          workStartedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 8 * min),
+        } as never,
+      ],
+      attempts: [
+        {
+          id: attB2,
+          runId: b2RunId,
+          attemptOrdinal: 1,
+          status: "completed",
+          startedAt: DateTime.makeUnsafe(t0 + 2 * min),
+          completedAt: DateTime.makeUnsafe(t0 + 8 * min),
+          dispatchedTarget: { instanceId: INSTANCE_ID, model: "modelB" },
+        } as never,
+      ],
+      providerThreads: [
+        { id: ptB2, driver: "codex", nativeThreadRef: { nativeId: "sess-b2" } } as never,
+      ],
+      providerTurns: [],
+      subagents: [],
+      nodes: [],
+      runtimeRequests: [],
+    };
+
+    const transcriptRecords: ReadonlyArray<UsageRecord> = [
+      // Plan record matched to attPlan -> uses frozen invocation tier ("premium") + frozen CNY rate (¥1.00 + ¥0.20 = ¥1.20)!
+      {
+        provider: "codex",
+        sessionId: "sess-root-12m",
+        model: "modelA",
+        timestampMs: t0 + 1 * min,
+        dedupeKey: "req-plan-1",
+        totals: {
+          uncachedInputTokens: 1_000,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 100,
+          reasoningTokens: 0,
+        },
+        speed: "standard",
+        reportedCostUsd: null,
+      },
+      // Post-cancel delayed transcript record arriving 30s after cancellation -> Priority 4 attributes to task:cancelled!
+      {
+        provider: "codex",
+        sessionId: "sess-root-12m",
+        model: "modelA",
+        timestampMs: t0 + 20 * min + 35_000,
+        dedupeKey: "req-post-cancel-flush",
+        totals: {
+          uncachedInputTokens: 400,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 100,
+          reasoningTokens: 0,
+        },
+        speed: "standard",
+        reportedCostUsd: 0.05,
+      },
+    ];
+
+    // Even if current settings reclassify modelA as "economy" with a different rate, frozen snapshot on attPlan wins!
+    const mutatedLaterSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorModelProfiles: {
+        [`${INSTANCE_ID}:modelA`]: {
+          providerInstanceId: INSTANCE_ID,
+          model: "modelA",
+          tierClass: "economy" as const,
+          allowedRoles: ["execute" as const],
+          reviewOnly: false,
+          billingMode: "pay_as_you_go" as const,
+          rate: {
+            currency: USD,
+            inputCostPerMillionTokens: 99,
+            outputCostPerMillionTokens: 99,
+            rateVersion: "later-mutated",
+          },
+        },
+      },
+    };
+
+    const summary = buildFamilyTaskAccounting({
+      rootThreadId: ROOT_THREAD_ID,
+      familyThreads: [rootEntry, branch1Entry, branch2Entry],
+      transcriptRecords,
+      settings: mutatedLaterSettings,
+      providers: [PROVIDER],
+      rateTable: EMPTY_RATES,
+      priceOverrides: EMPTY_RATES,
+      modelAliases: new Map(),
+      nowMs: t0 + 25 * min,
+    });
+
+    const task12m = summary.tasks.find((task) => task.taskId === "task:12m")!;
+    const taskCancelled = summary.tasks.find((task) => task.taskId === "task:cancelled")!;
+
+    expect(task12m.duration.endToEndMs).toBe(12 * min);
+    expect(task12m.duration.criticalPathMs).toBe(12 * min);
+    expect(task12m.subtaskCount).toBe(2);
+    expect(task12m.premiumTokens.totalTokens).toBe(1_100);
+    expect(task12m.cost.apiAndOverageByCurrency).toEqual([{ currency: CNY, amount: 1.2 }]);
+    expect(task12m.cost.rateVersions).toEqual(["frozen-v1"]);
+
+    // Post-cancel delayed arrival attributed cleanly to task:cancelled with terminalState "cancelled".
+    expect(taskCancelled.duration.terminalState).toBe("cancelled");
+    expect(taskCancelled.allTokens.totalTokens).toBe(500);
+    expect(taskCancelled.cost.apiAndOverageByCurrency).toEqual([{ currency: USD, amount: 0.05 }]);
+  });
 });

@@ -57,6 +57,7 @@ import {
   ModelTargetOrigin,
   ThreadCoordinatorMode,
 } from "./coordinator.ts";
+import { ConnectionModelRateSnapshot, ModelTierClass } from "./usageAccounting.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -993,6 +994,13 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
   expectedTargetSource: Schema.optional(ModelTargetOrigin),
   dispatchedTarget: Schema.optional(ModelSelection),
   modelEvidence: Schema.optional(AttemptModelEvidence),
+  /** Invocation-time model tier and channel rate snapshots so later settings edits do not rewrite history. */
+  tierClassAtInvocation: Schema.optional(ModelTierClass),
+  billingModeAtInvocation: Schema.optional(
+    Schema.Literals(["subscription", "pay_as_you_go", "hybrid", "unknown"]),
+  ),
+  billingAccountIdAtInvocation: Schema.optional(TrimmedNonEmptyString),
+  connectionRateSnapshot: Schema.optional(ConnectionModelRateSnapshot),
 });
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 

@@ -33,6 +33,7 @@ import {
   buildBillingPeriodActualLedger,
   buildTaskAccountingLedger,
   normalizeExclusiveTokens,
+  priceFromConnectionRate,
   type RawTokenInput,
   type SubscriptionShareObservationInput,
   type TaskUsageObservationInput,
@@ -410,8 +411,9 @@ export function buildFamilyTaskAccounting(
     rawRootStrategy === "legacy" ? "background_split" : rawRootStrategy;
   const billingPlansList = Object.values(settings.usageBillingPlans);
 
-  // Map child thread IDs to parent-level coordinatorTaskId when a legacy child run omits it.
+  // Map child thread IDs to parent-level coordinatorTaskId and spawning parent run ID.
   const inferredTaskIdByThreadId = new Map<ThreadId, string>();
+  const parentRunIdByChildThreadId = new Map<ThreadId, RunId>();
   const runTaskIdByRunId = new Map<RunId, string>();
   for (const entry of familyThreads) {
     for (const run of entry.runs) {
@@ -423,6 +425,9 @@ export function buildFamilyTaskAccounting(
   for (const entry of familyThreads) {
     for (const subagent of entry.subagents) {
       if (!subagent.childThreadId) continue;
+      if (subagent.runId) {
+        parentRunIdByChildThreadId.set(subagent.childThreadId, subagent.runId);
+      }
       const taskId =
         subagent.coordinatorTaskId ??
         (subagent.runId ? runTaskIdByRunId.get(subagent.runId) : undefined);
@@ -487,6 +492,7 @@ export function buildFamilyTaskAccounting(
           return {
             turn,
             attemptId: turn.runAttemptId!,
+            attemptStatus: attempt?.status ?? turn.status,
             nativeTurnId,
             startMs,
             endMs,
@@ -539,6 +545,28 @@ export function buildFamilyTaskAccounting(
           } else if (slackMatches.length > 1) {
             unattributedRecordCount += 1;
             continue;
+          }
+        }
+
+        // Priority 4: Post-cancel / post-failure delayed transcript flush (up to 60s) when no
+        // subsequent turn on this provider thread started before the record arrived.
+        if (matched === undefined) {
+          const postTerminalMatches = turnsForThread.filter((window, index) => {
+            if (
+              window.attemptStatus !== "cancelled" &&
+              window.attemptStatus !== "interrupted" &&
+              window.attemptStatus !== "failed"
+            ) {
+              return false;
+            }
+            if (record.timestampMs <= window.endMs || record.timestampMs > window.endMs + 60_000) {
+              return false;
+            }
+            const nextWindow = turnsForThread[index + 1];
+            return nextWindow === undefined || record.timestampMs < nextWindow.startMs;
+          });
+          if (postTerminalMatches.length === 1) {
+            matched = postTerminalMatches[0];
           }
         }
 
@@ -631,6 +659,8 @@ export function buildFamilyTaskAccounting(
     let previousModelKey: string | null = null;
     let previousRootSpanId: string | null = null;
     const lastSpanIdByThreadId = new Map<ThreadId, string>();
+    const lastSpanIdByRunId = new Map<RunId, string>();
+    const completedChildSpans: Array<{ readonly spanId: string; readonly endedAtMs: number }> = [];
 
     for (const { thread, entry, run, isRootThread } of orderedTaskRuns) {
       if (!isRootThread) {
@@ -684,17 +714,52 @@ export function buildFamilyTaskAccounting(
       waitSpans.sort((left, right) => left.start - right.start);
       let cursor = runStartMs;
       let segmentIndex = 0;
-      let prevSpanInRun: string | null = isRootThread
-        ? previousRootSpanId
-        : (lastSpanIdByThreadId.get(thread.id) ?? null);
+      const spawningParentRunId = !isRootThread
+        ? parentRunIdByChildThreadId.get(thread.id)
+        : undefined;
+      const initialDeps: Array<string> = [];
+      if (isRootThread) {
+        if (previousRootSpanId !== null) initialDeps.push(previousRootSpanId);
+        for (const childSpan of completedChildSpans) {
+          if (childSpan.endedAtMs <= runStartMs) {
+            initialDeps.push(childSpan.spanId);
+          }
+        }
+      } else {
+        const existingChildSpan = lastSpanIdByThreadId.get(thread.id);
+        if (existingChildSpan !== undefined) {
+          initialDeps.push(existingChildSpan);
+        } else {
+          const parentSpan =
+            (spawningParentRunId !== undefined
+              ? lastSpanIdByRunId.get(spawningParentRunId)
+              : undefined) ?? previousRootSpanId;
+          if (parentSpan !== null) initialDeps.push(parentSpan);
+        }
+      }
+
+      let prevSpanInRun: string | null = null;
+      let firstSpanInRun = true;
 
       const pushChainedSpan = (
         span: Omit<TimelinePhaseSpanInput, "parentSpanId" | "dependsOn">,
       ) => {
-        timelineSpans.push({
-          ...span,
-          ...(prevSpanInRun === null ? {} : { parentSpanId: prevSpanInRun }),
-        });
+        if (firstSpanInRun) {
+          timelineSpans.push({
+            ...span,
+            ...(initialDeps.length === 1
+              ? { parentSpanId: initialDeps[0]! }
+              : initialDeps.length > 1
+                ? { dependsOn: [...new Set(initialDeps)] }
+                : {}),
+          });
+          firstSpanInRun = false;
+        } else {
+          timelineSpans.push({
+            ...span,
+            ...(prevSpanInRun === null ? {} : { parentSpanId: prevSpanInRun }),
+          });
+        }
         prevSpanInRun = span.id;
       };
 
@@ -725,8 +790,11 @@ export function buildFamilyTaskAccounting(
       }
       if (prevSpanInRun !== null) {
         lastSpanIdByThreadId.set(thread.id, prevSpanInRun);
+        lastSpanIdByRunId.set(run.id, prevSpanInRun);
         if (isRootThread) {
           previousRootSpanId = prevSpanInRun;
+        } else {
+          completedChildSpans.push({ spanId: prevSpanInRun, endedAtMs: runEndMs });
         }
       }
 
@@ -897,6 +965,16 @@ export function buildFamilyTaskAccounting(
               group.reportedCostUsd !== null
                 ? { currency: "USD" as CurrencyCode, amount: group.reportedCostUsd }
                 : null;
+            const canonicalDispatched = canonicalizeObservedModel(dispatchedTarget.model, {
+              providerInstanceId: dispatchedTarget.instanceId,
+              modelAliases: input.modelAliases,
+              providers,
+            }).canonicalModel;
+            // Reuse invocation-time frozen tier/rate snapshot only when observed model matches dispatched model;
+            // if the provider substituted a different model, classify and price according to observed execution.
+            const observedMatchesDispatched =
+              observedModel !== null &&
+              observedModel.toLowerCase() === canonicalDispatched.toLowerCase();
             observations.push({
               id: `${attempt.id}:tx:${groupIndex++}`,
               ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
@@ -917,8 +995,21 @@ export function buildFamilyTaskAccounting(
                     ? "late_usage_backfill"
                     : "provider_usage_record"
                   : (evidence?.observationSource ?? "unknown"),
-              billingMode: billing.billingMode,
-              billingAccountId: billing.billingAccountId,
+              ...(observedMatchesDispatched && attempt.tierClassAtInvocation !== undefined
+                ? { tierClassAtInvocation: attempt.tierClassAtInvocation }
+                : {}),
+              billingMode:
+                observedMatchesDispatched &&
+                attempt.billingModeAtInvocation !== undefined &&
+                attempt.billingModeAtInvocation !== "unknown"
+                  ? attempt.billingModeAtInvocation
+                  : billing.billingMode,
+              billingAccountId:
+                (observedMatchesDispatched ? attempt.billingAccountIdAtInvocation : undefined) ??
+                billing.billingAccountId,
+              ...(observedMatchesDispatched && attempt.connectionRateSnapshot !== undefined
+                ? { connectionRateSnapshot: attempt.connectionRateSnapshot }
+                : {}),
               nativeRequestId: group.firstDedupeKey,
               dedupeKey: `${attempt.id}:${group.observedRaw ?? "unknown"}:${group.billingProvider ?? ""}`,
               tokens: {
@@ -1000,6 +1091,15 @@ export function buildFamilyTaskAccounting(
               })
             : null;
 
+        const canonicalDispatchedFallback = canonicalizeObservedModel(dispatchedTarget.model, {
+          providerInstanceId: dispatchedTarget.instanceId,
+          modelAliases: input.modelAliases,
+          providers,
+        }).canonicalModel;
+        const observedMatchesDispatchedFallback =
+          observedModel !== null &&
+          observedModel.toLowerCase() === canonicalDispatchedFallback.toLowerCase();
+
         observations.push({
           id: `${attempt.id}:turn`,
           ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
@@ -1015,8 +1115,22 @@ export function buildFamilyTaskAccounting(
           observedModel,
           observedRawModel: evidence?.observedRawModel ?? null,
           observationSource: evidence?.observationSource ?? "unknown",
-          billingMode: billing.billingMode,
-          billingAccountId: billing.billingAccountId,
+          ...(observedMatchesDispatchedFallback && attempt.tierClassAtInvocation !== undefined
+            ? { tierClassAtInvocation: attempt.tierClassAtInvocation }
+            : {}),
+          billingMode:
+            observedMatchesDispatchedFallback &&
+            attempt.billingModeAtInvocation !== undefined &&
+            attempt.billingModeAtInvocation !== "unknown"
+              ? attempt.billingModeAtInvocation
+              : billing.billingMode,
+          billingAccountId:
+            (observedMatchesDispatchedFallback
+              ? attempt.billingAccountIdAtInvocation
+              : undefined) ?? billing.billingAccountId,
+          ...(observedMatchesDispatchedFallback && attempt.connectionRateSnapshot !== undefined
+            ? { connectionRateSnapshot: attempt.connectionRateSnapshot }
+            : {}),
           nativeRequestId: null,
           dedupeKey: `${attempt.id}:turn`,
           tokens: fallbackTokens,
@@ -1108,6 +1222,7 @@ export function buildEnvironmentBillingPeriodActuals(input: {
   readonly buckets: ReadonlyArray<UsageBucket>;
   readonly actualChargeRecords?: ReadonlyArray<UsageRecord> | undefined;
   readonly settings?: ServerSettings | undefined;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
 }): TaskAccountingSummary {
   let publicApiEquivalentUsd = 0;
   let hasPublicApiEquivalent = false;
@@ -1130,6 +1245,15 @@ export function buildEnvironmentBillingPeriodActuals(input: {
   if (input.actualChargeRecords && input.actualChargeRecords.length > 0) {
     const deduped = deduplicateTranscriptRecords(input.actualChargeRecords);
     const profiles = Object.values(input.settings?.coordinatorModelProfiles ?? {});
+    const providerDriverByInstanceId = new Map<ProviderInstanceId, string>(
+      (input.providers ?? []).map((provider) => [
+        provider.instanceId,
+        usageProviderForDriver(provider.driver),
+      ]),
+    );
+    const subscriptionInstanceIds = new Set<ProviderInstanceId>(
+      input.billingPlans.flatMap((plan) => plan.providerInstanceIds),
+    );
     for (const record of deduped) {
       if (
         record.reportedCostUsd !== null &&
@@ -1148,13 +1272,42 @@ export function buildEnvironmentBillingPeriodActuals(input: {
         });
         continue;
       }
+      const billingHint = record.billingProvider?.toLowerCase();
+      if (
+        billingHint !== undefined &&
+        (billingHint.includes("sub") ||
+          billingHint.includes("oauth") ||
+          billingHint.includes("plan"))
+      ) {
+        // Never price subscription-tagged transcript records via pay-as-you-go API rates.
+        continue;
+      }
       if (profiles.length > 0) {
-        const matchedProfile = profiles.find(
+        const providerMatches = (profile: CoordinatorModelProfile): boolean => {
+          const driver = providerDriverByInstanceId.get(profile.providerInstanceId);
+          if (driver !== undefined) {
+            return driver === record.provider;
+          }
+          // Without a provider catalog, allow exact model matches on non-subscription profiles
+          // only when the instance ID resembles the usage provider or exact model matches unambiguously.
+          const inst = profile.providerInstanceId.toLowerCase();
+          return (
+            inst === record.provider ||
+            inst.startsWith(`${record.provider}-`) ||
+            inst.startsWith(`${record.provider}:`)
+          );
+        };
+        const candidateProfiles = profiles.filter(
           (profile) =>
             profile.billingMode !== "subscription" &&
+            !subscriptionInstanceIds.has(profile.providerInstanceId) &&
             profile.rate !== undefined &&
-            (profile.model === "*" || profile.model.toLowerCase() === record.model.toLowerCase()),
+            providerMatches(profile),
         );
+        const matchedProfile =
+          candidateProfiles.find(
+            (profile) => profile.model.toLowerCase() === record.model.toLowerCase(),
+          ) ?? candidateProfiles.find((profile) => profile.model === "*");
         if (matchedProfile?.rate !== undefined) {
           const tokens = normalizeExclusiveTokens({
             uncachedInputTokens: record.totals.uncachedInputTokens,
@@ -1164,23 +1317,18 @@ export function buildEnvironmentBillingPeriodActuals(input: {
             outputTokens: record.totals.outputTokens,
             reasoningTokens: record.totals.reasoningTokens,
           });
-          const rate = matchedProfile.rate;
-          const cacheWrite1h = record.cacheCreation1hTokens ?? 0;
-          const regularCacheWrite = Math.max(0, tokens.cacheCreationTokens - cacheWrite1h);
-          const amount =
-            (tokens.uncachedInputTokens / 1_000_000) * rate.inputCostPerMillionTokens +
-            (tokens.outputTokens / 1_000_000) * rate.outputCostPerMillionTokens +
-            (tokens.cachedInputTokens / 1_000_000) * (rate.cacheReadCostPerMillionTokens ?? 0) +
-            (regularCacheWrite / 1_000_000) * (rate.cacheWriteCostPerMillionTokens ?? 0) +
-            (cacheWrite1h / 1_000_000) *
-              (rate.cacheWrite1hCostPerMillionTokens ?? rate.cacheWriteCostPerMillionTokens ?? 0);
-          if (amount > 0) {
+          const priced = priceFromConnectionRate(
+            tokens,
+            record.cacheCreation1hTokens ?? 0,
+            matchedProfile.rate,
+          );
+          if (priced.amount > 0) {
             const billingAccountId =
               matchedProfile.billingAccountId ?? `api:${matchedProfile.providerInstanceId}`;
             extraApiSpendByAccount.push({
               billingAccountId,
               label: billingAccountId,
-              amount: { currency: rate.currency, amount },
+              amount: priced,
               timestampMs: record.timestampMs,
               status: "estimated",
               reason: "connection_rate_estimate",

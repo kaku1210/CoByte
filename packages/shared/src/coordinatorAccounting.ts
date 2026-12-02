@@ -159,6 +159,8 @@ export interface TaskUsageObservationInput {
   readonly coveredObservationIds?: ReadonlyArray<string> | undefined;
   /** When true, multi-source overlap could not be proven mutually exclusive; listed separately. */
   readonly overlapAmbiguous?: boolean | undefined;
+  /** When true, represents a manual ledger/invoice backfill that supersedes provisional estimates on the same dedupeKey. */
+  readonly isBackfill?: boolean | undefined;
   readonly tokens: RawTokenInput;
   readonly reportedCost?: CurrencyAmount | null | undefined;
   readonly publicApiEquivalentUsd?: number | null | undefined;
@@ -312,7 +314,64 @@ export function classifyModelTierForAccounting(input: {
   };
 }
 
-function priceFromConnectionRate(
+export interface InvocationAccountingSnapshot {
+  readonly tierClassAtInvocation?: ModelTierClass | undefined;
+  readonly billingModeAtInvocation?:
+    | "subscription"
+    | "pay_as_you_go"
+    | "hybrid"
+    | "unknown"
+    | undefined;
+  readonly billingAccountIdAtInvocation?: string | undefined;
+  readonly connectionRateSnapshot?: ConnectionModelRateSnapshot | undefined;
+}
+
+/**
+ * Freezes invocation-time model tier classification and connection rate pricing from active settings
+ * when a run attempt starts so later settings edits do not rewrite historical task ledgers.
+ */
+export function captureInvocationAccountingSnapshot(input: {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly modelProfiles?: Readonly<Record<string, CoordinatorModelProfile>> | undefined;
+  readonly billingPlans?: ReadonlyArray<BillingCyclePlanRecord> | undefined;
+  readonly timestampMs?: number | null | undefined;
+}): InvocationAccountingSnapshot {
+  const profile = lookupModelProfile(input.providerInstanceId, input.model, input.modelProfiles);
+  const tierResult = classifyModelTierForAccounting({
+    providerInstanceId: input.providerInstanceId,
+    observedModel: input.model,
+    observationSource: "provider_turn_receipt",
+    modelProfiles: input.modelProfiles,
+  });
+  const matchingPlan = (input.billingPlans ?? []).find((plan) => {
+    if (!plan.providerInstanceIds.includes(input.providerInstanceId)) return false;
+    if (input.timestampMs == null) return true;
+    const start = Date.parse(plan.periodStart);
+    const end = Date.parse(plan.periodEnd);
+    return (
+      Number.isFinite(start) &&
+      Number.isFinite(end) &&
+      input.timestampMs >= start &&
+      input.timestampMs <= end
+    );
+  });
+  const billingAccountId = profile?.billingAccountId ?? matchingPlan?.billingAccountId;
+  const billingMode =
+    profile !== undefined && profile.billingMode !== "unknown"
+      ? profile.billingMode
+      : matchingPlan !== undefined
+        ? "subscription"
+        : undefined;
+  return {
+    ...(tierResult.tier === "unknown" ? {} : { tierClassAtInvocation: tierResult.tier }),
+    ...(billingMode === undefined ? {} : { billingModeAtInvocation: billingMode }),
+    ...(billingAccountId === undefined ? {} : { billingAccountIdAtInvocation: billingAccountId }),
+    ...(profile?.rate === undefined ? {} : { connectionRateSnapshot: profile.rate }),
+  };
+}
+
+export function priceFromConnectionRate(
   tokens: ExclusiveTokenBreakdown,
   cacheCreation1hTokens: number,
   rate: ConnectionModelRateSnapshot,
@@ -462,8 +521,13 @@ export function buildTaskAccountingLedger(
   let unreconciledOverlapTokens = 0;
   let parentSummaryCoveredCount = 0;
 
+  const isVerifiedSource = (source: ModelObservationSource): boolean =>
+    source === "provider_turn_receipt" ||
+    source === "provider_usage_record" ||
+    source === "late_usage_backfill";
+
   interface MergedObservation {
-    readonly observation: TaskUsageObservationInput;
+    observation: TaskUsageObservationInput;
     tokens: ExclusiveTokenBreakdown;
     cacheCreation1hTokens: number;
     reportedCost: CurrencyAmount | null;
@@ -495,9 +559,45 @@ export function buildTaskAccountingLedger(
         duplicatesDropped += 1;
         existing.tokens = maxExclusiveTokens(existing.tokens, normalized);
         existing.cacheCreation1hTokens = Math.max(existing.cacheCreation1hTokens, cache1h);
+        // Upgrade observation identity/status when a terminal replay or late backfill supersedes
+        // an earlier streaming snapshot with unverified model identity or incomplete status.
+        const existingVerified =
+          existing.observation.observedModel !== null &&
+          isVerifiedSource(existing.observation.observationSource);
+        const incomingVerified =
+          obs.observedModel !== null && isVerifiedSource(obs.observationSource);
+        const upgradesModelIdentity = !existingVerified && incomingVerified;
+        const upgradesTerminalState =
+          existing.observation.status === "running" && obs.status !== "running";
+        if (upgradesModelIdentity || upgradesTerminalState || obs.isBackfill === true) {
+          existing.observation = {
+            ...existing.observation,
+            ...(incomingVerified
+              ? {
+                  observedModel: obs.observedModel,
+                  observedRawModel: obs.observedRawModel ?? obs.observedModel,
+                  observationSource: obs.observationSource,
+                }
+              : {}),
+            ...(obs.tierClassAtInvocation !== undefined && obs.tierClassAtInvocation !== "unknown"
+              ? { tierClassAtInvocation: obs.tierClassAtInvocation }
+              : {}),
+            ...(obs.connectionRateSnapshot != null
+              ? { connectionRateSnapshot: obs.connectionRateSnapshot }
+              : {}),
+            ...(obs.completedAtMs != null &&
+            (existing.observation.completedAtMs == null ||
+              obs.completedAtMs > existing.observation.completedAtMs)
+              ? { completedAtMs: obs.completedAtMs }
+              : {}),
+            ...(upgradesTerminalState ? { status: obs.status } : {}),
+            ...(obs.evidence !== undefined ? { evidence: obs.evidence } : {}),
+          };
+        }
         if (
           obs.reportedCost != null &&
-          (existing.reportedCost === null ||
+          (obs.isBackfill === true ||
+            existing.reportedCost === null ||
             (existing.reportedCost.currency === obs.reportedCost.currency &&
               obs.reportedCost.amount > existing.reportedCost.amount))
         ) {
@@ -635,7 +735,7 @@ export function buildTaskAccountingLedger(
       attemptCostSource = "provider_reported";
       costSources.add("provider_reported");
       addCurrencyAmount(apiAndOverageMap, attemptCostAmount);
-    } else if (connectionRate !== null) {
+    } else if (connectionRate !== null && item.tokens.totalTokens > 0) {
       attemptCostAmount = priceFromConnectionRate(
         item.tokens,
         item.cacheCreation1hTokens,

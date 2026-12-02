@@ -13685,5 +13685,7 @@
   "2d188a6140eff16f": "Wartezeit auf Nutzer",
   "feb32f65db4a31eb": "Kritischer Pfad",
   "fa176d412604d2ef": "Unteraufgaben / Nacharbeit",
-  "44b1e05fa115937a": "Modellnachweise pro Versuch ({count})"
+  "44b1e05fa115937a": "Modellnachweise pro Versuch ({count})",
+  "e72b722638b8950c": "API / Mehrverbrauch",
+  "14ef46a8e46932ff": "Abo-Anteil"
 }

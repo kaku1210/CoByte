@@ -390,6 +390,8 @@ export const ThreadCoordinatorMode = Schema.Struct({
   switchReceipt: Schema.optional(Schema.NullOr(CoordinatorSwitchReceipt)),
   reviewSettings: Schema.optional(CoordinatorReviewSettings),
   latestReview: Schema.optional(Schema.NullOr(CoordinatorReviewRecord)),
+  /** Bounded review history preserving prior plan/delivery review passes and rework findings. */
+  reviewHistory: Schema.optional(Schema.Array(CoordinatorReviewRecord)),
   routeHistory: Schema.optional(Schema.Array(CoordinatorRouteDecision)),
 });
 export type ThreadCoordinatorMode = typeof ThreadCoordinatorMode.Type;

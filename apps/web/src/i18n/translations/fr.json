@@ -13683,5 +13683,7 @@
   "2d188a6140eff16f": "Attente humaine",
   "feb32f65db4a31eb": "Chemin critique",
   "fa176d412604d2ef": "Sous-tâches / reprises",
-  "44b1e05fa115937a": "Preuves de modèle par tentative ({count})"
+  "44b1e05fa115937a": "Preuves de modèle par tentative ({count})",
+  "e72b722638b8950c": "API / dépassement",
+  "14ef46a8e46932ff": "Allocation d'abonnement"
 }

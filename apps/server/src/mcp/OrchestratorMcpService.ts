@@ -2117,18 +2117,25 @@ const make = Effect.gen(function* () {
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
+    if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, model);
+    const advertised = advertisedModel(provider, model);
+    const canonicalModel = advertised?.slug ?? model;
     if (
       input.role !== "review" &&
       settings !== undefined &&
-      isReviewOnlyModelTarget(settings, { instanceId, model }, reviewOnlyInstanceIds)
+      (isReviewOnlyModelTarget(settings, { instanceId, model }, reviewOnlyInstanceIds) ||
+        (canonicalModel !== model &&
+          isReviewOnlyModelTarget(
+            settings,
+            { instanceId, model: canonicalModel },
+            reviewOnlyInstanceIds,
+          )))
     ) {
       return yield* failure(
         "invalid_request",
-        `Model "${instanceId}/${model}" is reserved for independent review and cannot run routine execution tasks.`,
+        `Model "${instanceId}/${canonicalModel}" is reserved for independent review and cannot run routine execution tasks.`,
       );
     }
-    if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, model);
-    const advertised = advertisedModel(provider, model);
     const descriptors = advertised?.capabilities?.optionDescriptors;
     const requestedOptions = yield* validateModelOptions(provider, model, input.target?.options);
 
@@ -3604,7 +3611,12 @@ const make = Effect.gen(function* () {
               ...(coordinatorTaskId === undefined ? {} : { coordinatorTaskId }),
               ...(coordinatorStageId === undefined ? {} : { coordinatorStageId }),
               ...(coordinatorRoute === undefined ? {} : { coordinatorRoute }),
-              coordinatorStepKind: "delegate",
+              coordinatorStepKind:
+                input.role === "review"
+                  ? parent.thread.interactionMode === "plan"
+                    ? "review_plan"
+                    : "review_delivery"
+                  : "delegate",
               expectedTarget: target.expectedTarget,
               expectedTargetSource: target.expectedTargetSource,
               // Async delegations wake the parent on every child terminal; wait

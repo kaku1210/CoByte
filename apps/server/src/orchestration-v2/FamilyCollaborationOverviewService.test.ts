@@ -866,27 +866,38 @@ describe("FamilyCollaborationOverviewService (Phase 2)", () => {
         const l0Node = overview.nodes.find((node) => node.threadId === l0Id);
         const l1Node = overview.nodes.find((node) => node.threadId === l1LeadId);
 
-        assert.deepEqual(l0Node?.coordinatorMode, {
-          enabled: true,
-          templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-          tierModelOverrides: {
-            L1: { instanceId, model: "gpt-5.4-mini" },
-          },
+        assert.strictEqual(l0Node?.coordinatorMode?.enabled, true);
+        assert.strictEqual(
+          l0Node?.coordinatorMode?.templateId,
+          GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+        );
+        assert.strictEqual(l0Node?.coordinatorMode?.strategy, undefined);
+        assert.strictEqual(l0Node?.coordinatorMode?.activeRoute, "background_split");
+        assert.strictEqual(l0Node?.coordinatorMode?.switchReceipt?.status, "adopted");
+        assert.deepEqual(l0Node?.coordinatorMode?.tierModelOverrides, {
+          L1: { instanceId, model: "gpt-5.4-mini" },
         });
-        assert.deepEqual(l1Node?.coordinatorMode, {
-          enabled: true,
-          templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-          tierModelOverrides: {
-            L2: { instanceId, model: "gpt-5.4-nano" },
-          },
+        assert.strictEqual(l1Node?.coordinatorMode?.enabled, true);
+        assert.strictEqual(
+          l1Node?.coordinatorMode?.templateId,
+          GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+        );
+        assert.strictEqual(l1Node?.coordinatorMode?.strategy, undefined);
+        assert.strictEqual(l1Node?.coordinatorMode?.activeRoute, "background_split");
+        assert.strictEqual(l1Node?.coordinatorMode?.switchReceipt?.status, "adopted");
+        assert.deepEqual(l1Node?.coordinatorMode?.tierModelOverrides, {
+          L2: { instanceId, model: "gpt-5.4-nano" },
         });
 
         const digest = overview.summary?.markdownDigest ?? "";
         assert.include(digest, "Coordinators: L0=1, L1 Sub-Coordinators=1");
-        assert.include(digest, "[Coordinator:general-batch | overrides: L1=codex/gpt-5.4-mini]");
         assert.include(
           digest,
-          "[Sub-Coordinator:general-batch | overrides: L2=codex/gpt-5.4-nano]",
+          "[Coordinator:general-batch | route=background_split | overrides: L1=codex/gpt-5.4-mini]",
+        );
+        assert.include(
+          digest,
+          "[Sub-Coordinator:general-batch | route=background_split | overrides: L2=codex/gpt-5.4-nano]",
         );
       }).pipe(Effect.provide(layer));
     },

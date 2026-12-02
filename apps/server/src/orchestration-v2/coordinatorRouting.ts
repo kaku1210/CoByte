@@ -27,8 +27,10 @@ import {
   type OrchestrationV2TurnItem,
   type ProviderInteractionMode,
   type RunId,
+  type ServerSettings,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import { resolveCoordinatorSwitchPresetInstruction } from "@cobyte/shared/coordinatorSwitchInstructions";
 import * as DateTime from "effect/DateTime";
 
@@ -58,6 +60,7 @@ const CONTINUATION_STEP_KINDS = new Set<CoordinatorStepKind>([
 ]);
 
 const MAX_ROUTE_HISTORY = 24;
+const MAX_REVIEW_HISTORY = 16;
 
 function hasInProgressToolCall(turnItems: ReadonlyArray<OrchestrationV2TurnItem>): boolean {
   return turnItems.some(
@@ -172,10 +175,30 @@ export function buildCoordinatorRunMetadata(input: {
 export function buildInitialAttemptTargetFields(input: {
   readonly modelSelection: ModelSelection;
   readonly metadata: CoordinatorRunMetadata;
+  readonly settings?:
+    | Pick<ServerSettings, "coordinatorModelProfiles" | "usageBillingPlans">
+    | undefined;
+  readonly timestampMs?: number | null | undefined;
 }): Pick<
   OrchestrationV2RunAttempt,
-  "expectedTarget" | "expectedTargetSource" | "dispatchedTarget"
+  | "expectedTarget"
+  | "expectedTargetSource"
+  | "dispatchedTarget"
+  | "tierClassAtInvocation"
+  | "billingModeAtInvocation"
+  | "billingAccountIdAtInvocation"
+  | "connectionRateSnapshot"
 > {
+  const snapshot =
+    input.settings === undefined
+      ? undefined
+      : captureInvocationAccountingSnapshot({
+          providerInstanceId: input.modelSelection.instanceId,
+          model: input.modelSelection.model,
+          modelProfiles: input.settings.coordinatorModelProfiles,
+          billingPlans: Object.values(input.settings.usageBillingPlans),
+          timestampMs: input.timestampMs,
+        });
   return {
     ...(input.metadata.expectedTarget === undefined
       ? {}
@@ -184,6 +207,18 @@ export function buildInitialAttemptTargetFields(input: {
       ? {}
       : { expectedTargetSource: input.metadata.expectedTargetSource }),
     dispatchedTarget: input.modelSelection,
+    ...(snapshot?.tierClassAtInvocation === undefined
+      ? {}
+      : { tierClassAtInvocation: snapshot.tierClassAtInvocation }),
+    ...(snapshot?.billingModeAtInvocation === undefined
+      ? {}
+      : { billingModeAtInvocation: snapshot.billingModeAtInvocation }),
+    ...(snapshot?.billingAccountIdAtInvocation === undefined
+      ? {}
+      : { billingAccountIdAtInvocation: snapshot.billingAccountIdAtInvocation }),
+    ...(snapshot?.connectionRateSnapshot === undefined
+      ? {}
+      : { connectionRateSnapshot: snapshot.connectionRateSnapshot }),
   };
 }
 
@@ -270,6 +305,26 @@ export function evaluateCoordinatorModeSwitch(
     return {
       coordinatorMode: merged,
       switchReceipt: merged.switchReceipt ?? null,
+      steeringInstruction: null,
+    };
+  }
+
+  // Already in Normal chat (`off`) with no prior coordinator mode -> do not send a redundant steer.
+  if (
+    previousMode === null &&
+    nextMode !== null &&
+    nextMode.enabled === false &&
+    nextStrategy === "off"
+  ) {
+    return {
+      coordinatorMode: {
+        ...nextMode,
+        enabled: false,
+        strategy: "off",
+        policyVersion: 1,
+        preferredLocale: effectiveLocale,
+      },
+      switchReceipt: null,
       steeringInstruction: null,
     };
   }
@@ -366,13 +421,14 @@ export function evaluateCoordinatorModeSwitch(
         ? previousMode.activeRoute
         : defaultRouteForStrategy(nextStrategy);
 
+  const preserveLegacySemantics = rawNextStrategy === "legacy";
   const resolvedMode: ThreadCoordinatorMode = {
     ...previousMode,
     ...nextMode,
     enabled: baseEnabled,
     templateId:
       nextMode?.templateId ?? previousMode?.templateId ?? DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-    strategy: nextStrategy,
+    ...(preserveLegacySemantics ? { strategy: undefined } : { strategy: nextStrategy }),
     scope: nextMode?.scope ?? previousMode?.scope ?? "thread",
     source: nextMode?.source ?? "user_menu",
     policyVersion,
@@ -447,6 +503,8 @@ export function appendCoordinatorRouteDecision(input: {
   readonly source?: CoordinatorPolicySource | undefined;
   readonly stageId?: string | undefined;
   readonly handoffModelSelection?: ModelSelection | null | undefined;
+  readonly budgetConstraint?: string | null | undefined;
+  readonly deadlineConstraint?: string | null | undefined;
   readonly planAuthorizedOnly?: boolean | undefined;
   readonly now: DateTime.Utc;
 }): ThreadCoordinatorMode {
@@ -462,6 +520,10 @@ export function appendCoordinatorRouteDecision(input: {
     ...(input.handoffModelSelection === undefined
       ? {}
       : { handoffModelSelection: input.handoffModelSelection }),
+    ...(input.budgetConstraint === undefined ? {} : { budgetConstraint: input.budgetConstraint }),
+    ...(input.deadlineConstraint === undefined
+      ? {}
+      : { deadlineConstraint: input.deadlineConstraint }),
     ...(input.planAuthorizedOnly === undefined
       ? {}
       : { planAuthorizedOnly: input.planAuthorizedOnly }),
@@ -559,6 +621,7 @@ export interface EvaluateCoordinatorReviewActionInput {
   readonly status: CoordinatorReviewStatus;
   readonly verdictSummary: string;
   readonly blockingFindings?: ReadonlyArray<string> | undefined;
+  readonly missingEvidence?: ReadonlyArray<string> | undefined;
   readonly reviewerModelSelection?: ModelSelection | null | undefined;
   readonly reviewRunId?: string | undefined;
   readonly interactionMode: ProviderInteractionMode;
@@ -573,6 +636,19 @@ export interface EvaluatedCoordinatorReviewAction {
   readonly stopAfterPlanDelivery: boolean;
   readonly record: CoordinatorReviewRecord | null;
   readonly updatedMode: ThreadCoordinatorMode;
+}
+
+function hasAttributableReviewerEvidence(record: CoordinatorReviewRecord): boolean {
+  return (
+    (record.providerInstanceId !== undefined &&
+      record.providerInstanceId !== null &&
+      record.model !== undefined &&
+      record.model !== null &&
+      record.model.trim().length > 0) ||
+    (record.reviewRunId !== undefined &&
+      record.reviewRunId !== null &&
+      record.reviewRunId.trim().length > 0)
+  );
 }
 
 /**
@@ -602,36 +678,38 @@ export function evaluateCoordinatorReviewAction(
   }
 
   const concreteMode: "single_turn" | "deep" = effectiveMode === "deep" ? "deep" : "single_turn";
-  const existing = mode.latestReview;
-  const existingHasAttributableEvidence =
-    existing !== undefined &&
-    existing !== null &&
-    ((existing.providerInstanceId !== undefined &&
-      existing.providerInstanceId !== null &&
-      existing.model !== undefined &&
-      existing.model !== null &&
-      existing.model.trim().length > 0) ||
-      (existing.reviewRunId !== undefined &&
-        existing.reviewRunId !== null &&
-        existing.reviewRunId.trim().length > 0));
+  const priorRecords: ReadonlyArray<CoordinatorReviewRecord> = [
+    ...(mode.reviewHistory ?? []),
+    ...(mode.latestReview &&
+    !(mode.reviewHistory ?? []).some((item) => item.reviewId === mode.latestReview?.reviewId)
+      ? [mode.latestReview]
+      : []),
+  ];
 
   // Only reuse a prior pass when task, phase, artifact identity/version, and review policy all match,
   // attributable reviewer evidence exists, AND the incoming review is not reporting a failure/block.
-  if (
-    input.forceRerun !== true &&
-    input.status === "passed" &&
-    existing !== undefined &&
-    existing !== null &&
-    existing.taskId === taskId &&
-    existing.kind === kind &&
-    existing.artifactVersion === artifactVersion &&
-    existing.mode === concreteMode &&
-    existing.status === "passed" &&
-    existingHasAttributableEvidence
-  ) {
+  let reusable: CoordinatorReviewRecord | undefined;
+  if (input.forceRerun !== true && input.status === "passed") {
+    for (let i = priorRecords.length - 1; i >= 0; i -= 1) {
+      const candidate = priorRecords[i]!;
+      if (
+        candidate.taskId === taskId &&
+        candidate.kind === kind &&
+        candidate.artifactVersion === artifactVersion &&
+        candidate.mode === concreteMode &&
+        candidate.status === "passed" &&
+        hasAttributableReviewerEvidence(candidate)
+      ) {
+        reusable = candidate;
+        break;
+      }
+    }
+  }
+
+  if (reusable !== undefined) {
     const reusedRecord: CoordinatorReviewRecord = {
-      ...existing,
-      reusedFromReviewId: existing.reviewId,
+      ...reusable,
+      reusedFromReviewId: reusable.reusedFromReviewId ?? reusable.reviewId,
       completedAt: nowIso,
     };
     return {
@@ -655,6 +733,9 @@ export function evaluateCoordinatorReviewAction(
     ...(input.blockingFindings === undefined || input.blockingFindings.length === 0
       ? {}
       : { blockingFindings: input.blockingFindings.slice(0, 20) }),
+    ...(input.missingEvidence === undefined || input.missingEvidence.length === 0
+      ? {}
+      : { missingEvidence: input.missingEvidence.slice(0, 20) }),
     ...(input.reviewerModelSelection
       ? {
           providerInstanceId: input.reviewerModelSelection.instanceId,
@@ -668,12 +749,14 @@ export function evaluateCoordinatorReviewAction(
     completedAt: nowIso,
   };
 
+  const reviewHistory = [...priorRecords, record].slice(-MAX_REVIEW_HISTORY);
+
   return {
     skipped: false,
     reused: false,
     effectiveMode,
     stopAfterPlanDelivery,
     record,
-    updatedMode: { ...mode, latestReview: record },
+    updatedMode: { ...mode, latestReview: record, reviewHistory },
   };
 }

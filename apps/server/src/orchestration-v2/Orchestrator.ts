@@ -8141,6 +8141,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       status: "starting",
       contextHandoffId: restartHandoff?.id ?? targetRun.contextHandoffId,
     };
+    const restartAccountingSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
     const nextAttempt: OrchestrationV2RunAttempt = {
       id: nextAttemptId,
       runId: targetRun.id,
@@ -8153,13 +8156,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       status: "pending",
       startedAt: null,
       completedAt: null,
-      ...(targetRun.expectedTarget === undefined
-        ? {}
-        : { expectedTarget: targetRun.expectedTarget }),
-      ...(targetRun.expectedTargetSource === undefined
-        ? {}
-        : { expectedTargetSource: targetRun.expectedTargetSource }),
-      dispatchedTarget: input.modelSelection,
+      ...buildInitialAttemptTargetFields({
+        modelSelection: input.modelSelection,
+        metadata: targetRun,
+        settings: restartAccountingSettings,
+        timestampMs: DateTime.toEpochMillis(now),
+      }),
     };
     const nextRootNode: OrchestrationV2ExecutionNode = {
       id: nextRootNodeId,
@@ -9667,6 +9669,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command,
         }),
       };
+      const queuedAccountingSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
         runId,
@@ -9682,6 +9687,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...buildInitialAttemptTargetFields({
           modelSelection,
           metadata: run,
+          settings: queuedAccountingSettings,
+          timestampMs: DateTime.toEpochMillis(now),
         }),
       };
       const rootNode: OrchestrationV2ExecutionNode = {
@@ -10245,6 +10252,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command,
         }),
       };
+      const deferredAccountingSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
         runId,
@@ -10260,6 +10270,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...buildInitialAttemptTargetFields({
           modelSelection,
           metadata: run,
+          settings: deferredAccountingSettings,
+          timestampMs: DateTime.toEpochMillis(now),
         }),
       };
       const rootNode: OrchestrationV2ExecutionNode = {
@@ -11202,6 +11214,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command,
       }),
     };
+    const initialAccountingSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
     const attempt: OrchestrationV2RunAttempt = {
       id: attemptId,
       runId,
@@ -11217,6 +11232,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...buildInitialAttemptTargetFields({
         modelSelection,
         metadata: run,
+        settings: initialAccountingSettings,
+        timestampMs: DateTime.toEpochMillis(now),
       }),
     };
     const rootNode: OrchestrationV2ExecutionNode = {

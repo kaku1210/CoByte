@@ -85,11 +85,12 @@ Each task ledger separates:
   `Output`, with `Reasoning` reported as a detail subset already included in `Output`) grouped by
   frozen model tier (**Premium**, **Standard**, **Economy**, or **Unverified**).
 - **Two-ledger cost accounting**:
-  - **Task resource cost** and **Incremental cash** (pay-as-you-go API/overage charges plus any
-    verifiable same-cycle subscription share), displayed per currency without combining mixed
-    currencies unless an explicit exchange-rate snapshot is configured. Short-window or shared-pool
-    quotas (such as 5-hour or weekly windows) are tracked separately and never multiplied by monthly
-    subscription fees.
+  - **API / overage**, **Subscription allocation**, **Task resource cost**, and **Incremental cash**
+    (pay-as-you-go API/overage charges listed separately from verifiable same-cycle subscription
+    share), displayed per currency without combining mixed currencies unless an explicit
+    exchange-rate snapshot is configured. Short-window or shared-pool quotas (such as 5-hour or
+    weekly windows) are listed separately with their unattributed window usage and never multiplied
+    by monthly subscription fees.
   - **Public API equivalent (reference)** kept strictly separate from real billing spend.
 - **End-to-end delivery duration** counting wall-clock time once across parallel branches alongside
   **Active model time**, **Human wait**, **Critical path**, and subtask/rework counts.

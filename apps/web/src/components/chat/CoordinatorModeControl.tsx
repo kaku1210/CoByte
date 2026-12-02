@@ -517,7 +517,9 @@ export function CoordinatorModeControl({
   };
 
   const handleStrategyChange = (nextStrategy: string | null) => {
-    if (disabled || nextStrategy === null) return;
+    if (disabled || nextStrategy === null || (!state.isLegacy && state.strategy === nextStrategy)) {
+      return;
+    }
     onChange(
       buildCoordinatorStrategyChangeMode({
         strategy: nextStrategy as CoordinatorStrategy,
@@ -739,7 +741,7 @@ export function CoordinatorModeControl({
                 className="space-y-0.5 rounded-lg border border-border/70 bg-muted/20 p-1"
               >
                 {COORDINATOR_STRATEGIES.map((strategy) => {
-                  const selected = state.strategy === strategy;
+                  const selected = !state.isLegacy && state.strategy === strategy;
                   return (
                     <button
                       key={strategy}

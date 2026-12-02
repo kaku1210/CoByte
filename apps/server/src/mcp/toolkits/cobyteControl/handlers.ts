@@ -1,6 +1,7 @@
 import {
   CommandId,
   isCoordinatorEligibleThread,
+  isSubCoordinatorEligibleThread,
   isTaskChildLineage,
   MessageId,
   OrchestratorMcpFailure,
@@ -448,15 +449,11 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           message: "cobyte_coordinator_route requires an active main thread session.",
         });
       }
-      if (
-        caller.scope.thread.subagent === true ||
-        isTaskChildLineage(caller.caller.lineage) ||
-        caller.caller.activeRunId === null
-      ) {
+      if (caller.caller.activeRunId === null) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "cobyte_coordinator_route is restricted to the active main-session turn (subagents and inactive threads cannot mutate main-thread routing).",
+            "cobyte_coordinator_route is restricted to an active coordinator turn (inactive threads cannot mutate routing).",
         });
       }
       const threadId = caller.scope.thread.threadId;
@@ -471,11 +468,20 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
         ),
       );
       const thread = records.thread;
-      if (!isCoordinatorEligibleThread(thread) || thread.coordinatorMode?.enabled !== true) {
+      const isL0Coordinator = isCoordinatorEligibleThread(thread);
+      const isL1SubCoordinator = isSubCoordinatorEligibleThread(thread);
+      if ((!isL0Coordinator && !isL1SubCoordinator) || thread.coordinatorMode?.enabled !== true) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "cobyte_coordinator_route is only available in an active coordinator main thread.",
+            "cobyte_coordinator_route is only available in an active coordinator main thread or opted-in L1 sub-coordinator branch.",
+        });
+      }
+      if (isL1SubCoordinator && params.action === "record_review") {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Independent plan/delivery review recording is restricted to the L0 main coordinator thread.",
         });
       }
       const activeRun = ThreadManagementService.latestActiveRun(records);
@@ -532,6 +538,12 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             rationale: params.rationale ?? `Selected ${params.route} route.`,
             source: "model_auto",
             stageId: params.stageId,
+            ...(params.budgetConstraint === undefined
+              ? {}
+              : { budgetConstraint: params.budgetConstraint }),
+            ...(params.deadlineConstraint === undefined
+              ? {}
+              : { deadlineConstraint: params.deadlineConstraint }),
             planAuthorizedOnly: thread.interactionMode === "plan",
             now,
           }),
@@ -566,6 +578,13 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       }
 
       if (params.action === "handoff_stage" || params.action === "return_to_main") {
+        if (params.action === "handoff_stage" && thread.interactionMode === "plan") {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              'Cannot hand off an implementation stage while thread interactionMode is "plan" (plan-only authorization). Deliver the plan and wait for user approval before starting implementation.',
+          });
+        }
         if (!relayPermitted) {
           const hasActiveStageToReturn =
             params.action === "return_to_main" &&
@@ -707,7 +726,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               providers,
               projectId: thread.projectId,
               rootModelSelection: residentMain,
-              callerTier: "L0",
+              callerTier: isL1SubCoordinator ? "L1" : "L0",
               role: "execution",
               orchestrationCapableInstanceIds,
             });
@@ -851,6 +870,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           status: reviewStatus,
           verdictSummary: params.summary ?? `${phase} review (${reviewStatus}).`,
           blockingFindings: params.findings,
+          missingEvidence: params.missingEvidence,
           reviewerModelSelection: hasReviewerModel
             ? {
                 instanceId: ProviderInstanceId.make(params.providerInstanceId!.trim()),
