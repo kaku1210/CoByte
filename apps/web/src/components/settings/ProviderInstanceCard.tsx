@@ -38,6 +38,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
 } from "@cobyte/shared/model";
+import { supportsExtraCredits } from "@cobyte/shared/usageLimits";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -930,6 +931,32 @@ export function ProviderInstanceCard({
     onUpdate({ ...instance, enabled: value });
   };
 
+  const extraCreditsSupported = supportsExtraCredits(driverKind);
+  const allowExtraCredits = extraCreditsSupported && instance.allowExtraCredits === true;
+  const updateAllowExtraCredits = (value: boolean) => {
+    if (!extraCreditsSupported) return;
+    const { allowExtraCredits: _omit, ...rest } = instance;
+    onUpdate(
+      value
+        ? ({ ...rest, allowExtraCredits: true } as ProviderInstanceConfig)
+        : (rest as ProviderInstanceConfig),
+    );
+  };
+  const extraCredits = liveProvider?.usageLimits?.extraCredits;
+  const extraCreditsStatus = !extraCreditsSupported
+    ? undefined
+    : extraCredits === undefined
+      ? undefined
+      : extraCredits.spendControlReached
+        ? gt("Credit spend limit reached")
+        : extraCredits.unlimited
+          ? gt("Unlimited credits available")
+          : extraCredits.hasCredits && extraCredits.balance
+            ? gt("Credits available: {balance}", { balance: extraCredits.balance })
+            : extraCredits.hasCredits
+              ? gt("Credits available")
+              : gt("No extra credits available");
+
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);
     const { accentColor: _omit, ...rest } = instance;
@@ -1389,6 +1416,45 @@ export function ProviderInstanceCard({
                 spellCheck={false}
               />
             </div>
+          }
+        />
+        <SettingsRow
+          title={gt("Allow extra credits")}
+          description={
+            extraCreditsSupported
+              ? gt(
+                  "Continue using account credits after subscription usage windows reach 100%, including in threads and next-prompt suggestions.",
+                )
+              : gt("Not yet supported for this provider.")
+          }
+          status={extraCreditsStatus}
+          control={
+            extraCreditsSupported ? (
+              <div
+                inert={readOnly}
+                aria-disabled={readOnly || undefined}
+                className={cn(
+                  "flex items-center justify-end gap-2",
+                  readOnly && "opacity-50 select-none",
+                )}
+              >
+                <Switch
+                  checked={allowExtraCredits}
+                  disabled={readOnly}
+                  onCheckedChange={(checked) => updateAllowExtraCredits(Boolean(checked))}
+                  aria-label={gt("Allow extra credits for {provider}", { provider: displayName })}
+                />
+              </div>
+            ) : (
+              <div className="flex items-center justify-end gap-2 opacity-60">
+                <span className="text-xs text-muted-foreground">{gt("Not yet supported")}</span>
+                <Switch
+                  checked={false}
+                  disabled
+                  aria-label={gt("Allow extra credits for {provider}", { provider: displayName })}
+                />
+              </div>
+            )
           }
         />
       </SettingsSection>

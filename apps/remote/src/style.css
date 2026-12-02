@@ -204,7 +204,7 @@ h3 {
 }
 .workspace {
   display: grid;
-  height: 100dvh;
+  height: var(--vvh, 100dvh);
   grid-template-columns: minmax(165px, 18vw) minmax(200px, 25vw) 1fr;
   overflow: hidden;
 }
@@ -302,7 +302,10 @@ h3 {
 }
 .threads {
   overflow: auto;
-  padding: 0.35rem 0.55rem;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  padding: 0.35rem max(0.55rem, env(safe-area-inset-right))
+    max(0.75rem, env(safe-area-inset-bottom)) max(0.55rem, env(safe-area-inset-left));
 }
 .threads p,
 .empty {
@@ -385,6 +388,7 @@ header > span,
 .timeline {
   height: 100%;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   overflow-anchor: none;
   padding-inline: clamp(12px, 4vw, 64px);
@@ -445,17 +449,62 @@ header > span,
   margin-top: 0.6em;
 }
 .message pre {
-  white-space: pre-wrap;
+  white-space: pre;
   background: var(--surface-alt);
   padding: 0.6em;
   border-radius: 5px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+.doc-chip {
+  margin-top: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 36px;
+  font-size: 0.84rem;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .latest {
   position: absolute;
   bottom: 0.65rem;
-  right: 1rem;
+  right: max(1rem, env(safe-area-inset-right));
   min-height: 40px;
+  width: 124px;
+  text-align: center;
+  white-space: nowrap;
+}
+.quick-rail {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  min-height: 44px;
+  padding: 0.35rem max(0.85rem, env(safe-area-inset-right)) 0.35rem
+    max(0.85rem, env(safe-area-inset-left));
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.quick-pill {
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 0.25rem 0.7rem;
+  min-height: 34px;
+  font-size: 0.82rem;
+}
+.quick-pill-accent {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+  font-weight: 600;
 }
 .outbox-bar,
 .quote-bar {
@@ -484,13 +533,18 @@ header > span,
 .requests {
   max-height: 42%;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .request {
   background: var(--warn-bg);
   color: var(--warn-fg);
   border-top: 1px solid var(--warn-border);
-  padding: 0.8rem 1.15rem;
+  padding: 0.8rem max(1.15rem, env(safe-area-inset-right)) 0.8rem
+    max(1.15rem, env(safe-area-inset-left));
   gap: 0.5rem;
+}
+.request-high {
+  border-left: 4px solid #b45309;
 }
 .request-focused {
   outline: 3px solid var(--accent);
@@ -503,6 +557,12 @@ header > span,
     max(0.85rem, env(safe-area-inset-left));
   display: flex;
   gap: 0.45rem;
+}
+:root[data-kb="open"] .composer {
+  padding-bottom: 0.5rem;
+}
+:root[data-kb="open"] .quick-rail {
+  display: none;
 }
 .composer input {
   flex: 1;
@@ -519,14 +579,24 @@ header > span,
   left: 0;
   right: 0;
   z-index: 1;
-  height: 30px;
-  line-height: 30px;
-  font-size: 0.86rem;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.84rem;
   background: var(--warn-bg);
   color: var(--warn-fg);
   border-bottom: 1px solid var(--warn-border);
-  padding-inline: 1.15rem;
+  padding-inline: max(0.85rem, env(safe-area-inset-left)) max(0.85rem, env(safe-area-inset-right));
   overflow: hidden;
+}
+.pinned-action {
+  padding: 0.12rem 0.55rem;
+  font-size: 0.78rem;
+  border-radius: 999px;
+  min-height: 24px;
+  border-color: var(--warn-border);
 }
 .shade {
   position: fixed;
@@ -680,7 +750,11 @@ header > span,
   }
   .workspace header {
     padding-top: max(0.6rem, env(safe-area-inset-top));
-    padding-inline: 0.85rem;
+    padding-inline: max(0.85rem, env(safe-area-inset-left)) max(0.85rem, env(safe-area-inset-right));
+  }
+  .pair {
+    padding-top: max(2.5vh, env(safe-area-inset-top));
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
   }
   .workspace .back,
   .mobile-settings {
@@ -705,9 +779,6 @@ header > span,
     width: 100%;
     border-radius: 16px 16px 0 0;
     padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
-  }
-  .pair {
-    padding-top: 2.5vh;
   }
   .composer input {
     font-size: 16px;

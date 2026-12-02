@@ -72,6 +72,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   accentColor: Schema.optional(TrimmedNonEmptyString),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
+  allowExtraCredits: Schema.optionalKey(Schema.Boolean),
   config: Schema.optionalKey(Schema.Unknown),
   externalCompaction: Schema.optionalKey(ProviderExternalCompactionSettings),
 });

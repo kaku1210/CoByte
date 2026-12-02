@@ -59,6 +59,19 @@ describe("resolveCoByteMcpToolDefinition", () => {
     expect(resolveCoByteMcpToolDefinition("preview_act", { action: "unknown" })?.labels[2]).toBe(
       "Used",
     );
+    expect(resolveCoByteMcpToolDefinition("cobyte_thread_configure", {})?.displayName).toBe(
+      "Read thread configuration",
+    );
+    expect(
+      resolveCoByteMcpToolDefinition("cobyte_thread_configure", {
+        coordinator: { enabled: true },
+      })?.displayName,
+    ).toBe("Update thread configuration");
+    expect(
+      resolveCoByteMcpToolDefinition("cobyte_thread_configure", {
+        modelSelection: { model: "gpt-5" },
+      })?.displayName,
+    ).toBe("Update thread configuration");
   });
 });
 
@@ -86,6 +99,16 @@ describe("resolveCoByteMcpSummaryAction", () => {
     expect(resolveCoByteMcpSummaryAction("cobyte_thread_configure", {})).toBe(
       "thread-configuration",
     );
+    expect(
+      resolveCoByteMcpSummaryAction("cobyte_thread_configure", {
+        coordinator: { enabled: true },
+      }),
+    ).toBe("thread-configure");
+    expect(
+      resolveCoByteMcpSummaryAction("cobyte_thread_configure", {
+        modelSelection: { model: "gpt-5" },
+      }),
+    ).toBe("thread-configure");
     expect(resolveCoByteMcpSummaryAction("schedule_task", { scheduledTaskId: "task-1" })).toBe(
       "schedule-update",
     );

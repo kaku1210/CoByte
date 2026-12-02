@@ -112,7 +112,40 @@ function InstanceRows({
       />
     );
   }
-  return limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />);
+  const extraCredits = limits.extraCredits;
+  return (
+    <>
+      {limits.windows.map((window) => (
+        <LimitRow key={window.id} window={window} now={now} />
+      ))}
+      {extraCredits && (extraCredits.unlimited || extraCredits.hasCredits) ? (
+        <UsageRow
+          label={gt("Credits", { $context: "extra account credits row label" })}
+          fill={null}
+          tone={extraCredits.spendControlReached ? "error" : null}
+          value={
+            extraCredits.spendControlReached
+              ? gt("Limit reached")
+              : extraCredits.unlimited
+                ? gt("Unlimited")
+                : (extraCredits.balance ?? gt("Available"))
+          }
+          tooltip={
+            <span className="text-foreground">
+              {extraCredits.spendControlReached
+                ? gt("Credit spend limit reached")
+                : extraCredits.unlimited
+                  ? gt("Unlimited credits available")
+                  : extraCredits.balance
+                    ? gt("Credits available: {balance}", { balance: extraCredits.balance })
+                    : gt("Credits available")}
+            </span>
+          }
+          opensUsage
+        />
+      ) : null}
+    </>
+  );
 }
 
 /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */

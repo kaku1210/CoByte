@@ -679,6 +679,69 @@ describe("review packet, verdict parser, ownership routing, and locale fallback"
     expect(lookupVerified.matched?.reviewId).toBe("review:dep-1");
   });
 
+  it("reuses isolated_packet_only single-pass receipts despite model-authored inspectedDependencies while invalidating on explicit dependency version change", () => {
+    const descriptiveDeps = [
+      { reference: "docs/plan.md", observedVersion: "file not inspected (packet-only)" },
+    ];
+    expect(
+      checkInspectedDependenciesCurrent(descriptiveDeps, undefined, { isolatedPacketOnly: true }),
+    ).toEqual({
+      valid: true,
+      staleDependencies: [],
+    });
+    expect(
+      checkInspectedDependenciesCurrent(
+        [{ reference: "src/a.ts", observedVersion: "v1" }],
+        { "src/a.ts": "v2" },
+        { isolatedPacketOnly: true },
+      ).valid,
+    ).toBe(false);
+
+    const identity = buildReviewIdentity({
+      rootTaskId: "task:single-1",
+      stage: "design",
+      artifactScope: "plan-doc",
+      contentFingerprint: "sha256:fp-single",
+      questionDigest: "sha256:q-single",
+      method: "single_turn",
+      resolvedBindingRevision: "sha256:b-single",
+      protocolRevision: AI_REVIEW_PROTOCOL_REVISION,
+    });
+    const identityKey = computeReviewIdentityKey(identity);
+    const singlePassReceipt: CoordinatorReviewRecord = {
+      reviewId: "review:single-1",
+      taskId: "task:single-1",
+      kind: "plan",
+      mode: "single_turn",
+      artifactVersion: "sha256:fp-single",
+      identityKey,
+      identity,
+      status: "passed",
+      verdict: "pass",
+      provenanceSource: "host_single_pass_adapter",
+      enforcedAccessMode: "isolated_packet_only",
+      workspaceAccessGranted: false,
+      inspectedDependencies: descriptiveDeps,
+      createdAt: IsoDateTime.make("2026-12-02T09:00:00.000Z"),
+      completedAt: IsoDateTime.make("2026-12-02T09:01:00.000Z"),
+    };
+
+    const reusedWithoutDeps = findMatchingReusableReviewReceipt({
+      receipts: [singlePassReceipt],
+      identityKey,
+    });
+    expect(reusedWithoutDeps.matched?.reviewId).toBe("review:single-1");
+    expect(reusedWithoutDeps.invalidatedReason).toBeNull();
+
+    const invalidatedOnExplicitMismatch = findMatchingReusableReviewReceipt({
+      receipts: [singlePassReceipt],
+      identityKey,
+      currentDependencyVersions: { "docs/plan.md": "sha256:changed" },
+    });
+    expect(invalidatedOnExplicitMismatch.matched).toBeNull();
+    expect(invalidatedOnExplicitMismatch.invalidatedReason).toContain("docs/plan.md");
+  });
+
   it("enforces sandbox capability requirements for read-only deep review and exclusive scoped repair (Astra Blocker #2)", () => {
     expect(supportsDeepReviewSandboxEnforcement("codex", false)).toBe(true);
     expect(supportsDeepReviewSandboxEnforcement("claudeAgent", false)).toBe(true);

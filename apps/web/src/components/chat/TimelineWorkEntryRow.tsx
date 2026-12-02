@@ -21,7 +21,10 @@ import {
   toolGroupAction,
   workEntryViewedImagePath,
 } from "@cobyte/client-runtime/work-log/presentation";
-import { cobyteToolResultIndicatesFailure } from "@cobyte/client-runtime/cobyteToolSummary";
+import {
+  cobyteToolResultIndicatesFailure,
+  extractAnsweredPendingQuestion,
+} from "@cobyte/client-runtime/cobyteToolSummary";
 import {
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
@@ -91,6 +94,29 @@ export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: Env
   const shell = useThreadShell(threadId ? scopeThreadRef(environmentId, threadId) : null);
   const title = threadReadTargetTitle(shell);
   return threadId && title ? { threadId, title } : null;
+}
+
+function useAnsweredQuestionTarget(
+  entry: TimelineWorkEntry,
+  environmentId: EnvironmentId,
+  activeThreadId: ThreadId | undefined,
+) {
+  const payload = entry.structuredPayload;
+  const answered =
+    payload?.type === "dynamic_tool" && entry.questionAnswer !== undefined
+      ? extractAnsweredPendingQuestion({
+          toolName: payload.toolName,
+          input: payload.input,
+          output: payload.output,
+          status: payload.status,
+        })
+      : null;
+  const rawThreadId = answered?.threadId ?? null;
+  const threadId =
+    rawThreadId !== null && rawThreadId !== activeThreadId ? ThreadId.make(rawThreadId) : null;
+  const shell = useThreadShell(threadId ? scopeThreadRef(environmentId, threadId) : null);
+  const title = shell ? shell.title.trim() || null : null;
+  return threadId ? { threadId, title } : null;
 }
 
 const THREAD_READ_STATUSES = ["inProgress", "completed", "failed", "declined", "stopped"] as const;
@@ -297,6 +323,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
+  const answeredQuestionTarget = useAnsweredQuestionTarget(
+    workEntry,
+    ctx.activeThreadEnvironmentId,
+    ctx.threadRef?.threadId,
+  );
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
       ? workEntry.projectedItem.item
@@ -451,12 +482,26 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const questionHeading = workEntry.questionAnswer
     ? getQuestionTextPreview(workEntry.questionAnswer)
     : "";
+  const answeredQuestionHeading =
+    answeredQuestionTarget !== null
+      ? questionHeading
+        ? answeredQuestionTarget.title
+          ? gt("Answered {title} · {question}", {
+              title: answeredQuestionTarget.title,
+              question: questionHeading,
+            })
+          : gt("Answered subagent · {question}", { question: questionHeading })
+        : answeredQuestionTarget.title
+          ? gt("Answered {title}", { title: answeredQuestionTarget.title })
+          : ""
+      : questionHeading;
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
         ? gt("Thinking")
         : gt("Thought")
-      : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
+      : answeredQuestionHeading ||
+        (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
@@ -560,7 +605,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, workEntry, threadTarget, m);
   const readIntentSummary =
-    ctx.enhancedToolGroupDisplay && !isReasoning && !questionHeading && !threadLabel
+    ctx.enhancedToolGroupDisplay &&
+    !isReasoning &&
+    !answeredQuestionHeading &&
+    !workEntry.questionAnswer &&
+    !threadLabel
       ? extractWorkEntryReadIntentSummary(workEntry, previewText)
       : null;
   const accessiblePreview = [threadLabel?.text ?? previewText, readIntentSummary, answerPreview]
@@ -661,7 +710,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   !expanded &&
                     workEntry.questionAnswer &&
                     hasQuestionAnswer(workEntry.questionAnswer)
-                    ? "text-foreground"
+                    ? answeredQuestionTarget
+                      ? "text-foreground/80"
+                      : "text-foreground"
                     : "text-muted-foreground",
                 )}
               >
@@ -706,6 +757,23 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               onClick={(event) => {
                 event.stopPropagation();
                 ctx.onOpenThread(notifiedSubagentThreadId);
+              }}
+              onKeyDown={stopRowToggle}
+            >
+              <T>Open subagent</T>
+            </InlineButton>
+          ) : null}
+          {!notifiedSubagentThreadId && answeredQuestionTarget ? (
+            <InlineButton
+              tone="muted"
+              aria-label={
+                answeredQuestionTarget.title
+                  ? gt("Open {title}", { title: answeredQuestionTarget.title })
+                  : gt("Open subagent thread")
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                ctx.onOpenThread(answeredQuestionTarget.threadId);
               }}
               onKeyDown={stopRowToggle}
             >

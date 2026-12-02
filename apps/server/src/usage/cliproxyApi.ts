@@ -72,6 +72,15 @@ const CodexUsage = Schema.Struct({
       secondary_window: Schema.optional(Schema.NullOr(CodexWindow)),
     }),
   ),
+  credits: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        has_credits: Schema.Boolean,
+        unlimited: Schema.optional(Schema.Boolean),
+        balance: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
 });
 // The usage endpoint can report a window without a utilization, as the CLI's own schema allows.
 const ClaudeWindow = Schema.Struct({
@@ -275,6 +284,15 @@ const CODEX_HUB: HubProvider = {
             planType: planType ?? null,
             primary: toWindow(usage.rate_limit?.primary_window),
             secondary: toWindow(usage.rate_limit?.secondary_window),
+            ...(usage.credits
+              ? {
+                  credits: {
+                    hasCredits: usage.credits.has_credits,
+                    unlimited: usage.credits.unlimited ?? false,
+                    balance: usage.credits.balance ?? null,
+                  },
+                }
+              : {}),
           },
         }),
         ...(available

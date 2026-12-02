@@ -60,6 +60,7 @@
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-doc12-loopback.mjs",
+        "verify-public-sdk-pack.ts",
         "verify-windows-desktop-artifact.ts",
       ],
       "ignoreDependencies": ["esbuild"],
@@ -150,8 +151,6 @@
       "ignoreIssues": {
         "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
         // Transitional exports retained after Wave 1 pruning until Wave 3 & Mobile Phase 1 cleanup.
-        "src/cloud/managedRelayState.ts": ["exports"],
-        "src/components/cloud/TunnelUsage.tsx": ["exports"],
         "src/components/preview/previewMiniPlayerLayout.ts": ["exports"],
         "src/components/settings/deviceHostsSettings.logic.ts": ["exports"],
         "src/components/settings/easDeviceHostsSettings.logic.ts": ["exports"],
@@ -171,10 +170,6 @@
         "src/nativeRunHook.js",
         "src/preload.mjs",
       ],
-    },
-    "infra/relay": {
-      // Alchemy loads src/worker.ts as the Worker entry and reads its default export.
-      "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!", "src/worker.ts!"],
     },
     "infra/cobyte-relay-cf": {
       // Wrangler loads src/index.ts as the Worker entry and consumes @cloudflare/workers-types via tsconfig.

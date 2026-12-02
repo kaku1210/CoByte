@@ -31,21 +31,12 @@ allowBuilds:
 catalog:
   "@alchemy.run/axiom": 2.0.0-beta.85
   "@alchemy.run/cloudflare": 2.0.0-beta.85
-  "@alchemy.run/drizzle": 2.0.0-beta.85
-  "@alchemy.run/planetscale": 2.0.0-beta.85
-  "@alchemy.run/test": 2.0.0-beta.85
-  "@clerk/backend": 3.33.0
-  # Must match the version alchemy depends on: the relay overrides its
-  # Cloudflare retry policy through this package's Retry service.
-  "@distilled.cloud/cloudflare": 1.0.0-rc.18
   "@effect/atom-react": 4.1.5
   "@effect/graphql-generator": 4.1.5
   "@effect/openapi-generator": 4.1.5
   "@effect/platform-bun": 4.1.5
   "@effect/platform-node": 4.1.5
   "@effect/platform-node-shared": 4.1.5
-  "@effect/sql-pg": 4.1.5
-  "@effect/sql-sqlite-do": 4.1.5
   "@effect/vitest": 4.1.5
   "@electron-webauthn/macos": 1.3.1
   "@legendapp/list": 3.9.0
@@ -127,12 +118,10 @@ overrides:
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-linux-x64-musl": "-"
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-win32-arm64": "-"
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-win32-x64": "-"
-  "@clerk/backend": "catalog:"
   "@effect/atom-react": "catalog:"
   "@effect/platform-bun": "catalog:"
   "@effect/platform-node": "catalog:"
   "@effect/platform-node-shared": "catalog:"
-  "@effect/sql-pg": "catalog:"
   "@effect/vitest": "catalog:"
   "@effect/vitest>vitest": "-"
   # Resolve below remark-math so Vite, Metro and Node use the same tokenizer.
@@ -186,7 +175,6 @@ patchedDependencies:
   micromark-extension-gfm-table@2.1.1: patches/micromark-extension-gfm-table@2.1.1.patch
   micromark@4.0.2: patches/micromark@4.0.2.patch
   mdast-util-to-hast@13.2.1: patches/mdast-util-to-hast@13.2.1.patch
-  "@alchemy.run/test@2.0.0-beta.85": patches/@alchemy.run__test@2.0.0-beta.85.patch
   "@effect/vitest@4.1.5": patches/@effect__vitest@4.1.5.patch
   "@ff-labs/fff-node@0.11.0": patches/@ff-labs__fff-node@0.11.0.patch
   # Exports the dependency-light subpaths the web diff parser imports, re-measures
@@ -234,8 +222,6 @@ peerDependencyRules:
 permissions:
   "@tanstack/router-plugin":
     skills: false
-  drizzle-kit:
-    skills: false
   expo-sqlite:
     skills: false
 
@@ -270,8 +256,6 @@ minimumReleaseAgeExclude:
   - "@effect/platform-bun@4.1.5"
   - "@effect/platform-node-shared@4.1.5"
   - "@effect/platform-node@4.1.5"
-  - "@effect/sql-pg@4.1.5"
-  - "@effect/sql-sqlite-do@4.1.5"
   - "@effect/vitest@4.1.5"
   - effect@4.1.5
   - "@voidzero-dev/vite-plus-core@8.3.8001"
@@ -284,4 +268,3 @@ minimumReleaseAgeExclude:
   - "@voidzero-dev/vite-plus-win32-arm64-msvc@1.8.0"
   - "@voidzero-dev/vite-plus-win32-x64-msvc@1.8.0"
   - vite-plus@1.8.0
-  - "@clerk/backend@3.33.0"

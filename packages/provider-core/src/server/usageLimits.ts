@@ -1,5 +1,6 @@
 import type {
   ProviderUsageLimitsUpdate,
+  ServerProviderExtraCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@cobyte/contracts";
@@ -53,7 +54,10 @@ export function applyUsageLimitsUpdate(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
+  if (
+    (update.windows.length === 0 && update.extraCredits === undefined) ||
+    previous?.unavailable?.reason === "unsupported"
+  ) {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
@@ -81,6 +85,15 @@ export function applyUsageLimitsUpdate(input: {
       changed = true;
     }
   }
+  const nextExtraCredits =
+    update.extraCredits === undefined
+      ? previous?.extraCredits
+      : update.extraCredits === null
+        ? undefined
+        : update.extraCredits;
+  if (!extraCreditsEquals(previous?.extraCredits, nextExtraCredits)) {
+    changed = true;
+  }
   if (!changed && previous !== undefined) {
     return previous;
   }
@@ -90,10 +103,25 @@ export function applyUsageLimitsUpdate(input: {
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
     ...(previous?.provider ? { provider: previous.provider } : {}),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
+    ...(nextExtraCredits !== undefined ? { extraCredits: nextExtraCredits } : {}),
     ...(previous?.subscription ? { subscription: previous.subscription } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
+}
+
+function extraCreditsEquals(
+  a: ServerProviderExtraCredits | undefined,
+  b: ServerProviderExtraCredits | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.hasCredits === b.hasCredits &&
+    a.unlimited === b.unlimited &&
+    a.balance === b.balance &&
+    a.spendControlReached === b.spendControlReached
+  );
 }
 
 function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageWindow): boolean {

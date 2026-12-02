@@ -49,6 +49,71 @@ function makeTestPng(width, height) {
   ]);
 }
 
+function makeTestPdf(lines) {
+  const ops = [
+    "BT",
+    "/F1 12 Tf",
+    "72 720 Td",
+    ...lines.flatMap((line, i) => (i === 0 ? [`(${line}) Tj`] : ["T*", `(${line}) Tj`])),
+    "ET",
+  ].join("\n");
+  const compressed = NodeZlib.deflateSync(Buffer.from(ops, "latin1"));
+  const head = Buffer.from(
+    [
+      "%PDF-1.7",
+      "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+      "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj",
+      "5 0 obj << /Title (CoByte Mobile Spec) /Author (CoByte) >> endobj",
+      `4 0 obj << /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n`,
+    ].join("\n"),
+    "latin1",
+  );
+  return Buffer.concat([head, compressed, Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1")]);
+}
+
+function makeTestZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const rawBuf = Buffer.from(entry.content, "utf8");
+    const dataBuf = NodeZlib.deflateRawSync(rawBuf);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(rawBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(rawBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    locals.push(local, dataBuf);
+    centrals.push(central);
+    offset += local.length + dataBuf.length;
+  }
+  const cdSize = centrals.reduce((sum, b) => sum + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
 // The smoke test uses the production encrypted gateway. Only its Orchestrator event source is replaced.
 export async function gatewayFixture(options = {}) {
   const environmentId = options.environmentId ?? "host-home";
@@ -60,9 +125,23 @@ export async function gatewayFixture(options = {}) {
   const routeToken = options.routeToken ?? "";
 
   const samplePng = makeTestPng(720, 480);
+  const samplePdf = makeTestPdf(["CoByte Remote PDF", "FlateDecode verified inside sandbox"]);
+  const sampleDocx = makeTestZip([
+    {
+      name: "word/document.xml",
+      content:
+        '<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Mobile Release Brief</w:t></w:r></w:p><w:p><w:r><w:t>Zero telemetry OOXML preview active.</w:t></w:r></w:p></w:body></w:document>',
+    },
+  ]);
 
   const messages = [];
   const cards = [
+    {
+      id: "high-risk-fw",
+      kind: "approval",
+      risk: "high",
+      text: "Modify builtin.egress-guard firewall allowlist?",
+    },
     { id: "approval", kind: "approval", text: "Allow reading the change?" },
     {
       id: "question",
@@ -97,8 +176,20 @@ export async function gatewayFixture(options = {}) {
       },
     },
     readMedia: async (attachmentId) => {
-      if (attachmentId !== "sample-shot") throw new Error("Unknown attachment");
-      return { bytes: samplePng, mimeType: "image/png", revision: "sample-shot-v1" };
+      if (attachmentId === "sample-shot") {
+        return { bytes: samplePng, mimeType: "image/png", revision: "sample-shot-v1" };
+      }
+      if (attachmentId === "sample-pdf") {
+        return { bytes: samplePdf, mimeType: "application/pdf", revision: "sample-pdf-v1" };
+      }
+      if (attachmentId === "sample-docx") {
+        return {
+          bytes: sampleDocx,
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          revision: "sample-docx-v1",
+        };
+      }
+      throw new Error("Unknown attachment");
     },
     async *stream(params, context) {
       const events = NodeEvents.on(updates, "append", { signal: context.signal });
@@ -181,8 +272,24 @@ export async function gatewayFixture(options = {}) {
           `${esc}[33mWARN cache cold on first boot${esc}[0m`,
           `${esc}[31mERROR simulated lint warning resolved${esc}[0m`,
           "```",
+          "```ts",
+          "const veryLongHorizontalCodeLineForSwipeGuardVerification = 'abcdefghijklmnopqrstuvwxyz0123456789_abcdefghijklmnopqrstuvwxyz0123456789_horizontal_scroll_must_not_trigger_back';",
+          "```",
+          "Latency formula: $$\\frac{T_{total} - T_{rtt}}{N} \\le 80$$",
+          "```mermaid",
+          "flowchart LR",
+          "Phone[iPhone Safari] -->|E2EE| Host[CoByte Host]",
+          "```",
         ].join("\n"),
-        attachments: [{ id: "sample-shot", name: "preview-shot.png", mimeType: "image/png" }],
+        attachments: [
+          { id: "sample-shot", name: "preview-shot.png", mimeType: "image/png" },
+          { id: "sample-pdf", name: "spec.pdf", mimeType: "application/pdf" },
+          {
+            id: "sample-docx",
+            name: "brief.docx",
+            mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          },
+        ],
       });
       seq++;
       updates.emit("append", seq);

@@ -1199,6 +1199,67 @@ describe("native provider presentation in the v2 timeline", () => {
     ).toBe("message");
   });
 
+  it("projects a completed cobyte_pending_request respond call as a read-only questionAnswer entry", () => {
+    const responded: OrchestrationV2TurnItem = {
+      ...base,
+      id: TurnItemId.make("parent-respond"),
+      type: "dynamic_tool",
+      toolName: "mcp__cobyte__cobyte_pending_request",
+      input: {
+        action: "respond",
+        threadId: "child-thread-1",
+        requestId: "req-child-1",
+        answers: { strategy: "Option A" },
+      },
+      output: {
+        structuredContent: {
+          sequence: 12,
+          threadId: "child-thread-1",
+          requestId: "req-child-1",
+          questionTextById: { strategy: "Which strategy should we use?" },
+          answers: { strategy: "Option A" },
+        },
+      },
+    };
+    const inFlight: OrchestrationV2TurnItem = {
+      ...responded,
+      id: TurnItemId.make("parent-respond-running"),
+      status: "running",
+      output: undefined,
+    };
+    const readOnly: OrchestrationV2TurnItem = {
+      ...base,
+      id: TurnItemId.make("parent-read"),
+      type: "dynamic_tool",
+      toolName: "mcp__cobyte__cobyte_pending_request",
+      input: { action: "read", threadId: "child-thread-1", requestId: "req-child-1" },
+      output: { requestId: "req-child-1", questions: [] },
+    };
+
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [visible(responded), visible(inFlight), visible(readOnly)],
+      optimisticMessages: [],
+    });
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toMatchObject({
+      kind: "work",
+      entry: {
+        questionAnswer: {
+          requestId: "req-child-1",
+          questionTextById: { strategy: "Which strategy should we use?" },
+          answers: { strategy: "Option A" },
+          attachmentsByQuestionId: {},
+        },
+      },
+    });
+    expect(
+      entries[1]?.kind === "work" ? entries[1].entry.questionAnswer : undefined,
+    ).toBeUndefined();
+    expect(
+      entries[2]?.kind === "work" ? entries[2].entry.questionAnswer : undefined,
+    ).toBeUndefined();
+  });
+
   it("shows a late async answer that started a later run where that run begins", () => {
     const requestId = RuntimeRequestId.make("late-question");
     const inRun = (item: OrchestrationV2TurnItem, runId: string, ordinal: number) =>

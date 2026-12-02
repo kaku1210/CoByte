@@ -1,3 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The Windows test host resolves the POSIX shell shipped with Git.
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Layer from "effect/Layer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -50,11 +56,36 @@ class FakeLauncherProcess {
   }
 }
 
+// Run the Linux launcher fixture with a real POSIX shell on Windows CI.
+const posixShell =
+  NodePath.sep === "\\"
+    ? NodePath.resolve(
+        NodeChildProcess.execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(),
+        "../../../bin/sh.exe",
+      )
+    : "/bin/sh";
+const shellPath = (path: string) =>
+  path.replace(/\\/g, "/").replace(/^([A-Z]):/i, (_, drive: string) => "/" + drive.toLowerCase());
+const fixtureSpawner = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+    ChildProcessSpawner.ChildProcessSpawner.of({
+      ...spawner,
+      exitCode: (command) =>
+        spawner.exitCode(
+          command._tag === "StandardCommand" && command.command === "/bin/sh"
+            ? ChildProcess.make(posixShell, command.args, command.options)
+            : command,
+        ),
+    }),
+  ),
+);
+
 const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
   ServiceLauncherClient.make({ currentVersion }).pipe(
     Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
     Effect.provideService(HostProcess.Environment, host.env),
-    Effect.provide(NodeServices.layer),
+    Effect.provide(fixtureSpawner.pipe(Layer.provideMerge(NodeServices.layer))),
   );
 
 // regression: #34502 a remote update never replaces the launcher, so an installed one stays protocol 3
@@ -92,7 +123,7 @@ it.effect.each([3, SERVICE_LAUNCHER_PROTOCOL])(
         path.join(bin, "systemctl"),
         [
           "#!/bin/sh",
-          `echo "$*" >>'${calls}'`,
+          `echo "$*" >>'${shellPath(calls)}'`,
           'case "$*" in',
           "  *ControlGroup*) echo /user.slice/user-1000.slice/user@1000.service ;;",
           "  *ManagedOOMMemoryPressureLimit*) echo 0 ;;",
@@ -102,7 +133,7 @@ it.effect.each([3, SERVICE_LAUNCHER_PROTOCOL])(
         ].join("\n"),
       );
       yield* fs.chmod(path.join(bin, "systemctl"), 0o755);
-      host.env["PATH"] = `${bin}:/usr/bin:/bin`;
+      host.env["PATH"] = `${shellPath(bin)}:/usr/bin:/bin`;
       const sentPrepared = yield* Deferred.make<void>();
       const send = host.send;
       host.send = (message, callback) => {
@@ -323,7 +354,9 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
       );
 
       assert.lengthOf(warnings, 1);
-      assert.include(JSON.stringify(warnings), installed);
+      expect(warnings[0]).toEqual(
+        expect.arrayContaining([expect.objectContaining({ launchedAs: installed })]),
+      );
       assert.equal(yield* fs.readLink(installed), exe("1.0.0"));
       assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),

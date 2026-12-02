@@ -1,4 +1,37 @@
+import type { ModelSelection, ProviderOptionSelection } from "@cobyte/contracts";
 import type { TextGenerationPolicy } from "@cobyte/provider-core/server/textGenerationPolicy";
+import {
+  EXTERNAL_COMPACTION_REASONING_OPTION_IDS,
+  withDefaultExternalCompactionReasoningOption,
+} from "@cobyte/shared/externalCompaction";
+
+export { withDefaultExternalCompactionReasoningOption };
+
+const HIGH_THINKING_VALUES = new Set(["high", "xhigh", "max", "ultra"]);
+
+/** Finds an explicitly configured high thinking/reasoning option on a model selection, if any. */
+export function findExplicitHighThinkingOption(
+  selection: ModelSelection,
+): ProviderOptionSelection | undefined {
+  return selection.options?.find(
+    (option) =>
+      EXTERNAL_COMPACTION_REASONING_OPTION_IDS.has(option.id) &&
+      typeof option.value === "string" &&
+      HIGH_THINKING_VALUES.has(option.value.trim().toLowerCase()),
+  );
+}
+
+/** Formats an actionable timeout diagnostic for external continuation summaries. */
+export function formatExternalCompactionTimeoutDiagnostic(input: {
+  readonly timeoutMs: number;
+  readonly modelSelection: ModelSelection;
+}): string {
+  const highOption = findExplicitHighThinkingOption(input.modelSelection);
+  if (highOption !== undefined) {
+    return `External continuation summary timed out after ${input.timeoutMs}ms (model=${input.modelSelection.model}, ${highOption.id}=${String(highOption.value)}). High thinking/reasoning levels frequently exceed the ${input.timeoutMs}ms compaction timeout; switch to a lower thinking level (e.g. "low") or a faster model such as gemini-4-hydrogen.`;
+  }
+  return `External continuation summary timed out after ${input.timeoutMs}ms (model=${input.modelSelection.model}). Consider switching to a lower thinking/reasoning level (e.g. "low") or a faster model such as gemini-4-hydrogen.`;
+}
 
 export const conventionalCommitsTextGenerationPolicy: TextGenerationPolicy = {
   kind: "conventional_commits",

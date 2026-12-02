@@ -396,6 +396,7 @@ export interface ProjectionRecordFilter {
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly turnItemNodeIds?: ReadonlyArray<NodeId>;
   readonly runIds?: ReadonlyArray<RunId>;
+  readonly delegatedBarriersOnly?: true;
   /** Without `includeLatestRun`, reads through a status index and sorts the matches, so keep it to statuses few runs hold. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
   /** Keeps the thread's highest-ordinal run even when `runStatuses` excludes it. */
@@ -4234,6 +4235,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 : [],
             )} = ${threadId}
               ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`}
+              ${
+                filter?.delegatedBarriersOnly
+                  ? sql`AND run_id IN (
+                SELECT run_id FROM orchestration_v2_projection_subagents
+                WHERE thread_id = ${threadId} AND origin = 'app_owned' AND completion_delivery_state = 'claimed'
+              ) AND json_extract(payload_json, '$.delegatedCompletion.delivery.waitForSiblings') = 1`
+                  : sql``
+              }
               ${
                 filter?.latestRunLimit !== undefined
                   ? sql`AND run_id IN (

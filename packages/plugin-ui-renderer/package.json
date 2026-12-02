@@ -2,12 +2,39 @@
   "name": "@cobyte/plugin-ui-renderer",
   "version": "0.1.0",
   "private": true,
+  "description": "Zero-dependency declarative 12-primitive UI protocol, sandbox bridge, and signed ESM/WASM UI module contract for CoByte plugins.",
+  "keywords": [
+    "cobyte",
+    "cobyte-plugin",
+    "declarative-ui",
+    "plugin-ui",
+    "sandbox-bridge"
+  ],
+  "homepage": "https://github.com/kaku1210/CoByte#readme",
+  "bugs": {
+    "url": "https://github.com/kaku1210/CoByte/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kaku1210/CoByte.git",
+    "directory": "packages/plugin-ui-renderer"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./moduleProtocol": {
+      "types": "./src/moduleProtocol.ts",
+      "import": "./src/moduleProtocol.ts"
     },
     "./protocol": {
       "types": "./src/protocol.ts",
@@ -16,18 +43,45 @@
     "./sandboxBridge": {
       "types": "./src/sandboxBridge.ts",
       "import": "./src/sandboxBridge.ts"
-    },
-    "./moduleProtocol": {
-      "types": "./src/moduleProtocol.ts",
-      "import": "./src/moduleProtocol.ts"
     }
   },
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./moduleProtocol": {
+        "types": "./dist/moduleProtocol.d.ts",
+        "import": "./dist/moduleProtocol.js"
+      },
+      "./protocol": {
+        "types": "./dist/protocol.d.ts",
+        "import": "./dist/protocol.js"
+      },
+      "./sandboxBridge": {
+        "types": "./dist/sandboxBridge.d.ts",
+        "import": "./dist/sandboxBridge.js"
+      }
+    },
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
+    "build": "vp pack src/index.ts src/moduleProtocol.ts src/protocol.ts src/sandboxBridge.ts --format esm --dts --clean --sourcemap --no-fixed-extension",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {},
   "devDependencies": {
     "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "cobytePublish": {
+    "publicName": "@cobyte-dev/plugin-ui-renderer"
   }
 }

@@ -1,0 +1,168 @@
+name: Publish Public Plugin SDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional semver override (e.g. 0.1.0). Defaults to workspace package.json version."
+        required: false
+        default: ""
+        type: string
+      dist_tag:
+        description: "npm dist-tag"
+        required: true
+        default: latest
+        type: choice
+        options:
+          - latest
+          - next
+          - canary
+      dry_run:
+        description: "Run all gates, build, pack, and external smoke tests without publishing to npm"
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: publish-public-plugin-sdk
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: none
+
+jobs:
+  verify_and_pack:
+    name: Verify & pack @cobyte-dev SDK tarballs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Validate version input
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_VERSION" && ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver override: $INPUT_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          task-cache-read-token: ${{ secrets.COBYTE_TASK_CACHE_READ_TOKEN }}
+
+      - name: Format check
+        run: vp fmt --check
+
+      - name: Lint check
+        run: vp lint --quiet
+
+      - name: Knip check
+        run: vp run knip:check
+
+      - name: Zero-telemetry gate
+        run: node scripts/check-zero-telemetry.ts
+
+      - name: Seam & reverse-dependency gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify origin/develop >/dev/null 2>&1; then
+            node scripts/check-seams.ts --base origin/develop
+          else
+            node scripts/check-seams.ts
+          fi
+
+      - name: Typecheck & test SDK packages
+        run: |
+          vp run --filter @cobyte/plugin-sdk --filter @cobyte/plugin-ui-renderer typecheck
+          vp run --filter @cobyte/plugin-sdk --filter @cobyte/plugin-ui-renderer test
+
+      - name: Build, pack, unpack audit & external consumer smoke test
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          args=(scripts/verify-public-sdk-pack.ts --output-dir sdk-tarballs)
+          if [[ -n "$INPUT_VERSION" ]]; then
+            args+=(--version "$INPUT_VERSION")
+          fi
+          node "${args[@]}"
+
+      - name: Upload verified SDK tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-tarballs
+          path: sdk-tarballs/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish @cobyte-dev SDK packages to npm
+    needs: [verify_and_pack]
+    if: github.repository == 'kaku1210/CoByte' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: npm-sdk-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download verified SDK tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-tarballs
+          path: sdk-tarballs
+
+      - name: Setup Node.js for npm provenance publish
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Verify tarball checksums before publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const manifest = JSON.parse(fs.readFileSync("sdk-tarballs/sdk-pack-manifest.json", "utf8"));
+            if (!Array.isArray(manifest.packages) || manifest.packages.length !== 2) {
+              throw new Error("Expected exactly 2 verified SDK tarballs in sdk-pack-manifest.json.");
+            }
+            for (const pkg of manifest.packages) {
+              const filePath = `sdk-tarballs/${pkg.tarballName}`;
+              const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+              if (actual !== pkg.sha256) {
+                throw new Error(`SHA-256 mismatch for ${pkg.tarballName}: expected ${pkg.sha256}, got ${actual}`);
+              }
+              console.log(`[verified] ${pkg.publicName}@${pkg.version} (${pkg.tarballName}) sha256=${actual}`);
+            }
+          '
+
+      - name: Publish tarballs with npm provenance
+        shell: bash
+        env:
+          DIST_TAG: ${{ inputs.dist_tag }}
+          # Optional bootstrap token for initial unscoped/org package creation before npm Trusted Publishing OIDC is bound.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          for tarball in sdk-tarballs/*.tgz; do
+            echo "Publishing $tarball with --access public --tag $DIST_TAG --provenance"
+            npm publish --access public --tag "$DIST_TAG" --provenance "./$tarball"
+          done

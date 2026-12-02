@@ -352,6 +352,7 @@ jobs:
           PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
           HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PREVIEW_VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
 
@@ -385,11 +386,9 @@ jobs:
           fi
           dmg_path="${dmg_files[0]}"
 
-          # Requiring this PR's marker keeps a build from clobbering or
-          # deleting another PR's asset, since those names carry a different
-          # -pr.N. marker.
-          if [[ "$(basename "$dmg_path")" != *"-pr.${PR_NUMBER}."* ]]; then
-            echo "DMG name '$(basename "$dmg_path")' does not carry this PR's -pr.${PR_NUMBER}. marker. Refusing to publish." >&2
+          if [[ "$PREVIEW_VERSION" != *"-pr.${PR_NUMBER}."* ||
+                "$(basename "$dmg_path")" != "CoByte-${PREVIEW_VERSION}-arm64.dmg" ]]; then
+            echo "::error::Expected this PR's versioned arm64 DMG."
             exit 1
           fi
 

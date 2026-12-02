@@ -51,6 +51,29 @@ describe("nondeterministic", () => {
       ]),
     ).toEqual(["type"]);
   });
+
+  it("exempts known frame-timing scenarios while still flagging the others", () => {
+    const streamA = { commits: null, renders: 385, components: { Row: 385 } };
+    const streamB = { commits: null, renders: 411, components: { Row: 411 } };
+    expect(
+      nondeterministic([
+        { "stream-assistant-turn": streamA, type: streamA },
+        { "stream-assistant-turn": streamB, type: streamB },
+      ]),
+    ).toEqual(["type"]);
+    expect(
+      nondeterministic([
+        { "stream-assistant-turn": streamA, mount: { commits: 1, renders: 2, components: {} } },
+        { "stream-assistant-turn": streamB, mount: { commits: 1, renders: 3, components: {} } },
+      ]),
+    ).toEqual(["mount"]);
+    expect(
+      nondeterministic([
+        { "stream-assistant-turn": streamA },
+        { "stream-assistant-turn": streamB },
+      ]),
+    ).toEqual([]);
+  });
 });
 
 describe("renderComparison", () => {

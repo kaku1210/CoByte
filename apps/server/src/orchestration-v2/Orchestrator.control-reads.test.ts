@@ -1880,6 +1880,219 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
+it.effect(
+  "inlines delegated question details and dispatches a single post-run catch-up when a steered question wake goes unanswered",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const parentThreadId = ThreadId.make("thread:steered-question-parent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-steered-question-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:steered-question"),
+        title: "Parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-steered-question-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:steered-question-parent"),
+        text: "Coordinate Track C",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-steered-question-task"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Implement Track C",
+        completionWake: "always",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const task = (yield* projections.getThreadProjection(parentThreadId)).subagents[0]!;
+      const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+        .runs[0]!;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("request:steered-track-c");
+      const questionItem: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:steered-track-c-item"),
+        type: "turn-item.updated",
+        threadId: task.childThreadId!,
+        runId: childRun.id,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("item:steered-track-c"),
+          threadId: task.childThreadId!,
+          runId: childRun.id,
+          nodeId: childRun.rootNodeId!,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "compat",
+              header: "Compatibility",
+              question: "Keep legacy payload fallback?",
+              options: [
+                { label: "Keep fallback", description: "Preserve old clients" },
+                { label: "Drop fallback", description: "Remove old code" },
+              ],
+            },
+          ],
+        },
+      };
+      const questionRequest: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:steered-track-c-req"),
+        type: "runtime-request.updated",
+        threadId: task.childThreadId!,
+        runId: childRun.id,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId: childRun.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      };
+      // Simulate initial wake having been steered into the running parent turn and ignored.
+      const steeredMessageId = MessageId.make(
+        `message:delegated-task-question:${parentThreadId}:${requestId}`,
+      );
+      const steeredNotice: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:steered-track-c-message"),
+        type: "message.updated",
+        threadId: parentThreadId,
+        runId: parentRun.id,
+        occurredAt: now,
+        payload: {
+          id: steeredMessageId,
+          threadId: parentThreadId,
+          runId: parentRun.id,
+          nodeId: parentRun.rootNodeId!,
+          role: "user",
+          text: "Steered initial question notice",
+          attachments: [],
+          streaming: false,
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: {
+              kind: "delegated_task",
+              taskIds: [task.id],
+              childThreadId: task.childThreadId!,
+            },
+            outcome: "updated",
+            summary: 'Delegated task "Implement Track C" has a question',
+          },
+          createdAt: now,
+          updatedAt: now,
+        },
+      };
+      const parentCompleted: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:steered-parent-completed"),
+        type: "run.updated",
+        threadId: parentThreadId,
+        runId: parentRun.id,
+        occurredAt: now,
+        payload: { ...parentRun, status: "completed", completedAt: now },
+      };
+      yield* eventSink.write({
+        events: [questionItem, questionRequest, steeredNotice, parentCompleted],
+      });
+
+      // When parent run ends without answering the steered question, catch-up fires once with inline Q&A context.
+      yield* reactor.handle(parentCompleted);
+      const catchupMessageId = MessageId.make(
+        `message:delegated-task-question-catchup:${parentThreadId}:${requestId}`,
+      );
+      const catchupMessage = (yield* projections.getThreadRecords(parentThreadId, [
+        "messages",
+      ])).messages.find((message) => message.id === catchupMessageId);
+      assert.isDefined(catchupMessage);
+      assert.include(catchupMessage!.text, "Still pending after your previous turn finished:");
+      assert.include(catchupMessage!.text, "Keep legacy payload fallback?");
+      assert.include(catchupMessage!.text, 'id: "compat"');
+      assert.include(catchupMessage!.text, "Keep fallback, Drop fallback");
+      assert.include(catchupMessage!.text, "ToolSearch/tool_search");
+
+      // Re-handling the same or later run completion must NOT emit a second catch-up wake.
+      yield* reactor.handle(parentCompleted);
+      assert.equal(
+        (yield* projections.getThreadRecords(parentThreadId, ["messages"])).messages.filter(
+          (message) => message.id === catchupMessageId,
+        ).length,
+        1,
+      );
+
+      // Resolving the question cancels any still-queued catch-up wake cleanly.
+      const catchupRun = (yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs.find(
+        (run) => run.userMessageId === catchupMessageId,
+      )!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:steered-catchup-queued"),
+            type: "run.updated",
+            threadId: parentThreadId,
+            runId: catchupRun.id,
+            occurredAt: now,
+            payload: { ...catchupRun, status: "queued" },
+          },
+          {
+            ...questionRequest,
+            id: EventId.make("event:steered-track-c-resolved"),
+            payload: { ...questionRequest.payload, status: "resolved", resolvedAt: now },
+          },
+        ],
+      });
+      yield* reactor.handle({
+        ...questionRequest,
+        id: EventId.make("event:steered-track-c-resolved"),
+        payload: { ...questionRequest.payload, status: "resolved", resolvedAt: now },
+      });
+      assert.equal(
+        (yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs.find(
+          (run) => run.id === catchupRun.id,
+        )?.status,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
 it.effect.each([false, true])("rejects thread.create for an existing id (deleted: %s)", (deleted) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

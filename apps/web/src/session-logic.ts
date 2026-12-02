@@ -15,8 +15,10 @@ import {
   type ToolActivityIcon,
   type ToolActivitySource,
   type ThreadId,
+  TrimmedNonEmptyString,
   type TurnItemId,
 } from "@cobyte/contracts";
+import { extractAnsweredPendingQuestion } from "@cobyte/client-runtime/cobyteToolSummary";
 import { extractToolActivityPresentation } from "@cobyte/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@cobyte/shared/toolActivity";
 import { formatReadToolLabel, formatSearchToolLabel } from "@cobyte/shared/toolActivityCopy";
@@ -479,6 +481,12 @@ function projectedWorkEntry(
         data: { toolName: item.toolName ?? undefined, input: item.input },
       });
       const [readPath] = collectToolFilePaths({ input: item.input });
+      const answeredQuestion = extractAnsweredPendingQuestion({
+        toolName: item.toolName,
+        input: item.input,
+        output: item.output,
+        status: item.status,
+      });
       return {
         ...common,
         label:
@@ -492,6 +500,18 @@ function projectedWorkEntry(
               : (item.toolName ?? resolve(msg("Tool call", { $context: "noun" })))),
         toolTitle:
           title ?? item.toolName ?? resolve(msg("Tool", { $context: "noun, a tool title" })),
+        ...(answeredQuestion
+          ? {
+              questionAnswer: {
+                requestId: TrimmedNonEmptyString.make(answeredQuestion.requestId),
+                answers: answeredQuestion.answers,
+                attachmentsByQuestionId: {},
+                ...(answeredQuestion.questionTextById
+                  ? { questionTextById: answeredQuestion.questionTextById }
+                  : {}),
+              },
+            }
+          : {}),
         toolData: { input: item.input, output: item.output },
       };
     }

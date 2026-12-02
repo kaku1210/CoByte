@@ -654,6 +654,7 @@ export const CoordinatorThreadConfigInput = Schema.Struct({
   planReview: Schema.optional(CoordinatorReviewMode),
   deliveryReview: Schema.optional(CoordinatorReviewMode),
   reviewScope: Schema.optional(Schema.Literals(["task", "thread"])),
+  preferredLocale: Schema.optional(TrimmedNonEmptyString),
 });
 export type CoordinatorThreadConfigInput = typeof CoordinatorThreadConfigInput.Type;
 

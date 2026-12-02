@@ -1,0 +1,45 @@
+{
+  "id": "community.hello-cobyte",
+  "name": "Hello CoByte",
+  "description": "Minimal community plugin template with 12-primitive declarative UI, CacheGuard-safe hook, and scoped RPC examples.",
+  "version": "0.1.0",
+  "apiVersion": "1.0.0",
+  "minApiVersion": "1.0.0",
+  "execution": "trusted-worker",
+  "trust": "local-dev",
+  "entryMode": "source",
+  "runtimeKind": "pure-js",
+  "entry": {
+    "server": "./src/index.ts"
+  },
+  "permissions": {
+    "rpcScopes": ["orchestration:read"],
+    "networkHosts": [],
+    "secretNamespaces": [],
+    "storage": "kv",
+    "hooks": [
+      {
+        "name": "agent.turn.before",
+        "onError": "pass",
+        "timeoutMs": 150
+      }
+    ]
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "hello-panel",
+        "titleI18n": "Hello CoByte",
+        "icon": "plug",
+        "mode": "declarative",
+        "defaultArea": "right"
+      }
+    ],
+    "commands": [
+      {
+        "id": "community.hello-cobyte.greet",
+        "titleI18n": "Send Hello CoByte Greeting"
+      }
+    ]
+  }
+}

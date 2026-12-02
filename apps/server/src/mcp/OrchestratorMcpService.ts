@@ -91,6 +91,7 @@ import {
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
   resolveCoordinatorReviewTarget,
+  resolveHostDefaultLocale,
   resolveReviewOnlyInstanceIds,
 } from "@cobyte/shared/coordinator";
 import { collectRunAttemptEvidence } from "@cobyte/shared/coordinatorEvidence";
@@ -4389,6 +4390,7 @@ const make = Effect.gen(function* () {
                       settings: yield* serverSettings.getSettings.pipe(
                         Effect.orElseSucceed(() => undefined),
                       ),
+                      defaultLocale: resolveHostDefaultLocale(),
                     });
               const created = yield* threadManagement
                 .dispatch({
@@ -4776,11 +4778,17 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
 
+      const callerIsTaskChild = parent !== undefined && isTaskChildLineage(parent.thread.lineage);
+      const targetIsTaskChild = isTaskChildLineage(target.thread.lineage);
       const isDirectTaskChildToParent =
+        callerIsTaskChild &&
+        parent.thread.id !== input.threadId &&
+        parent.thread.lineage.parentThreadId === input.threadId;
+      const isDirectParentToTaskChild =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
-        parent.thread.lineage.parentThreadId === input.threadId &&
-        isTaskChildLineage(parent.thread.lineage);
+        targetIsTaskChild &&
+        target.thread.lineage.parentThreadId === parent.thread.id;
       const isReportingToParent =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
@@ -4795,23 +4803,63 @@ const make = Effect.gen(function* () {
         yield* assertTargetWithinLimits(limits, target.thread);
       }
 
-      const mode = holdParentQueueForPrivilege
-        ? "queue"
-        : (input.mode ?? (isReportingToParent ? "queue" : "auto"));
+      const mode = holdParentQueueForPrivilege ? "queue" : (input.mode ?? "auto");
       const callerRecords =
         parent === undefined
           ? undefined
           : yield* threadManagement
-              .getThreadRecords(parent.thread.id, ["runs", "messages"])
+              .getThreadRecords(parent.thread.id, ["runs", "messages", "contextTransfers"])
               .pipe(Effect.mapError(threadManagementFailure));
       const callerLatestRun =
         callerRecords === undefined ? undefined : callerEffectiveRun(callerRecords);
       const callerRunId = callerLatestRun?.id;
-      const callerIncomingChain =
+      const callerTriggerMessage =
         callerLatestRun === undefined
           ? undefined
-          : callerRecords?.messages.find((message) => message.id === callerLatestRun.userMessageId)
-              ?.causationChain;
+          : callerRecords?.messages.find((message) => message.id === callerLatestRun.userMessageId);
+      const callerIncomingChain = callerTriggerMessage?.causationChain;
+      const triggeredByInterimTransfer =
+        callerLatestRun !== undefined &&
+        (callerRecords?.contextTransfers.some(
+          (transfer) =>
+            transfer.type === "subagent_result" &&
+            transfer.targetRunId === callerLatestRun.id &&
+            transfer.sourceThreadId === input.threadId &&
+            transfer.reportKind === "interim",
+        ) ??
+          false);
+      const triggeredByChildInterimOrQuestion =
+        isDirectParentToTaskChild &&
+        (triggeredByInterimTransfer ||
+          (callerTriggerMessage?.notification?.source.kind === "delegated_task" &&
+            callerTriggerMessage.notification.source.childThreadId === input.threadId &&
+            callerTriggerMessage.notification.outcome === "updated"));
+      const recentInterimReportsFromTarget = (() => {
+        if (!triggeredByChildInterimOrQuestion || callerRecords === undefined) return 0;
+        const userMessageIds = new Set(
+          callerRecords.messages
+            .filter((message) => message.createdBy === "user")
+            .map((message) => message.id),
+        );
+        let lastUserRunOrdinal = -1;
+        const runOrdinalById = new Map<RunId, number>();
+        for (const run of callerRecords.runs) {
+          runOrdinalById.set(run.id, run.ordinal);
+          if (run.userMessageId !== null && userMessageIds.has(run.userMessageId)) {
+            lastUserRunOrdinal = Math.max(lastUserRunOrdinal, run.ordinal);
+          }
+        }
+        return callerRecords.contextTransfers.filter(
+          (transfer) =>
+            transfer.type === "subagent_result" &&
+            transfer.sourceThreadId === input.threadId &&
+            transfer.reportKind === "interim" &&
+            transfer.targetRunId !== null &&
+            (runOrdinalById.get(transfer.targetRunId) ?? -1) > lastUserRunOrdinal,
+        ).length;
+      })();
+      const allowParentReply =
+        triggeredByChildInterimOrQuestion && recentInterimReportsFromTarget <= 3;
       const callerAncestorThreadIds: Array<ThreadId> = [];
       if (parent !== undefined && isDirectTaskChildToParent) {
         let cursorParentId: ThreadId | null = parent.thread.lineage.parentThreadId;
@@ -4835,7 +4883,13 @@ const make = Effect.gen(function* () {
         targetThreadId: input.threadId,
         callerIncomingChain,
         explicitChain: input.causationChain,
-        intent: isDirectTaskChildToParent ? "child_report" : "send",
+        intent: isDirectTaskChildToParent
+          ? "child_report"
+          : allowParentReply
+            ? "parent_reply"
+            : isDirectParentToTaskChild && !triggeredByChildInterimOrQuestion
+              ? "parent_to_child"
+              : "send",
         callerAncestorThreadIds,
       });
       if (computedChain.loopDetected) {
@@ -4845,11 +4899,23 @@ const make = Effect.gen(function* () {
             `Cross-thread auto-wake loop detected: thread ${input.threadId} is already in causationChain.`,
         );
       }
+      if (
+        parent !== undefined &&
+        parent.thread.id !== input.threadId &&
+        (callerIsTaskChild || targetIsTaskChild) &&
+        !isDirectTaskChildToParent &&
+        !isDirectParentToTaskChild
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `Task child threads can only exchange messages with their direct parent or direct child threads (${parent.thread.id} cannot message ${input.threadId}).`,
+        );
+      }
       const causationChain = computedChain.causationChain;
       const reportKind =
         input.reportKind ??
         (isReportingToParent || holdParentQueueForPrivilege
-          ? parent?.thread.lineage.relationshipToParent === "subagent"
+          ? parent !== undefined && isTaskChildLineage(parent.thread.lineage)
             ? "interim"
             : "final"
           : undefined);

@@ -15,6 +15,10 @@ import {
   markCoordinatorSwitchAdopted,
 } from "./coordinatorRouting.ts";
 import {
+  isDelegatedTaskQuestionCatchupMessageId,
+  matchesDelegatedTaskQuestionMessageId,
+} from "./delegatedTaskQuestionIds.ts";
+import {
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -1062,6 +1066,40 @@ function isTerminalDelegatedTaskStatus(status: OrchestrationV2Subagent["status"]
     status === "cancelled" ||
     status === "interrupted"
   );
+}
+
+function hasActiveAsyncDelegate(
+  tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  runId: RunId,
+  except?: NodeId,
+) {
+  return tasks.some(
+    (task) =>
+      task.runId === runId &&
+      task.id !== except &&
+      task.origin === "app_owned" &&
+      task.completionGroup === "parent_run" &&
+      task.completionDelivery?.state !== "disposed" &&
+      !isTerminalDelegatedTaskStatus(task.status),
+  );
+}
+
+function successorCompletionTasks(
+  tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  parentRunId: RunId,
+  taskIds: ReadonlyArray<NodeId>,
+) {
+  const waitForSiblings =
+    hasActiveAsyncDelegate(tasks, parentRunId) &&
+    taskIds.every((id) =>
+      tasks.some(
+        (task) =>
+          task.id === id && task.completionGroup === "parent_run" && task.status === "completed",
+      ),
+    );
+  return waitForSiblings
+    ? { waitForSiblings: true as const, taskIds: taskIds.toSorted() }
+    : { taskIds };
 }
 
 function delegatedTaskTerminalStatus(
@@ -2321,7 +2359,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId) {
+    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId, releaseBarrier = false) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
       });
@@ -2341,6 +2379,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageIds: [delivery.messageId],
       });
       const message = messages.messages[0];
+      if (message === undefined && delivery.waitForSiblings && !releaseBarrier) {
+        const { subagents, runs } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["subagents", "runs"],
+          {
+            subagentRunIds: [parentRunId],
+            runStatuses: ["preparing", "starting", "running"],
+          },
+        );
+        const abnormal = subagents.some(
+          (task) =>
+            delivery.taskIds.includes(task.id) &&
+            (task.completionGroup !== "parent_run" || task.status !== "completed"),
+        );
+        const activeSibling = hasActiveAsyncDelegate(subagents, parentRunId);
+        const stopped = subagents.some(
+          (task) =>
+            task.completionGroup === "parent_run" &&
+            task.cancelledRunId !== undefined &&
+            task.completionDelivery?.state === "disposed",
+        );
+        if (!abnormal && (activeSibling || (!stopped && hasLiveRun({ runs })))) return;
+      }
       if (message !== undefined) {
         if (message.delegatedCompletion === undefined || message.runId === null) return;
         const runs = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
@@ -2381,14 +2442,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDeliveries =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId) {
-      const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+    Effect.fnUntraced(function* (threadId: ThreadId, barriers?: "recheck" | "release") {
+      const projection = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["runs"],
+        barriers === undefined ? undefined : { delegatedBarriersOnly: true },
+      );
       for (const run of projection.runs) {
         if (
           run.delegatedCompletion?.delivery !== undefined &&
           run.delegatedCompletion.delivery !== null
         ) {
-          yield* offerDelegatedCompletionDelivery(threadId, run.id);
+          yield* offerDelegatedCompletionDelivery(threadId, run.id, barriers === "release");
         }
       }
     });
@@ -2467,7 +2532,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   1,
               }),
             ),
-            taskIds: pendingTaskIds,
+            ...successorCompletionTasks(projection.subagents, parentRun.id, pendingTaskIds),
           };
     const emitEvent = emit(input.events, input.command);
     const acceptedIds = new Set(delivery.taskIds);
@@ -2913,7 +2978,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (request) =>
         request.kind === "user_input" &&
         request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+        matchesDelegatedTaskQuestionMessageId(messageId, threadId, request.id),
     );
   });
 
@@ -6934,7 +6999,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...thread,
           projectId: command.targetProjectId,
-          sidebarProjectId: null,
+          ...(thread.sidebarProjectId && { sidebarProjectId: null }),
           worktreePath: null,
           branch: null,
           activeProviderThreadId: null,
@@ -9020,6 +9085,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
+    // Automatic child reports must never interrupt/restart a running parent turn or kill active tools.
+    if (command.childReport !== undefined && command.deliveryIntent === "auto") {
+      if (dispatchMode.type === "restart_active") {
+        dispatchMode = { type: "queue_after_active" };
+      } else if (dispatchMode.type === "steer_active") {
+        const targetRunId = dispatchMode.targetRunId;
+        const target = projection.runs.find((run) => run.id === targetRunId);
+        const turns =
+          target === undefined ? undefined : providerTurnCapabilities(projection, target);
+        if (
+          turns?.supportsActiveSteering !== true ||
+          turns.activeSteeringInterruptsTools === true
+        ) {
+          dispatchMode = { type: "queue_after_active" };
+        }
+      }
+    }
     // Steer mailbox deliveries, delegated task questions, and command notices
     // into an active goal under the thread lock: queued behind a long turn or a
     // goal run, they are never seen. Never interrupt/restart a turn for one.
@@ -9036,7 +9118,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || commandNotice)
+        : (noticeKind === "delegated_task" &&
+            !isDelegatedTaskQuestionCatchupMessageId(command.messageId)) ||
+          commandNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -9337,6 +9421,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    // When automatic delivery arrives while the active run is still starting up (before its
+    // provider turn opens), park it to steer as soon as the turn becomes ready instead of
+    // waiting behind the entire run.
+    if (
+      dispatchMode.type === "queue_after_active" &&
+      steerWhenReadyRunId === undefined &&
+      command.deliveryIntent === "auto" &&
+      !freshContext &&
+      command.outputSchema === undefined &&
+      !isSlashCommand(command) &&
+      queuedRunStop === undefined &&
+      command.steerFollowUpOfRunId === undefined &&
+      childReport?.holdParentQueue !== true &&
+      childReport?.escalationRequestId === undefined
+    ) {
+      const startupTarget = projection.runs.findLast(isActiveRun);
+      const startupTargetMessage =
+        startupTarget === undefined
+          ? undefined
+          : projection.messages.find((message) => message.id === startupTarget.userMessageId);
+      if (
+        startupTarget !== undefined &&
+        (startupTarget.status === "preparing" ||
+          startupTarget.status === "starting" ||
+          (startupTarget.status === "running" &&
+            startupTarget.activeAttemptId !== null &&
+            !projection.providerTurns.some(
+              (turn) =>
+                turn.runAttemptId === startupTarget.activeAttemptId && turn.status !== "pending",
+            ))) &&
+        (startupTargetMessage === undefined || !isNativeMaintenanceCommand(startupTargetMessage)) &&
+        !(yield* stopReachedRun(command, command.threadId, startupTarget.id)) &&
+        !(yield* limitForbidsParkedSteer)
+      ) {
+        const adapter = yield* providerAdapters
+          .get(startupTarget.providerInstanceId)
+          .pipe(Effect.option);
+        const capabilities = Option.isSome(adapter)
+          ? yield* adapter.value.getCapabilities().pipe(Effect.option)
+          : Option.none();
+        const steeringMessageValid = yield* ensureSteeringMessage(command, command).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (
+          steeringMessageValid &&
+          Option.isSome(capabilities) &&
+          capabilities.value.turns.supportsActiveSteering === true &&
+          (childReport === undefined ||
+            capabilities.value.turns.activeSteeringInterruptsTools !== true)
+        ) {
+          steerWhenReadyRunId = startupTarget.id;
+        }
+      }
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
@@ -9367,6 +9506,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(causationChain === undefined ? {} : { causationChain }),
         forceRestart: dispatchMode.type === "restart_active",
       });
+      if (childReport !== undefined) {
+        yield* recordChildReportTransfer(dispatchMode.targetRunId, yield* DateTime.now);
+      }
       return;
     }
 
@@ -11960,6 +12102,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(command.completionWake === "always" ? { completionGroup: "parent_run" as const } : {}),
         ...(inheritedCoordinatorTaskId === undefined
           ? {}
           : { coordinatorTaskId: inheritedCoordinatorTaskId }),
@@ -12326,6 +12469,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: run.modelSelection,
       prompt: command.text,
       title: child.title,
+      completionGroup: undefined,
       completionWake: "always",
       completionDelivery: { state: "pending", observedByRunId: null },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
@@ -12524,6 +12668,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(command.completionWake === "always" ? { completionGroup: "parent_run" as const } : {}),
         status: "running",
         result: null,
         startedAt: now,
@@ -17194,6 +17339,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (delivery !== null) {
       if (deliveryRun?.status === "queued" && deliveryRun.userMessageId === delivery.messageId) {
         const taskIds = Array.from(new Set([...delivery.taskIds, input.task.id]));
+        if (delivery.waitForSiblings) taskIds.sort();
         const message = completionDeliveryMessage(input.parentProjection, delivery);
         const nextCohort = {
           ...cohort!,
@@ -17251,6 +17397,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
       }
       const taskIds = Array.from(new Set([...delivery.taskIds, input.task.id]));
+      if (delivery.waitForSiblings) taskIds.sort();
       const nextCohort = {
         ...cohort!,
         delivery: {
@@ -17285,12 +17432,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )) + 1,
       }),
     );
+    const waitForSiblings =
+      input.updatedTask.status === "completed" &&
+      input.updatedTask.completionGroup === "parent_run" &&
+      hasActiveAsyncDelegate(
+        (yield* mapDelegatedCompletionError(
+          projectionStore.getThreadRecords(input.parentRun.threadId, ["subagents"], {
+            subagentRunIds: [input.parentRun.id],
+          }),
+        )).subagents,
+        input.parentRun.id,
+        input.task.id,
+      );
     const nextCohort = {
       disposition: "open" as const,
       nextGeneration: generation + 1,
       delivery: {
         generation,
         messageId,
+        ...(waitForSiblings ? { waitForSiblings: true as const } : {}),
         taskIds: [input.task.id],
       },
     };
@@ -17423,12 +17583,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       const taskRuns = delegatedTaskRuns(childControls, options.task.id);
+      const ownedRun = delegatedTaskResultRun(taskRuns);
+      // A discarded adjustment can be the only tagged run for an original, untagged child turn.
       const childRun =
-        taskRuns.length === 0
-          ? options.task.id === forkedFrom.nodeId
-            ? options.resultRun
-            : undefined
-          : delegatedTaskResultRun(taskRuns);
+        options.task.id === forkedFrom.nodeId &&
+        (ownedRun === undefined || cancelledBeforeStart(ownedRun))
+          ? (options.resultRun ?? ownedRun)
+          : ownedRun;
       if (childRun === undefined) return;
       let outcome = runOutcome(childRun);
       let terminalStatus = delegatedTaskTerminalStatus(outcome);
@@ -17696,6 +17857,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 },
               ]),
         ]);
+        if (task.completionGroup === "parent_run" && task.runId !== null) {
+          yield* offerDelegatedCompletionDelivery(parentThreadId, task.runId);
+        }
         return;
       }
 
@@ -17822,6 +17986,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
+      } else if (parentRun?.delegatedCompletion?.delivery?.waitForSiblings) {
+        yield* offerDelegatedCompletionDelivery(parentThreadId, parentRun.id);
       }
     },
   );
@@ -18040,7 +18206,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 )) + 1,
             }),
           ),
-          taskIds: pendingTaskIds,
+          ...successorCompletionTasks(projection.subagents, parentRun.id, pendingTaskIds),
         }
       : null;
     if (nextDelivery !== null) {
@@ -19106,6 +19272,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
     if (
+      command.type === "message.dispatch" &&
+      (command.createdBy === "user" ||
+        command.notification?.source.kind === "delegated_task" ||
+        command.childReport?.escalationRequestId !== undefined) &&
+      committed.storedEvents.some(
+        ({ event }) => event.type === "message.updated" && event.payload.id === command.messageId,
+      )
+    ) {
+      // Intake has committed. An unavailable mailbox must not fail the user's send.
+      yield* offerDelegatedCompletionDeliveries(command.threadId, "release").pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to release delegated completion barriers after a message", {
+            threadId: command.threadId,
+            cause,
+          }),
+        ),
+      );
+    }
+    if (command.type === "subagent.stop" || command.type === "delegated_task.remote.stop") {
+      yield* mapDispatchError(command)(
+        offerDelegatedCompletionDeliveries(
+          command.type === "subagent.stop" ? command.threadId : command.parentThreadId,
+          "recheck",
+        ),
+      );
+    }
+    if (
       command.type === "notification.delivery.accept" ||
       // A steer restart that settled a wake can reserve the next one for its siblings.
       ((command.type === "message.dispatch" ||
@@ -19384,6 +19577,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stored.event.type !== "run.updated") return;
       const threadId = stored.event.threadId;
       const run = stored.event.payload;
+      if (run.status === "waiting" || delegatedTaskTerminalStatus(run.status) !== null) {
+        yield* threadDispatch
+          .withLock(threadId, offerDelegatedCompletionDeliveries(threadId, "recheck"))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to recheck delegated completion barriers", {
+                threadId,
+                cause,
+              }),
+            ),
+          );
+        if (run.status === "waiting" && run.delegatedTaskId === undefined) return;
+      }
       // Take parent and child locks sequentially, never nested: delegation holds the parent
       // while writing child events, so nesting parent inside child would invert the order.
       // The keyed semaphores are neither reentrant nor deadlock-aware.
@@ -19486,8 +19692,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               stored.event.payload.queueHeld === true)) &&
           ((stored.event.payload.delegatedTaskId !== undefined &&
             (stored.event.payload.status === "queued" ||
-              stored.event.payload.status === "starting" ||
-              stored.event.payload.status === "waiting")) ||
+              stored.event.payload.status === "starting")) ||
+            stored.event.payload.status === "waiting" ||
             stored.event.payload.status === "completed" ||
             stored.event.payload.status === "interrupted" ||
             stored.event.payload.status === "failed" ||
@@ -19751,7 +19957,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId,
           Effect.gen(function* () {
             const message = yield* projectionStore.getRunMessage(threadId, completedRunId);
-            if (message?.delegatedCompletion === undefined) return;
+            if (message?.delegatedCompletion === undefined) {
+              yield* offerDelegatedCompletionDeliveries(threadId, "recheck");
+              return;
+            }
             // A prior attempt may have committed the next generation before offering its wake.
             yield* offerDelegatedCompletionDelivery(
               threadId,

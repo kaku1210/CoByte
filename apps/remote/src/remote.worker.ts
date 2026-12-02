@@ -507,6 +507,12 @@ async function ready() {
       post({ type: "push", config });
     })
     .catch(() => undefined);
+  void rpcFor<{ access?: "read" | "chat" }>(activeConn, "host.info", {})
+    .then((info) => {
+      if (sessionGeneration !== gen || connection !== activeConn) return;
+      post({ type: "access", value: info?.access === "read" ? "read" : "chat" });
+    })
+    .catch(() => undefined);
 }
 
 function matchesExpectedHost(expectedHostId?: string): boolean {
@@ -911,13 +917,18 @@ async function loadMedia(action: MediaAction) {
           controller.signal,
         );
         if (!isStillCurrent()) throw new Error("Conversation closed.");
+        const allowedMime = original
+          ? /^(?:image\/(?:png|jpeg|gif|webp|avif)|application\/pdf|application\/vnd\.openxmlformats-officedocument\.(?:wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|text\/(?:csv|plain|markdown)|application\/octet-stream)$/u.test(
+              chunk.mimeType,
+            )
+          : /^image\/(?:png|jpeg|gif|webp|avif)$/u.test(chunk.mimeType);
         if (
           chunk.index !== index ||
           !Number.isSafeInteger(chunk.total) ||
           chunk.total < 1 ||
           chunk.total > 256 ||
           (index > 0 && chunk.total !== total) ||
-          !/^image\/(?:png|jpeg|gif|webp|avif)$/u.test(chunk.mimeType) ||
+          !allowedMime ||
           chunk.data.length > (original ? 87382 : 54614)
         )
           throw new Error("Unsupported media.");

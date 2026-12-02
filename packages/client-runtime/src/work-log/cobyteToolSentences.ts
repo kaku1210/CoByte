@@ -629,10 +629,10 @@ const COBYTE_TOOL_SENTENCES: ReadonlyMap<string, CoByteToolSentence> = new Map<
     },
   ],
   [
-    "Use\nUsing\nUsed\nthread model settings",
+    "Update\nUpdating\nUpdated\nthread configuration",
     {
       detail: msg(
-        "{status, select, inProgress {Using thread model settings} completed {Used thread model settings} failed {Failed to use thread model settings} declined {Declined to use thread model settings} stopped {Stopped using thread model settings} other {Using thread model settings}}",
+        "{status, select, inProgress {Updating thread configuration} completed {Updated thread configuration} failed {Failed to update thread configuration} declined {Declined to update thread configuration} stopped {Stopped updating thread configuration} other {Updating thread configuration}}",
       ),
     },
   ],

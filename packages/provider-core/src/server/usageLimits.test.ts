@@ -121,6 +121,38 @@ describe("applyUsageLimitsUpdate", () => {
       zeroSpendCap: true,
     });
   });
+
+  it("updates, preserves, and avoids reallocating unchanged extraCredits", () => {
+    const extraCredits = { hasCredits: true, balance: "35000" };
+    const withCredits = applyUsageLimitsUpdate({
+      previous: published,
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      update: { windows: [], extraCredits },
+    });
+    expect(withCredits).toEqual({
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      windows: [session, weekly],
+      extraCredits,
+    });
+    expect(
+      applyUsageLimitsUpdate({
+        previous: withCredits,
+        checkedAt: "2026-09-03T12:00:10.000Z",
+        update: { windows: [], extraCredits: { hasCredits: true, balance: "35000" } },
+      }),
+    ).toBe(withCredits);
+    expect(
+      applyUsageLimitsUpdate({
+        previous: withCredits,
+        checkedAt: "2026-09-03T12:00:15.000Z",
+        update: { windows: [{ ...session, usedPercent: 60 }] },
+      }),
+    ).toEqual({
+      checkedAt: "2026-09-03T12:00:15.000Z",
+      windows: [{ ...session, usedPercent: 60 }, weekly],
+      extraCredits,
+    });
+  });
 });
 
 describe("resolveUsageLimitsAfterProbe", () => {

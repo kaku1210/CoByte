@@ -3601,7 +3601,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
       }),
     );
 
-    it.effect("tracks a user's follow-up but not the compaction sent ahead of it", () =>
+    it.effect("tracks a parent-directed follow-up after compaction and human-led chat", () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const now = yield* DateTime.now;
@@ -3633,11 +3633,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const tasksBefore = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents
           .length;
 
-        const send = (name: string, text: string) =>
+        const send = (name: string, text: string, fromParent = false) =>
           orchestrator.dispatch({
             type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
+            createdBy: fromParent ? "agent" : "user",
+            creationSource: fromParent ? "mcp" : "web",
+            ...(fromParent ? { senderThreadId: parentThreadId } : {}),
             commandId: CommandId.make(`command:followup-compact-${name}`),
             threadId: child.childThreadId,
             messageId: MessageId.make(`message:followup-compact-${name}`),
@@ -3646,13 +3647,16 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             dispatchMode: { type: "queue_after_active" },
           });
         yield* send("compact", "/compact");
-        yield* send("ask", "Write the next packet.");
+        yield* send("human", "Explain the result to me.");
+        yield* send("ask", "Write the next packet.", true);
 
         const runs = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs;
         const runOf = (name: string) =>
           runs.find((run) => run.userMessageId === `message:followup-compact-${name}`);
         assert.isDefined(runOf("compact"));
         assert.isUndefined(runOf("compact")?.delegatedTaskId);
+        assert.isDefined(runOf("human"));
+        assert.isUndefined(runOf("human")?.delegatedTaskId);
         assert.isDefined(runOf("ask")?.delegatedTaskId);
         assert.equal(
           (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.length,

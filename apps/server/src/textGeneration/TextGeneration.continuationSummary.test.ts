@@ -140,7 +140,7 @@ describe("TextGeneration.generateContinuationSummary strict target routing", () 
         });
 
         expect(result).toEqual(SAMPLE_SUMMARY);
-        expect(calls).toEqual([selection]);
+        expect(calls).toEqual([{ ...selection, options: [{ id: "thought_level", value: "low" }] }]);
       }),
   );
 
@@ -404,7 +404,13 @@ describe("TextGeneration.generateContinuationSummary strict target routing", () 
           modelSelection: { instanceId: cheapId, model: "custom-fast-summarizer" },
         });
         expect(customResult).toEqual(SAMPLE_SUMMARY);
-        expect(calls).toEqual([{ instanceId: cheapId, model: "custom-fast-summarizer" }]);
+        expect(calls).toEqual([
+          {
+            instanceId: cheapId,
+            model: "custom-fast-summarizer",
+            options: [{ id: "thought_level", value: "low" }],
+          },
+        ]);
       }),
   );
 
@@ -456,5 +462,145 @@ describe("TextGeneration.generateContinuationSummary strict target routing", () 
       expect(failure.detail).toContain("Could not read provider settings");
       expect(calls).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "injects lightweight default thinking/reasoning options per driver while preserving explicit user overrides",
+    () =>
+      Effect.gen(function* () {
+        const antigravityId = ProviderInstanceId.make("antigravity_ultra");
+        const codexId = ProviderInstanceId.make("codex_main");
+        const claudeId = ProviderInstanceId.make("claude_main");
+        const calls: ModelSelection[] = [];
+
+        const instances = [
+          makeFakeInstance({
+            instanceId: antigravityId,
+            driver: ProviderDriverKind.make("antigravity"),
+            onSummarize: (selection) => calls.push(selection),
+          }),
+          makeFakeInstance({
+            instanceId: codexId,
+            driver: ProviderDriverKind.make("codex"),
+            snapshot: {
+              models: [
+                { slug: "gpt-5.4-mini", name: "GPT-5.4 Mini", isCustom: false, capabilities: null },
+              ],
+            },
+            onSummarize: (selection) => calls.push(selection),
+          }),
+          makeFakeInstance({
+            instanceId: claudeId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            snapshot: {
+              models: [
+                {
+                  slug: "claude-sonnet-4-6",
+                  name: "Claude Sonnet",
+                  isCustom: false,
+                  capabilities: null,
+                },
+              ],
+            },
+            onSummarize: (selection) => calls.push(selection),
+          }),
+        ];
+
+        const service = yield* TextGeneration.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+                listInstances: Effect.succeed(instances),
+                getInstance: (id) =>
+                  Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+              }),
+              ServerSettings.layerTest({
+                providerInstances: {
+                  [antigravityId]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                  },
+                  [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+                  [claudeId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+                },
+              }),
+              Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+              Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+                resolveLink: () => Effect.die("unused"),
+              }),
+              ProviderInstallationGate.layer,
+            ),
+          ),
+        );
+
+        const baseReq = {
+          cwd: "/repo",
+          threadId: "thread:defaults",
+          threadTitle: "Defaults",
+          reason: "external_compaction" as const,
+          coveredRunOrdinals: { from: 1, to: 3 },
+          conversationTranscript: "User: summarize",
+        };
+
+        // Unset options default to lightweight "low" per driver.
+        yield* service.generateContinuationSummary({
+          ...baseReq,
+          modelSelection: { instanceId: antigravityId, model: "gemini-4-neon" },
+        });
+        yield* service.generateContinuationSummary({
+          ...baseReq,
+          modelSelection: { instanceId: codexId, model: "gpt-5.4-mini" },
+        });
+        yield* service.generateContinuationSummary({
+          ...baseReq,
+          modelSelection: { instanceId: claudeId, model: "claude-sonnet-4-6" },
+        });
+
+        // Explicit user selections are preserved verbatim.
+        yield* service.generateContinuationSummary({
+          ...baseReq,
+          modelSelection: {
+            instanceId: antigravityId,
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+        });
+        yield* service.generateContinuationSummary({
+          ...baseReq,
+          modelSelection: {
+            instanceId: codexId,
+            model: "gpt-5.4-mini",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        });
+
+        expect(calls).toEqual([
+          {
+            instanceId: antigravityId,
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "low" }],
+          },
+          {
+            instanceId: codexId,
+            model: "gpt-5.4-mini",
+            options: [{ id: "reasoningEffort", value: "low" }],
+          },
+          {
+            instanceId: claudeId,
+            model: "claude-sonnet-4-6",
+            options: [{ id: "effort", value: "low" }],
+          },
+          {
+            instanceId: antigravityId,
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+          {
+            instanceId: codexId,
+            model: "gpt-5.4-mini",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        ]);
+      }),
   );
 });

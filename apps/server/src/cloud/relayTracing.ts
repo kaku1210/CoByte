@@ -17,13 +17,6 @@ export const relayLayer = (
   _tracingConfig: RelayTracing.RelayClientTracingConfig | null = null,
 ) => RelayTracing.layer(null, { ...resource, serviceInstanceId: processServiceInstanceId() });
 
-export const layerHeadlessRelayClient = relayLayer({
-  serviceName: "cobyte-server",
-  runtime: "node",
-  attributes: nodeProcessRuntimeAttributes(),
-  client: "headless-cli",
-});
-
 export const layerServerRelayBroker = relayLayer({
   serviceName: "cobyte-server",
   runtime: "node",

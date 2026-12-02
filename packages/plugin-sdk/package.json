@@ -2,21 +2,35 @@
   "name": "@cobyte/plugin-sdk",
   "version": "0.1.0",
   "private": true,
+  "description": "Typed manifest schemas, registry helpers, CacheGuard contracts, and server plugin definitions for CoByte plugins.",
+  "keywords": [
+    "cobyte",
+    "cobyte-plugin",
+    "coding-agent",
+    "effect",
+    "plugin-sdk"
+  ],
+  "homepage": "https://github.com/kaku1210/CoByte#readme",
+  "bugs": {
+    "url": "https://github.com/kaku1210/CoByte/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kaku1210/CoByte.git",
+    "directory": "packages/plugin-sdk"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
-    },
-    "./legacyImporter": "./src/legacyImporter.ts",
-    "./manifest": {
-      "types": "./src/manifest.ts",
-      "import": "./src/manifest.ts"
-    },
-    "./registry": {
-      "types": "./src/registry.ts",
-      "import": "./src/registry.ts"
     },
     "./bridge": {
       "types": "./src/bridge.ts",
@@ -26,12 +40,61 @@
       "types": "./src/cacheGuard.ts",
       "import": "./src/cacheGuard.ts"
     },
+    "./legacyImporter": {
+      "types": "./src/legacyImporter.ts",
+      "import": "./src/legacyImporter.ts"
+    },
+    "./manifest": {
+      "types": "./src/manifest.ts",
+      "import": "./src/manifest.ts"
+    },
+    "./registry": {
+      "types": "./src/registry.ts",
+      "import": "./src/registry.ts"
+    },
     "./server": {
       "types": "./src/server.ts",
       "import": "./src/server.ts"
     }
   },
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./bridge": {
+        "types": "./dist/bridge.d.ts",
+        "import": "./dist/bridge.js"
+      },
+      "./cacheGuard": {
+        "types": "./dist/cacheGuard.d.ts",
+        "import": "./dist/cacheGuard.js"
+      },
+      "./legacyImporter": {
+        "types": "./dist/legacyImporter.d.ts",
+        "import": "./dist/legacyImporter.js"
+      },
+      "./manifest": {
+        "types": "./dist/manifest.d.ts",
+        "import": "./dist/manifest.js"
+      },
+      "./registry": {
+        "types": "./dist/registry.d.ts",
+        "import": "./dist/registry.js"
+      },
+      "./server": {
+        "types": "./dist/server.d.ts",
+        "import": "./dist/server.js"
+      }
+    },
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
+    "build": "vp pack src/index.ts src/bridge.ts src/cacheGuard.ts src/legacyImporter.ts src/manifest.ts src/registry.ts src/server.ts --format esm --dts --clean --sourcemap --no-fixed-extension",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
@@ -40,5 +103,14 @@
   },
   "devDependencies": {
     "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "cobytePublish": {
+    "publicName": "@cobyte-dev/plugin-sdk",
+    "peerDependencies": {
+      "effect": "^4.1.5"
+    }
   }
 }

@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   readProviderExternalCompactionSettings,
   resolveExternalCompactionPolicy,
+  withDefaultExternalCompactionReasoningOption,
 } from "./externalCompaction.ts";
 
 const fableInstanceId = ProviderInstanceId.make("claudeAgent_fableai");
@@ -141,5 +142,65 @@ describe("resolveExternalCompactionPolicy", () => {
     expect(coordinatorDisabled.triggerContextTokens).toBe(85_000);
     expect(coordinatorDisabled.triggerSource).toBe("provider_instance");
     expect(coordinatorDisabled.templateTriggerOverrideTokens).toBeNull();
+  });
+});
+
+describe("withDefaultExternalCompactionReasoningOption", () => {
+  it("selects a supported lightweight option from descriptors and skips non-reasoning models", () => {
+    const hydrogenSelection = {
+      instanceId: ProviderInstanceId.make("antigravity_gemini_ultra_endto1217"),
+      model: "gemini-4-hydrogen",
+    };
+
+    expect(
+      withDefaultExternalCompactionReasoningOption(hydrogenSelection, {
+        driverKind: "antigravity",
+        optionDescriptors: [
+          {
+            id: "thought_level",
+            label: "Thought level",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "minimal", label: "Minimal" },
+              { id: "high", label: "High", isDefault: true },
+            ],
+            currentValue: "high",
+          },
+        ],
+      }),
+    ).toEqual({
+      ...hydrogenSelection,
+      options: [{ id: "thought_level", value: "minimal" }],
+    });
+
+    // Models whose capabilities explicitly declare no reasoning descriptor stay untouched.
+    expect(
+      withDefaultExternalCompactionReasoningOption(hydrogenSelection, {
+        driverKind: "antigravity",
+        optionDescriptors: [],
+      }),
+    ).toEqual(hydrogenSelection);
+  });
+
+  it("falls back to driver defaults when descriptors are unknown and preserves explicit options", () => {
+    expect(
+      withDefaultExternalCompactionReasoningOption(neonSelection, {
+        driverKind: "antigravity",
+      }),
+    ).toEqual({
+      ...neonSelection,
+      options: [{ id: "thought_level", value: "low" }],
+    });
+
+    const explicitHigh = {
+      ...neonSelection,
+      options: [{ id: "thought_level", value: "high" }],
+    };
+    expect(
+      withDefaultExternalCompactionReasoningOption(explicitHigh, {
+        driverKind: "antigravity",
+      }),
+    ).toEqual(explicitHigh);
   });
 });

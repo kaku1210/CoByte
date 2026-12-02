@@ -52,9 +52,7 @@ const listedPaths = (command: Command.Command.Any, path: string): ReadonlyArray<
 ];
 
 it("feedback subjects name every listed cobyte command", () => {
-  expect([...COBYTE_CLI_COMMANDS].sort()).toEqual(
-    [...listedPaths(makeCli({ cloudEnabled: true }), "cobyte")].sort(),
-  );
+  expect([...COBYTE_CLI_COMMANDS].sort()).toEqual([...listedPaths(makeCli(), "cobyte")].sort());
 });
 
 const hidden = (tool: string) =>

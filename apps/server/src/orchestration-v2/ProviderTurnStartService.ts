@@ -2842,6 +2842,8 @@ export const layer: Layer.Layer<
                   coordinatorMode,
                   interactionMode: projection.thread.interactionMode,
                   reviewOnlyInstanceIds: reviewOnlyIds,
+                  mainModelBillingMode: invocationSnapshot?.billingModeAtInvocation,
+                  mainModelTierClass: invocationSnapshot?.tierClassAtInvocation,
                 },
               );
             }).pipe(

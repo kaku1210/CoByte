@@ -1243,6 +1243,19 @@ export function resolveCoordinatorReviewTarget(
 }
 
 /**
+ * Best-effort host runtime locale (for example `"zh-CN"` or `"en-US"`) used as a fallback when an
+ * MCP caller enables coordinator mode without supplying an explicit `preferredLocale`.
+ */
+export function resolveHostDefaultLocale(): string | undefined {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale?.trim();
+    return locale && locale.length > 0 ? locale : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Merges an ergonomic MCP coordinator/AI-Review configuration input onto an existing thread's
  * `ThreadCoordinatorMode` (or initializes one for a new thread), preserving runtime state.
  */
@@ -1253,8 +1266,9 @@ export function buildThreadCoordinatorModeFromConfig(input: {
   readonly settings?:
     | Pick<ServerSettings, "defaultCoordinatorRoleTemplateId" | "coordinatorReviewDefaults">
     | undefined;
+  readonly defaultLocale?: string | undefined;
 }): ThreadCoordinatorMode {
-  const { config, currentMode, rootModelSelection, settings } = input;
+  const { config, currentMode, rootModelSelection, settings, defaultLocale } = input;
 
   let enabled: boolean;
   let strategy: CoordinatorStrategy;
@@ -1323,6 +1337,11 @@ export function buildThreadCoordinatorModeFromConfig(input: {
       : (rootModelSelection ?? currentMode?.residentMainModelSelection ?? undefined)
     : currentMode?.residentMainModelSelection;
 
+  const preferredLocale =
+    config.preferredLocale ??
+    currentMode?.preferredLocale ??
+    (defaultLocale?.trim() ? defaultLocale.trim() : undefined);
+
   return {
     ...currentMode,
     enabled,
@@ -1333,6 +1352,46 @@ export function buildThreadCoordinatorModeFromConfig(input: {
       ? { tierModelOverrides }
       : { tierModelOverrides: undefined }),
     ...(residentMainModelSelection !== undefined ? { residentMainModelSelection } : {}),
+    ...(preferredLocale !== undefined ? { preferredLocale } : {}),
     ...(reviewSettings !== undefined ? { reviewSettings } : {}),
   };
+}
+
+export interface CoordinatorMainModelCostDisciplineInput {
+  readonly billingMode?: "subscription" | "pay_as_you_go" | "hybrid" | "unknown" | undefined;
+  readonly tierClass?: CoordinatorModelProfile["tierClass"] | undefined;
+}
+
+/**
+ * Reports whether the resident L0 main model belongs to a pay-as-you-go or premium tier
+ * where fragmented serial tool calls and verbose child dumps multiply per-request cost.
+ */
+export function isPayAsYouGoOrPremiumMainModel(
+  input: CoordinatorMainModelCostDisciplineInput | undefined,
+): boolean {
+  if (!input) return false;
+  return input.billingMode === "pay_as_you_go" || input.tierClass === "premium";
+}
+
+/**
+ * Builds compact, high-density anti-fragmentation rules for pay-as-you-go / uncached premium
+ * L0 coordinator sessions while staying well within Codex's per-entry byte budget.
+ */
+export function buildPayAsYouGoAntiFragmentationRules(
+  sceneMode: "code" | "general" = "code",
+): ReadonlyArray<string> {
+  if (sceneMode === "general") {
+    return [
+      "- Cost discipline (pay-as-you-go/premium L0, minimize turns & context):",
+      "  - Bundle recon: merge multi-file reads, corpus searches, or web research into 1 L2 recon subtask; no serial L0 searches or large-document reads.",
+      "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, exact refs, verification results; <=1500 chars), never paste full files or long docs.",
+      "  - Batch & spot-check: launch independent subtasks in parallel; verify via structured evidence (spot-read <=80 lines by range only if needed); batch minor closing edits in 1 turn.",
+    ];
+  }
+  return [
+    "- Cost discipline (pay-as-you-go/premium L0, minimize turns & context):",
+    "  - Bundle recon: merge multi-file reads, repo search, or web research into 1 L2 recon subtask; no serial L0 searches or large-file reads.",
+    "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key interfaces, exact file:line, test cmd/results; <=1500 chars), never paste full files or long docs.",
+    "  - Batch & spot-check: launch independent subtasks in parallel; verify via structured evidence (spot-read <=80 lines by range only if needed); batch minor closing edits in 1 turn.",
+  ];
 }

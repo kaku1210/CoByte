@@ -9,6 +9,7 @@
   - Code comments, error messages, CLI output, and default UI copy (`en` source strings, localized into 10 languages via i18n catalogs);
   - Public documentation (`README.md`, `TRADEMARK.md`, `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md`, `docs/cobyte/README.md`, `docs/cobyte/DEVELOPMENT_STATUS.md`, and all new docs/ADRs).
 - **Chinese & other locales are welcome as companions**: place localized documentation alongside English docs with locale suffixes (for example `README.zh-CN.md`) rather than replacing the English primary document. Early Chinese planning archives (`docs/cobyte/01-*` through `13-*`) are retained as historical reference.
+- **User conversation language is unaffected**: This policy governs repository artifacts only. Assistant replies and intermediate tool-call progress narration should still follow the user's language or global user instructions (for example, Simplified Chinese).
 
 ## 2. Runtime Data Isolation & Repo Boundaries
 

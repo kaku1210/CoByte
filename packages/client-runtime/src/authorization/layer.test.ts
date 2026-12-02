@@ -1101,7 +1101,7 @@ describe("RemoteEnvironmentAuthorization", () => {
         const release = yield* Deferred.make<void, ManagedRelay.ManagedRelayClientError>();
         const failure = new ManagedRelay.ManagedRelayRequestTimeoutError({
           activity: "Relay environment connection",
-          timeoutMs: ManagedRelay.MANAGED_RELAY_REQUEST_TIMEOUT_MS,
+          timeoutMs: 10_000,
           traceId: null,
         });
         const harness = yield* makeHarness({

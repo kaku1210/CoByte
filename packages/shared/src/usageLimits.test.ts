@@ -22,6 +22,8 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  codexCanUseExtraCredits,
+  supportsExtraCredits,
   paceOf,
   paceRemainingPercent,
   usesChatGptSharing,
@@ -321,6 +323,132 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+
+  it("allows Codex with allowExtraCredits to continue past exhausted plan windows when credits are usable", () => {
+    expect(supportsExtraCredits(ProviderDriverKind.make("codex"))).toBe(true);
+    expect(supportsExtraCredits(ProviderDriverKind.make("claudeAgent"))).toBe(false);
+    expect(supportsExtraCredits(ProviderDriverKind.make("cursor"))).toBe(false);
+
+    const weeklyExhausted = {
+      id: "secondary",
+      kind: "weekly" as const,
+      label: "Weekly",
+      usedPercent: 100,
+      resetsAt: "2026-09-06T12:00:00.000Z",
+    };
+    const codexBase = provider({
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: limited.checkedAt,
+        windows: [{ ...window, id: "primary", usedPercent: 10 }, weeklyExhausted],
+        extraCredits: { hasCredits: true, balance: "35000" },
+      },
+    });
+
+    // Disabled by default: weekly exhaustion still blocks and triggers fallback.
+    expect(codexCanUseExtraCredits(codexBase, now)).toBe(false);
+    expect(exhaustedUsageWindow(codexBase, now, "gpt-5.4")).toEqual(weeklyExhausted);
+    expect(
+      resolveNewThreadModelSelection({
+        ...defaults,
+        providers: [codexBase, available],
+      }).selection,
+    ).toEqual(fallback);
+
+    // Enabled with available extra credits: both model-scoped and unscoped checks stay usable.
+    const codexOptIn = { ...codexBase, allowExtraCredits: true };
+    expect(codexCanUseExtraCredits(codexOptIn, now)).toBe(true);
+    expect(exhaustedUsageWindow(codexOptIn, now, "gpt-5.4")).toBeUndefined();
+    expect(exhaustedUsageWindow(codexOptIn, now)).toBeUndefined();
+    expect(
+      resolveNewThreadModelSelection({
+        ...defaults,
+        providers: [codexOptIn, available],
+      }),
+    ).toEqual({ selection, fallback: null });
+
+    // Unlimited credits also bypass exhausted plan windows.
+    expect(
+      exhaustedUsageWindow(
+        {
+          ...codexOptIn,
+          usageLimits: {
+            ...codexOptIn.usageLimits!,
+            extraCredits: { hasCredits: false, unlimited: true },
+          },
+        },
+        now,
+        "gpt-5.4",
+      ),
+    ).toBeUndefined();
+
+    // Missing extraCredits metadata (e.g. proxy or older CLI) still honors explicit opt-in.
+    expect(
+      exhaustedUsageWindow(
+        {
+          ...codexOptIn,
+          usageLimits: {
+            checkedAt: limited.checkedAt,
+            windows: [weeklyExhausted],
+          },
+        },
+        now,
+        "gpt-5.4",
+      ),
+    ).toBeUndefined();
+
+    // Depleted balance, hasCredits: false, spendControlReached, or exhausted individual cap still blocks.
+    for (const blocked of [
+      {
+        ...codexOptIn,
+        usageLimits: {
+          ...codexOptIn.usageLimits!,
+          extraCredits: { hasCredits: false, balance: "0" },
+        },
+      },
+      {
+        ...codexOptIn,
+        usageLimits: {
+          ...codexOptIn.usageLimits!,
+          extraCredits: { hasCredits: true, balance: "0" },
+        },
+      },
+      {
+        ...codexOptIn,
+        usageLimits: {
+          ...codexOptIn.usageLimits!,
+          extraCredits: { hasCredits: true, balance: "35000", spendControlReached: true },
+        },
+      },
+      {
+        ...codexOptIn,
+        usageLimits: {
+          ...codexOptIn.usageLimits!,
+          windows: [
+            weeklyExhausted,
+            {
+              id: "individual",
+              kind: "monthly" as const,
+              label: "Monthly credit limit",
+              usedPercent: 100,
+              resetsAt: "2026-10-01T00:00:00.000Z",
+            },
+          ],
+        },
+      },
+    ]) {
+      expect(codexCanUseExtraCredits(blocked, now)).toBe(false);
+      expect(exhaustedUsageWindow(blocked, now, "gpt-5.4")).toEqual(weeklyExhausted);
+    }
+
+    // Non-Codex providers do not bypass plan windows even if allowExtraCredits is set.
+    const claudeOptIn = {
+      ...limited,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      allowExtraCredits: true,
+    };
+    expect(exhaustedUsageWindow(claudeOptIn, now, "claude-opus-4-6")).toBeDefined();
+  });
 });
 
 describe("pace", () => {

@@ -127,3 +127,20 @@ it("keeps schedule_task, cobyte_thread_launch, cobyte_thread_configure, cobyte_s
     expect(serialized, tool.name).not.toContain('"anyOf"');
   }
 });
+
+it("advertises allowed review mode values for coordinator deliveryReview across thread tools", () => {
+  const reviewEnumHint = "deliveryReview?('auto'|'off'|'single_turn'|'deep')";
+  const configureSchema = advertisedJsonSchema(ThreadToolkit.tools.cobyte_thread_configure) as {
+    properties?: { coordinator?: { description?: string } };
+  };
+  const createSchema = advertisedJsonSchema(OrchestratorToolkit.tools.create_threads) as {
+    properties?: {
+      threads?: { items?: { properties?: { coordinator?: { description?: string } } } };
+    };
+  };
+
+  expect(configureSchema.properties?.coordinator?.description).toContain(reviewEnumHint);
+  expect(createSchema.properties?.threads?.items?.properties?.coordinator?.description).toContain(
+    reviewEnumHint,
+  );
+});
