@@ -55,6 +55,8 @@ export interface Card {
   id: string;
   kind: "approval" | "question";
   text: string;
+  risk?: "standard" | "high";
+  desktopOnly?: boolean;
   questions?: { id: string; text: string; options: string[] }[];
 }
 
@@ -156,6 +158,7 @@ export type Notice =
   | { type: "modules"; items: RemoteModuleItem[] }
   | { type: "module"; loaded: LoadedModule | null }
   | { type: "push"; config: HostPushConfig; note?: string | undefined }
+  | { type: "access"; value: "read" | "chat" }
   | { type: "error"; message: string };
 
 export const emptyShell: Shell = { seq: 0, projects: [], threads: [] };

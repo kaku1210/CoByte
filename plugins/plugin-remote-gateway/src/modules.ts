@@ -51,6 +51,41 @@ const CATALOG: ReadonlyArray<ModuleCatalogEntry> = [
     entryPath: "terminal-lite.mjs",
     dir: "terminal-lite",
   },
+  {
+    id: "ui.doc-pdf",
+    name: "PDF Document Viewer",
+    description:
+      "On-demand offline PDF inspector with FlateDecode text layer, search, and quoting.",
+    version: "0.1.0",
+    entryPath: "doc-pdf.mjs",
+    dir: "doc-pdf",
+  },
+  {
+    id: "ui.doc-office",
+    name: "Office Document Viewer",
+    description: "On-demand DOCX, XLSX, PPTX, and CSV viewer running fully inside the sandbox.",
+    version: "0.1.0",
+    entryPath: "doc-office.mjs",
+    dir: "doc-office",
+  },
+  {
+    id: "ui.math-mermaid",
+    name: "Math & Mermaid Renderer",
+    description:
+      "On-demand KaTeX/MathML equations and Mermaid flowchart, sequence, state, and pie SVGs.",
+    version: "0.1.0",
+    entryPath: "math-mermaid.mjs",
+    dir: "math-mermaid",
+  },
+  {
+    id: "ui.decision-deck",
+    name: "Decision Card Stack",
+    description:
+      "One-handed approval and question card deck enforcing SEC-04 desktop high-risk gates.",
+    version: "0.1.0",
+    entryPath: "decision-deck.mjs",
+    dir: "decision-deck",
+  },
 ];
 
 const ALIASES: Readonly<Record<string, RemoteUiModuleId>> = {

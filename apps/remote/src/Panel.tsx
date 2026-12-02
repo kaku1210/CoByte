@@ -1,27 +1,62 @@
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 import { isValidSandboxEnvelope } from "@cobyte/plugin-ui-renderer/sandboxBridge";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { LoadedModule } from "./model";
+import type { Card, LoadedModule } from "./model";
 
 export interface ModuleBridgeData {
   readonly diffs: string[];
   readonly logs: string[];
+  readonly texts: string[];
   readonly attachments: { id: string; name?: string; mimeType: string }[];
+  readonly cards: Card[];
+  readonly access: "read" | "chat";
+  readonly pendingRequestIds: string[];
+}
+
+const PDF_EXT = /\.pdf$/iu;
+const OFFICE_EXT = /\.(?:docx|xlsx|pptx|csv|tsv)$/iu;
+const OFFICE_MIME =
+  /^(?:application\/vnd\.openxmlformats-officedocument\.(?:wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|text\/csv)$/iu;
+const HIGH_RISK_CARD =
+  /\b(?:egress-guard|firewall|unapproved\s+plugin|provider\s+secret|api[_ -]?key|storage_cleanup|database_reclaim|tunnel_action|terminal[_.: ]write|sudo\b|rm\s+-rf|format\s+disk|keyring|master\s+key)\b/iu;
+
+function isPdfAttachment(att: { name?: string; mimeType: string }): boolean {
+  return att.mimeType.toLowerCase() === "application/pdf" || PDF_EXT.test(att.name ?? "");
+}
+
+function isOfficeAttachment(att: { name?: string; mimeType: string }): boolean {
+  return OFFICE_MIME.test(att.mimeType) || OFFICE_EXT.test(att.name ?? "");
+}
+
+export function isHighRiskCard(card: Card): boolean {
+  return card.risk === "high" || card.desktopOnly === true || HIGH_RISK_CARD.test(card.text);
 }
 
 function projectModuleData(
   moduleId: LoadedModule["moduleId"],
   data: ModuleBridgeData,
-): ModuleBridgeData {
+): Partial<ModuleBridgeData> {
   switch (moduleId) {
     case "ui.diff-viewer":
-      return { diffs: data.diffs, logs: [], attachments: [] };
+      return { diffs: data.diffs };
     case "ui.quick-commands":
-      return { diffs: [], logs: [], attachments: [] };
+      return {};
     case "ui.media-viewer":
-      return { diffs: [], logs: [], attachments: data.attachments };
+      return { attachments: data.attachments.filter((a) => a.mimeType.startsWith("image/")) };
     case "ui.terminal-lite":
-      return { diffs: [], logs: data.logs, attachments: [] };
+      return { logs: data.logs };
+    case "ui.doc-pdf":
+      return { attachments: data.attachments.filter(isPdfAttachment) };
+    case "ui.doc-office":
+      return { attachments: data.attachments.filter(isOfficeAttachment) };
+    case "ui.math-mermaid":
+      return { texts: data.texts };
+    case "ui.decision-deck":
+      return {
+        cards: data.cards,
+        access: data.access,
+        pendingRequestIds: data.pendingRequestIds,
+      };
   }
 }
 
@@ -121,6 +156,8 @@ export function ModuleFrame({
   data,
   onInsertPrompt,
   onFetchMedia,
+  onDecisionApprove,
+  onDecisionAnswer,
 }: {
   loaded: LoadedModule;
   theme: "light" | "dark";
@@ -130,6 +167,8 @@ export function ModuleFrame({
     attachmentId: string,
     original: boolean,
   ) => Promise<{ blob: Blob | null; error?: string }>;
+  onDecisionApprove?: (requestId: string, decision: "allow" | "deny") => void;
+  onDecisionAnswer?: (requestId: string, answers: Record<string, string>) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const nonceRef = useRef("");
@@ -138,6 +177,8 @@ export function ModuleFrame({
   const themeRef = useRef(theme);
   const insertRef = useRef(onInsertPrompt);
   const fetchMediaRef = useRef(onFetchMedia);
+  const approveRef = useRef(onDecisionApprove);
+  const answerRef = useRef(onDecisionAnswer);
   const [height, setHeight] = useState(320);
 
   useEffect(() => {
@@ -145,7 +186,9 @@ export function ModuleFrame({
     themeRef.current = theme;
     insertRef.current = onInsertPrompt;
     fetchMediaRef.current = onFetchMedia;
-  }, [data, theme, onInsertPrompt, onFetchMedia]);
+    approveRef.current = onDecisionApprove;
+    answerRef.current = onDecisionAnswer;
+  }, [data, theme, onInsertPrompt, onFetchMedia, onDecisionApprove, onDecisionAnswer]);
 
   useEffect(() => {
     const frame = ref.current;
@@ -231,6 +274,94 @@ export function ModuleFrame({
               reply({ ok: true, buffer, mimeType: res.blob.type || "image/webp" }, [buffer]);
             })
             .catch(() => reply({ ok: false, error: "Image unavailable." }));
+          return;
+        }
+        if (method === "document.fetch" && typeof params.attachmentId === "string") {
+          const isPdfMod = loaded.moduleId === "ui.doc-pdf";
+          const isOfficeMod = loaded.moduleId === "ui.doc-office";
+          if (!isPdfMod && !isOfficeMod) {
+            reply({ ok: false, error: "Document access is not granted to this module." });
+            return;
+          }
+          const target = dataRef.current.attachments.find((att) => att.id === params.attachmentId);
+          const allowed =
+            target && (isPdfMod ? isPdfAttachment(target) : isOfficeAttachment(target));
+          if (!allowed) {
+            reply({ ok: false, error: "Document attachment is not in the active conversation." });
+            return;
+          }
+          void fetchMediaRef
+            .current(params.attachmentId, true)
+            .then(async (res) => {
+              if (!res.blob) {
+                reply({ ok: false, error: res.error ?? "Document unavailable." });
+                return;
+              }
+              const buffer = await res.blob.arrayBuffer();
+              reply({ ok: true, buffer, mimeType: res.blob.type || target.mimeType }, [buffer]);
+            })
+            .catch(() => reply({ ok: false, error: "Document unavailable." }));
+          return;
+        }
+        if (
+          method === "decision.approve" &&
+          typeof params.requestId === "string" &&
+          (params.decision === "allow" || params.decision === "deny")
+        ) {
+          if (loaded.moduleId !== "ui.decision-deck") {
+            reply({ ok: false, error: "Decision actions are restricted to Decision Deck." });
+            return;
+          }
+          if (dataRef.current.access === "read") {
+            reply({ ok: false, error: "Read-only remote grant cannot submit decisions." });
+            return;
+          }
+          const card = dataRef.current.cards.find(
+            (c) => c.id === params.requestId && c.kind === "approval",
+          );
+          if (!card) {
+            reply({ ok: false, error: "Approval request is no longer pending." });
+            return;
+          }
+          if (params.decision === "allow" && isHighRiskCard(card)) {
+            reply({
+              ok: false,
+              error: "High-risk approvals require Desktop Control Center (SEC-04).",
+            });
+            return;
+          }
+          approveRef.current?.(params.requestId, params.decision);
+          reply({ ok: true });
+          return;
+        }
+        if (
+          method === "decision.answer" &&
+          typeof params.requestId === "string" &&
+          params.answers &&
+          typeof params.answers === "object" &&
+          !Array.isArray(params.answers)
+        ) {
+          if (loaded.moduleId !== "ui.decision-deck") {
+            reply({ ok: false, error: "Decision actions are restricted to Decision Deck." });
+            return;
+          }
+          if (dataRef.current.access === "read") {
+            reply({ ok: false, error: "Read-only remote grant cannot submit answers." });
+            return;
+          }
+          const card = dataRef.current.cards.find(
+            (c) => c.id === params.requestId && c.kind === "question",
+          );
+          if (!card) {
+            reply({ ok: false, error: "Question request is no longer pending." });
+            return;
+          }
+          const cleanAnswers: Record<string, string> = {};
+          for (const [k, v] of Object.entries(params.answers as Record<string, unknown>)) {
+            if (typeof v === "string") cleanAnswers[k] = v;
+          }
+          answerRef.current?.(params.requestId, cleanAnswers);
+          reply({ ok: true });
           return;
         }
         reply({ ok: false, error: "Method not permitted in remote sandbox." });

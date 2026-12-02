@@ -6,8 +6,8 @@ import type {
   RemoteDeepLinkTarget,
   RemoteUiModuleId,
 } from "@cobyte/surface-bridge";
-import { Panel, ModuleFrame, type ModuleBridgeData } from "./Panel";
-import { Timeline } from "./Timeline";
+import { Panel, ModuleFrame, isHighRiskCard, type ModuleBridgeData } from "./Panel";
+import { Timeline, isInsideHorizontalScroll } from "./Timeline";
 import { receivedMedia, requestMediaBlob } from "./AttachmentView";
 import { clearOfflineShell, enableOfflineShell } from "./offline";
 import {
@@ -73,6 +73,25 @@ const pushConfig = signal<HostPushConfig>({
   privacyMode: "redacted",
 });
 const pushNote = signal("");
+const hostAccess = signal<"read" | "chat">("chat");
+
+// Keep iPhone Safari / PWA layout pinned cleanly above the virtual keyboard without CLS.
+if (typeof window !== "undefined" && window.visualViewport) {
+  const vv = window.visualViewport;
+  const syncViewport = () => {
+    const height = Math.round(vv.height);
+    const kbOpen = window.innerHeight - vv.height > 120;
+    document.documentElement.dataset.kb = kbOpen ? "open" : "closed";
+    if (kbOpen) {
+      document.documentElement.style.setProperty("--vvh", `${height}px`);
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    } else {
+      document.documentElement.style.removeProperty("--vvh");
+    }
+  };
+  vv.addEventListener("resize", syncViewport, { passive: true });
+  vv.addEventListener("scroll", syncViewport, { passive: true });
+}
 
 let worker: Worker | undefined;
 let expireTimer: number | undefined;
@@ -155,6 +174,7 @@ function clearActiveConversationView() {
     composerDraft.value = "";
     focusedRequestId.value = null;
     pushNote.value = "";
+    hostAccess.value = "chat";
   });
 }
 
@@ -365,6 +385,9 @@ function receive(msg: Notice) {
       pushConfig.value = msg.config;
       if (msg.note) pushNote.value = msg.note;
       break;
+    case "access":
+      hostAccess.value = msg.value;
+      break;
     case "locked":
       lock(msg.reason);
       break;
@@ -472,11 +495,17 @@ function disableModule(moduleId?: RemoteUiModuleId) {
   });
 }
 
-function extractModuleData(current: Thread): ModuleBridgeData {
+function extractModuleData(
+  current: Thread,
+  currentOutbox: Command[],
+  access: "read" | "chat",
+): ModuleBridgeData {
   const diffs: string[] = [];
   const logs: string[] = [];
+  const texts: string[] = [];
   const attachments: { id: string; name?: string; mimeType: string }[] = [];
   for (const m of current.messages) {
+    if (m.text) texts.push(m.text);
     if (m.attachments?.length) {
       for (const att of m.attachments) attachments.push(att);
     }
@@ -494,7 +523,10 @@ function extractModuleData(current: Thread): ModuleBridgeData {
       diffs.push(m.text);
     }
   }
-  return { diffs, logs, attachments };
+  const pendingRequestIds = currentOutbox
+    .map((c) => c.args.requestId)
+    .filter((reqId): reqId is string => typeof reqId === "string");
+  return { diffs, logs, texts, attachments, cards: current.cards, access, pendingRequestIds };
 }
 
 function Pair() {
@@ -669,14 +701,18 @@ function Pair() {
 function RequestCard({ card, focused }: { card: Card; focused: boolean }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const cardRef = useRef<HTMLElement>(null);
-  const disabled = switchingHost.value || outbox.value.some((c) => c.args.requestId === card.id);
+  const highRisk = card.kind === "approval" && isHighRiskCard(card);
+  const readOnly = hostAccess.value === "read";
+  const disabled =
+    switchingHost.value || readOnly || outbox.value.some((c) => c.args.requestId === card.id);
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView({ block: "nearest" });
   }, [focused]);
 
   function answer(decision?: "allow" | "deny") {
-    if (!selected.value) return;
+    if (!selected.value || readOnly) return;
+    if (decision === "allow" && highRisk) return;
     const args = { commandId: crypto.randomUUID(), threadId: selected.value, requestId: card.id };
     send(
       decision
@@ -687,15 +723,25 @@ function RequestCard({ card, focused }: { card: Card; focused: boolean }) {
   return (
     <section
       ref={cardRef}
-      class={"request" + (focused ? " request-focused" : "")}
+      class={"request" + (focused ? " request-focused" : "") + (highRisk ? " request-high" : "")}
       data-request-id={card.id}
       data-focused-request={focused ? "true" : undefined}
     >
       <strong>{card.text}</strong>
+      {highRisk && (
+        <small class="status-warn">
+          High-risk control-plane action (SEC-04): approve in Desktop Control Center or deny here.
+        </small>
+      )}
       {card.kind === "approval" ? (
         <div class="row">
-          <button type="button" class="primary" disabled={disabled} onClick={() => answer("allow")}>
-            Allow once
+          <button
+            type="button"
+            class="primary"
+            disabled={disabled || highRisk}
+            onClick={() => answer("allow")}
+          >
+            {highRisk ? "Desktop only" : "Allow once"}
           </button>
           <button type="button" disabled={disabled} onClick={() => answer("deny")}>
             Deny
@@ -818,12 +864,29 @@ function Conversation() {
         <span class={"conn-pill conn-" + status.value.toLowerCase().split(" ")[0]}>
           {status.value}
         </span>
+        <button
+          type="button"
+          class="mobile-settings"
+          onClick={() => (openPanel.value = true)}
+          aria-label="Open device and plugins"
+        >
+          ☰
+        </button>
       </header>
       <div class="timeline-stage">
         {thread.value.cards.length > 0 && (
           <div class="pinned">
-            Pinned · {thread.value.cards.length} pending{" "}
-            {thread.value.cards.length === 1 ? "request" : "requests"}
+            <span>
+              Pinned · {thread.value.cards.length} pending{" "}
+              {thread.value.cards.length === 1 ? "request" : "requests"}
+            </span>
+            <button
+              type="button"
+              class="pinned-action"
+              onClick={() => openModule("ui.decision-deck")}
+            >
+              Decision Deck
+            </button>
           </div>
         )}
         <Timeline
@@ -842,13 +905,20 @@ function Conversation() {
             }
           }}
           onInspectMedia={() => openModule("ui.media-viewer")}
+          onInspectPdf={() => openModule("ui.doc-pdf")}
+          onInspectOffice={() => openModule("ui.doc-office")}
         />
       </div>
       {activeQueued.length > 0 && (
         <div class="outbox-bar" role="status" aria-live="polite">
           <span>
-            {activeQueued.length} {activeQueued.length === 1 ? "message" : "messages"} in outbox ·
-            idempotent retry active (0 duplicates)
+            {status.value === "Offline (cached)"
+              ? `Offline · ${activeQueued.length} queued · auto-sends on reconnect (0 duplicates)`
+              : `${activeQueued.length} ${activeQueued.length === 1 ? "command" : "commands"} in outbox · idempotent retry active${
+                  activeQueued.some((c) => (c.attempts ?? 0) > 1)
+                    ? ` (attempt #${Math.max(...activeQueued.map((c) => c.attempts ?? 1))})`
+                    : " (0 duplicates)"
+                }`}
           </span>
           <button type="button" onClick={() => drive({ type: "refresh" })}>
             Retry now
@@ -910,6 +980,71 @@ function Conversation() {
           </button>
         </div>
       )}
+      <div
+        class="quick-rail"
+        data-hscroll="true"
+        role="toolbar"
+        aria-label="One-handed quick modules"
+      >
+        {thread.value.cards.length > 0 && (
+          <button
+            type="button"
+            class="quick-pill quick-pill-accent"
+            disabled={switchingHost.value}
+            onClick={() => openModule("ui.decision-deck")}
+          >
+            Decisions ({thread.value.cards.length})
+          </button>
+        )}
+        <button
+          type="button"
+          class="quick-pill"
+          disabled={switchingHost.value}
+          onClick={() => openModule("ui.diff-viewer")}
+        >
+          Diff
+        </button>
+        <button
+          type="button"
+          class="quick-pill"
+          disabled={switchingHost.value}
+          onClick={() => openModule("ui.math-mermaid")}
+        >
+          Math
+        </button>
+        <button
+          type="button"
+          class="quick-pill"
+          disabled={switchingHost.value}
+          onClick={() => openModule("ui.doc-pdf")}
+        >
+          PDF
+        </button>
+        <button
+          type="button"
+          class="quick-pill"
+          disabled={switchingHost.value}
+          onClick={() => openModule("ui.doc-office")}
+        >
+          Office
+        </button>
+        <button
+          type="button"
+          class="quick-pill"
+          disabled={switchingHost.value}
+          onClick={() => openModule("ui.terminal-lite")}
+        >
+          Logs
+        </button>
+        <button
+          type="button"
+          class="quick-pill"
+          disabled={switchingHost.value}
+          onClick={() => openModule("ui.media-viewer")}
+        >
+          Media
+        </button>
+      </div>
       <form class="composer" onSubmit={submit}>
         <button
           type="button"
@@ -940,7 +1075,10 @@ function Conversation() {
 function DeviceSheet() {
   const [newInvite, setNewInvite] = useState("");
   const [newTier, setNewTier] = useState<Tier>(tier.value === 0 ? 1 : tier.value);
-  const bridgeData = useMemo(() => extractModuleData(thread.value), [thread.value]);
+  const bridgeData = useMemo(
+    () => extractModuleData(thread.value, outbox.value, hostAccess.value),
+    [thread.value, outbox.value, hostAccess.value],
+  );
   const loaded = activeModule.value;
   const currentHost = activeHost.value;
 
@@ -983,6 +1121,46 @@ function DeviceSheet() {
           description: "Bounded ring-buffer log viewer.",
           version: "0.1.0",
           entryPath: "terminal-lite.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.doc-pdf",
+          name: "PDF Document Viewer",
+          description: "Offline PDF inspector with FlateDecode text layer and search.",
+          version: "0.1.0",
+          entryPath: "doc-pdf.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.doc-office",
+          name: "Office Document Viewer",
+          description: "Offline DOCX, XLSX, PPTX, and CSV viewer in the sandbox.",
+          version: "0.1.0",
+          entryPath: "doc-office.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.math-mermaid",
+          name: "Math & Mermaid Renderer",
+          description: "On-demand KaTeX/MathML formulas and Mermaid SVG diagrams.",
+          version: "0.1.0",
+          entryPath: "math-mermaid.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.decision-deck",
+          name: "Decision Card Stack",
+          description: "One-handed approval & question deck with SEC-04 desktop gating.",
+          version: "0.1.0",
+          entryPath: "decision-deck.mjs",
           sizeBytes: 0,
           sha256: "",
           cached: false,
@@ -1184,6 +1362,22 @@ function DeviceSheet() {
                     threadId: selected.value ?? undefined,
                   })
                 }
+                onDecisionApprove={(requestId, decision) => {
+                  const threadId = selected.value;
+                  if (!threadId) return;
+                  send({
+                    op: "approval.respond",
+                    args: { commandId: crypto.randomUUID(), threadId, requestId, decision },
+                  });
+                }}
+                onDecisionAnswer={(requestId, answers) => {
+                  const threadId = selected.value;
+                  if (!threadId) return;
+                  send({
+                    op: "question.respond",
+                    args: { commandId: crypto.randomUUID(), threadId, requestId, answers },
+                  });
+                }}
               />
             </div>
           )}
@@ -1389,7 +1583,9 @@ function Workspace() {
         class="detail-pane"
         style={edgeOffset ? { transform: `translate3d(${edgeOffset}px, 0, 0)` } : undefined}
         onTouchStart={(e) => {
-          if (!selected.value || e.touches.length !== 1) return;
+          if (!selected.value || e.touches.length !== 1 || isInsideHorizontalScroll(e.target)) {
+            return;
+          }
           const touch = e.touches[0]!;
           if (touch.clientX <= 28) {
             edgeStartRef.current = { x: touch.clientX, y: touch.clientY };
