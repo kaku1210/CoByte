@@ -41,18 +41,21 @@ npm run assets:verify
 
 ### GitHub secrets
 
-| Secret | Content |
-| --- | --- |
-| `APPLE_TEAM_ID` | 10-character team ID |
-| `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD` | `base64 -i cert.p12` and its password |
-| `IOS_PROFILE_APP_BASE64`, `IOS_PROFILE_WIDGET_BASE64`, `IOS_PROFILE_SHARE_BASE64` | `base64 -i <profile>.mobileprovision` |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` | App Store Connect API key (only for upload) |
+| Secret                                                                            | Content                                     |
+| --------------------------------------------------------------------------------- | ------------------------------------------- |
+| `APPLE_TEAM_ID`                                                                   | 10-character team ID                        |
+| `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`                                        | `base64 -i cert.p12` and its password       |
+| `IOS_PROFILE_APP_BASE64`, `IOS_PROFILE_WIDGET_BASE64`, `IOS_PROFILE_SHARE_BASE64` | `base64 -i <profile>.mobileprovision`       |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64`                                | App Store Connect API key (only for upload) |
 
 ### Run
 
-1. Without secrets, **Actions → Mobile iOS Shell → Run workflow** builds `apps/remote`, locks the assets, generates the iOS project and verifies an unsigned `xcodebuild archive`.
-2. With all signing secrets set, the same workflow imports the certificate and profiles, archives, exports the IPA and uploads the `cobyte-ios-shell` artifact.
-3. Re-run with `upload_testflight = true` to push the IPA with `altool`. Install through TestFlight once App Store Connect finishes processing.
+The `pull_request` path runs the Linux `shell-checks` job only; the macOS work is manual so PR validation never waits on macOS runner capacity.
+
+- **Mobile iOS Shell → Run workflow** (`workflow_dispatch`): builds `apps/remote`, locks the assets, generates the iOS project and verifies an unsigned `xcodebuild archive`. The `runner` input selects the GitHub-hosted macOS runner (`macos-latest` by default; pass `macos-15` or one of your own registered labels to pin it), and `XCODE_APP` pins a specific `/Applications/Xcode*.app` (empty uses the runner's `xcode-select` default).
+- **Release mobile iOS → Run workflow** (`workflow_dispatch`, main only): with all signing secrets set, imports the certificate and profiles, archives, exports the signed IPA and uploads the `cobyte-ios-release` artifact. Re-run with `upload_testflight = true` to push the IPA with `altool`; install through TestFlight once App Store Connect finishes processing.
+
+Signing follows the shared macOS build hub contract: a distribution `.p12` plus App Store Connect `.p8` key. The team `L9NF344PND` belongs to t3codeplus; publishing CoByte under your own team requires requesting Distribution and TestFlight profiles for the three `dev.cobyte.*` bundle IDs on that team.
 
 ### Manual build on a Mac
 

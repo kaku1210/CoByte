@@ -37,6 +37,10 @@ def new_extension(project, name, bundle_id, ios_dir)
   target = project.new_target(:app_extension, name, :ios, '16.2')
   target.build_configurations.each do |config|
     s = config.build_settings
+    # Without an explicit PRODUCT_NAME both extension targets emit a bare
+    # "$(PRODUCT_NAME).appex", so xcodebuild fails with "Multiple commands
+    # produce .../.appex" when they are archived together.
+    s['PRODUCT_NAME'] = name
     s['PRODUCT_BUNDLE_IDENTIFIER'] = bundle_id
     s['INFOPLIST_FILE'] = "#{ios_dir}/Info.plist"
     s['CODE_SIGN_ENTITLEMENTS'] = "#{ios_dir}/#{name}.entitlements"
