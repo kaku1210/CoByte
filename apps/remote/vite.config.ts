@@ -95,6 +95,9 @@ export default defineConfig({
           "/index.html",
           "/icon.svg",
           "/manifest.webmanifest",
+          "/module.html",
+          "/module-frame.js",
+          "/module-frame.css",
           ...Object.keys(bundle)
             .filter((name) => name.startsWith("assets/") && /\.(?:css|js)$/u.test(name))
             .sort()

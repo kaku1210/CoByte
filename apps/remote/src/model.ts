@@ -1,22 +1,43 @@
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
+import type {
+  RemoteUiModuleDescriptor,
+  RemoteUiModuleId,
+  WebPushSubscriptionPayload,
+} from "@cobyte/surface-bridge";
 
 export type Tier = 0 | 1 | 2;
+export type ConnectionStatus = "Idle" | "Sending" | "Live" | "Offline (cached)" | "Sleeping";
+export type OutboxState = "queued" | "sending" | "retrying" | "stopped";
+
+export interface HostSummary {
+  hostId: string;
+  label: string;
+  endpointOrigin: string;
+  deviceId: string;
+  tier: Tier;
+  environmentId?: string;
+  addedAt: number;
+}
+
 export interface Shell {
   seq: number;
   projects: { id: string; title: string }[];
   threads: { id: string; title: string; projectId: string; running: boolean }[];
   panel?: JsonNode;
 }
+
 export interface Block {
   offset: number;
   kind: "paragraph" | "code" | "heading";
   text: string;
 }
+
 export interface Attachment {
   id: string;
   name?: string;
   mimeType: string;
 }
+
 export interface Message {
   id: string;
   role: string;
@@ -24,13 +45,19 @@ export interface Message {
   attachments?: Attachment[];
   blocks?: Block[];
   pending?: boolean;
+  outboxState?: OutboxState;
+  attempts?: number;
+  delivered?: boolean;
+  replied?: boolean;
 }
+
 export interface Card {
   id: string;
   kind: "approval" | "question";
   text: string;
   questions?: { id: string; text: string; options: string[] }[];
 }
+
 export interface Thread {
   seq: number;
   messages: Message[];
@@ -38,9 +65,15 @@ export interface Thread {
   historyCursor?: string | null;
   running: boolean;
 }
+
 export type WriteOp = "message.send" | "approval.respond" | "question.respond";
+
 export interface Command {
-  stopped?: boolean;
+  stopped?: boolean | undefined;
+  state?: OutboxState | undefined;
+  attempts?: number | undefined;
+  lastError?: string | undefined;
+  queuedAt?: number | undefined;
   op: WriteOp;
   args: {
     threadId: string;
@@ -51,10 +84,32 @@ export interface Command {
     answers?: Record<string, string>;
   };
 }
+
+export interface RemoteModuleItem extends RemoteUiModuleDescriptor {
+  cached: boolean;
+}
+
+export interface LoadedModule {
+  moduleId: RemoteUiModuleId;
+  version: string;
+  bytes: Uint8Array<ArrayBuffer>;
+  fromCache: boolean;
+}
+
+export interface HostPushConfig {
+  supported: boolean;
+  vapidPublicKey: string | null;
+  subscribed: boolean;
+  privacyMode: "redacted" | "preview";
+}
+
 export type Action =
-  | { type: "begin"; fragment: string; tier: Tier }
+  | { type: "begin"; fragment: string; tier: Tier; replaceAll?: boolean }
   | { type: "confirm"; sas: string }
-  | { type: "resume" }
+  | { type: "resume"; hostId?: string }
+  | { type: "hosts.list" }
+  | { type: "host.switch"; hostId: string }
+  | { type: "host.forget"; hostId: string }
   | { type: "forget" }
   | { type: "refresh" }
   | { type: "visible"; active: boolean }
@@ -63,17 +118,26 @@ export type Action =
   | { type: "resolve-write"; id: string; retry: boolean }
   | { type: "write"; command: Command }
   | { type: "media"; attachmentId: string; original: boolean; ticket: string }
-  | { type: "module"; open: boolean };
+  | { type: "module.list" }
+  | { type: "module"; moduleId?: RemoteUiModuleId | undefined; open: boolean }
+  | { type: "push.config" }
+  | { type: "push.subscribe"; subscription: WebPushSubscriptionPayload }
+  | { type: "push.unsubscribe"; endpoint?: string };
+
 export type Notice =
-  | { type: "sas"; value: string }
-  | { type: "paired"; tier: Tier }
+  | { type: "sas"; value: string; hostLabel: string }
+  | { type: "paired"; tier: Tier; host: HostSummary }
+  | { type: "hosts"; items: HostSummary[]; activeHostId: string | null }
   | { type: "locked"; reason: string }
   | { type: "shell"; value: Shell }
   | { type: "thread"; id: string; value: Thread }
   | { type: "outbox"; items: Command[] }
-  | { type: "status"; value: "Idle" | "Sending" | "Live" | "Sleeping" }
+  | { type: "status"; value: ConnectionStatus }
   | { type: "media"; ticket: string; blob: Blob | null; error?: string }
-  | { type: "module"; bytes: Uint8Array<ArrayBuffer> | null }
+  | { type: "modules"; items: RemoteModuleItem[] }
+  | { type: "module"; loaded: LoadedModule | null }
+  | { type: "push"; config: HostPushConfig }
   | { type: "error"; message: string };
+
 export const emptyShell: Shell = { seq: 0, projects: [], threads: [] };
 export const emptyThread: Thread = { seq: 0, messages: [], cards: [], running: false };

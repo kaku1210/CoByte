@@ -126,7 +126,7 @@ const json = (value: unknown, status = 200) => Response.jsonUnsafe(value, { stat
 const publicPolicy =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 const framePolicy =
-  "default-src 'none'; script-src 'self' blob:; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+  "default-src 'none'; script-src 'self' blob:; style-src 'self'; connect-src 'none'; img-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 const mime: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -731,7 +731,7 @@ const routes = Effect.gen(function* () {
       if (Option.isNone(url)) return Response.empty({ status: 400 });
       const relative = url.value.pathname.slice("/remote/".length) || "index.html";
       if (
-        !/^(?:assets\/[\w.-]+|index\.html|icon\.svg|icon-\d+\.png|manifest\.webmanifest|module\.html|module-frame\.js|offline-worker\.js)$/u.test(
+        !/^(?:assets\/[\w.-]+|index\.html|icon\.svg|icon-\d+\.png|manifest\.webmanifest|module\.html|module-frame\.js|module-frame\.css|offline-worker\.js)$/u.test(
           relative,
         )
       )

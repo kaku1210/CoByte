@@ -1,21 +1,21 @@
 // @effect-diagnostics globalDate:off extendsNativeError:off -- Standalone WebCrypto gateway uses wall-clock verification and carries HTTP status at its boundary.
+import { validatePushSubscription, type WebPushSubscriptionPayload } from "@cobyte/surface-bridge";
 import {
   base64url,
   exchangeKeys,
-  identityKeys,
+  moduleSigningKeys,
   openRequest,
   publicKey,
   receivePair,
   sealReply,
-  signModule,
   type RemoteCryptoKey,
   type PairHello,
   type RemoteInvite,
   type RemoteRequest,
   type RemoteSession,
 } from "@cobyte/surface-bridge/remote";
-import { computeSha256HexWeb } from "@cobyte/plugin-ui-renderer/moduleProtocol";
 import { readRemoteMedia, type MediaSource, type ThumbnailCache } from "./media.ts";
+import { listRemoteUiModules, loadSignedRemoteUiModule } from "./modules.ts";
 import { connectRelay, type RelayOptions, type RelayTunnelState } from "./relay.ts";
 
 export type { RelayTunnelState } from "./relay.ts";
@@ -32,7 +32,11 @@ const operations = [
   "stream.thread",
   "media.thumb",
   "media.chunk",
+  "module.list",
   "module.load",
+  "push.config",
+  "push.subscribe",
+  "push.unsubscribe",
 ] as const;
 export type RemoteOperation = (typeof operations)[number];
 export interface RemoteContext {
@@ -44,6 +48,14 @@ export interface GatewayHostInfo {
   readonly label: string;
   readonly serverVersion?: string;
 }
+export interface GatewayPushAdapter {
+  readonly vapidPublicKey?: string;
+  readonly subscribe?: (
+    deviceId: string,
+    subscription: WebPushSubscriptionPayload,
+  ) => Promise<void>;
+  readonly unsubscribe?: (deviceId: string, endpoint?: string) => Promise<void>;
+}
 export interface GatewayOptions {
   thumbnails?: ThumbnailCache;
   audit: (event: string, deviceId?: string) => Promise<void>;
@@ -51,6 +63,7 @@ export interface GatewayOptions {
   stream?: (params: unknown, context: RemoteContext) => AsyncIterable<unknown>;
   readMedia?: (attachmentId: string, context: RemoteContext) => Promise<MediaSource>;
   hostInfo?: () => Promise<GatewayHostInfo>;
+  push?: GatewayPushAdapter;
 }
 interface Device {
   session: RemoteSession;
@@ -63,6 +76,7 @@ interface Device {
   abort: AbortController;
   nonces: Map<string, number>;
   activeStreams: number;
+  pushSubscription?: WebPushSubscriptionPayload | undefined;
 }
 
 export class RemoteError extends Error {
@@ -104,34 +118,11 @@ function isHello(v: unknown): v is PairHello {
     v.proof.length === 38
   );
 }
-const helpModule = new TextEncoder().encode(`
-export function mount(container) {
-  const guide = document.createElement("section");
-  const intro = document.createElement("p");
-  intro.textContent = "Select a thread to review its latest messages and pending questions.";
-  guide.append(intro);
-  for (const [title, prompt] of [
-    ["Review changes", "Summarize the changes in this thread and list the files that need review."],
-    ["Check test results", "Which checks passed, which failed, and what still needs verification?"],
-    ["Prepare a handoff", "Summarize the decisions, pending work and next step for this thread."]
-  ]) {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = title;
-    const text = document.createElement("p");
-    text.textContent = prompt;
-    details.append(summary, text);
-    guide.append(details);
-  }
-  container.append(guide);
-  return () => guide.remove();
-}`);
-
 /** The server supplies trusted local controls separately from the two public encrypted routes. */
 export class RemoteGateway {
   private readonly options: GatewayOptions;
   private lifecycle: AbortController | undefined;
-  private signing: ReturnType<typeof identityKeys> | undefined;
+  private signing: ReturnType<typeof moduleSigningKeys> | undefined;
   private offer: { invite: RemoteInvite; privateKey: RemoteCryptoKey } | undefined;
   private readonly devices = new Map<string, Device>();
   private tunnel: AbortController | undefined;
@@ -142,7 +133,7 @@ export class RemoteGateway {
   enable() {
     if (!this.lifecycle) {
       this.lifecycle = new AbortController();
-      this.signing = identityKeys();
+      this.signing = moduleSigningKeys();
     }
   }
   async pause() {
@@ -153,7 +144,14 @@ export class RemoteGateway {
     this.tunnel?.abort();
     this.tunnel = undefined;
     this.relayState = undefined;
-    for (const device of this.devices.values()) device.abort.abort();
+    for (const device of this.devices.values()) {
+      device.abort.abort();
+      if (device.pushSubscription) {
+        await this.options.push
+          ?.unsubscribe?.(device.session.deviceId, device.pushSubscription.endpoint)
+          .catch(() => undefined);
+      }
+    }
     this.devices.clear();
     await this.options.audit("remote.paused");
   }
@@ -241,6 +239,7 @@ export class RemoteGateway {
         access: d.access,
         lastSeen: d.lastSeen,
         streaming: d.activeStreams > 0,
+        pushSubscribed: Boolean(d.pushSubscription),
         ...(d.state === "pending" ? { sas: d.sas } : {}),
       })),
     };
@@ -250,6 +249,11 @@ export class RemoteGateway {
     if (!device) throw new RemoteError(404, "Unknown device");
     device.abort.abort();
     this.devices.delete(deviceId);
+    if (device.pushSubscription) {
+      await this.options.push
+        ?.unsubscribe?.(deviceId, device.pushSubscription.endpoint)
+        .catch(() => undefined);
+    }
     await this.options.audit("remote.device.revoked", deviceId);
   }
   async confirm(deviceId: string, sas: string, access: "read" | "chat" = "chat") {
@@ -382,20 +386,52 @@ export class RemoteGateway {
         ? await this.options.hostInfo()
         : { environmentId: "local", label: "CoByte Host" };
       result = { ...info, access: device.access };
+    } else if (op === "module.list") {
+      result = { modules: await listRemoteUiModules() };
     } else if (op === "module.load") {
-      if (!record(params) || params.pluginId !== "builtin.remote-gateway")
-        throw new RemoteError(404, "Module unavailable");
-      const manifest = {
-        pluginId: "builtin.remote-gateway",
-        version: "0.1.0",
-        entryPath: "help.js",
-        trust: "builtin" as const,
-        surfaces: ["mobile-pwa" as const],
-        assets: [
-          { path: "help.js", kind: "esm" as const, sha256: await computeSha256HexWeb(helpModule) },
-        ],
+      const requestedId =
+        record(params) && typeof params.moduleId === "string"
+          ? params.moduleId
+          : record(params) && typeof params.pluginId === "string"
+            ? params.pluginId
+            : "";
+      const signed = requestedId
+        ? await loadSignedRemoteUiModule(requestedId, (await this.active().signing).privateKey)
+        : null;
+      if (!signed) throw new RemoteError(404, "Module unavailable");
+      result = signed;
+    } else if (op === "push.config") {
+      result = {
+        supported: true,
+        vapidPublicKey: this.options.push?.vapidPublicKey ?? null,
+        subscribed: Boolean(device.pushSubscription),
+        privacyMode: device.pushSubscription?.privacyMode ?? "redacted",
       };
-      result = await signModule((await this.active().signing).privateKey, manifest, helpModule);
+    } else if (op === "push.subscribe") {
+      let subscription: WebPushSubscriptionPayload;
+      try {
+        subscription = validatePushSubscription(
+          record(params) && "subscription" in params ? params.subscription : params,
+        );
+      } catch (error) {
+        throw new RemoteError(
+          400,
+          error instanceof Error ? error.message : "Invalid push subscription",
+        );
+      }
+      await this.options.push?.subscribe?.(wire.deviceId, subscription);
+      device.pushSubscription = subscription;
+      await this.options.audit("remote.push.subscribed", wire.deviceId);
+      result = { ok: true, subscribed: true, privacyMode: subscription.privacyMode ?? "redacted" };
+    } else if (op === "push.unsubscribe") {
+      const endpoint =
+        record(params) && typeof params.endpoint === "string"
+          ? params.endpoint
+          : device.pushSubscription?.endpoint;
+      await this.options.push?.unsubscribe?.(wire.deviceId, endpoint);
+      device.pushSubscription = undefined;
+      await this.options.audit("remote.push.unsubscribed", wire.deviceId);
+      result = { ok: true, subscribed: false };
     } else if (op === "media.thumb" || op === "media.chunk") {
       const read = this.options.readMedia;
       if (!record(params) || typeof params.attachmentId !== "string" || !read)

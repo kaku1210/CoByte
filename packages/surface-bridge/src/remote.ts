@@ -29,6 +29,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const curve = { namedCurve: "P-256" };
 const signatureAlgorithm = { name: "ECDSA", hash: "SHA-256" };
+const moduleSignatureAlgorithm = { name: "Ed25519" };
 const encode = (value: unknown) => encoder.encode(JSON.stringify(value));
 
 export function base64url(bytes: ArrayBuffer | Uint8Array): string {
@@ -50,6 +51,19 @@ export async function publicKey(key: RemoteCryptoKey): Promise<string> {
 }
 export function identityKeys(extractable = false) {
   return crypto.subtle.generateKey({ name: "ECDSA", ...curve }, extractable, ["sign", "verify"]);
+}
+export async function moduleSigningKeys(extractable = false): Promise<{
+  readonly publicKey: RemoteCryptoKey;
+  readonly privateKey: RemoteCryptoKey;
+}> {
+  const pair = await crypto.subtle.generateKey(moduleSignatureAlgorithm, extractable, [
+    "sign",
+    "verify",
+  ]);
+  if (!("publicKey" in pair) || !("privateKey" in pair)) {
+    throw new Error("Ed25519 key pair generation failed");
+  }
+  return pair;
 }
 export function exchangeKeys() {
   return crypto.subtle.generateKey({ name: "ECDH", ...curve }, false, ["deriveBits"]);
@@ -175,6 +189,7 @@ interface RemoteReply {
   body: string;
 }
 export interface SignedModule {
+  algorithm?: "Ed25519";
   manifest: UiModuleManifest;
   signature: string;
   asset: string;
@@ -543,20 +558,29 @@ export async function signModule(
   manifest: UiModuleManifest,
   bytes: Uint8Array,
 ): Promise<SignedModule> {
+  if (identity.algorithm.name !== "Ed25519") {
+    throw new Error("Host module signing requires an Ed25519 private key");
+  }
   const signature = await crypto.subtle.sign(
-    signatureAlgorithm,
+    moduleSignatureAlgorithm,
     identity,
     encode(["cobyte.module.v1", manifest]),
   );
-  return { manifest, signature: base64url(signature), asset: base64url(bytes) };
+  return {
+    algorithm: "Ed25519",
+    manifest,
+    signature: base64url(signature),
+    asset: base64url(bytes),
+  };
 }
 export async function verifySignedModule(
   signingKey: string,
   bundle: SignedModule,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const { manifest, signature, asset } = bundle;
+  const { algorithm, manifest, signature, asset } = bundle;
   const descriptor = manifest.assets[0];
   if (
+    (algorithm !== undefined && algorithm !== "Ed25519") ||
     manifest.assets.length !== 1 ||
     !descriptor ||
     descriptor.kind !== "esm" ||
@@ -565,22 +589,30 @@ export async function verifySignedModule(
     !manifest.surfaces.includes("mobile-pwa")
   )
     throw new Error("Unsupported module manifest");
-  const key = await crypto.subtle.importKey(
-    "spki",
-    fromBase64url(signingKey),
-    { name: "ECDSA", ...curve },
-    false,
-    ["verify"],
-  );
-  if (
-    !(await crypto.subtle.verify(
-      signatureAlgorithm,
+  let key: RemoteCryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      "spki",
+      fromBase64url(signingKey),
+      moduleSignatureAlgorithm,
+      false,
+      ["verify"],
+    );
+  } catch {
+    throw new Error("Invalid module signature");
+  }
+  let valid = false;
+  try {
+    valid = await crypto.subtle.verify(
+      moduleSignatureAlgorithm,
       key,
       fromBase64url(signature),
       encode(["cobyte.module.v1", manifest]),
-    ))
-  )
-    throw new Error("Invalid module signature");
+    );
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new Error("Invalid module signature");
   const bytes = fromBase64url(asset);
   if (!(await verifyUiModuleAssetSha256(bytes, descriptor.sha256)).ok)
     throw new Error("Module digest mismatch");
