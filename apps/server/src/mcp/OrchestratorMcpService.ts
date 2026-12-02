@@ -4778,16 +4778,17 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
 
+      const callerIsTaskChild = parent !== undefined && isTaskChildLineage(parent.thread.lineage);
+      const targetIsTaskChild = isTaskChildLineage(target.thread.lineage);
       const isDirectTaskChildToParent =
-        parent !== undefined &&
+        callerIsTaskChild &&
         parent.thread.id !== input.threadId &&
-        parent.thread.lineage.parentThreadId === input.threadId &&
-        isTaskChildLineage(parent.thread.lineage);
+        parent.thread.lineage.parentThreadId === input.threadId;
       const isDirectParentToTaskChild =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
-        target.thread.lineage.parentThreadId === parent.thread.id &&
-        isTaskChildLineage(target.thread.lineage);
+        targetIsTaskChild &&
+        target.thread.lineage.parentThreadId === parent.thread.id;
       const isReportingToParent =
         parent !== undefined &&
         parent.thread.id !== input.threadId &&
@@ -4802,9 +4803,7 @@ const make = Effect.gen(function* () {
         yield* assertTargetWithinLimits(limits, target.thread);
       }
 
-      const mode = holdParentQueueForPrivilege
-        ? "queue"
-        : (input.mode ?? (isReportingToParent ? "queue" : "auto"));
+      const mode = holdParentQueueForPrivilege ? "queue" : (input.mode ?? "auto");
       const callerRecords =
         parent === undefined
           ? undefined
@@ -4888,7 +4887,9 @@ const make = Effect.gen(function* () {
           ? "child_report"
           : allowParentReply
             ? "parent_reply"
-            : "send",
+            : isDirectParentToTaskChild
+              ? "parent_to_child"
+              : "send",
         callerAncestorThreadIds,
       });
       if (computedChain.loopDetected) {
@@ -4898,11 +4899,23 @@ const make = Effect.gen(function* () {
             `Cross-thread auto-wake loop detected: thread ${input.threadId} is already in causationChain.`,
         );
       }
+      if (
+        parent !== undefined &&
+        parent.thread.id !== input.threadId &&
+        (callerIsTaskChild || targetIsTaskChild) &&
+        !isDirectTaskChildToParent &&
+        !isDirectParentToTaskChild
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `Task child threads can only exchange messages with their direct parent or direct child threads (${parent.thread.id} cannot message ${input.threadId}).`,
+        );
+      }
       const causationChain = computedChain.causationChain;
       const reportKind =
         input.reportKind ??
         (isReportingToParent || holdParentQueueForPrivilege
-          ? parent?.thread.lineage.relationshipToParent === "subagent"
+          ? parent !== undefined && isTaskChildLineage(parent.thread.lineage)
             ? "interim"
             : "final"
           : undefined);
