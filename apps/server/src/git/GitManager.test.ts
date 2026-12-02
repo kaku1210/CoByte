@@ -333,6 +333,13 @@ function createTextGeneration(
         keyAnchors: [],
         summary: "Summary for subtask handoff.",
       }),
+    generateContinuationSummary: () =>
+      Effect.succeed({
+        goalAndHardConstraints: "Goal",
+        completedChangesAndFiles: "Files",
+        openIssuesAndVerification: "Verified",
+        nextConcreteSteps: "Continue",
+      }),
     generatePromptSuggestion: () => Effect.die("unused"),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
@@ -386,6 +393,7 @@ function createTextGeneration(
       ),
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
     generateSubtaskSummary: (input) => implementation.generateSubtaskSummary(input),
+    generateContinuationSummary: (input) => implementation.generateContinuationSummary(input),
     generatePromptSuggestion: (input) => implementation.generatePromptSuggestion(input),
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),

@@ -187,6 +187,17 @@ export function buildInitialAttemptTargetFields(input: {
   };
 }
 
+/** True when a run returns execution from a `model_relay` / `split_and_relay` stage back to the resident main model. */
+export function isModelRelayReturnToMainRun(
+  run: Pick<OrchestrationV2Run, "coordinatorRoute" | "coordinatorStepKind"> | undefined,
+): boolean {
+  if (run === undefined) return false;
+  return (
+    run.coordinatorStepKind === "verify" &&
+    (run.coordinatorRoute === "model_relay" || run.coordinatorRoute === "split_and_relay")
+  );
+}
+
 export interface EvaluateCoordinatorModeSwitchInput {
   readonly thread: OrchestrationV2AppThread;
   readonly nextMode: ThreadCoordinatorMode | null;

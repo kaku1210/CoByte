@@ -5,6 +5,7 @@ import { projectComposerContextForProvider } from "@cobyte/shared/composerContex
 import { expandAssistantCitationsForProvider } from "@cobyte/shared/assistantCitations";
 import {
   CommandId,
+  DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
   isCoordinatorEligibleThread,
   isSubCoordinatorEligibleThread,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -26,6 +27,8 @@ import {
   NodeId,
   ThreadId,
 } from "@cobyte/contracts";
+import { continuationSummaryDeliveryBudget } from "@cobyte/provider-core/server/externalCompaction";
+import { resolveExternalCompactionPolicy } from "@cobyte/shared/externalCompaction";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -58,6 +61,10 @@ import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
+import {
+  evaluateTurnBoundaryExternalCompaction,
+  isExternalContinuationSummaryHandoff,
+} from "./ExternalCompaction.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
 import {
@@ -1193,7 +1200,21 @@ export const layer: Layer.Layer<
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );
-      const handoffContextForThread = (loadedProviderThread: OrchestrationV2ProviderThread) => {
+      const currentExternalSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const externalCompactionPolicy =
+        currentExternalSettings === null
+          ? null
+          : resolveExternalCompactionPolicy({
+              settings: currentExternalSettings,
+              instanceId: run.providerInstanceId,
+              coordinatorMode: projection.thread.coordinatorMode,
+            });
+      const handoffContextForThread = (
+        loadedProviderThread: OrchestrationV2ProviderThread,
+        pendingHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = effectiveHandoffs,
+      ) => {
         const measuredContext = latestNativeContextUsage(projection, providerThread);
         const previousSelection =
           measuredContext?.modelSelection ??
@@ -1336,16 +1357,33 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            const promptText = restartNote === "" ? userText : `${restartNote}\n\n${userText}`;
+            const nativeEstimate =
+              budgetProviderThread.contextUsage?.usedTokens === undefined
+                ? yield* nativeContextEstimate
+                : 0;
+            const hasExternalSummary = pendingHandoffs.some(isExternalContinuationSummaryHandoff);
+            if (hasExternalSummary) {
+              const summaryMaxTokens =
+                externalCompactionPolicy?.summaryMaxTokens ??
+                DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS;
+              return continuationSummaryDeliveryBudget({
+                summaryMaxTokens,
+                modelContextWindow,
+                nativeUsedTokens: budgetProviderThread.contextUsage?.usedTokens ?? nativeEstimate,
+                currentPromptTokens:
+                  estimateTextTokens(promptText) +
+                  attachmentTokenAllowance(providerMessage.attachments),
+                maxDeliveryBytes: Math.max(64_000, PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 8_192),
+              });
+            }
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              userText: promptText,
               attachments: providerMessage.attachments,
               providerThread: budgetProviderThread,
-              nativeContextEstimate:
-                budgetProviderThread.contextUsage?.usedTokens === undefined
-                  ? yield* nativeContextEstimate
-                  : 0,
+              nativeContextEstimate: nativeEstimate,
             });
           }),
         };
@@ -1423,6 +1461,10 @@ export const layer: Layer.Layer<
           const from = Math.max(1, boundary);
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
+            threadTitle: projection.thread.title,
+            projectId: projection.thread.projectId,
+            cwd: resolvedRuntimePolicy.cwd,
+            coordinatorMode: projection.thread.coordinatorMode,
             targetRunId: run.id,
             transferId,
             fromProviderThreadIds: [providerThread.id],
@@ -1471,6 +1513,7 @@ export const layer: Layer.Layer<
       let resumedHandoffContext: ReturnType<typeof handoffContextForThread> | undefined;
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
+      let externalCompactionNoticeItem: OrchestrationV2TurnItem | undefined;
       const loadedProviderThread = yield* Effect.gen(function* () {
         if (nativeForkTransfer !== undefined) {
           let sourceProjection = yield* projectionStore.getThreadRecords(
@@ -1570,6 +1613,10 @@ export const layer: Layer.Layer<
           const createdAt = yield* DateTime.now;
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
+            threadTitle: projection.thread.title,
+            projectId: projection.thread.projectId,
+            cwd: resolvedRuntimePolicy.cwd,
+            coordinatorMode: projection.thread.coordinatorMode,
             targetRunId: run.id,
             transferId: nativeForkTransfer.id,
             fromProviderThreadIds: [sourceProviderThread.id],
@@ -1773,6 +1820,307 @@ export const layer: Layer.Layer<
               handoff.toProviderThreadId === providerThread.id &&
               handoff.strategy === "manual_context",
           );
+        if (
+          currentExternalSettings !== null &&
+          !uncertainDelivery &&
+          !nativeSessionLacksKeptTurns &&
+          !rejectedHistory
+        ) {
+          const measuredContext = latestNativeContextUsage(projection, providerThread);
+          const currentUsedTokens =
+            measuredContext?.usage.usedTokens ?? providerThread.contextUsage?.usedTokens ?? 0;
+          const pendingWork = yield* hasPendingWork(providerThread);
+          const externalDecision = evaluateTurnBoundaryExternalCompaction({
+            settings: currentExternalSettings,
+            thread: projection.thread,
+            run,
+            providerThread,
+            usedTokens: currentUsedTokens,
+            isSlashCommand: slashCommand,
+            isNativeFork: nativeForkTransfer !== undefined,
+            hasPendingNativeBackgroundWork: pendingWork,
+          });
+          const makeExternalCompactionNotice = Effect.fn("makeExternalCompactionNotice")(function* (
+            message: string,
+            noticeAt: DateTime.Utc,
+          ) {
+            const noticeId = idAllocator.derive.runSignalTurnItem({
+              runId,
+              signal: "external-compaction-skipped",
+            });
+            return {
+              id: noticeId,
+              threadId: projection.thread.id,
+              runId,
+              nodeId: rootNode.id,
+              providerThreadId: providerThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: yield* turnItemPositions.allocate({
+                threadId: projection.thread.id,
+                turnItemId: noticeId,
+                runId,
+                runOrdinal: run.ordinal,
+                placement: "run_start",
+              }),
+              status: "completed" as const,
+              title: "External compaction skipped",
+              startedAt: noticeAt,
+              completedAt: noticeAt,
+              updatedAt: noticeAt,
+              type: "system_notice" as const,
+              level: "warning" as const,
+              message,
+            } satisfies OrchestrationV2TurnItem;
+          });
+          if (externalDecision.action === "misconfigured") {
+            const noticeAt = yield* DateTime.now;
+            yield* Effect.logWarning(externalDecision.detail, {
+              threadId: projection.thread.id,
+              runId,
+              providerInstanceId: run.providerInstanceId,
+            });
+            externalCompactionNoticeItem = yield* makeExternalCompactionNotice(
+              externalDecision.detail,
+              noticeAt,
+            );
+          } else if (externalDecision.action === "compact") {
+            const history = yield* projectionStore.getTurnStartHistory(input.threadId);
+            const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: history });
+            const from = Math.max(1, boundary);
+            const compactionItems = [
+              ...(boundary === 0
+                ? yield* ContextHandoffService.readInheritedHandoffItems(
+                    projectionStore,
+                    projection.thread,
+                  )
+                : []),
+              ...history.filter((item) =>
+                item.runId === null
+                  ? boundary === 0
+                  : projection.runs.some(
+                      (source) =>
+                        source.id === item.runId &&
+                        source.ordinal >= boundary &&
+                        source.ordinal < run.ordinal &&
+                        source.status !== "rolled_back",
+                    ),
+              ),
+            ];
+            if (compactionItems.length > 0) {
+              const createdAt = yield* DateTime.now;
+              const transferId = yield* idAllocator.allocate.contextTransfer({
+                sourceThreadId: projection.thread.id,
+                targetThreadId: projection.thread.id,
+                type: "provider_handoff",
+              });
+              const compactedResult = yield* Effect.result(
+                contextHandoffService.prepareExternalCompactionHandoff({
+                  threadId: projection.thread.id,
+                  threadTitle: projection.thread.title,
+                  projectId: projection.thread.projectId,
+                  cwd: resolvedRuntimePolicy.cwd,
+                  targetRunId: run.id,
+                  transferId,
+                  fromProviderThreadIds: [providerThread.id],
+                  toProviderThreadId: providerThread.id,
+                  fromProviderInstanceId: providerThread.providerInstanceId,
+                  toProviderInstanceId: run.providerInstanceId,
+                  coveredRunOrdinals: { from, to: Math.max(from, run.ordinal - 1) },
+                  runs: projection.runs,
+                  strategy: "full_thread_summary",
+                  reason: "external_compaction",
+                  items: compactionItems,
+                  policy: externalDecision.policy,
+                  createdAt,
+                }),
+              );
+              if (compactedResult._tag === "Failure") {
+                const targetModel = externalDecision.policy.modelSelection;
+                const modelLabel = targetModel
+                  ? `${targetModel.instanceId}/${targetModel.model}`
+                  : "unconfigured model";
+                const reasonText =
+                  compactedResult.failure.message || "External summarizer unavailable.";
+                yield* Effect.logWarning(
+                  "External automatic compaction failed; continuing existing native session",
+                  {
+                    threadId: projection.thread.id,
+                    runId,
+                    providerInstanceId: run.providerInstanceId,
+                    summarizer: modelLabel,
+                    reason: reasonText,
+                  },
+                );
+                externalCompactionNoticeItem = yield* makeExternalCompactionNotice(
+                  `External compaction via ${modelLabel} failed (${reasonText}). Continuing the existing session without compacting.`,
+                  createdAt,
+                );
+              } else {
+                const compacted = compactedResult.success;
+                const freshResult = yield* Effect.result(
+                  session.ensureThread({
+                    threadId: projection.thread.id,
+                    title: projection.thread.title,
+                    modelSelection: run.modelSelection,
+                    runtimePolicy: resolvedRuntimePolicy,
+                    providerSessionId,
+                    existingProviderThread: { ...providerThread, nativeThreadRef: null },
+                    forceNewNativeThread: true,
+                  }),
+                );
+                const reusedSameNativeThread =
+                  freshResult._tag === "Success" &&
+                  freshResult.success.nativeThreadRef?.nativeId != null &&
+                  freshResult.success.nativeThreadRef.driver ===
+                    providerThread.nativeThreadRef?.driver &&
+                  freshResult.success.nativeThreadRef.nativeId ===
+                    providerThread.nativeThreadRef.nativeId;
+                if (freshResult._tag === "Failure" || reusedSameNativeThread) {
+                  const detail =
+                    freshResult._tag === "Failure"
+                      ? startFailureMessage(freshResult.failure)
+                      : "the provider reused the existing native session instead of starting a fresh one";
+                  yield* Effect.logWarning(
+                    "External automatic compaction could not rotate to a fresh native session; continuing existing session",
+                    {
+                      threadId: projection.thread.id,
+                      runId,
+                      providerInstanceId: run.providerInstanceId,
+                      detail,
+                    },
+                  );
+                  externalCompactionNoticeItem = yield* makeExternalCompactionNotice(
+                    `External compaction could not open a fresh session (${detail}). Continuing the existing session without compacting.`,
+                    createdAt,
+                  );
+                } else {
+                  const replacement = freshResult.success;
+                  const supersededDeltaHandoffs = effectiveHandoffs.filter(
+                    (candidate) =>
+                      candidate.targetRunId === run.id &&
+                      candidate.strategy === "delta_since_target_last_seen" &&
+                      candidate.coveredRunOrdinals.to <= compacted.handoff.coveredRunOrdinals.to,
+                  );
+                  const supersededIds = new Set(
+                    supersededDeltaHandoffs.map((candidate) => candidate.id),
+                  );
+                  const compactionTurnItemId = idAllocator.derive.runSignalTurnItem({
+                    runId,
+                    signal: "external-compaction",
+                  });
+                  const compactionTurnItem: OrchestrationV2TurnItem = {
+                    id: compactionTurnItemId,
+                    threadId: projection.thread.id,
+                    runId,
+                    nodeId: rootNode.id,
+                    providerThreadId: providerThread.id,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: yield* turnItemPositions.allocate({
+                      threadId: projection.thread.id,
+                      turnItemId: compactionTurnItemId,
+                      runId,
+                      runOrdinal: run.ordinal,
+                      placement: "run_start",
+                    }),
+                    status: "completed",
+                    title: "External compaction",
+                    startedAt: createdAt,
+                    completedAt: createdAt,
+                    updatedAt: createdAt,
+                    type: "compaction",
+                    driver: session.driver,
+                    beforeTokenCount: externalDecision.usedTokens,
+                    afterTokenCount: compacted.estimatedSummaryTokens,
+                    summary: `Externally compacted ${externalDecision.usedTokens.toLocaleString("en-US")} -> ~${compacted.estimatedSummaryTokens.toLocaleString("en-US")} tokens via ${compacted.summarizerModel.instanceId}/${compacted.summarizerModel.model} (folded ${compacted.foldingStats.foldedToolCount} older tool output(s), kept ${compacted.foldingStats.recentRawTurns} recent turn(s) raw).`,
+                  };
+                  const compactionWrite = yield* eventSink.writeIfRunCurrent({
+                    threadId: projection.thread.id,
+                    runId: run.id,
+                    activeAttemptId: attempt.id,
+                    expectedStatus: "starting",
+                    events: [
+                      ...(yield* Effect.forEach(supersededDeltaHandoffs, (candidate) =>
+                        Effect.map(
+                          idAllocator.allocate.event({ threadId: projection.thread.id }),
+                          (id) => ({
+                            id,
+                            type: "context-handoff.updated" as const,
+                            threadId: projection.thread.id,
+                            runId: run.id,
+                            providerInstanceId: run.providerInstanceId,
+                            occurredAt: createdAt,
+                            payload: {
+                              ...candidate,
+                              status: "superseded" as const,
+                              updatedAt: createdAt,
+                            },
+                          }),
+                        ),
+                      )),
+                      {
+                        id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                        type: "context-handoff.updated",
+                        threadId: projection.thread.id,
+                        runId: run.id,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: createdAt,
+                        payload: compacted.handoff,
+                      },
+                      {
+                        id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                        type: "context-transfer.updated",
+                        threadId: projection.thread.id,
+                        runId: run.id,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: createdAt,
+                        payload: {
+                          id: transferId,
+                          type: "provider_handoff",
+                          sourceThreadId: projection.thread.id,
+                          targetThreadId: projection.thread.id,
+                          sourcePoint: { threadId: projection.thread.id },
+                          basePoint: null,
+                          sourceProviderInstanceId: providerThread.providerInstanceId,
+                          targetProviderInstanceId: run.providerInstanceId,
+                          targetRunId: run.id,
+                          status: "resolved_portable",
+                          resolution: {
+                            strategy: "portable_context",
+                            contextHandoffId: compacted.handoff.id,
+                          },
+                          createdBy: "system",
+                          error: null,
+                          createdAt,
+                          updatedAt: createdAt,
+                          consumedAt: null,
+                        },
+                      },
+                    ],
+                  });
+                  if (!compactionWrite.committed) return undefined;
+                  effectiveHandoffs = [
+                    ...effectiveHandoffs.filter(
+                      (candidate) =>
+                        !supersededIds.has(candidate.id) && candidate.targetRunId !== run.id,
+                    ),
+                    compacted.handoff,
+                    ...effectiveHandoffs.filter(
+                      (candidate) =>
+                        !supersededIds.has(candidate.id) && candidate.targetRunId === run.id,
+                    ),
+                  ];
+                  resumeFellBack = true;
+                  recoveryTurnItem = compactionTurnItem;
+                  return replacement;
+                }
+              }
+            }
+          }
+        }
         const resumed = yield* Effect.result(
           uncertainDelivery || nativeSessionLacksKeptTurns || rejectedHistory
             ? Effect.fail(
@@ -1814,10 +2162,11 @@ export const layer: Layer.Layer<
           );
           if (fits) return resumed.success;
           const freshThread = { ...resumed.success, nativeThreadRef: null };
-          const freshContext = handoffContextForThread(freshThread);
           const { handoff } = yield* recoveryHandoff;
+          const freshHandoffs = withRecoveryHandoff(handoff);
+          const freshContext = handoffContextForThread(freshThread, freshHandoffs);
           const fitsFresh = yield* deliverContextHandoffs({
-            handoffs: withRecoveryHandoff(handoff),
+            handoffs: freshHandoffs,
             providerThread: freshThread,
             budget: freshContext.budget,
             alreadyDeliveredItemIds: freshContext.deliveredItemIds,
@@ -2136,6 +2485,19 @@ export const layer: Layer.Layer<
                 providerInstanceId: run.providerInstanceId,
                 occurredAt: now,
                 payload: recoveryTurnItem,
+              },
+            ]),
+        ...(externalCompactionNoticeItem === undefined
+          ? []
+          : [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                type: "turn-item.updated" as const,
+                threadId: projection.thread.id,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: externalCompactionNoticeItem,
               },
             ]),
         {

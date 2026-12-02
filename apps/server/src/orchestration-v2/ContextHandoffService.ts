@@ -10,9 +10,20 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  type ThreadCoordinatorMode,
   ThreadId,
+  TurnItemId,
 } from "@cobyte/contracts";
-import type { SubtaskSummaryGenerationResult } from "@cobyte/provider-core/server/textGeneration";
+import {
+  foldOldToolOutputs,
+  formatFoldedTranscriptForSummarizer,
+  renderContinuationSummary,
+  type ToolOutputFoldingStats,
+} from "@cobyte/provider-core/server/externalCompaction";
+import type {
+  ContinuationSummaryReason,
+  SubtaskSummaryGenerationResult,
+} from "@cobyte/provider-core/server/textGeneration";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -31,13 +42,48 @@ import {
   selectHistory,
 } from "@cobyte/provider-core/server/handoffBudget";
 import * as IdAllocator from "@cobyte/provider-core/server/IdAllocator";
+import {
+  resolveExternalCompactionPolicy,
+  type ResolvedExternalCompactionPolicy,
+} from "@cobyte/shared/externalCompaction";
 import { createOrchestrationV2TurnItemVisibility } from "@cobyte/shared/orchestrationV2Timeline";
 import { resolveProjectSettings } from "@cobyte/shared/projectSettings";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
+import {
+  EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
+  shouldUseExternalSummaryForProviderHandoff,
+} from "./ExternalCompaction.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 import * as SubtaskSummaryCacheService from "./SubtaskSummaryCacheService.ts";
+
+export class ExternalCompactionSummarizationError extends Schema.TaggedError<ExternalCompactionSummarizationError>()(
+  "ExternalCompactionSummarizationError",
+  {
+    reason: Schema.Literals([
+      "missing_model_selection",
+      "service_unavailable",
+      "empty_history",
+      "model_unavailable",
+      "timeout",
+    ]),
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export interface ExternalCompactionHandoffResult {
+  readonly handoff: OrchestrationV2ContextHandoff;
+  readonly estimatedSummaryTokens: number;
+  readonly truncated: boolean;
+  readonly foldingStats: ToolOutputFoldingStats;
+  readonly summarizerModel: ModelSelection;
+}
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
   "ContextHandoffPrepareError",
@@ -83,6 +129,15 @@ export interface ContextHandoffServiceV2Shape {
     readonly threadId: ThreadId;
     /** Thread the items came from, when it is not `threadId` (a fork's source). */
     readonly sourceThreadId?: ThreadId;
+    readonly threadTitle?: string | undefined;
+    readonly projectId?: ProjectId | null | undefined;
+    readonly cwd?: string | null | undefined;
+    readonly coordinatorMode?:
+      | Pick<ThreadCoordinatorMode, "enabled" | "templateId">
+      | null
+      | undefined;
+    readonly isModelRelayReturn?: boolean | undefined;
+    readonly earlyConstraintItems?: ReadonlyArray<OrchestrationV2TurnItem> | undefined;
     readonly targetRunId: RunId;
     readonly transferId: OrchestrationV2ContextHandoff["transferId"];
     readonly fromProviderThreadIds: ReadonlyArray<ProviderThreadId>;
@@ -97,8 +152,38 @@ export interface ContextHandoffServiceV2Shape {
     >;
     readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
     readonly additionalContext?: string | undefined;
+    readonly summaryTimeoutMs?: number | undefined;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
+  /** Folds older tool outputs and summarizes conversation history via an external model into a 4-section continuation handoff. */
+  readonly prepareExternalCompactionHandoff: (input: {
+    readonly threadId: ThreadId;
+    readonly sourceThreadId?: ThreadId;
+    readonly threadTitle: string;
+    readonly projectId?: ProjectId | null | undefined;
+    readonly cwd?: string | null | undefined;
+    readonly targetRunId: RunId;
+    readonly transferId: OrchestrationV2ContextHandoff["transferId"];
+    readonly fromProviderThreadIds: ReadonlyArray<ProviderThreadId>;
+    readonly toProviderThreadId: ProviderThreadId;
+    readonly fromProviderInstanceId: ProviderInstanceId;
+    readonly toProviderInstanceId: ProviderInstanceId;
+    readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
+    readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+    readonly strategy: Extract<
+      OrchestrationV2ContextHandoff["strategy"],
+      "delta_since_target_last_seen" | "full_thread_summary"
+    >;
+    readonly reason: ContinuationSummaryReason;
+    readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly additionalContext?: string | undefined;
+    readonly policy: ResolvedExternalCompactionPolicy;
+    readonly timeoutMs?: number | undefined;
+    readonly createdAt: DateTime.Utc;
+  }) => Effect.Effect<
+    ExternalCompactionHandoffResult,
+    ExternalCompactionSummarizationError | ContextHandoffServiceV2Error
+  >;
   /** Parent activity after the fork point, prepended to a side chat's first provider turn. */
   readonly prepareSideChatContext: (input: {
     readonly threadId: ThreadId;
@@ -790,6 +875,25 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
   return [header, ...selected].join("\n\n");
 }
 
+const DEFAULT_EXTERNAL_COMPACTION_SUMMARY_TIMEOUT_MS = 60_000;
+
+function mergeUniqueItemsOldestFirst(
+  earlyItems: ReadonlyArray<OrchestrationV2TurnItem> | undefined,
+  primaryItems: ReadonlyArray<OrchestrationV2TurnItem>,
+): ReadonlyArray<OrchestrationV2TurnItem> {
+  if (earlyItems === undefined || earlyItems.length === 0) {
+    return primaryItems;
+  }
+  const seen = new Set<string>();
+  const merged: Array<OrchestrationV2TurnItem> = [];
+  for (const item of [...earlyItems, ...primaryItems]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -933,89 +1037,303 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       },
     );
 
-    const prepareProviderHandoff = Effect.fn(
-      "orchestrationV2.contextHandoff.prepareProviderHandoff",
-    )(function* (input: {
-      readonly threadId: ThreadId;
-      readonly sourceThreadId?: ThreadId;
-      readonly targetRunId: RunId;
-      readonly transferId: OrchestrationV2ContextHandoff["transferId"];
-      readonly fromProviderThreadIds: ReadonlyArray<ProviderThreadId>;
-      readonly toProviderThreadId: ProviderThreadId;
-      readonly fromProviderInstanceId: ProviderInstanceId;
-      readonly toProviderInstanceId: ProviderInstanceId;
-      readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
-      readonly runs?: ReadonlyArray<OrchestrationV2Run>;
-      readonly strategy: Extract<
-        OrchestrationV2ContextHandoff["strategy"],
-        "delta_since_target_last_seen" | "full_thread_summary"
-      >;
-      readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
-      readonly additionalContext?: string | undefined;
-      readonly createdAt: DateTime.Utc;
-    }) {
-      const handoffId = yield* idAllocator.allocate
-        .contextHandoff({
-          threadId: input.threadId,
-          fromProviderInstanceId: input.fromProviderInstanceId,
-          toProviderInstanceId: input.toProviderInstanceId,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new ContextHandoffPrepareError({
-                threadId: input.threadId,
-                targetRunId: input.targetRunId,
-                fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
-                toProviderThreadId: input.toProviderThreadId,
-                cause,
+    const prepareExternalCompactionHandoff: ContextHandoffServiceV2Shape["prepareExternalCompactionHandoff"] =
+      Effect.fn("orchestrationV2.contextHandoff.prepareExternalCompactionHandoff")(
+        function* (input) {
+          const summarizerModel = input.policy.modelSelection;
+          if (summarizerModel === null) {
+            return yield* new ExternalCompactionSummarizationError({
+              reason: "missing_model_selection",
+              detail: `External compaction is enabled for '${input.toProviderInstanceId}', but no external compaction model is configured.`,
+            });
+          }
+          if (Option.isNone(textGenerationOption)) {
+            return yield* new ExternalCompactionSummarizationError({
+              reason: "service_unavailable",
+              detail: "Text generation service is unavailable for external compaction.",
+            });
+          }
+          const folded = foldOldToolOutputs({
+            items: input.items,
+            runs: input.runs,
+            rawToolOutputRecentTurns: input.policy.rawToolOutputRecentTurns,
+          });
+          const formatted = formatFoldedTranscriptForSummarizer({
+            items: folded.items,
+            runs: input.runs,
+          });
+          if (formatted.transcript.trim().length === 0) {
+            return yield* new ExternalCompactionSummarizationError({
+              reason: "empty_history",
+              detail: "No conversation items were available to summarize.",
+            });
+          }
+          const timeoutMs = Math.max(
+            1,
+            Math.floor(input.timeoutMs ?? DEFAULT_EXTERNAL_COMPACTION_SUMMARY_TIMEOUT_MS),
+          );
+          const generated = yield* textGenerationOption.value
+            .generateContinuationSummary({
+              cwd: input.cwd?.trim() || ".",
+              threadId: input.sourceThreadId ?? input.threadId,
+              threadTitle: input.threadTitle,
+              reason: input.reason,
+              coveredRunOrdinals: input.coveredRunOrdinals,
+              conversationTranscript: formatted.transcript,
+              additionalContext: input.additionalContext,
+              summaryMaxTokens: input.policy.summaryMaxTokens,
+              modelSelection: summarizerModel,
+              projectId: input.projectId,
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ExternalCompactionSummarizationError({
+                    reason: "model_unavailable",
+                    detail: compactText(
+                      error.message || "External continuation summary model call failed.",
+                      260,
+                    ),
+                    cause: error,
+                  }),
+              ),
+              Effect.timeoutOrElse({
+                duration: Duration.millis(timeoutMs),
+                orElse: () =>
+                  Effect.fail(
+                    new ExternalCompactionSummarizationError({
+                      reason: "timeout",
+                      detail: `External continuation summary timed out after ${timeoutMs}ms.`,
+                    }),
+                  ),
               }),
-          ),
-        );
-      const runStatuses = new Map(input.runs?.map((run) => [run.id, run.status]));
-      const coverage = handoffCoverage({
-        ...input,
-        threadId: input.sourceThreadId ?? input.threadId,
-        additionalContext: input.additionalContext,
-      });
-      const selected = selectHistory({
-        messages: input.items.flatMap((item) => {
-          const message = historicalMessage(item);
-          return message === null
-            ? []
-            : [
+            );
+          const rendered = renderContinuationSummary({
+            threadId: input.sourceThreadId ?? input.threadId,
+            coveredRunOrdinals: input.coveredRunOrdinals,
+            reason: input.reason,
+            summarizerModel,
+            summary: generated,
+            summaryMaxTokens: input.policy.summaryMaxTokens,
+            foldedStats: folded.stats,
+            additionalContext: input.additionalContext,
+          });
+          const handoffId = yield* idAllocator.allocate
+            .contextHandoff({
+              threadId: input.threadId,
+              fromProviderInstanceId: input.fromProviderInstanceId,
+              toProviderInstanceId: input.toProviderInstanceId,
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ContextHandoffPrepareError({
+                    threadId: input.threadId,
+                    targetRunId: input.targetRunId,
+                    fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
+                    toProviderThreadId: input.toProviderThreadId,
+                    cause,
+                  }),
+              ),
+            );
+          const coverage = handoffCoverage({
+            threadId: input.sourceThreadId ?? input.threadId,
+            coveredRunOrdinals: input.coveredRunOrdinals,
+            items: input.items,
+            additionalContext: `External structured continuation summary (${input.reason}, summarizer=${summarizerModel.instanceId}/${summarizerModel.model}, foldedToolOutputs=${folded.stats.foldedToolCount}, rawRecentTurns=${folded.stats.recentRawTurns}).`,
+          });
+          const summaryItemId = TurnItemId.make(`external-summary:${handoffId}`);
+          const handoff: OrchestrationV2ContextHandoff = {
+            id: handoffId,
+            transferId: input.transferId,
+            threadId: input.threadId,
+            targetRunId: input.targetRunId,
+            fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
+            toProviderThreadId: input.toProviderThreadId,
+            coveredRunOrdinals: input.coveredRunOrdinals,
+            strategy: input.strategy,
+            status: "ready",
+            summaryMessageId: null,
+            summaryText: rendered.text,
+            history: {
+              messages: [
                 {
-                  ...message,
-                  ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
+                  role: "assistant",
+                  text: rendered.text,
+                  threadId: input.sourceThreadId ?? input.threadId,
+                  runId: null,
+                  itemId: summaryItemId,
+                  providerThreadId: input.toProviderThreadId,
+                  status: "completed",
+                  kind: EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
                 },
-              ];
-        }),
-        coverage,
-        budget: tokenCap,
-      });
-      return {
-        id: handoffId,
-        transferId: input.transferId,
-        threadId: input.threadId,
-        targetRunId: input.targetRunId,
-        fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
-        toProviderThreadId: input.toProviderThreadId,
-        coveredRunOrdinals: input.coveredRunOrdinals,
-        strategy: input.strategy,
-        status: "ready",
-        summaryMessageId: null,
-        summaryText: renderHistory(selected.messages, selected.context),
-        history: {
-          messages: selected.messages,
-          coverage,
-          omittedItems: selected.omittedItems,
-          omittedItemIds: selected.omittedItemIds,
+              ],
+              coverage,
+              omittedItems: input.items.length,
+              omittedItemIds: input.items.slice(-20).map((item) => item.id),
+            },
+            createdByProviderInstanceId: summarizerModel.instanceId,
+            createdAt: input.createdAt,
+            updatedAt: input.createdAt,
+          };
+          return {
+            handoff,
+            estimatedSummaryTokens: rendered.estimatedTokens,
+            truncated: rendered.truncated,
+            foldingStats: folded.stats,
+            summarizerModel,
+          } satisfies ExternalCompactionHandoffResult;
         },
-        createdByProviderInstanceId: null,
-        createdAt: input.createdAt,
-        updatedAt: input.createdAt,
-      } satisfies OrchestrationV2ContextHandoff;
-    });
+      );
+
+    const prepareProviderHandoff: ContextHandoffServiceV2Shape["prepareProviderHandoff"] =
+      Effect.fn("orchestrationV2.contextHandoff.prepareProviderHandoff")(function* (input) {
+        const combinedItems = mergeUniqueItemsOldestFirst(input.earlyConstraintItems, input.items);
+        let itemsForPortable = combinedItems;
+        let effectiveAdditionalContext = input.additionalContext;
+
+        if (Option.isSome(serverSettingsOption)) {
+          const settings = yield* serverSettingsOption.value.getSettings.pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (settings !== null) {
+            const policy = resolveExternalCompactionPolicy({
+              settings,
+              instanceId: input.toProviderInstanceId,
+              coordinatorMode: input.coordinatorMode,
+            });
+            if (policy.enabled) {
+              const rawMessages = combinedItems.flatMap((item) => {
+                const message = historicalMessage(item);
+                return message === null ? [] : [message];
+              });
+              const rawHistoryBytes = rawMessages.reduce(
+                (sum, message) => sum + Buffer.byteLength(message.text, "utf8"),
+                0,
+              );
+              const decision = shouldUseExternalSummaryForProviderHandoff({
+                policy,
+                isModelRelayReturn: input.isModelRelayReturn === true,
+                rawHistoryBytes,
+                portableBudgetBytes: tokenCap,
+              });
+              if (decision.useExternalSummary) {
+                const externalResult = yield* Effect.result(
+                  prepareExternalCompactionHandoff({
+                    threadId: input.threadId,
+                    ...(input.sourceThreadId === undefined
+                      ? {}
+                      : { sourceThreadId: input.sourceThreadId }),
+                    threadTitle: input.threadTitle ?? "(untitled)",
+                    projectId: input.projectId,
+                    cwd: input.cwd,
+                    targetRunId: input.targetRunId,
+                    transferId: input.transferId,
+                    fromProviderThreadIds: input.fromProviderThreadIds,
+                    toProviderThreadId: input.toProviderThreadId,
+                    fromProviderInstanceId: input.fromProviderInstanceId,
+                    toProviderInstanceId: input.toProviderInstanceId,
+                    coveredRunOrdinals: input.coveredRunOrdinals,
+                    ...(input.runs === undefined ? {} : { runs: input.runs }),
+                    strategy: input.strategy,
+                    reason: decision.summaryReason,
+                    items: combinedItems,
+                    additionalContext: input.additionalContext,
+                    policy,
+                    timeoutMs: input.summaryTimeoutMs,
+                    createdAt: input.createdAt,
+                  }),
+                );
+                if (externalResult._tag === "Success") {
+                  return externalResult.success.handoff;
+                }
+                yield* Effect.logWarning(
+                  "External continuation summary unavailable for provider handoff; falling back to folded portable history",
+                  {
+                    threadId: input.threadId,
+                    targetRunId: input.targetRunId,
+                    toProviderInstanceId: input.toProviderInstanceId,
+                    reason: externalResult.failure.message,
+                  },
+                );
+                const fallbackNotice = `External continuation summary unavailable (${compactText(externalResult.failure.message, 220)}); fell back to folded portable history handoff.`;
+                effectiveAdditionalContext = effectiveAdditionalContext
+                  ? `${effectiveAdditionalContext}\n${fallbackNotice}`
+                  : fallbackNotice;
+              }
+              // Even on portable fallback or missing summarizer, fold older verbose tool outputs first.
+              itemsForPortable = foldOldToolOutputs({
+                items: combinedItems,
+                runs: input.runs,
+                rawToolOutputRecentTurns: policy.rawToolOutputRecentTurns,
+              }).items;
+            }
+          }
+        }
+
+        const handoffId = yield* idAllocator.allocate
+          .contextHandoff({
+            threadId: input.threadId,
+            fromProviderInstanceId: input.fromProviderInstanceId,
+            toProviderInstanceId: input.toProviderInstanceId,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ContextHandoffPrepareError({
+                  threadId: input.threadId,
+                  targetRunId: input.targetRunId,
+                  fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
+                  toProviderThreadId: input.toProviderThreadId,
+                  cause,
+                }),
+            ),
+          );
+        const runStatuses = new Map(input.runs?.map((run) => [run.id, run.status]));
+        const coverage = handoffCoverage({
+          ...input,
+          threadId: input.sourceThreadId ?? input.threadId,
+          items: itemsForPortable,
+          additionalContext: effectiveAdditionalContext,
+        });
+        const selected = selectHistory({
+          messages: itemsForPortable.flatMap((item) => {
+            const message = historicalMessage(item);
+            return message === null
+              ? []
+              : [
+                  {
+                    ...message,
+                    ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
+                  },
+                ];
+          }),
+          coverage,
+          budget: tokenCap,
+        });
+        return {
+          id: handoffId,
+          transferId: input.transferId,
+          threadId: input.threadId,
+          targetRunId: input.targetRunId,
+          fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
+          toProviderThreadId: input.toProviderThreadId,
+          coveredRunOrdinals: input.coveredRunOrdinals,
+          strategy: input.strategy,
+          status: "ready",
+          summaryMessageId: null,
+          summaryText: renderHistory(selected.messages, selected.context),
+          history: {
+            messages: selected.messages,
+            coverage,
+            omittedItems: selected.omittedItems,
+            omittedItemIds: selected.omittedItemIds,
+          },
+          createdByProviderInstanceId: null,
+          createdAt: input.createdAt,
+          updatedAt: input.createdAt,
+        } satisfies OrchestrationV2ContextHandoff;
+      });
 
     const prepareSideChatContext = Effect.fn(
       "orchestrationV2.contextHandoff.prepareSideChatContext",
@@ -1429,6 +1747,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       prepareLegacyImport,
       prepareForkDelta,
       prepareProviderHandoff,
+      prepareExternalCompactionHandoff,
       prepareSideChatContext,
       prepareSubtaskContext,
       prepareMultiMergeBack,
