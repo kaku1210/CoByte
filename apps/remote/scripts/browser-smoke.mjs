@@ -355,6 +355,81 @@ try {
   await frame.getByText(/ERROR simulated lint warning resolved/u).waitFor();
   await termRow.getByRole("button", { name: "Disable & purge cache" }).click();
 
+  // 4e. PDF Document Viewer (ui.doc-pdf) - encrypted FlateDecode PDF chunks + Cache Storage tamper guard
+  const pdfRow = phone.locator(".module-row", { hasText: "ui.doc-pdf" });
+  await pdfRow.getByRole("button", { name: "Enable" }).click();
+  await frame.getByText("CoByte Remote PDF", { exact: true }).waitFor();
+  await frame.getByText("FlateDecode verified inside sandbox", { exact: true }).waitFor();
+  // Close modal without purging so ui.doc-pdf stays cached, then tamper cached bytes & verify rejection offline.
+  await phone.getByRole("button", { name: "Close", exact: true }).click();
+  NodeAssert.ok((await moduleCacheEntryCount(phone)) >= 1);
+  await phone.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      if (!name.startsWith("cobyte-remote-modules-")) continue;
+      const cache = await caches.open(name);
+      for (const req of await cache.keys()) {
+        if (!req.url.includes("ui.doc-pdf")) continue;
+        const res = await cache.match(req);
+        const bundle = await res.json();
+        bundle.asset = "dGFtcGVyZWQ";
+        await cache.put(
+          req,
+          new Response(JSON.stringify(bundle), {
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+    }
+  });
+  hostA.transportUnavailable(true);
+  await phone.getByRole("button", { name: "PDF", exact: true }).click();
+  await phone.getByText("Host access unavailable. Reconnect to verify this device.").waitFor();
+  NodeAssert.equal(await phone.locator("iframe").count(), 0);
+  // Corrupted cache entry for ui.doc-pdf must have been purged automatically.
+  const remainingDocPdfCache = await phone.evaluate(async () => {
+    let found = 0;
+    for (const name of await caches.keys()) {
+      if (!name.startsWith("cobyte-remote-modules-")) continue;
+      const cache = await caches.open(name);
+      for (const req of await cache.keys()) {
+        if (req.url.includes("ui.doc-pdf")) found++;
+      }
+    }
+    return found;
+  });
+  NodeAssert.equal(remainingDocPdfCache, 0, "Expected tampered cached module to be purged");
+  hostA.transportUnavailable(false);
+  await phone.getByRole("button", { name: "Reconnect saved device" }).click();
+  await phone.getByRole("button", { name: "Shared conversation" }).click();
+  await phone.getByText("Posted on desktop.", { exact: true }).waitFor();
+
+  // 4f. Office Document Viewer (ui.doc-office) - encrypted DOCX archive in sandbox
+  await phone.getByRole("button", { name: "Office", exact: true }).click();
+  await frame.getByText("Mobile Release Brief", { exact: true }).waitFor();
+  await frame.getByText("Zero telemetry OOXML preview active.", { exact: true }).waitFor();
+  const officeRow = phone.locator(".module-row", { hasText: "ui.doc-office" });
+  await officeRow.getByRole("button", { name: "Disable & purge cache" }).click();
+
+  // 4g. Math & Mermaid Renderer (ui.math-mermaid) - native MathML + SVG diagram
+  const mathRow = phone.locator(".module-row", { hasText: "ui.math-mermaid" });
+  await mathRow.getByRole("button", { name: "Enable" }).click();
+  await frame.locator("math mfrac").waitFor();
+  await frame.locator("svg.mm-svg").waitFor();
+  await frame.getByText("iPhone Safari", { exact: true }).waitFor();
+  await mathRow.getByRole("button", { name: "Disable & purge cache" }).click();
+
+  // 4h. One-Handed Decision Deck (ui.decision-deck) - SEC-04 high-risk desktop-only gate + confirmation
+  const deckRow = phone.locator(".module-row", { hasText: "ui.decision-deck" });
+  await deckRow.getByRole("button", { name: "Enable" }).click();
+  await frame.getByText("Desktop Control Center required", { exact: true }).waitFor();
+  const desktopOnlyBtn = frame.getByRole("button", { name: "Desktop only" });
+  NodeAssert.equal(await desktopOnlyBtn.isDisabled(), true, "High-risk card must be desktop-only");
+  await frame.getByRole("button", { name: "Next card" }).click();
+  await frame.getByText("Allow reading the change?", { exact: true }).waitFor();
+  await frame.getByRole("button", { name: "Allow once" }).click();
+  await frame.getByRole("button", { name: "Confirm allow" }).waitFor();
+  await deckRow.getByRole("button", { name: "Disable & purge cache" }).click();
+
   // Purge remaining ui.quick-commands cache as well and verify 0 Cache Storage entries remain!
   const qcRow = phone.locator(".module-row", { hasText: "ui.quick-commands" });
   await qcRow.getByRole("button", { name: "Enable" }).click();
@@ -362,6 +437,45 @@ try {
   await qcRow.getByRole("button", { name: "Disable & purge cache" }).click();
   await phone.locator("iframe").waitFor({ state: "hidden" });
   NodeAssert.equal(await moduleCacheEntryCount(phone), 0);
+
+  // Verify horizontal touch-drag inside long <pre data-hscroll="true"> does not trigger swipe-back.
+  await phone.getByRole("button", { name: "Close", exact: true }).click();
+  const stayedInConversation = await phone.evaluate(() => {
+    const pre = document.querySelector('pre[data-hscroll="true"]');
+    if (!pre) return false;
+    const rect = pre.getBoundingClientRect();
+    const mkTouch = (x, y) =>
+      new Touch({
+        identifier: 1,
+        target: pre,
+        clientX: x,
+        clientY: y,
+        pageX: x,
+        pageY: y,
+      });
+    pre.dispatchEvent(
+      new TouchEvent("touchstart", {
+        bubbles: true,
+        cancelable: true,
+        touches: [mkTouch(Math.min(20, rect.left + 8), rect.top + 10)],
+      }),
+    );
+    pre.dispatchEvent(
+      new TouchEvent("touchmove", {
+        bubbles: true,
+        cancelable: true,
+        touches: [mkTouch(150, rect.top + 10)],
+      }),
+    );
+    pre.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [] }));
+    return Boolean(document.querySelector(".workspace.detail"));
+  });
+  NodeAssert.equal(
+    stayedInConversation,
+    true,
+    "Horizontal swipe inside code block must not navigate back",
+  );
+  await phone.getByRole("button", { name: "Open device and plugins" }).click();
 
   // Verify Web Push opt-in UI is present (opt-in only, never auto-prompted).
   await phone.getByText(/Web Push notifications/u).waitFor();
@@ -491,7 +605,7 @@ try {
   NodeAssert.deepEqual(failures, []);
   NodeAssert.deepEqual(external, []);
   console.log(
-    `Chromium E2E passed (390x844 mobile & 1400x900 desktop): Ed25519+SHA-256 4-module lifecycle & Cache Storage purge, encrypted 360px WebP + full-res AEAD media, multi-host isolation/switching, outbox dedupe retry, deep-link approval focus, virtualization (${bubbleCount} <= 35 bubbles), CLS=${guards.cls}, backdropFilter=${guards.backdropCount}, animations=${guards.animationCount}, Tier-0 0-byte reset & 15m idle lock.`,
+    `Chromium E2E passed (390x844 mobile & 1400x900 desktop): Ed25519+SHA-256 8-module lifecycle (incl. doc-pdf, doc-office, math-mermaid, decision-deck), tampered cache rejection & purge, SEC-04 high-risk desktop-only gate, code-block horizontal swipe guard, encrypted 360px WebP + full-res AEAD media, multi-host isolation/switching, outbox dedupe retry, deep-link approval focus, virtualization (${bubbleCount} <= 35 bubbles), CLS=${guards.cls}, backdropFilter=${guards.backdropCount}, animations=${guards.animationCount}, Tier-0 0-byte reset & 15m idle lock.`,
   );
 } catch (error) {
   console.error(error);

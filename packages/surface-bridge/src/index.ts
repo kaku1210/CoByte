@@ -5,6 +5,10 @@ export const REMOTE_UI_MODULE_IDS = [
   "ui.quick-commands",
   "ui.media-viewer",
   "ui.terminal-lite",
+  "ui.doc-pdf",
+  "ui.doc-office",
+  "ui.math-mermaid",
+  "ui.decision-deck",
 ] as const;
 
 export type RemoteUiModuleId = (typeof REMOTE_UI_MODULE_IDS)[number];

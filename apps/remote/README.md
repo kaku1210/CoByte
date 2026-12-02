@@ -5,7 +5,7 @@ Lightweight, zero-`effect` Preact PWA (`<= 120 KiB` gzip budget) for pairing a p
 ## Capabilities & Security Invariants
 
 - **Multi-host switcher**: Pair multiple CoByte hosts with isolated per-host non-extractable AES-256-GCM vault keys, ECDSA P-256 PoP identities, and namespaced caches; Tier 0 (Private tab) enforces 0-byte persistence and 15-minute inactivity auto-lock.
-- **On-demand shared UI modules (`packages/ui-modules/*`)**: `ui.diff-viewer`, `ui.quick-commands`, `ui.media-viewer`, and `ui.terminal-lite` load dynamically only when enabled, pass host Ed25519 signature + SHA-256 dual verification, mount inside an opaque `sandbox="allow-scripts"` iframe (`connect-src 'none'`), and purge cleanly from Cache Storage when disabled.
+- **On-demand shared UI modules (`packages/ui-modules/*`)**: `ui.diff-viewer`, `ui.quick-commands`, `ui.media-viewer`, `ui.terminal-lite`, `ui.doc-pdf`, `ui.doc-office`, `ui.math-mermaid`, and `ui.decision-deck` load dynamically only when enabled, pass host Ed25519 signature + SHA-256 dual verification, mount inside an opaque `sandbox="allow-scripts"` iframe (`connect-src 'none'`), and purge cleanly from Cache Storage when disabled.
 - **Offline Outbox & Web Push**: Optimistic local bubbles with idempotent `commandId` retry/dedupe indicators (zero blocking reconnect modals), opt-in redacted Web Push subscription bridge (`push.config`/`push.subscribe`/`push.unsubscribe`), and deep-link routing (`?host=&thread=&view=approval&request=`).
 
 ## Build Static Output
