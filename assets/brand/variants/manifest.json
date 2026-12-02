@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "defaultVariant": "electric-cyan",
+  "emblem": "code-spark",
+  "variants": [
+    {
+      "id": "electric-cyan",
+      "index": 1,
+      "name": "Electric Cyan",
+      "accentDark": "#22D3EE",
+      "accentLight": "#0891B2",
+      "accentBackdrop": "#22D3EE",
+      "files": {
+        "iconSvg": "assets/brand/variants/cobyte-icon-electric-cyan.svg",
+        "markSvg": "assets/brand/variants/cobyte-mark-electric-cyan.svg",
+        "png512": "assets/brand/variants/cobyte-icon-electric-cyan-512.png",
+        "ico": "assets/brand/variants/cobyte-icon-electric-cyan.ico"
+      }
+    },
+    {
+      "id": "violet-aurora",
+      "index": 2,
+      "name": "Violet Aurora",
+      "accentDark": "#A78BFA",
+      "accentLight": "#7C3AED",
+      "accentBackdrop": "#A78BFA",
+      "files": {
+        "iconSvg": "assets/brand/variants/cobyte-icon-violet-aurora.svg",
+        "markSvg": "assets/brand/variants/cobyte-mark-violet-aurora.svg",
+        "png512": "assets/brand/variants/cobyte-icon-violet-aurora-512.png",
+        "ico": "assets/brand/variants/cobyte-icon-violet-aurora.ico"
+      }
+    },
+    {
+      "id": "emerald-pulse",
+      "index": 3,
+      "name": "Emerald Pulse",
+      "accentDark": "#34D399",
+      "accentLight": "#059669",
+      "accentBackdrop": "#34D399",
+      "files": {
+        "iconSvg": "assets/brand/variants/cobyte-icon-emerald-pulse.svg",
+        "markSvg": "assets/brand/variants/cobyte-mark-emerald-pulse.svg",
+        "png512": "assets/brand/variants/cobyte-icon-emerald-pulse-512.png",
+        "ico": "assets/brand/variants/cobyte-icon-emerald-pulse.ico"
+      }
+    },
+    {
+      "id": "sapphire-blue",
+      "index": 4,
+      "name": "Sapphire Blue",
+      "accentDark": "#60A5FA",
+      "accentLight": "#2563EB",
+      "accentBackdrop": "#60A5FA",
+      "files": {
+        "iconSvg": "assets/brand/variants/cobyte-icon-sapphire-blue.svg",
+        "markSvg": "assets/brand/variants/cobyte-mark-sapphire-blue.svg",
+        "png512": "assets/brand/variants/cobyte-icon-sapphire-blue-512.png",
+        "ico": "assets/brand/variants/cobyte-icon-sapphire-blue.ico"
+      }
+    },
+    {
+      "id": "cyan-violet",
+      "index": 5,
+      "name": "Cyan Violet",
+      "accentDark": "#38BDF8",
+      "accentLight": "#0284C7",
+      "accentBackdrop": "#38BDF8",
+      "files": {
+        "iconSvg": "assets/brand/variants/cobyte-icon-cyan-violet.svg",
+        "markSvg": "assets/brand/variants/cobyte-mark-cyan-violet.svg",
+        "png512": "assets/brand/variants/cobyte-icon-cyan-violet-512.png",
+        "ico": "assets/brand/variants/cobyte-icon-cyan-violet.ico"
+      }
+    },
+    {
+      "id": "crimson-rose",
+      "index": 6,
+      "name": "Crimson Rose",
+      "accentDark": "#FB7185",
+      "accentLight": "#E11D48",
+      "accentBackdrop": "#FB7185",
+      "files": {
+        "iconSvg": "assets/brand/variants/cobyte-icon-crimson-rose.svg",
+        "markSvg": "assets/brand/variants/cobyte-mark-crimson-rose.svg",
+        "png512": "assets/brand/variants/cobyte-icon-crimson-rose-512.png",
+        "ico": "assets/brand/variants/cobyte-icon-crimson-rose.ico"
+      }
+    }
+  ]
+}

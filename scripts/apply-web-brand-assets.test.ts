@@ -19,16 +19,18 @@ it.layer(NodeServices.layer)("apply-web-brand-assets", (it) => {
   it.effect("copies the icons into an absolute target directory as given", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const targetDirectory = yield* fs.makeTempDirectoryScoped({
-        prefix: "apply-web-brand-assets-",
-      });
+      for (const brand of ["production", "nightly", "development"] as const) {
+        const targetDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: `apply-web-brand-assets-${brand}-`,
+        });
 
-      yield* applyWebBrandAssets("production", targetDirectory);
+        yield* applyWebBrandAssets(brand, targetDirectory);
 
-      assert.deepStrictEqual(
-        (yield* fs.readDirectory(targetDirectory)).toSorted(),
-        WEB_ICON_FILENAMES,
-      );
+        assert.deepStrictEqual(
+          (yield* fs.readDirectory(targetDirectory)).toSorted(),
+          WEB_ICON_FILENAMES,
+        );
+      }
     }),
   );
 

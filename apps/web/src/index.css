@@ -140,11 +140,15 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(cobyte-m
   --workspace-gutter-start: calc(env(safe-area-inset-left) + var(--workspace-gutter));
   --workspace-gutter-end: calc(env(safe-area-inset-right) + var(--workspace-gutter));
 
+  --brand-accent: #0891b2;
+  --brand-accent-backdrop: #22d3ee;
+
   @variant sm {
     --workspace-gutter: 1.25rem;
   }
 
   @variant dark {
+    --brand-accent: #22d3ee;
     --appearance-contrast-target: white;
     /* Keeps the idle thumb above 3:1 (WCAG 1.4.11) on #000; 35% renders as gray 89, just under. */
     --app-scrollbar-thumb: rgb(255 255 255 / 36%);
@@ -262,7 +266,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(cobyte-m
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--contrast-accent-foreground);
   --color-accent: var(--accent);
-  --color-brand-accent: #f97316;
+  --color-brand-accent: var(--brand-accent);
+  --color-brand-accent-backdrop: var(--brand-accent-backdrop);
   --color-muted-foreground: var(--contrast-muted-foreground);
   --color-muted: var(--muted);
   --color-placeholder: var(--contrast-placeholder);

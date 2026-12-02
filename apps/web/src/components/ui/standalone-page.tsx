@@ -23,10 +23,14 @@ export function StandalonePageHeader({
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
-        <span className="flex items-baseline gap-1.5" role="img" aria-label="CoByte">
-          <CoByteWordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
-          {/* oxlint-disable-next-line cobyte/no-untranslated-copy -- product wordmark */}
-          <span className="text-lg font-medium tracking-tight">Code</span>
+        <span className="flex items-center gap-1.5" role="img" aria-label="CoByte">
+          <CoByteWordmark className="size-4 shrink-0 text-foreground" aria-hidden />
+          <span className="text-lg font-semibold tracking-tight">
+            {/* oxlint-disable-next-line cobyte/no-untranslated-copy -- product wordmark */}
+            <span className="text-brand-accent">{"Co"}</span>
+            {/* oxlint-disable-next-line cobyte/no-untranslated-copy -- product wordmark */}
+            <span className="text-foreground">{"Byte"}</span>
+          </span>
         </span>
         {context ? <span className="text-sm">{context}</span> : null}
       </div>

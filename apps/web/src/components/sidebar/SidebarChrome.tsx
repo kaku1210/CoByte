@@ -184,17 +184,19 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
-    <span className="inline-flex min-w-0 items-baseline gap-0.5 text-sm font-semibold tracking-tight">
-      {/* oxlint-disable-next-line cobyte/no-untranslated-copy -- product wordmark */}
-      <span className="text-brand-accent">{"Byte"}</span>
+    <span className="inline-flex min-w-0 items-baseline text-sm font-semibold tracking-tight">
+      <span className={onBackdrop ? "text-brand-accent-backdrop" : "text-brand-accent"}>
+        {/* oxlint-disable-next-line cobyte/no-untranslated-copy -- product wordmark */}
+        {"Co"}
+      </span>
       <span
         className={cn(
           "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-          onBackdrop ? "text-white/85" : "text-foreground",
+          onBackdrop ? "text-white/90" : "text-foreground",
         )}
       >
         {/* oxlint-disable-next-line cobyte/no-untranslated-copy -- product wordmark */}
-        {"Dock"}
+        {"Byte"}
       </span>
     </span>
   );
