@@ -1,17 +1,35 @@
 import { render } from "preact";
 import { signal, batch } from "@preact/signals";
-import { useState } from "preact/hooks";
-import { Panel, ModuleFrame } from "./Panel";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type {
+  PushPermissionState,
+  RemoteDeepLinkTarget,
+  RemoteUiModuleId,
+} from "@cobyte/surface-bridge";
+import { Panel, ModuleFrame, type ModuleBridgeData } from "./Panel";
 import { Timeline } from "./Timeline";
-import { receivedMedia } from "./AttachmentView";
+import { receivedMedia, requestMediaBlob } from "./AttachmentView";
 import { clearOfflineShell, enableOfflineShell } from "./offline";
+import {
+  getNotificationPermission,
+  listenServiceWorkerDeepLinks,
+  readInitialDeepLink,
+  subscribeBrowserPush,
+  unsubscribeBrowserPush,
+} from "./push";
 import {
   emptyThread,
   emptyShell,
   type Action,
   type Card,
   type Command,
+  type ConnectionStatus,
+  type HostPushConfig,
+  type HostSummary,
+  type LoadedModule,
+  type Message,
   type Notice,
+  type RemoteModuleItem,
   type Thread,
   type Tier,
 } from "./model";
@@ -19,26 +37,53 @@ import "./style.css";
 
 let fragment = location.hash.slice(1);
 if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+
 const hasInvite = signal(Boolean(fragment));
-const paired = signal(false),
-  busy = signal(false),
-  sas = signal(""),
-  error = signal("");
+const paired = signal(false);
+const busy = signal(false);
+const sas = signal("");
+const sasHostLabel = signal("");
+const error = signal("");
 const tier = signal<Tier>(matchMedia("(max-width: 720px)").matches ? 1 : 0);
-const shell = signal(emptyShell),
-  selected = signal<string | null>(null),
-  project = signal(""),
-  status = signal("Idle");
-const thread = signal<Thread>(emptyThread),
-  outbox = signal<Command[]>([]),
-  moduleBytes = signal<Uint8Array | null>(null);
+const theme = signal<"light" | "dark">("light");
+const hosts = signal<HostSummary[]>([]);
+const activeHost = signal<HostSummary | null>(null);
+const shell = signal(emptyShell);
+const selected = signal<string | null>(null);
+const project = signal("");
+const status = signal<ConnectionStatus>("Idle");
+const thread = signal<Thread>(emptyThread);
+const outbox = signal<Command[]>([]);
+const modules = signal<RemoteModuleItem[]>([]);
+const activeModule = signal<LoadedModule | null>(null);
 const openPanel = signal(false);
-let worker: Worker | undefined,
-  expireTimer: number | undefined,
-  nextFrame = 0,
-  pendingThread: Thread | undefined,
-  lastCommit = 0,
-  deadline = 0;
+const addingHost = signal(false);
+const composerDraft = signal("");
+const pendingDeepLink = signal<RemoteDeepLinkTarget | null>(readInitialDeepLink());
+const focusedRequestId = signal<string | null>(null);
+const pushPermission = signal<PushPermissionState>(getNotificationPermission());
+const pushConfig = signal<HostPushConfig>({
+  supported: false,
+  vapidPublicKey: null,
+  subscribed: false,
+  privacyMode: "redacted",
+});
+const pushNote = signal("");
+
+let worker: Worker | undefined;
+let expireTimer: number | undefined;
+let nextFrame = 0;
+let pendingThread: Thread | undefined;
+let lastCommit = 0;
+let deadline = 0;
+
+function applyTheme(next: "light" | "dark") {
+  theme.value = next;
+  document.documentElement.dataset.theme = next;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", next === "dark" ? "#0f171d" : "#152c38");
+}
+
 function drive(action: Action) {
   if (!worker) {
     worker = new Worker(new URL("./remote.worker.ts", import.meta.url), { type: "module" });
@@ -50,6 +95,7 @@ function drive(action: Action) {
   }
   worker.postMessage(action);
 }
+
 function activity() {
   if (!worker) return;
   if (deadline && Date.now() >= deadline) {
@@ -63,11 +109,13 @@ function activity() {
     15 * 60 * 1000,
   );
 }
+
 function clearFrame() {
   cancelAnimationFrame(nextFrame);
   nextFrame = 0;
   pendingThread = undefined;
 }
+
 function lock(reason: string) {
   worker?.terminate();
   worker = undefined;
@@ -80,24 +128,63 @@ function lock(reason: string) {
     busy.value = false;
     hasInvite.value = false;
     sas.value = "";
+    sasHostLabel.value = "";
+    activeHost.value = null;
     shell.value = emptyShell;
     thread.value = emptyThread;
     outbox.value = [];
-    moduleBytes.value = null;
+    modules.value = [];
+    activeModule.value = null;
     selected.value = null;
     project.value = "";
     openPanel.value = false;
+    addingHost.value = false;
+    composerDraft.value = "";
+    focusedRequestId.value = null;
     status.value = "Idle";
     error.value = reason;
   });
 }
+
 function select(id: string | null) {
   clearFrame();
   thread.value = emptyThread;
   selected.value = id;
+  composerDraft.value = id ? (draftsByThread.get(id) ?? "") : "";
   openPanel.value = false;
+  if (!id) focusedRequestId.value = null;
   drive({ type: "select", id });
 }
+
+function applyDeepLinkIfReady() {
+  const target = pendingDeepLink.value;
+  if (!target || !paired.value) return;
+  if (
+    target.hostId &&
+    activeHost.value &&
+    target.hostId !== activeHost.value.hostId &&
+    hosts.value.some((h) => h.hostId === target.hostId)
+  ) {
+    drive({ type: "host.switch", hostId: target.hostId });
+    return;
+  }
+  if (target.view === "plugins") {
+    openPanel.value = true;
+    pendingDeepLink.value = null;
+    return;
+  }
+  if (target.threadId) {
+    if (!shell.value.threads.some((t) => t.id === target.threadId)) return;
+    if (selected.value !== target.threadId) {
+      select(target.threadId);
+    }
+    if (target.view === "approval" || target.requestId) {
+      focusedRequestId.value = target.requestId ?? "__first_approval__";
+    }
+    pendingDeepLink.value = null;
+  }
+}
+
 function applyThread(time: number) {
   if (time - lastCommit < 32) {
     nextFrame = requestAnimationFrame(applyThread);
@@ -110,30 +197,46 @@ function applyThread(time: number) {
     pendingThread = undefined;
   }
 }
+
 function receive(msg: Notice) {
   switch (msg.type) {
     case "sas":
       busy.value = false;
       sas.value = msg.value;
+      sasHostLabel.value = msg.hostLabel;
+      addingHost.value = false;
+      paired.value = false;
       activity();
       break;
     case "paired":
-      paired.value = true;
-      busy.value = false;
-      tier.value = msg.tier;
-      sas.value = "";
+      batch(() => {
+        paired.value = true;
+        busy.value = false;
+        tier.value = msg.tier;
+        activeHost.value = msg.host;
+        sas.value = "";
+        sasHostLabel.value = "";
+        addingHost.value = false;
+        error.value = "";
+      });
       fragment = "";
-      error.value = "";
       drive({ type: "visible", active: !document.hidden });
       activity();
-      if (msg.tier > 0)
+      if (msg.tier > 0) {
         void enableOfflineShell().catch(() => {
           error.value = "Offline app storage unavailable.";
         });
+      }
+      applyDeepLinkIfReady();
+      break;
+    case "hosts":
+      hosts.value = msg.items;
+      applyDeepLinkIfReady();
       break;
     case "shell":
       shell.value = msg.value;
       if (selected.value && !msg.value.threads.some((t) => t.id === selected.value)) select(null);
+      applyDeepLinkIfReady();
       break;
     case "thread":
       if (msg.id === selected.value) {
@@ -150,9 +253,15 @@ function receive(msg: Notice) {
     case "media":
       receivedMedia(msg);
       break;
+    case "modules":
+      modules.value = msg.items;
+      break;
     case "module":
-      moduleBytes.value = msg.bytes;
+      activeModule.value = msg.loaded;
       busy.value = false;
+      break;
+    case "push":
+      pushConfig.value = msg.config;
       break;
     case "locked":
       lock(msg.reason);
@@ -163,6 +272,7 @@ function receive(msg: Notice) {
       break;
   }
 }
+
 for (const event of ["pointerdown", "keydown"])
   addEventListener(event, activity, { passive: true });
 document.addEventListener("visibilitychange", () => {
@@ -181,6 +291,24 @@ addEventListener("hashchange", () => {
   fragment = invite;
   hasInvite.value = true;
 });
+
+listenServiceWorkerDeepLinks((target) => {
+  pendingDeepLink.value = target;
+  applyDeepLinkIfReady();
+});
+
+// Load saved host summaries only if the user is not entering a private-tab invite flow.
+if (!fragment && typeof indexedDB !== "undefined") {
+  void (async () => {
+    if (
+      indexedDB.databases &&
+      !(await indexedDB.databases()).some((d) => d.name === "cobyte-remote")
+    )
+      return;
+    drive({ type: "hosts.list" });
+  })();
+}
+
 function start(action: Action) {
   busy.value = true;
   error.value = "";
@@ -199,13 +327,56 @@ function start(action: Action) {
     activity();
   }
 }
+
 function send(command: Command) {
   if (!paired.value) return;
   error.value = "";
-  outbox.value = [...outbox.value, command];
+  if (!outbox.value.some((c) => c.args.commandId === command.args.commandId)) {
+    outbox.value = [...outbox.value, { ...command, state: "queued", attempts: 0 }];
+  }
   drive({ type: "write", command });
 }
+
+function openModule(moduleId: RemoteUiModuleId) {
+  if (busy.value) return;
+  openPanel.value = true;
+  busy.value = true;
+  error.value = "";
+  drive({ type: "module", moduleId, open: true });
+}
+
+function disableModule(moduleId?: RemoteUiModuleId) {
+  drive({ type: "module", moduleId: moduleId ?? activeModule.value?.moduleId, open: false });
+}
+
+function extractModuleData(current: Thread): ModuleBridgeData {
+  const diffs: string[] = [];
+  const logs: string[] = [];
+  const attachments: { id: string; name?: string; mimeType: string }[] = [];
+  for (const m of current.messages) {
+    if (m.attachments?.length) {
+      for (const att of m.attachments) attachments.push(att);
+    }
+    let foundCodeDiff = false;
+    for (const block of m.blocks ?? []) {
+      if (block.kind !== "code") continue;
+      if (/^(?:diff --git |--- |@@ -\d+)/mu.test(block.text)) {
+        diffs.push(block.text);
+        foundCodeDiff = true;
+      } else {
+        logs.push(block.text);
+      }
+    }
+    if (!foundCodeDiff && /^(?:diff --git |@@ -\d+)/mu.test(m.text ?? "")) {
+      diffs.push(m.text);
+    }
+  }
+  return { diffs, logs, attachments };
+}
+
 function Pair() {
+  const [pasteLink, setPasteLink] = useState("");
+  const savedHosts = hosts.value;
   return (
     <main class="pair">
       <div class="brand">
@@ -216,25 +387,34 @@ function Pair() {
         <h1>{sas.value ? "Compare pairing codes" : "Connect to your host"}</h1>
         {sas.value ? (
           <>
-            <p>Check that these six digits match the code in the desktop Control Center.</p>
+            <p>
+              Check that these six digits match{" "}
+              {sasHostLabel.value
+                ? `the code on ${sasHostLabel.value}`
+                : "the desktop Control Center"}
+              .
+            </p>
             <output class="digits">{sas.value}</output>
             <button
+              type="button"
               class="primary"
               disabled={busy.value}
               onClick={() => start({ type: "confirm", sas: sas.value })}
             >
               Codes match
             </button>
-            <button onClick={() => lock("Pairing cancelled.")}>Cancel</button>
+            <button type="button" onClick={() => lock("Pairing cancelled.")}>
+              Cancel
+            </button>
           </>
         ) : (
           <>
             <p>
               {hasInvite.value
-                ? "Pairing replaces the saved device and its local conversations. Choose what this browser may keep."
-                : "Open the pairing link from your desktop Control Center, or reconnect a saved device."}
+                ? "Choose how this browser stores keys and encrypted snapshots for this host."
+                : "Open a pairing link from your desktop Control Center, or reconnect a saved host."}
             </p>
-            {hasInvite.value && (
+            {hasInvite.value ? (
               <>
                 <label>
                   Device storage
@@ -242,12 +422,13 @@ function Pair() {
                     value={tier.value}
                     onChange={(e) => (tier.value = Number(e.currentTarget.value) as Tier)}
                   >
-                    <option value="0">Private · this tab only</option>
-                    <option value="1">Light · conversations</option>
-                    <option value="2">Offline · conversations and modules</option>
+                    <option value="0">Private · this tab only (15m auto-lock, 0 bytes)</option>
+                    <option value="1">Light · encrypted conversations</option>
+                    <option value="2">Offline · conversations, media and modules</option>
                   </select>
                 </label>
                 <button
+                  type="button"
                   class="primary"
                   disabled={busy.value}
                   onClick={() => {
@@ -259,19 +440,95 @@ function Pair() {
                   Pair this device
                 </button>
               </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={busy.value}
+                  class="primary"
+                  onClick={() => start({ type: "resume" })}
+                >
+                  Reconnect saved device
+                </button>
+                <details class="paste-invite">
+                  <summary>Paste pairing link</summary>
+                  <div class="stack">
+                    <input
+                      aria-label="Pairing link"
+                      placeholder="https://…/#code=…"
+                      value={pasteLink}
+                      onInput={(e) => setPasteLink(e.currentTarget.value)}
+                    />
+                    <label>
+                      Device storage
+                      <select
+                        value={tier.value}
+                        onChange={(e) => (tier.value = Number(e.currentTarget.value) as Tier)}
+                      >
+                        <option value="0">Private · this tab only (15m auto-lock, 0 bytes)</option>
+                        <option value="1">Light · encrypted conversations</option>
+                        <option value="2">Offline · conversations, media and modules</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      class="primary"
+                      disabled={busy.value || !pasteLink.trim()}
+                      onClick={() => {
+                        const raw = pasteLink.trim();
+                        setPasteLink("");
+                        start({ type: "begin", fragment: raw, tier: tier.value });
+                      }}
+                    >
+                      Pair pasted link
+                    </button>
+                  </div>
+                </details>
+                <button
+                  type="button"
+                  disabled={busy.value}
+                  onClick={() => start({ type: "forget" })}
+                >
+                  Remove saved device
+                </button>
+                {savedHosts.length > 0 && (
+                  <div class="host-cards" role="list" aria-label="Saved hosts">
+                    {savedHosts.map((h) => (
+                      <div class="host-card" role="listitem" key={h.hostId}>
+                        <div class="host-card-meta">
+                          <strong>{h.label}</strong>
+                          <small>
+                            {["Private", "Light", "Offline"][h.tier]} · {h.deviceId.slice(0, 8)}
+                          </small>
+                        </div>
+                        <div class="row">
+                          <button
+                            type="button"
+                            class="primary"
+                            disabled={busy.value}
+                            onClick={() => start({ type: "resume", hostId: h.hostId })}
+                          >
+                            Connect
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy.value}
+                            onClick={() => start({ type: "host.forget", hostId: h.hostId })}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
-            {!hasInvite.value && (
-              <button
-                disabled={busy.value}
-                class="primary"
-                onClick={() => start({ type: "resume" })}
-              >
-                Reconnect saved device
+            {hasInvite.value && (
+              <button type="button" disabled={busy.value} onClick={() => start({ type: "forget" })}>
+                Remove saved device
               </button>
             )}
-            <button disabled={busy.value} onClick={() => start({ type: "forget" })}>
-              Remove saved device
-            </button>
           </>
         )}
         {error.value && <p role="alert">{error.value}</p>}
@@ -279,9 +536,16 @@ function Pair() {
     </main>
   );
 }
-function RequestCard({ card }: { card: Card }) {
+
+function RequestCard({ card, focused }: { card: Card; focused: boolean }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const cardRef = useRef<HTMLElement>(null);
   const disabled = outbox.value.some((c) => c.args.requestId === card.id);
+
+  useEffect(() => {
+    if (focused) cardRef.current?.scrollIntoView({ block: "nearest" });
+  }, [focused]);
+
   function answer(decision?: "allow" | "deny") {
     if (!selected.value) return;
     const args = { commandId: crypto.randomUUID(), threadId: selected.value, requestId: card.id };
@@ -292,14 +556,19 @@ function RequestCard({ card }: { card: Card }) {
     );
   }
   return (
-    <section class="request">
+    <section
+      ref={cardRef}
+      class={"request" + (focused ? " request-focused" : "")}
+      data-request-id={card.id}
+      data-focused-request={focused ? "true" : undefined}
+    >
       <strong>{card.text}</strong>
       {card.kind === "approval" ? (
-        <div>
-          <button disabled={disabled} onClick={() => answer("allow")}>
+        <div class="row">
+          <button type="button" class="primary" disabled={disabled} onClick={() => answer("allow")}>
             Allow once
           </button>
-          <button disabled={disabled} onClick={() => answer("deny")}>
+          <button type="button" disabled={disabled} onClick={() => answer("deny")}>
             Deny
           </button>
         </div>
@@ -329,6 +598,8 @@ function RequestCard({ card }: { card: Card }) {
             </label>
           ))}
           <button
+            type="button"
+            class="primary"
             disabled={disabled || !card.questions?.every((q) => answers[q.id]?.trim())}
             onClick={() => answer()}
           >
@@ -339,94 +610,460 @@ function RequestCard({ card }: { card: Card }) {
     </section>
   );
 }
+
+const draftsByThread = new Map<string, string>();
+
 function Conversation() {
-  const [draft, setDraft] = useState("");
   const id = selected.value;
+  const [quote, setQuote] = useState<string>("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
   if (!id) return <div class="empty">Select a conversation</div>;
+  const draft = composerDraft.value;
   const title = shell.value.threads.find((t) => t.id === id)?.title;
-  const messages = thread.value.messages;
-  const pending = outbox.value
-    .filter(
-      (c) =>
-        c.op === "message.send" &&
-        c.args.threadId === id &&
-        !messages.some((m) => m.id === c.args.commandId),
-    )
-    .map((c) => ({ id: c.args.commandId, role: "user", text: c.args.text ?? "", pending: true }));
+  const rawMessages = thread.value.messages;
+  const lastAssistantIdx = rawMessages.reduce(
+    (acc, item, index) => (item.role !== "user" ? index : acc),
+    -1,
+  );
+  const messages: Message[] = rawMessages.map((m, index) => ({
+    ...m,
+    delivered: m.role === "user",
+    replied: m.role === "user" && index < lastAssistantIdx,
+  }));
+
+  const threadOutbox = outbox.value.filter((c) => c.args.threadId === id);
+  const activeQueued = threadOutbox.filter((c) => !c.stopped);
+  const stoppedQueued = threadOutbox.filter((c) => c.stopped);
+
+  const pending: Message[] = threadOutbox
+    .filter((c) => c.op === "message.send" && !rawMessages.some((m) => m.id === c.args.commandId))
+    .map((c) => ({
+      id: c.args.commandId,
+      role: "user",
+      text: c.args.text ?? "",
+      pending: true,
+      outboxState: c.state ?? (c.stopped ? "stopped" : "queued"),
+      attempts: c.attempts ?? 0,
+    }));
+
+  function updateDraft(next: string) {
+    if (id) draftsByThread.set(id, next);
+    composerDraft.value = next;
+  }
+
   function submit(e: Event) {
     e.preventDefault();
-    const text = draft.trim();
-    if (!text || !id) return;
+    const body = draft.trim();
+    if (!body || !id) return;
+    const text = quote ? `> ${quote}\n\n${body}` : body;
     send({ op: "message.send", args: { threadId: id, commandId: crypto.randomUUID(), text } });
-    setDraft("");
+    updateDraft("");
+    setQuote("");
   }
+
+  const focusTarget = focusedRequestId.value;
+
   return (
     <>
       <header>
-        <button class="back" aria-label="Back to conversations" onClick={() => select(null)}>
+        <button
+          type="button"
+          class="back"
+          aria-label="Back to conversations"
+          onClick={() => select(null)}
+        >
           ←
         </button>
         <h2>{title}</h2>
-        <span>{status.value}</span>
+        <span class={"conn-pill conn-" + status.value.toLowerCase().split(" ")[0]}>
+          {status.value}
+        </span>
       </header>
-      {thread.value.cards.length > 0 && (
-        <div class="pinned">
-          Pinned · {thread.value.cards.length} pending{" "}
-          {thread.value.cards.length === 1 ? "request" : "requests"}
+      <div class="timeline-stage">
+        {thread.value.cards.length > 0 && (
+          <div class="pinned">
+            Pinned · {thread.value.cards.length} pending{" "}
+            {thread.value.cards.length === 1 ? "request" : "requests"}
+          </div>
+        )}
+        <Timeline
+          messages={[...messages, ...pending]}
+          drive={drive}
+          older={thread.value.historyCursor ? () => drive({ type: "history" }) : null}
+          onQuote={(m) => {
+            const snippet = m.text.replace(/\s+/gu, " ").trim().slice(0, 120);
+            if (snippet) {
+              setQuote(snippet);
+              inputRef.current?.focus();
+            }
+          }}
+          onInspectMedia={() => openModule("ui.media-viewer")}
+        />
+      </div>
+      {activeQueued.length > 0 && (
+        <div class="outbox-bar" role="status" aria-live="polite">
+          <span>
+            {activeQueued.length} {activeQueued.length === 1 ? "message" : "messages"} in outbox ·
+            idempotent retry active (0 duplicates)
+          </span>
+          <button type="button" onClick={() => drive({ type: "refresh" })}>
+            Retry now
+          </button>
         </div>
       )}
-      <Timeline
-        messages={[...messages, ...pending]}
-        drive={drive}
-        older={thread.value.historyCursor ? () => drive({ type: "history" }) : null}
-      />
       <div class="requests">
-        {outbox.value
-          .filter((c) => c.stopped && c.args.threadId === id)
-          .map((c) => (
-            <section class="request" key={c.args.commandId}>
-              <strong>Host did not accept this request.</strong>
-              <div>
-                <button
-                  onClick={() =>
-                    drive({ type: "resolve-write", id: c.args.commandId, retry: true })
-                  }
-                >
-                  Retry
-                </button>
-                <button
-                  onClick={() =>
-                    drive({ type: "resolve-write", id: c.args.commandId, retry: false })
-                  }
-                >
-                  Discard
-                </button>
-              </div>
-            </section>
-          ))}
-        {thread.value.cards.map((card) => (
-          <RequestCard key={card.id} card={card} />
+        {stoppedQueued.map((c) => (
+          <section class="request" key={c.args.commandId}>
+            <strong>Host did not accept this request.</strong>
+            {c.lastError && <small>{c.lastError}</small>}
+            <div class="row">
+              <button
+                type="button"
+                onClick={() => drive({ type: "resolve-write", id: c.args.commandId, retry: true })}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => drive({ type: "resolve-write", id: c.args.commandId, retry: false })}
+              >
+                Discard
+              </button>
+            </div>
+          </section>
+        ))}
+        {thread.value.cards.map((card, index) => (
+          <RequestCard
+            key={card.id}
+            card={card}
+            focused={
+              focusTarget === card.id || (focusTarget === "__first_approval__" && index === 0)
+            }
+          />
         ))}
       </div>
+      {quote && (
+        <div class="quote-bar">
+          <span>Quoting: {quote}</span>
+          <button type="button" aria-label="Clear quote" onClick={() => setQuote("")}>
+            ×
+          </button>
+        </div>
+      )}
       <form class="composer" onSubmit={submit}>
+        <button
+          type="button"
+          class="slash-btn"
+          aria-label="Quick commands"
+          onClick={() => openModule("ui.quick-commands")}
+        >
+          /
+        </button>
         <input
+          ref={inputRef}
           aria-label="Message"
           value={draft}
-          onInput={(e) => setDraft(e.currentTarget.value)}
+          onInput={(e) => updateDraft(e.currentTarget.value)}
           placeholder="Message your host…"
           maxLength={16384}
         />
-        <button class="primary" disabled={!draft.trim()}>
+        <button type="submit" class="primary" disabled={!draft.trim()}>
           Send
         </button>
       </form>
     </>
   );
 }
-function Workspace() {
-  const threads = shell.value.threads.filter(
-    (t) => !project.value || t.projectId === project.value,
+
+function DeviceSheet() {
+  const [newInvite, setNewInvite] = useState("");
+  const [newTier, setNewTier] = useState<Tier>(tier.value === 0 ? 1 : tier.value);
+  const bridgeData = useMemo(() => extractModuleData(thread.value), [thread.value]);
+  const loaded = activeModule.value;
+  const currentHost = activeHost.value;
+
+  const moduleList: RemoteModuleItem[] = modules.value.length
+    ? modules.value
+    : [
+        {
+          id: "ui.quick-commands",
+          name: "Quick Commands Palette",
+          description: "Searchable prompt templates and slash commands.",
+          version: "0.1.0",
+          entryPath: "quick-commands.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.diff-viewer",
+          name: "Code Diff Viewer",
+          description: "Inspect unified diffs and hunks.",
+          version: "0.1.0",
+          entryPath: "diff-viewer.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.media-viewer",
+          name: "Encrypted Media Viewer",
+          description: "360px WebP thumbnails and full-res AEAD chunks.",
+          version: "0.1.0",
+          entryPath: "media-viewer.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+        {
+          id: "ui.terminal-lite",
+          name: "Read-Only Log Stream",
+          description: "Bounded ring-buffer log viewer.",
+          version: "0.1.0",
+          entryPath: "terminal-lite.mjs",
+          sizeBytes: 0,
+          sha256: "",
+          cached: false,
+        },
+      ];
+
+  async function togglePush() {
+    pushNote.value = "";
+    if (tier.value === 0) {
+      pushNote.value =
+        "Push notifications require Light or Offline storage so private tabs stay 0-byte.";
+      return;
+    }
+    if (pushConfig.value.subscribed) {
+      const endpoint = await unsubscribeBrowserPush().catch(() => undefined);
+      drive({ type: "push.unsubscribe", ...(endpoint ? { endpoint } : {}) });
+      pushNote.value = "Push notifications disabled.";
+      return;
+    }
+    try {
+      const result = await subscribeBrowserPush(pushConfig.value.vapidPublicKey);
+      pushPermission.value = result.permission;
+      if (result.subscription) {
+        drive({ type: "push.subscribe", subscription: result.subscription });
+        pushNote.value = "Redacted Web Push subscription registered with host.";
+      } else if (result.note) {
+        pushNote.value = result.note;
+      }
+    } catch (err) {
+      pushNote.value = err instanceof Error ? err.message : "Could not enable push notifications.";
+    }
+  }
+
+  return (
+    <div class="shade">
+      <section class="sheet" role="dialog" aria-modal="true" aria-label="Device and plugins">
+        <header>
+          <h2>Device &amp; plugins</h2>
+          <button
+            type="button"
+            onClick={() => {
+              openPanel.value = false;
+              addingHost.value = false;
+            }}
+          >
+            Close
+          </button>
+        </header>
+
+        <section class="sheet-section">
+          <h3>Paired hosts ({hosts.value.length || 1})</h3>
+          <p class="sheet-meta">
+            Active: <strong>{currentHost?.label ?? "CoByte Host"}</strong> ·{" "}
+            {["Private tab (0 bytes)", "Light storage", "Offline storage"][tier.value]}
+          </p>
+          {hosts.value.length > 1 && tier.value > 0 && (
+            <label>
+              Switch host
+              <select
+                aria-label="Switch host"
+                value={currentHost?.hostId ?? ""}
+                onChange={(e) => drive({ type: "host.switch", hostId: e.currentTarget.value })}
+              >
+                {hosts.value.map((h) => (
+                  <option key={h.hostId} value={h.hostId}>
+                    {h.label} ({h.deviceId.slice(0, 6)})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div class="row">
+            <button type="button" onClick={() => (addingHost.value = !addingHost.value)}>
+              {addingHost.value ? "Cancel add host" : "+ Add host"}
+            </button>
+            <button
+              type="button"
+              onClick={() => applyTheme(theme.value === "dark" ? "light" : "dark")}
+            >
+              Theme: {theme.value === "dark" ? "CoByte Night" : "Light"}
+            </button>
+            <button type="button" onClick={() => lock("Device locked.")}>
+              Lock device
+            </button>
+          </div>
+          {addingHost.value && (
+            <div class="stack add-host-box">
+              <input
+                aria-label="New host pairing link"
+                placeholder="Paste #code=… or full pairing URL"
+                value={newInvite}
+                onInput={(e) => setNewInvite(e.currentTarget.value)}
+              />
+              <label>
+                Storage for new host
+                <select
+                  aria-label="New host storage"
+                  value={newTier}
+                  onChange={(e) => setNewTier(Number(e.currentTarget.value) as Tier)}
+                >
+                  <option value="1">Light · isolated encrypted cache</option>
+                  <option value="2">Offline · conversations, media and modules</option>
+                  <option value="0">Private · replaces saved hosts (0 bytes)</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                class="primary"
+                disabled={busy.value || !newInvite.trim()}
+                onClick={() => {
+                  const raw = newInvite.trim();
+                  setNewInvite("");
+                  start({ type: "begin", fragment: raw, tier: newTier });
+                }}
+              >
+                Pair new host
+              </button>
+            </div>
+          )}
+        </section>
+
+        <section class="sheet-section">
+          <h3>On-demand UI modules (Ed25519 + SHA-256)</h3>
+          <p class="sheet-meta">
+            Loaded dynamically only when enabled. Disabling immediately unmounts and purges Cache
+            Storage.
+          </p>
+          <div class="module-list">
+            {moduleList.map((mod) => {
+              const isOpen = loaded?.moduleId === mod.id;
+              return (
+                <div class={"module-row" + (isOpen ? " active" : "")} key={mod.id}>
+                  <div class="module-info">
+                    <strong>{mod.name}</strong>
+                    <small>
+                      {mod.id}
+                      {mod.sizeBytes > 0 ? ` · ${(mod.sizeBytes / 1024).toFixed(1)} KB` : ""}
+                      {mod.cached ? " · Cached" : ""}
+                    </small>
+                    <small>{mod.description}</small>
+                  </div>
+                  {isOpen ? (
+                    <button type="button" onClick={() => disableModule(mod.id)}>
+                      Disable &amp; purge cache
+                    </button>
+                  ) : (
+                    <div class="row">
+                      <button
+                        type="button"
+                        class="primary"
+                        disabled={busy.value}
+                        onClick={() => openModule(mod.id)}
+                      >
+                        Enable
+                      </button>
+                      {mod.cached && (
+                        <button type="button" onClick={() => disableModule(mod.id)}>
+                          Purge cache
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {loaded && (
+            <div class="module-stage">
+              <div class="row">
+                <span class="badge">
+                  Verified Ed25519 + SHA-256 · {loaded.moduleId}
+                  {loaded.fromCache ? " (Cache Storage)" : " (Host E2EE)"}
+                </span>
+                <button type="button" onClick={() => disableModule(loaded.moduleId)}>
+                  Close module and clear cache
+                </button>
+              </div>
+              <ModuleFrame
+                loaded={loaded}
+                theme={theme.value}
+                data={bridgeData}
+                onInsertPrompt={(text) => {
+                  const prev = composerDraft.value;
+                  const next = prev.trim() ? `${prev.trimEnd()}\n${text}` : text;
+                  if (selected.value) draftsByThread.set(selected.value, next);
+                  composerDraft.value = next;
+                  openPanel.value = false;
+                }}
+                onFetchMedia={(attachmentId, original) =>
+                  requestMediaBlob(attachmentId, original, drive)
+                }
+              />
+            </div>
+          )}
+        </section>
+
+        <section class="sheet-section">
+          <h3>Web Push notifications</h3>
+          <p class="sheet-meta">
+            Permission: <strong>{pushPermission.value}</strong> · Host bridge:{" "}
+            <strong>
+              {pushConfig.value.subscribed
+                ? `Subscribed (${pushConfig.value.privacyMode})`
+                : "Not subscribed"}
+            </strong>
+          </p>
+          <div class="row">
+            <button
+              type="button"
+              disabled={tier.value === 0 || pushPermission.value === "unsupported"}
+              onClick={() => void togglePush()}
+            >
+              {pushConfig.value.subscribed ? "Disable notifications" : "Enable push notifications"}
+            </button>
+          </div>
+          {pushNote.value && <p class="sheet-meta">{pushNote.value}</p>}
+        </section>
+
+        {shell.value.panel && (
+          <section class="sheet-section">
+            <Panel
+              node={shell.value.panel}
+              act={() => {
+                error.value = "This host panel is read-only.";
+              }}
+            />
+          </section>
+        )}
+      </section>
+    </div>
   );
+}
+
+function Workspace() {
+  const [edgeOffset, setEdgeOffset] = useState(0);
+  const edgeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const threads = shell.value.threads.filter((t) => {
+    if (project.value === "__active__") return t.running;
+    return !project.value || t.projectId === project.value;
+  });
+  const currentHost = activeHost.value;
+
   return (
     <main class={"workspace " + (selected.value ? "detail" : "list")}>
       <nav>
@@ -434,12 +1071,38 @@ function Workspace() {
           <img src="./icon.svg" width="32" height="32" alt="" />
           <strong>CoByte</strong>
         </div>
+        {hosts.value.length > 1 && tier.value > 0 ? (
+          <label class="nav-host">
+            Host
+            <select
+              aria-label="Active host"
+              value={currentHost?.hostId ?? ""}
+              onChange={(e) => drive({ type: "host.switch", hostId: e.currentTarget.value })}
+            >
+              {hosts.value.map((h) => (
+                <option key={h.hostId} value={h.hostId}>
+                  {h.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p class="nav-host-pill">{currentHost?.label ?? "CoByte Host"} · E2EE</p>
+        )}
         <h2>Projects</h2>
-        <button aria-pressed={!project.value} onClick={() => (project.value = "")}>
+        <button type="button" aria-pressed={!project.value} onClick={() => (project.value = "")}>
           All conversations
+        </button>
+        <button
+          type="button"
+          aria-pressed={project.value === "__active__"}
+          onClick={() => (project.value = "__active__")}
+        >
+          Active running
         </button>
         {shell.value.projects.map((p) => (
           <button
+            type="button"
             aria-pressed={project.value === p.id}
             key={p.id}
             onClick={() => (project.value = p.id)}
@@ -448,14 +1111,38 @@ function Workspace() {
           </button>
         ))}
         <div class="tools">
-          <button onClick={() => (openPanel.value = true)}>Device &amp; plugins</button>
-          <button onClick={() => lock("Device locked.")}>Lock</button>
+          <button type="button" onClick={() => (openPanel.value = true)}>
+            Device &amp; plugins
+          </button>
+          <button type="button" onClick={() => lock("Device locked.")}>
+            Lock
+          </button>
         </div>
       </nav>
       <aside>
         <header>
-          <h2>Conversations</h2>
+          <div class="aside-title">
+            <h2>Conversations</h2>
+            <small>
+              {currentHost?.label ?? "CoByte"} · {status.value}
+            </small>
+          </div>
+          {hosts.value.length > 1 && tier.value > 0 && (
+            <select
+              class="mobile-host"
+              aria-label="Mobile active host"
+              value={currentHost?.hostId ?? ""}
+              onChange={(e) => drive({ type: "host.switch", hostId: e.currentTarget.value })}
+            >
+              {hosts.value.map((h) => (
+                <option key={h.hostId} value={h.hostId}>
+                  {h.label}
+                </option>
+              ))}
+            </select>
+          )}
           <button
+            type="button"
             class="mobile-settings"
             onClick={() => (openPanel.value = true)}
             aria-label="Device and plugins"
@@ -463,6 +1150,35 @@ function Workspace() {
             ☰
           </button>
         </header>
+        <div class="project-pills" role="tablist" aria-label="Project filter pills">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!project.value}
+            onClick={() => (project.value = "")}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={project.value === "__active__"}
+            onClick={() => (project.value = "__active__")}
+          >
+            Active
+          </button>
+          {shell.value.projects.map((p) => (
+            <button
+              type="button"
+              role="tab"
+              key={p.id}
+              aria-selected={project.value === p.id}
+              onClick={() => (project.value = p.id)}
+            >
+              {p.title}
+            </button>
+          ))}
+        </div>
         <select
           class="mobile-project"
           aria-label="Filter project"
@@ -470,6 +1186,7 @@ function Workspace() {
           onChange={(e) => (project.value = e.currentTarget.value)}
         >
           <option value="">All projects</option>
+          <option value="__active__">Active running</option>
           {shell.value.projects.map((p) => (
             <option key={p.id} value={p.id}>
               {p.title}
@@ -478,7 +1195,12 @@ function Workspace() {
         </select>
         <div class="threads">
           {threads.map((t) => (
-            <button key={t.id} aria-pressed={selected.value === t.id} onClick={() => select(t.id)}>
+            <button
+              type="button"
+              key={t.id}
+              aria-pressed={selected.value === t.id}
+              onClick={() => select(t.id)}
+            >
               <span>{t.title}</span>
               {t.running && <small>Running</small>}
             </button>
@@ -486,68 +1208,46 @@ function Workspace() {
           {!threads.length && <p>No conversations in this project.</p>}
         </div>
       </aside>
-      <section class="detail-pane">
+      <section
+        class="detail-pane"
+        style={edgeOffset ? { transform: `translate3d(${edgeOffset}px, 0, 0)` } : undefined}
+        onTouchStart={(e) => {
+          if (!selected.value || e.touches.length !== 1) return;
+          const touch = e.touches[0]!;
+          if (touch.clientX <= 28) {
+            edgeStartRef.current = { x: touch.clientX, y: touch.clientY };
+          }
+        }}
+        onTouchMove={(e) => {
+          const origin = edgeStartRef.current;
+          if (!origin || e.touches.length !== 1) return;
+          const touch = e.touches[0]!;
+          const dx = touch.clientX - origin.x;
+          const dy = Math.abs(touch.clientY - origin.y);
+          if (dy > 32 && dx < 24) {
+            edgeStartRef.current = null;
+            setEdgeOffset(0);
+            return;
+          }
+          if (dx > 8) setEdgeOffset(Math.min(180, dx));
+        }}
+        onTouchEnd={() => {
+          if (edgeOffset >= 72) select(null);
+          edgeStartRef.current = null;
+          setEdgeOffset(0);
+        }}
+        onTouchCancel={() => {
+          edgeStartRef.current = null;
+          setEdgeOffset(0);
+        }}
+      >
         <Conversation key={selected.value ?? ""} />
       </section>
-      {openPanel.value && (
-        <div class="shade">
-          <section class="sheet" role="dialog" aria-modal="true" aria-label="Device and plugins">
-            <header>
-              <h2>Device &amp; plugins</h2>
-              <button
-                onClick={() => {
-                  openPanel.value = false;
-                  drive({ type: "module", open: false });
-                }}
-              >
-                Close
-              </button>
-            </header>
-            <Panel
-              node={{
-                t: "Stack",
-                p: {},
-                c: [
-                  {
-                    t: "Text",
-                    p: { i18n: ["Private tab", "Light storage", "Offline storage"][tier.value] },
-                  },
-                  { t: "Button", p: { labelI18n: "Lock device", on: { action: "lock" } } },
-                  {
-                    t: "Button",
-                    p: {
-                      labelI18n: moduleBytes.value
-                        ? "Close module and clear cache"
-                        : "Open quick command reference",
-                      on: { action: "module" },
-                    },
-                  },
-                ],
-              }}
-              act={(a) => {
-                if (a === "lock") lock("Device locked.");
-                if (a === "module" && !busy.value) {
-                  busy.value = true;
-                  drive({ type: "module", open: !moduleBytes.value });
-                }
-              }}
-            />
-            {shell.value.panel && (
-              <Panel
-                node={shell.value.panel}
-                act={() => {
-                  error.value = "This host panel is read-only.";
-                }}
-              />
-            )}
-            {moduleBytes.value && <ModuleFrame bytes={moduleBytes.value} />}
-          </section>
-        </div>
-      )}
+      {openPanel.value && <DeviceSheet />}
       {error.value && (
         <div role="alert" class="toast">
           {error.value}
-          <button onClick={() => (error.value = "")} aria-label="Dismiss">
+          <button type="button" onClick={() => (error.value = "")} aria-label="Dismiss">
             ×
           </button>
         </div>
@@ -555,7 +1255,9 @@ function Workspace() {
     </main>
   );
 }
+
 function App() {
   return paired.value ? <Workspace /> : <Pair />;
 }
+
 render(<App />, document.getElementById("app")!);

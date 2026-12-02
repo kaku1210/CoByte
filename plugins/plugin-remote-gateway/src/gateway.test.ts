@@ -4,12 +4,14 @@ import {
   beginPair,
   fromBase64url,
   identityKeys,
+  moduleSigningKeys,
   openReply,
   publicKey,
   sealRequest,
   verifySignedModule,
   type SignedModule,
 } from "@cobyte/surface-bridge/remote";
+import { REMOTE_UI_MODULE_IDS, type RemoteUiModuleDescriptor } from "@cobyte/surface-bridge";
 import { RemoteGateway, type GatewayOptions } from "./index.ts";
 
 const epoch = 1_800_000_000_000;
@@ -180,18 +182,82 @@ describe("consented remote sessions", () => {
       await expect(gateway.handle(await sealRequest(session, "hb", {}))).rejects.toThrow();
     },
   );
-  it("checks both host signature and asset digest for a signed lazy module", async () => {
+  it("checks host Ed25519 signature and SHA-256 asset digest for all first-batch on-demand UI modules", async () => {
     const { gateway } = host();
     const { session } = await paired(gateway);
-    const wire = await sealRequest(session, "module.load", { pluginId: "builtin.remote-gateway" });
-    const bundle = (await openReply(session, wire, await gateway.handle(wire))) as SignedModule;
-    expect((await verifySignedModule(session.signingKey, bundle)).length).toBeGreaterThan(0);
+
+    const listWire = await sealRequest(session, "module.list", {});
+    const listReply = (await openReply(session, listWire, await gateway.handle(listWire))) as {
+      modules: RemoteUiModuleDescriptor[];
+    };
+    expect(listReply.modules.map((m) => m.id)).toEqual([...REMOTE_UI_MODULE_IDS]);
+
+    const otherEd25519Key = await publicKey((await moduleSigningKeys()).publicKey);
+    const wrongEcdsaKey = await publicKey((await identityKeys()).publicKey);
+
+    for (const moduleId of [...REMOTE_UI_MODULE_IDS, "builtin.remote-gateway"]) {
+      const wire = await sealRequest(session, "module.load", { moduleId });
+      const bundle = (await openReply(session, wire, await gateway.handle(wire))) as SignedModule;
+      expect(bundle.algorithm).toBe("Ed25519");
+      const bytes = await verifySignedModule(session.signingKey, bundle);
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(new TextDecoder().decode(bytes)).toContain("export function mount(");
+      await expect(verifySignedModule(otherEd25519Key, bundle)).rejects.toThrow("signature");
+      await expect(verifySignedModule(wrongEcdsaKey, bundle)).rejects.toThrow("signature");
+      await expect(
+        verifySignedModule(session.signingKey, { ...bundle, asset: "YQ" }),
+      ).rejects.toThrow("digest");
+    }
+
     await expect(
-      verifySignedModule(await publicKey((await identityKeys()).publicKey), bundle),
-    ).rejects.toThrow("signature");
+      gateway.handle(await sealRequest(session, "module.load", { moduleId: "ui.unknown" })),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+  it("validates Web Push subscriptions over E2EE and cleans them up on unsubscribe or device revocation", async () => {
+    const subscribe = vi.fn(async () => {});
+    const unsubscribe = vi.fn(async () => {});
+    const { gateway, audit } = host({
+      push: {
+        vapidPublicKey: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFg",
+        subscribe,
+        unsubscribe,
+      },
+    });
+    const { session } = await paired(gateway);
+
+    const cfgWire = await sealRequest(session, "push.config", {});
+    expect(await openReply(session, cfgWire, await gateway.handle(cfgWire))).toMatchObject({
+      supported: true,
+      subscribed: false,
+      privacyMode: "redacted",
+    });
+
     await expect(
-      verifySignedModule(session.signingKey, { ...bundle, asset: "YQ" }),
-    ).rejects.toThrow("digest");
+      gateway.handle(
+        await sealRequest(session, "push.subscribe", {
+          endpoint: "http://insecure.example/push",
+          keys: { p256dh: "aaaaaaaaaaaaaaaa", auth: "bbbbbbbbbbbbbbbb" },
+        }),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+
+    const subPayload = {
+      endpoint: "https://push.example.com/v1/device/abc",
+      expirationTime: null,
+      keys: { p256dh: "BOr7f5m6Q2L9xY0w1N2p3Q4r5S6t7U8v", auth: "aBcDeFgHiJkLmNoP123456" },
+      privacyMode: "redacted" as const,
+    };
+    const subWire = await sealRequest(session, "push.subscribe", subPayload);
+    expect(await openReply(session, subWire, await gateway.handle(subWire))).toMatchObject({
+      ok: true,
+      subscribed: true,
+    });
+    expect(subscribe).toHaveBeenCalledWith(session.deviceId, subPayload);
+    expect(gateway.status().devices[0]?.pushSubscribed).toBe(true);
+    expect(audit).toHaveBeenCalledWith("remote.push.subscribed", session.deviceId);
+
+    await gateway.kick(session.deviceId);
+    expect(unsubscribe).toHaveBeenCalledWith(session.deviceId, subPayload.endpoint);
   });
   it("encrypts separately addressed 64 KiB media chunks", async () => {
     const { gateway } = host({

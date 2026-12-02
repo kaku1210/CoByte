@@ -40,3 +40,69 @@ addEventListener("fetch", (event) => {
     })(),
   );
 });
+
+function buildTargetUrl(target) {
+  const params = new URLSearchParams();
+  if (target && typeof target === "object") {
+    if (typeof target.hostId === "string" && target.hostId) params.set("host", target.hostId);
+    if (typeof target.threadId === "string" && target.threadId)
+      params.set("thread", target.threadId);
+    if (typeof target.requestId === "string" && target.requestId)
+      params.set("request", target.requestId);
+    if (target.view === "thread" || target.view === "approval" || target.view === "plugins") {
+      params.set("view", target.view);
+    }
+  }
+  const dest = new URL("./", self.registration.scope);
+  dest.search = params.toString();
+  return dest.href;
+}
+
+addEventListener("push", (event) => {
+  let payload = {
+    title: "CoByte",
+    body: "A remote conversation needs your attention.",
+    tag: "cobyte-remote",
+    target: {},
+  };
+  try {
+    const parsed = event.data?.json();
+    if (parsed && typeof parsed === "object") {
+      payload = {
+        title: typeof parsed.title === "string" && parsed.title ? parsed.title : payload.title,
+        body: typeof parsed.body === "string" ? parsed.body : payload.body,
+        tag: typeof parsed.tag === "string" ? parsed.tag : payload.tag,
+        target: parsed.target && typeof parsed.target === "object" ? parsed.target : {},
+      };
+    }
+  } catch {
+    // Keep redacted fallback notification when push payload is empty or non-JSON.
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      tag: payload.tag,
+      icon: new URL("icon.svg", self.registration.scope).href,
+      data: { target: payload.target },
+    }),
+  );
+});
+
+addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = event.notification.data?.target ?? {};
+  const url = buildTargetUrl(target);
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const win of windows) {
+        if (win.url.startsWith(self.registration.scope)) {
+          await win.focus();
+          win.postMessage({ type: "cobyte.deeplink", target });
+          return;
+        }
+      }
+      if (self.clients.openWindow) await self.clients.openWindow(url);
+    })(),
+  );
+});

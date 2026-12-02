@@ -14,38 +14,60 @@ const MarkdownBlock = memo(
     ),
   (prev, next) => prev.block.text === next.block.text && prev.block.kind === next.block.kind,
 );
+
+function deliveryLabel(m: Message): string {
+  if (m.role !== "user") return "";
+  if (m.pending) {
+    if (m.outboxState === "stopped") return " · ⚠ Failed";
+    if (m.outboxState === "retrying") {
+      return ` · ↻ Retrying #${Math.max(1, m.attempts ?? 1)} (deduped)`;
+    }
+    if (m.outboxState === "sending") return " · 🕒 Sending";
+    return " · 🕒 Queued";
+  }
+  return m.replied ? " · ✓✓" : " · ✓";
+}
+
 const estimate = 98;
+
 export function Timeline({
   messages,
   older,
   drive,
+  onQuote,
+  onInspectMedia,
 }: {
   messages: Message[];
   older: (() => void) | null;
   drive: (action: Action) => void;
+  onQuote?: (message: Message) => void;
+  onInspectMedia?: () => void;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [heights, setHeights] = useState(new Map<string, number>());
   const pinnedRef = useRef(true);
   const anchorRef = useRef<{ id: string; offset: number } | null>(null);
+  const swipeRef = useRef<{ id: string; startX: number; startY: number } | null>(null);
+  const [swiping, setSwiping] = useState<{ id: string; dx: number } | null>(null);
   const [viewportHeight, setViewportHeight] = useState(560);
   const [scroll, setScroll] = useState(Number.MAX_SAFE_INTEGER);
-
   const [atEnd, setAtEnd] = useState(true);
+
   const offsets = [0];
   for (const m of messages)
     offsets.push(offsets[offsets.length - 1]! + (heights.get(m.id) ?? estimate));
   const total = offsets[messages.length]!;
-  let low = 0,
-    high = messages.length;
+  let low = 0;
+  let high = messages.length;
   const target = Math.min(scroll, Math.max(0, total - viewportHeight));
   while (low < high) {
     const mid = (low + high) >>> 1;
     if (offsets[mid + 1]! < target) low = mid + 1;
     else high = mid;
   }
-  const start = Math.max(0, low - 5),
-    end = Math.min(messages.length, start + 32);
+  const start = Math.max(0, low - 5);
+  const end = Math.min(messages.length, start + 32);
+
   useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -69,6 +91,7 @@ export function Timeline({
     for (const node of el.querySelectorAll("[data-id]")) observer.observe(node);
     return () => observer.disconnect();
   }, [messages, start, end]);
+
   useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -87,6 +110,7 @@ export function Timeline({
       }
     }
   }, [messages, heights, older !== null]);
+
   return (
     <div class="timeline-wrap">
       <div
@@ -94,46 +118,100 @@ export function Timeline({
         ref={boxRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          const end = el.scrollHeight - el.clientHeight - el.scrollTop < 30;
-          pinnedRef.current = end;
-          setAtEnd(end);
+          const isEnd = el.scrollHeight - el.clientHeight - el.scrollTop < 30;
+          pinnedRef.current = isEnd;
+          setAtEnd(isEnd);
           setScroll(el.scrollTop);
           const pos = el.scrollTop - (older ? 40 : 0);
           const idx = offsets.findIndex((value, i) => i > 0 && value > pos) - 1;
           anchorRef.current =
-            !end && idx >= 0 ? { id: messages[idx]!.id, offset: pos - offsets[idx]! } : null;
+            !isEnd && idx >= 0 ? { id: messages[idx]!.id, offset: pos - offsets[idx]! } : null;
         }}
       >
         {older && (
-          <button class="history" onClick={older}>
+          <button type="button" class="history" onClick={older}>
             Earlier messages
           </button>
         )}
         <div style={{ height: offsets[start] }} />
-        {messages.slice(start, end).map((m) => (
-          <div class={"message " + (m.role === "user" ? "outgoing" : "")} key={m.id} data-id={m.id}>
-            <article>
-              <small>
-                {m.role === "user" ? "You" : "CoByte"}
-                {m.role === "user" && (m.pending ? " · 🕒" : " · ✓")}
-              </small>
-              {m.blocks?.length ? (
-                m.blocks.map((b) => <MarkdownBlock key={b.offset} block={b} />)
-              ) : (
-                <p>{m.text}</p>
-              )}
-              {m.attachments
-                ?.filter((a) => a.mimeType.startsWith("image/"))
-                .map((a) => (
-                  <AttachmentView key={a.id} attachment={a} request={drive} />
-                ))}
-            </article>
-          </div>
-        ))}
+        {messages.slice(start, end).map((m) => {
+          const dx = swiping?.id === m.id ? swiping.dx : 0;
+          return (
+            <div
+              class={"message " + (m.role === "user" ? "outgoing" : "incoming")}
+              key={m.id}
+              data-id={m.id}
+              onTouchStart={(e) => {
+                if (!onQuote || e.touches.length !== 1) return;
+                const touch = e.touches[0]!;
+                swipeRef.current = { id: m.id, startX: touch.clientX, startY: touch.clientY };
+              }}
+              onTouchMove={(e) => {
+                const startPos = swipeRef.current;
+                if (!startPos || startPos.id !== m.id || e.touches.length !== 1) return;
+                const touch = e.touches[0]!;
+                const deltaX = touch.clientX - startPos.startX;
+                const deltaY = Math.abs(touch.clientY - startPos.startY);
+                if (deltaY > 24 && Math.abs(deltaX) < 18) {
+                  swipeRef.current = null;
+                  setSwiping(null);
+                  return;
+                }
+                if (deltaX < -10) {
+                  setSwiping({ id: m.id, dx: Math.max(-56, deltaX) });
+                }
+              }}
+              onTouchEnd={() => {
+                if (swiping?.id === m.id && swiping.dx <= -42) onQuote?.(m);
+                swipeRef.current = null;
+                setSwiping(null);
+              }}
+              onTouchCancel={() => {
+                swipeRef.current = null;
+                setSwiping(null);
+              }}
+            >
+              <article style={dx ? { transform: `translate3d(${dx}px, 0, 0)` } : undefined}>
+                <div class="message-head">
+                  <small class={m.outboxState === "stopped" ? "status-warn" : undefined}>
+                    {m.role === "user" ? "You" : "CoByte"}
+                    {deliveryLabel(m)}
+                  </small>
+                  {onQuote && m.text.trim() && (
+                    <button
+                      type="button"
+                      class="quote-btn"
+                      aria-label="Quote message"
+                      onClick={() => onQuote(m)}
+                    >
+                      Quote
+                    </button>
+                  )}
+                </div>
+                {m.blocks?.length ? (
+                  m.blocks.map((b) => <MarkdownBlock key={b.offset} block={b} />)
+                ) : (
+                  <p>{m.text}</p>
+                )}
+                {m.attachments
+                  ?.filter((a) => a.mimeType.startsWith("image/"))
+                  .map((a) => (
+                    <AttachmentView
+                      key={a.id}
+                      attachment={a}
+                      request={drive}
+                      onInspectInModule={onInspectMedia}
+                    />
+                  ))}
+              </article>
+            </div>
+          );
+        })}
         <div style={{ height: total - offsets[end]! }} />
       </div>
       {!atEnd && (
         <button
+          type="button"
           class="latest"
           onClick={() => {
             pinnedRef.current = true;

@@ -1,6 +1,13 @@
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 import { isValidSandboxEnvelope } from "@cobyte/plugin-ui-renderer/sandboxBridge";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { LoadedModule } from "./model";
+
+export interface ModuleBridgeData {
+  readonly diffs: string[];
+  readonly logs: string[];
+  readonly attachments: { id: string; name?: string; mimeType: string }[];
+}
 
 export function Panel({
   node,
@@ -10,7 +17,9 @@ export function Panel({
   act: (name: string, value?: string) => void;
 }) {
   const { p } = node;
-  const children = node.c?.map((c, index) => <Panel key={c.k ?? index} node={c} act={act} />);
+  const children = node.c?.map((c, index) => (
+    <Panel key={c.k ?? `${node.t}:${c.t}:${index}`} node={c} act={act} />
+  ));
   const label = p.labelI18n ?? p.i18n ?? p.titleI18n ?? "";
   const action = (value?: string) => {
     if (p.on) act(p.on.action, value);
@@ -39,7 +48,7 @@ export function Panel({
       return (
         <div role="group" aria-label={label}>
           {p.options?.map((opt) => (
-            <button key={opt.value} onClick={() => action(opt.value)}>
+            <button type="button" key={opt.value} onClick={() => action(opt.value)}>
               {opt.labelI18n}
             </button>
           ))}
@@ -48,7 +57,7 @@ export function Panel({
       );
     case "Button":
       return (
-        <button disabled={!p.on} onClick={() => action()}>
+        <button type="button" disabled={!p.on} onClick={() => action()}>
           {label}
         </button>
       );
@@ -70,7 +79,9 @@ export function Panel({
           {label}
           <select value={String(p.value ?? "")} onChange={(e) => action(e.currentTarget.value)}>
             {p.options?.map((opt) => (
-              <option value={opt.value}>{opt.labelI18n}</option>
+              <option key={opt.value} value={opt.value}>
+                {opt.labelI18n}
+              </option>
             ))}
           </select>
         </label>
@@ -87,35 +98,146 @@ export function Panel({
       return <pre aria-label={label || node.t}>{String(p.value ?? "")}</pre>;
   }
 }
-export function ModuleFrame({ bytes }: { bytes: Uint8Array }) {
+
+export function ModuleFrame({
+  loaded,
+  theme,
+  data,
+  onInsertPrompt,
+  onFetchMedia,
+}: {
+  loaded: LoadedModule;
+  theme: "light" | "dark";
+  data: ModuleBridgeData;
+  onInsertPrompt: (text: string) => void;
+  onFetchMedia: (
+    attachmentId: string,
+    original: boolean,
+  ) => Promise<{ blob: Blob | null; error?: string }>;
+}) {
   const ref = useRef<HTMLIFrameElement>(null);
+  const nonceRef = useRef("");
+  const readyRef = useRef(false);
+  const dataRef = useRef(data);
+  const themeRef = useRef(theme);
+  const insertRef = useRef(onInsertPrompt);
+  const fetchMediaRef = useRef(onFetchMedia);
+  const [height, setHeight] = useState(320);
+
+  useEffect(() => {
+    dataRef.current = data;
+    themeRef.current = theme;
+    insertRef.current = onInsertPrompt;
+    fetchMediaRef.current = onFetchMedia;
+  }, [data, theme, onInsertPrompt, onFetchMedia]);
+
   useEffect(() => {
     const frame = ref.current;
     if (!frame) return;
     const nonce = crypto.randomUUID();
-    const init = () => frame.contentWindow?.postMessage({ type: "init", nonce }, "*");
+    nonceRef.current = nonce;
+    readyRef.current = false;
+
+    const init = () =>
+      frame.contentWindow?.postMessage({ type: "init", nonce, theme: themeRef.current }, "*");
+
     const handle = (e: MessageEvent) => {
       if (
-        e.origin === "null" &&
-        e.source === frame.contentWindow &&
-        isValidSandboxEnvelope(e.data, nonce) &&
-        e.data.type === "ready"
+        e.origin !== "null" ||
+        e.source !== frame.contentWindow ||
+        !isValidSandboxEnvelope(e.data, nonce)
       ) {
-        frame.contentWindow?.postMessage({ type: "mount", nonce, bytes }, "*");
+        return;
+      }
+      if (e.data.type === "ready") {
+        readyRef.current = true;
+        frame.contentWindow?.postMessage(
+          {
+            type: "mount",
+            nonce,
+            moduleId: loaded.moduleId,
+            version: loaded.version,
+            bytes: loaded.bytes,
+            theme: themeRef.current,
+            data: dataRef.current,
+          },
+          "*",
+        );
+        return;
+      }
+      if (e.data.type === "height.report") {
+        const nextHeight = Number((e.data.payload as { height?: number } | undefined)?.height);
+        if (Number.isFinite(nextHeight)) {
+          setHeight(Math.max(180, Math.min(540, Math.ceil(nextHeight))));
+        }
+        return;
+      }
+      if (e.data.type === "rpc.invoke" && typeof e.data.requestId === "string") {
+        const requestId = e.data.requestId;
+        const call = e.data.payload as
+          | { method?: string; params?: Record<string, unknown> }
+          | undefined;
+        const method = call?.method ?? "";
+        const params = call?.params ?? {};
+
+        const reply = (payload: unknown, transfer?: Transferable[]) => {
+          if (nonceRef.current !== nonce) return;
+          frame.contentWindow?.postMessage(
+            { type: "rpc.result", nonce, requestId, payload },
+            "*",
+            transfer,
+          );
+        };
+
+        if (method === "composer.insert" && typeof params.text === "string") {
+          insertRef.current(params.text);
+          reply({ ok: true });
+          return;
+        }
+        if (method === "media.fetch" && typeof params.attachmentId === "string") {
+          void fetchMediaRef
+            .current(params.attachmentId, params.original === true)
+            .then(async (res) => {
+              if (!res.blob) {
+                reply({ ok: false, error: res.error ?? "Image unavailable." });
+                return;
+              }
+              const buffer = await res.blob.arrayBuffer();
+              reply({ ok: true, buffer, mimeType: res.blob.type || "image/webp" }, [buffer]);
+            })
+            .catch(() => reply({ ok: false, error: "Image unavailable." }));
+          return;
+        }
+        reply({ ok: false, error: "Method not permitted in remote sandbox." });
       }
     };
+
     window.addEventListener("message", handle);
     frame.addEventListener("load", init);
     frame.src = "./module.html";
     return () => {
+      readyRef.current = false;
+      nonceRef.current = "";
       window.removeEventListener("message", handle);
       frame.removeEventListener("load", init);
     };
-  }, [bytes]);
+  }, [loaded]);
+
+  useEffect(() => {
+    const frame = ref.current;
+    if (!frame || !readyRef.current || !nonceRef.current) return;
+    frame.contentWindow?.postMessage(
+      { type: "theme.sync", nonce: nonceRef.current, payload: { theme, data } },
+      "*",
+    );
+  }, [theme, data]);
+
   return (
     <iframe
       ref={ref}
-      title="Quick command reference"
+      class="module-frame"
+      style={{ height: `${height}px` }}
+      title={`Verified module ${loaded.moduleId}`}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
     />
