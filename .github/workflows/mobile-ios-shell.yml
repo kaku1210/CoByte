@@ -1,14 +1,8 @@
 name: Mobile iOS Shell
 
 # Builds apps/remote/dist, locks it into the Capacitor shell and verifies the Xcode archive.
-# Signing, IPA export and TestFlight upload only run when the signing secrets exist.
+# This workflow is secret-free: signed builds and TestFlight uploads live in release-mobile-ios.yml.
 on:
-  workflow_dispatch:
-    inputs:
-      upload_testflight:
-        description: Upload the signed IPA to TestFlight (needs all signing secrets)
-        type: boolean
-        default: false
   pull_request:
     paths:
       - mobile-shell/**
@@ -46,7 +40,6 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_CERT_PASSWORD != '' && secrets.IOS_PROFILE_APP_BASE64 != '' && secrets.IOS_PROFILE_WIDGET_BASE64 != '' && secrets.IOS_PROFILE_SHARE_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
       CAPACITOR_TELEMETRY: "false"
     steps:
       - name: Checkout
@@ -54,8 +47,6 @@ jobs:
 
       - name: Setup toolchain
         uses: ./.github/actions/setup-ci-deps
-        with:
-          task-cache-read-token: ${{ secrets.COBYTE_TASK_CACHE_READ_TOKEN }}
 
       - name: Build apps/remote
         run: vp run --filter @cobyte/remote build
@@ -70,93 +61,22 @@ jobs:
           node scripts/sync-web-assets.ts
           node scripts/verify-web-assets.ts www
 
-      - name: Import signing assets
-        if: env.HAS_SIGNING == 'true'
-        working-directory: mobile-shell
-        env:
-          IOS_CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
-          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
-          IOS_PROFILE_APP_BASE64: ${{ secrets.IOS_PROFILE_APP_BASE64 }}
-          IOS_PROFILE_WIDGET_BASE64: ${{ secrets.IOS_PROFILE_WIDGET_BASE64 }}
-          IOS_PROFILE_SHARE_BASE64: ${{ secrets.IOS_PROFILE_SHARE_BASE64 }}
-        run: |
-          KEYCHAIN="$RUNNER_TEMP/cobyte-build.keychain-db"
-          KEYCHAIN_PASSWORD="$(uuidgen)"
-          echo "$IOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/cert.p12" -P "$IOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          for entry in APP WIDGET SHARE; do
-            var="IOS_PROFILE_${entry}_BASE64"
-            file="$RUNNER_TEMP/$entry.mobileprovision"
-            echo "${!var}" | base64 --decode > "$file"
-            security cms -D -i "$file" > "$RUNNER_TEMP/$entry.plist"
-            uuid="$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/$entry.plist")"
-            name="$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/$entry.plist")"
-            cp "$file" "$HOME/Library/MobileDevice/Provisioning Profiles/$uuid.mobileprovision"
-            echo "COBYTE_PROFILE_${entry}=$name" >> "$GITHUB_ENV"
-          done
-
       - name: Generate and configure the iOS project
         working-directory: mobile-shell
         run: |
           npx cap telemetry off || true
           npx cap add ios
           npx cap sync ios
-          ruby scripts/configure-ios.rb "${{ secrets.APPLE_TEAM_ID }}"
+          ruby scripts/configure-ios.rb
           # The bundled copy must still match the locked manifest (Capacitor adds a few config files).
           node scripts/verify-web-assets.ts ios/App/App/public "" --allow-extra
 
       - name: Archive (unsigned verification)
-        if: env.HAS_SIGNING != 'true'
         working-directory: mobile-shell/ios/App
         run: |
           xcodebuild archive -project App.xcodeproj -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CoByte.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-
-      - name: Archive and export IPA (signed)
-        if: env.HAS_SIGNING == 'true'
-        working-directory: mobile-shell/ios/App
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          xcodebuild archive -project App.xcodeproj -scheme App -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CoByte.xcarchive"
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>teamID</key><string>$APPLE_TEAM_ID</string>
-            <key>signingStyle</key><string>manual</string>
-            <key>provisioningProfiles</key><dict>
-              <key>dev.cobyte.mobile</key><string>$COBYTE_PROFILE_APP</string>
-              <key>dev.cobyte.mobile.widget</key><string>$COBYTE_PROFILE_WIDGET</string>
-              <key>dev.cobyte.mobile.share</key><string>$COBYTE_PROFILE_SHARE</string>
-            </dict>
-          </dict></plist>
-          EOF
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/CoByte.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/ipa"
-
-      - name: Upload to TestFlight
-        if: env.HAS_SIGNING == 'true' && inputs.upload_testflight == true
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
-        run: |
-          test -n "$ASC_KEY_ID" -a -n "$ASC_ISSUER_ID" -a -n "$ASC_KEY_P8_BASE64"
-          mkdir -p "$HOME/private_keys"
-          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
-          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP"/ipa/*.ipa \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
-          rm -f "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
 
       - name: Upload archive artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -164,6 +84,5 @@ jobs:
           name: cobyte-ios-shell
           path: |
             ${{ runner.temp }}/CoByte.xcarchive
-            ${{ runner.temp }}/ipa/*.ipa
           retention-days: 7
           if-no-files-found: error
