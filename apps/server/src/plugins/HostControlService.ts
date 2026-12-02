@@ -113,6 +113,7 @@ const HIGH_RISK_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "nextPromptSuggestionModelSelection",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
+  "coordinatorReviewDefaults",
   "speechPostProcessingModelSelection",
   "defaultRuntimeMode",
   "requireConnectDeviceApproval",

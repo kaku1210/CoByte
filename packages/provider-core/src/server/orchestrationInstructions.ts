@@ -157,7 +157,7 @@ export function buildCoordinatorInstructions(
             "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; omit `target` to follow pinned tier defaults or pass an explicit target. Never use review-only connections for routine execution, and never silently substitute if a pinned tier is unavailable.",
             ...(coordinatorMode.reviewSettings
               ? [
-                  `- Independent review hooks: plan=\`${coordinatorMode.reviewSettings.planReview}\`, delivery=\`${coordinatorMode.reviewSettings.deliveryReview}\` (record via \`cobyte_coordinator_route\` \`record_review\`; reuse passed verdict on unchanged artifactVersion; single-turn reviews stay read-only without subagents).`,
+                  `- Independent AI Review policies: At design sign-off=\`${coordinatorMode.reviewSettings.planReview}\`, Before feature delivery=\`${coordinatorMode.reviewSettings.deliveryReview}\`${coordinatorMode.reviewSettings.oneTimeOverride && !coordinatorMode.reviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${coordinatorMode.reviewSettings.oneTimeOverride.stage})` : ""}. Dispatch/record via \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): return obtainable missing evidence before paying for a reviewer, pass \`reviewTrigger\` and \`reviewMethod\` separately from stored policy, keep single-pass isolated/tool-less, and reuse matching 8-tuple receipts without mutating stored policies.`,
                 ]
               : []),
             ...(options?.interactionMode === "plan"
@@ -237,6 +237,32 @@ export function buildCoordinatorInstructions(
 
 export function wrapInlineCoordinatorInstructions(instructions: string): string {
   return `<cobyte_coordinator_instructions>\n${instructions.trim()}\n</cobyte_coordinator_instructions>`;
+}
+
+/**
+ * Renders concise AI Review policy instructions for ordinary-chat threads (`coordinatorMode.enabled === false`)
+ * when the user has configured review policies or an active one-time `$ai-review` override.
+ */
+export function buildAiReviewPolicyInstructions(
+  coordinatorMode: ThreadCoordinatorMode | null | undefined,
+): string | undefined {
+  const settings = coordinatorMode?.reviewSettings;
+  if (!settings) return undefined;
+  const activeOverride =
+    settings.oneTimeOverride && !settings.oneTimeOverride.consumedAt
+      ? settings.oneTimeOverride
+      : null;
+  const lines = [
+    "## CoByte AI Review Policy",
+    `- At design sign-off: \`${settings.planReview}\`; Before feature delivery: \`${settings.deliveryReview}\`.`,
+    ...(activeOverride
+      ? [
+          `- Pending one-time override: stage=\`${activeOverride.stage}\`${activeOverride.method ? `, method=\`${activeOverride.method}\`` : ""}${activeOverride.artifactScope ? `, scope=\`${sanitizeInlineLine(activeOverride.artifactScope, 120)}\`` : ""} (applies once without changing stored policies).`,
+        ]
+      : []),
+    "- Follow the `ai-review` protocol via `cobyte_coordinator_route` (`dispatch_review`, `record_review`, `update_review_policy`, `get_review_state`): return obtainable missing evidence to its owner before contacting a reviewer, pass `reviewTrigger` (`policy` vs `explicit_user_once`) and `reviewMethod` (`single_turn` vs `deep`) separately from stored policies, and never fabricate reviewer verdicts or bypass missing bindings.",
+  ];
+  return clampUtf8(lines.join("\n"), 1_200);
 }
 
 export const COBYTE_BROWSER_TOOL_INSTRUCTIONS = `

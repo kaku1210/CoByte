@@ -7,6 +7,8 @@ import {
   isProviderAvailable,
   resolveProviderInstanceEnabled,
   type CoordinatorModelProfile,
+  type CoordinatorReviewEnforcedAccessMode,
+  type CoordinatorReviewMethod,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateConfig,
   type CoordinatorRoleTemplateId,
@@ -23,8 +25,10 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
+  type TextGeneratorKind,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { computeResolvedBindingRevision } from "./aiReview.ts";
 import { createModelSelection } from "./model.ts";
 
 export type CoordinatorTemplateSettingsSlice = Pick<
@@ -45,6 +49,7 @@ export type CoordinatorResolutionSettingsSlice = Pick<
 > & {
   readonly coordinatorModelProfiles?: Readonly<Record<string, CoordinatorModelProfile>> | undefined;
   readonly coordinatorReviewDefaults?: ServerSettings["coordinatorReviewDefaults"] | undefined;
+  readonly textGenerators?: ServerSettings["textGenerators"] | undefined;
 };
 
 export interface ResolvedCoordinatorTemplateLookup {
@@ -723,67 +728,51 @@ export function resolveCoordinatorDelegationTarget(
 
   const extraReviewOnly = new Set(coordinatorMode.reviewSettings?.reviewOnlyInstanceIds ?? []);
 
-  // Review steps may route to a dedicated single-turn or deep review model / review-only connection.
+  // Review steps resolve strictly via method-specific review bindings and NEVER fall through
+  // to routine coordinator execution tiers when no review binding is configured.
   if (
     input.role === "review" ||
     input.role === "single_turn_review" ||
     input.role === "deep_review"
   ) {
-    const reviewSelection =
-      input.role === "single_turn_review"
-        ? (coordinatorMode.reviewSettings?.singleTurnModelSelection ??
-          settings.coordinatorReviewDefaults?.singleTurnModelSelection ??
-          coordinatorMode.reviewSettings?.reviewModelSelection ??
-          settings.coordinatorReviewDefaults?.reviewModelSelection ??
-          null)
-        : input.role === "deep_review"
-          ? (coordinatorMode.reviewSettings?.deepReviewModelSelection ??
-            settings.coordinatorReviewDefaults?.deepReviewModelSelection ??
-            coordinatorMode.reviewSettings?.reviewModelSelection ??
-            settings.coordinatorReviewDefaults?.reviewModelSelection ??
-            null)
-          : (coordinatorMode.reviewSettings?.reviewModelSelection ??
-            settings.coordinatorReviewDefaults?.reviewModelSelection ??
-            coordinatorMode.reviewSettings?.singleTurnModelSelection ??
-            settings.coordinatorReviewDefaults?.singleTurnModelSelection ??
-            coordinatorMode.reviewSettings?.deepReviewModelSelection ??
-            settings.coordinatorReviewDefaults?.deepReviewModelSelection ??
-            null);
-    if (reviewSelection !== null) {
-      const reviewResolved = resolveCoordinatorModels({
-        settings,
-        providers,
-        projectId,
-        templateId: coordinatorMode.templateId,
-        tierModelOverrides: { L1: reviewSelection },
-        rootModelSelection,
-        callerTier: "L0",
-        allowReviewOnly: true,
-        extraReviewOnlyInstanceIds: extraReviewOnly,
-        orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
-      });
-      const reviewTier = reviewResolved.tiers.L1;
-      if (reviewTier.source === "unavailable" || reviewTier.modelSelection === null) {
-        return {
-          ok: false,
-          targetTier: "review",
-          expectedTarget: reviewSelection,
-          expectedSource: "review_only",
-          reason:
-            reviewTier.fallbackReason ??
-            `Configured review model "${reviewSelection.instanceId}/${reviewSelection.model}" is unavailable.`,
-        };
-      }
+    const method: CoordinatorReviewMethod =
+      input.role === "single_turn_review" ? "single_turn" : "deep";
+    const strictResolved = resolveCoordinatorReviewTarget({
+      method,
+      coordinatorMode,
+      settings,
+      providers,
+      projectId,
+      rootModelSelection,
+      orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+    });
+    if (!strictResolved.ok) {
       return {
-        ok: true,
-        mode: "coordinator_resolved",
+        ok: false,
         targetTier: "review",
-        modelSelection: reviewTier.modelSelection,
-        expectedTarget: reviewSelection,
+        expectedTarget: strictResolved.requestedBinding,
         expectedSource: "review_only",
-        resolvedConfig: reviewResolved,
+        reason: strictResolved.reason,
       };
     }
+    if (strictResolved.transportKind !== "workspace_agent") {
+      return {
+        ok: false,
+        targetTier: "review",
+        expectedTarget: strictResolved.requestedBinding,
+        expectedSource: "review_only",
+        reason: `Single-pass text-only reviewer "${strictResolved.resolvedBinding.instanceId}/${strictResolved.resolvedBinding.model}" must run through the isolated single-pass review dispatcher rather than workspace delegation.`,
+      };
+    }
+    return {
+      ok: true,
+      mode: "coordinator_resolved",
+      targetTier: "review",
+      modelSelection: strictResolved.resolvedBinding,
+      expectedTarget: strictResolved.requestedBinding,
+      expectedSource: "review_only",
+      resolvedConfig: strictResolved.resolvedConfig,
+    };
   }
 
   const resolved = resolveCoordinatorModels({
@@ -852,5 +841,263 @@ export function resolveCoordinatorDelegationTarget(
     expectedTarget: resolvedTier.configuredModelSelection ?? resolvedTier.modelSelection,
     expectedSource,
     resolvedConfig: resolved,
+  };
+}
+
+export type ReviewTargetBlockedCode =
+  | "missing_binding"
+  | "binding_disabled"
+  | "binding_unavailable"
+  | "unsupported_isolation"
+  | "workspace_capability_required"
+  | "review_only_write_forbidden";
+
+export interface ResolveCoordinatorReviewTargetInput {
+  readonly method: CoordinatorReviewMethod;
+  readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
+  readonly settings: CoordinatorResolutionSettingsSlice;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly projectId: ProjectId | null;
+  readonly rootModelSelection?: ModelSelection | null | undefined;
+  readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  /** Optional explicit user override binding for a one-time request. */
+  readonly explicitSelection?: ModelSelection | null | undefined;
+  /** When true (user-authorized scoped repair), preserves strict `reviewOnly` exclusions. */
+  readonly requireWriteAccess?: boolean | undefined;
+  /**
+   * Documented legacy migration fallback: only falls back to deprecated `reviewModelSelection`
+   * when the method-specific binding (`singleTurnModelSelection` / `deepReviewModelSelection`)
+   * is unset. Never falls back to routine execution tiers or the main chat model.
+   */
+  readonly allowLegacyReviewModelFallback?: boolean | undefined;
+}
+
+export type ResolvedCoordinatorReviewTarget =
+  | {
+      readonly ok: true;
+      readonly method: "single_turn";
+      readonly transportKind: "text_generator";
+      readonly requestedBinding: ModelSelection;
+      readonly resolvedBinding: ModelSelection;
+      readonly bindingRevision: string;
+      readonly enforcedAccessMode: CoordinatorReviewEnforcedAccessMode;
+      readonly textGeneratorKind: TextGeneratorKind;
+      readonly endpointHost: string;
+      readonly bindingLabel: string;
+    }
+  | {
+      readonly ok: true;
+      readonly method: "deep";
+      readonly transportKind: "workspace_agent";
+      readonly requestedBinding: ModelSelection;
+      readonly resolvedBinding: ModelSelection;
+      readonly bindingRevision: string;
+      readonly enforcedAccessMode: CoordinatorReviewEnforcedAccessMode;
+      readonly driverKind: string;
+      readonly bindingLabel: string;
+      readonly resolvedConfig: ResolvedCoordinatorConfiguration;
+    }
+  | {
+      readonly ok: false;
+      readonly method: CoordinatorReviewMethod;
+      readonly blockedCode: ReviewTargetBlockedCode;
+      readonly requestedBinding: ModelSelection | null;
+      readonly reason: string;
+    };
+
+function extractEndpointHost(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return baseUrl.trim();
+  }
+}
+
+/**
+ * Strictly resolves a review target for either `single_turn` or `deep` review in both ordinary chat
+ * and coordinator mode. Produces ZERO fallback to routine tiers or the main chat model: any missing,
+ * disabled, unavailable, or capability-mismatched binding returns a typed blocked result.
+ */
+export function resolveCoordinatorReviewTarget(
+  input: ResolveCoordinatorReviewTargetInput,
+): ResolvedCoordinatorReviewTarget {
+  const { method, coordinatorMode, settings, providers, projectId } = input;
+  const allowLegacy = input.allowLegacyReviewModelFallback !== false;
+
+  const candidate: ModelSelection | null =
+    input.explicitSelection ??
+    (method === "single_turn"
+      ? (coordinatorMode?.reviewSettings?.singleTurnModelSelection ??
+        settings.coordinatorReviewDefaults?.singleTurnModelSelection ??
+        (allowLegacy
+          ? (coordinatorMode?.reviewSettings?.reviewModelSelection ??
+            settings.coordinatorReviewDefaults?.reviewModelSelection ??
+            null)
+          : null))
+      : (coordinatorMode?.reviewSettings?.deepReviewModelSelection ??
+        settings.coordinatorReviewDefaults?.deepReviewModelSelection ??
+        (allowLegacy
+          ? (coordinatorMode?.reviewSettings?.reviewModelSelection ??
+            settings.coordinatorReviewDefaults?.reviewModelSelection ??
+            null)
+          : null)));
+
+  if (candidate === null) {
+    return {
+      ok: false,
+      method,
+      blockedCode: "missing_binding",
+      requestedBinding: null,
+      reason:
+        method === "single_turn"
+          ? "No Single-pass review model is configured. Bind a text-only model connection in Settings → AI Review."
+          : "No Deep review model is configured. Bind a workspace-capable provider connection in Settings → AI Review.",
+    };
+  }
+
+  const textGenerators = settings.textGenerators ?? {};
+  const matchedTextGenerator = Object.hasOwn(textGenerators, candidate.instanceId)
+    ? textGenerators[candidate.instanceId]
+    : undefined;
+
+  if (method === "single_turn") {
+    if (matchedTextGenerator !== undefined) {
+      if (!matchedTextGenerator.enabled) {
+        return {
+          ok: false,
+          method,
+          blockedCode: "binding_disabled",
+          requestedBinding: candidate,
+          reason: `Configured Single-pass text-only connection "${matchedTextGenerator.label || candidate.instanceId}" is disabled.`,
+        };
+      }
+      if (!matchedTextGenerator.baseUrl.trim() || !candidate.model.trim()) {
+        return {
+          ok: false,
+          method,
+          blockedCode: "binding_unavailable",
+          requestedBinding: candidate,
+          reason: `Configured Single-pass binding "${candidate.instanceId}/${candidate.model}" is incomplete.`,
+        };
+      }
+      const endpointHost = extractEndpointHost(matchedTextGenerator.baseUrl);
+      const resolvedBinding = createModelSelection(
+        candidate.instanceId,
+        candidate.model.trim(),
+        candidate.options,
+      );
+      const bindingRevision = computeResolvedBindingRevision({
+        transportKind: "text_generator",
+        providerInstanceId: resolvedBinding.instanceId,
+        model: resolvedBinding.model,
+        driverKind: matchedTextGenerator.kind,
+        endpointHost,
+        enforcedAccessMode: "isolated_packet_only",
+        options: resolvedBinding.options,
+      });
+      return {
+        ok: true,
+        method: "single_turn",
+        transportKind: "text_generator",
+        requestedBinding: candidate,
+        resolvedBinding,
+        bindingRevision,
+        enforcedAccessMode: "isolated_packet_only",
+        textGeneratorKind: matchedTextGenerator.kind,
+        endpointHost,
+        bindingLabel: `${matchedTextGenerator.label || candidate.instanceId} / ${resolvedBinding.model}`,
+      };
+    }
+
+    // Coding-agent providers expose tools/workspace access and cannot enforce the isolated
+    // single-inference packet-only single-pass protocol without a text-only connection.
+    return {
+      ok: false,
+      method,
+      blockedCode: "unsupported_isolation",
+      requestedBinding: candidate,
+      reason: `Connection "${candidate.instanceId}" is not a verified isolated text-only connection. Single-pass review requires a text-only connection (Settings → Providers → Text generators) with tools, workspace access, history, and retries disabled.`,
+    };
+  }
+
+  // Deep review requires a workspace-capable orchestration provider (never a text-only generator).
+  if (matchedTextGenerator !== undefined) {
+    return {
+      ok: false,
+      method,
+      blockedCode: "workspace_capability_required",
+      requestedBinding: candidate,
+      reason: `Deep review requires a workspace-capable provider connection; text-only connection "${matchedTextGenerator.label || candidate.instanceId}" cannot inspect files or run checks.`,
+    };
+  }
+
+  const extraReviewOnly = new Set(coordinatorMode?.reviewSettings?.reviewOnlyInstanceIds ?? []);
+  const allowReviewOnly = input.requireWriteAccess !== true;
+  if (
+    !allowReviewOnly &&
+    isReviewOnlyModelTarget(
+      settings,
+      candidate,
+      resolveReviewOnlyInstanceIds(settings, extraReviewOnly),
+    )
+  ) {
+    return {
+      ok: false,
+      method,
+      blockedCode: "review_only_write_forbidden",
+      requestedBinding: candidate,
+      reason: `Model "${candidate.instanceId}/${candidate.model}" is marked review-only and cannot be used on a write/repair route.`,
+    };
+  }
+
+  const resolvedConfig = resolveCoordinatorModels({
+    settings,
+    providers,
+    projectId,
+    templateId: coordinatorMode?.templateId,
+    tierModelOverrides: { L1: candidate },
+    rootModelSelection: input.rootModelSelection ?? null,
+    callerTier: "L0",
+    allowReviewOnly,
+    extraReviewOnlyInstanceIds: extraReviewOnly,
+    orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+  });
+
+  const tier = resolvedConfig.tiers.L1;
+  if (tier.source === "unavailable" || tier.modelSelection === null) {
+    return {
+      ok: false,
+      method,
+      blockedCode: "binding_unavailable",
+      requestedBinding: candidate,
+      reason:
+        tier.fallbackReason ??
+        `Configured Deep review model "${candidate.instanceId}/${candidate.model}" is unavailable.`,
+    };
+  }
+
+  const provider = providers.find((item) => item.instanceId === tier.modelSelection!.instanceId);
+  const enforcedAccessMode: CoordinatorReviewEnforcedAccessMode =
+    input.requireWriteAccess === true ? "authorized_scoped_repair" : "scoped_readonly_workspace";
+  const bindingRevision = computeResolvedBindingRevision({
+    transportKind: "workspace_agent",
+    providerInstanceId: tier.modelSelection.instanceId,
+    model: tier.modelSelection.model,
+    driverKind: provider?.driver,
+    enforcedAccessMode,
+    options: tier.modelSelection.options,
+  });
+
+  return {
+    ok: true,
+    method: "deep",
+    transportKind: "workspace_agent",
+    requestedBinding: candidate,
+    resolvedBinding: tier.modelSelection,
+    bindingRevision,
+    enforcedAccessMode,
+    driverKind: provider?.driver ?? "unknown",
+    bindingLabel: `${provider?.displayName ?? tier.modelSelection.instanceId} / ${tier.modelSelection.model}`,
+    resolvedConfig,
   };
 }

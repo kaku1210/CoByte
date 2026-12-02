@@ -104,6 +104,10 @@
       "types": "./src/coordinatorCopy.ts",
       "import": "./src/coordinatorCopy.ts"
     },
+    "./aiReview": {
+      "types": "./src/aiReview.ts",
+      "import": "./src/aiReview.ts"
+    },
     "./advertisedEndpoint": {
       "types": "./src/advertisedEndpoint.ts",
       "import": "./src/advertisedEndpoint.ts"

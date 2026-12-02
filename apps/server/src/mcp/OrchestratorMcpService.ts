@@ -89,6 +89,7 @@ import {
   isReviewOnlyModelTarget,
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
+  resolveCoordinatorReviewTarget,
   resolveReviewOnlyInstanceIds,
 } from "@cobyte/shared/coordinator";
 import { collectRunAttemptEvidence } from "@cobyte/shared/coordinatorEvidence";
@@ -1952,6 +1953,75 @@ const make = Effect.gen(function* () {
     );
     const reviewOnlyInstanceIds = resolveReviewOnlyInstanceIds(settings, extraReviewOnly);
 
+    // Strict method-specific review resolution (works in BOTH ordinary chat and coordinator mode,
+    // with ZERO fallback to main chat model or routine coordinator execution tiers).
+    if (
+      input.role === "review" &&
+      requestedInstanceId === undefined &&
+      requestedDriver === undefined &&
+      requestedModel === undefined
+    ) {
+      const strictReview = resolveCoordinatorReviewTarget({
+        method: "deep",
+        coordinatorMode: input.parent.thread.coordinatorMode,
+        settings,
+        providers: input.providers,
+        projectId: input.parent.thread.projectId,
+        rootModelSelection:
+          input.parent.thread.coordinatorMode?.residentMainModelSelection ??
+          input.parent.thread.modelSelection,
+        orchestrationCapableInstanceIds,
+      });
+      if (!strictReview.ok) {
+        return yield* failure(
+          strictReview.blockedCode === "missing_binding" ||
+            strictReview.blockedCode === "workspace_capability_required" ||
+            strictReview.blockedCode === "review_only_write_forbidden"
+            ? "invalid_request"
+            : "provider_unavailable",
+          strictReview.reason,
+        );
+      }
+      const resolvedSelection = strictReview.resolvedBinding;
+      const resolvedProvider = input.providers.find(
+        (candidate) => candidate.instanceId === resolvedSelection.instanceId,
+      );
+      if (resolvedProvider === undefined) {
+        return yield* failure(
+          "provider_unavailable",
+          `Provider instance ${resolvedSelection.instanceId} is not registered.`,
+        );
+      }
+      const requestedOptions = yield* validateModelOptions(
+        resolvedProvider,
+        resolvedSelection.model,
+        input.target?.options,
+      );
+      let options = resolvedSelection.options;
+      if (requestedOptions !== undefined) {
+        const selections = new Map(
+          (requestedOptions.length === 0 ? [] : (options ?? [])).map((selection) => [
+            selection.id,
+            selection,
+          ]),
+        );
+        for (const selection of requestedOptions) {
+          selections.set(selection.id, selection);
+        }
+        options = [...selections.values()];
+      }
+      return {
+        modelSelection: {
+          instanceId: resolvedSelection.instanceId,
+          model: resolvedSelection.model,
+          ...(options === undefined ? {} : { options }),
+        },
+        expectedTarget: strictReview.requestedBinding,
+        expectedTargetSource: "review_only",
+        supportedRuntimeModes: resolvedProvider.supportedRuntimeModes,
+      };
+    }
+
     // Panel-aligned coordinator target resolution when caller omits provider/driver/model.
     if (
       input.useCoordinatorTierResolution === true &&
@@ -3569,7 +3639,9 @@ const make = Effect.gen(function* () {
           const coordinatorTaskId =
             parentCoordinatorMode?.activeTaskId ??
             parentRun.coordinatorTaskId ??
-            (parentCoordinatorMode?.enabled === true ? `task:${parentRun.id}` : undefined);
+            (parentCoordinatorMode?.enabled === true || input.role === "review"
+              ? `task:${parentRun.id}`
+              : undefined);
           const coordinatorStageId =
             parentCoordinatorMode?.activeStageId ?? parentRun.coordinatorStageId;
           const coordinatorRoute: CoordinatorExecutionRoute | undefined =
@@ -3604,7 +3676,7 @@ const make = Effect.gen(function* () {
               ...(coordinatorTaskId === undefined ? {} : { coordinatorTaskId }),
               ...(coordinatorStageId === undefined ? {} : { coordinatorStageId }),
               ...(coordinatorRoute === undefined ? {} : { coordinatorRoute }),
-              coordinatorStepKind: "delegate",
+              coordinatorStepKind: input.role === "review" ? "review_delivery" : "delegate",
               expectedTarget: target.expectedTarget,
               expectedTargetSource: target.expectedTargetSource,
               // Async delegations wake the parent on every child terminal; wait

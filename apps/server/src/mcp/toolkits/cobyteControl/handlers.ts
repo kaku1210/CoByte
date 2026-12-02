@@ -1,19 +1,24 @@
 import {
   CommandId,
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+  IsoDateTime,
   isCoordinatorEligibleThread,
   isTaskChildLineage,
   MessageId,
   OrchestratorMcpFailure,
   ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
+  type CoordinatorReviewStage,
   type ModelSelection,
   type ModelTargetOrigin,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { computeReviewQuestionDigest } from "@cobyte/shared/aiReview";
 import {
   isReviewOnlyModelTarget,
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
+  resolveCoordinatorReviewTarget,
   resolveReviewOnlyInstanceIds,
 } from "@cobyte/shared/coordinator";
 import * as DateTime from "effect/DateTime";
@@ -22,7 +27,6 @@ import * as Option from "effect/Option";
 
 import {
   appendCoordinatorRouteDecision,
-  evaluateCoordinatorReviewAction,
   verifyStageHandoffFiles,
 } from "../../../orchestration-v2/coordinatorRouting.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -32,7 +36,14 @@ import * as PluginControlPlane from "../../../plugins/PluginControlPlane.ts";
 import type { ControlPlaneApprovalRequest } from "../../../plugins/PluginApprovalStore.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import {
+  applyReviewPolicyUpdate,
+  dispatchAiReview,
+  ensureReviewThreadCoordinatorMode,
+  recordFullIdentityReviewOutcome,
+} from "../../../review/AiReviewRuntimeService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as TextGenerators from "../../../textGeneration/TextGenerators.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, type Caller } from "../../threadAccess.ts";
 import { CoByteControlToolkit } from "./tools.ts";
@@ -448,41 +459,528 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           message: "cobyte_coordinator_route requires an active main thread session.",
         });
       }
+      const isReviewAction =
+        params.action === "get_review_state" ||
+        params.action === "update_review_policy" ||
+        params.action === "dispatch_review" ||
+        params.action === "record_review";
+      const isChildThread =
+        caller.scope.thread.subagent === true || isTaskChildLineage(caller.caller.lineage);
+      if (caller.caller.activeRunId === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "cobyte_coordinator_route requires a live active turn session.",
+        });
+      }
       if (
-        caller.scope.thread.subagent === true ||
-        isTaskChildLineage(caller.caller.lineage) ||
-        caller.caller.activeRunId === null
+        isChildThread &&
+        params.action !== "get_review_state" &&
+        params.action !== "dispatch_review" &&
+        params.action !== "record_review"
       ) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "cobyte_coordinator_route is restricted to the active main-session turn (subagents and inactive threads cannot mutate main-thread routing).",
+            "cobyte_coordinator_route is restricted to the active main-session turn (subagents cannot mutate main-thread routing or review policies).",
         });
       }
       const threadId = caller.scope.thread.threadId;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-      const records = yield* threadManagement.getThreadRecords(threadId, ["runs"]).pipe(
-        Effect.mapError(
-          (error) =>
-            new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: `Unable to load coordinator thread ${threadId}: ${String(error)}`,
-            }),
-        ),
-      );
+      const records = yield* threadManagement
+        .getThreadRecords(threadId, ["runs", "subagents"])
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: `Unable to load thread ${threadId}: ${String(error)}`,
+              }),
+          ),
+        );
       const thread = records.thread;
-      if (!isCoordinatorEligibleThread(thread) || thread.coordinatorMode?.enabled !== true) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message:
-            "cobyte_coordinator_route is only available in an active coordinator main thread.",
-        });
-      }
       const activeRun = ThreadManagementService.latestActiveRun(records);
       if (activeRun === undefined || activeRun.id !== caller.caller.activeRunId) {
         return yield* new OrchestratorMcpFailure({
           code: "parent_not_active",
-          message: "cobyte_coordinator_route requires a live active run on the main thread.",
+          message: "cobyte_coordinator_route requires a live active run on the thread.",
+        });
+      }
+
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const stableRequestKey =
+        params.clientRequestId?.trim() ||
+        `${activeRun.id}:${params.action}:${params.stageId?.trim() || params.route || params.reviewPhase || "default"}`;
+      const commandId = CommandId.make(`coord-route:${threadId}:${stableRequestKey}`);
+
+      // Review actions work in BOTH ordinary chat (coordinatorMode?.enabled !== true) and coordinator mode.
+      if (isReviewAction) {
+        const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+        const providerRegistryOption = yield* Effect.serviceOption(
+          ProviderRegistry.ProviderRegistry,
+        );
+        const adapterRegistryOption = yield* Effect.serviceOption(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+        );
+        const textGeneratorsOption = yield* Effect.serviceOption(TextGenerators.TextGenerators);
+        const { mode: reviewModeBase, taskId: reviewTaskId } = ensureReviewThreadCoordinatorMode({
+          thread,
+          activeRun,
+          latestRun: records.runs.at(-1),
+          clientLocale: params.clientLocale,
+        });
+
+        if (
+          params.expectedPolicyVersion !== undefined &&
+          params.expectedPolicyVersion !== (reviewModeBase.policyVersion ?? 1)
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Review policy version changed (expected ${params.expectedPolicyVersion}, current ${reviewModeBase.policyVersion ?? 1}). Re-read thread policy before mutating.`,
+          });
+        }
+
+        if (params.action === "get_review_state") {
+          const settings = Option.isSome(settingsOption)
+            ? yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
+          const providers = Option.isSome(providerRegistryOption)
+            ? yield* providerRegistryOption.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+            : [];
+          const orchestrationCapableInstanceIds = Option.isSome(adapterRegistryOption)
+            ? yield* adapterRegistryOption.value.list().pipe(
+                Effect.map((ids) => new Set(ids)),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
+          const singlePassBinding = settings
+            ? resolveCoordinatorReviewTarget({
+                method: "single_turn",
+                coordinatorMode: reviewModeBase,
+                settings,
+                providers,
+                projectId: thread.projectId,
+                rootModelSelection: thread.modelSelection,
+                orchestrationCapableInstanceIds,
+              })
+            : null;
+          const deepBinding = settings
+            ? resolveCoordinatorReviewTarget({
+                method: "deep",
+                coordinatorMode: reviewModeBase,
+                settings,
+                providers,
+                projectId: thread.projectId,
+                rootModelSelection: thread.modelSelection,
+                orchestrationCapableInstanceIds,
+              })
+            : null;
+          return {
+            status: "ok" as const,
+            applied: true,
+            data: {
+              taskId: reviewTaskId,
+              coordinatorEnabled: reviewModeBase.enabled,
+              policyVersion: reviewModeBase.policyVersion ?? 1,
+              reviewSettings: reviewModeBase.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+              latestReview: reviewModeBase.latestReview ?? null,
+              reviewReceipts: reviewModeBase.reviewReceipts ?? [],
+              singlePassBinding:
+                singlePassBinding === null
+                  ? null
+                  : singlePassBinding.ok
+                    ? {
+                        ok: true,
+                        bindingLabel: singlePassBinding.bindingLabel,
+                        bindingRevision: singlePassBinding.bindingRevision,
+                        enforcedAccessMode: singlePassBinding.enforcedAccessMode,
+                      }
+                    : {
+                        ok: false,
+                        blockedCode: singlePassBinding.blockedCode,
+                        reason: singlePassBinding.reason,
+                      },
+              deepBinding:
+                deepBinding === null
+                  ? null
+                  : deepBinding.ok
+                    ? {
+                        ok: true,
+                        bindingLabel: deepBinding.bindingLabel,
+                        bindingRevision: deepBinding.bindingRevision,
+                        enforcedAccessMode: deepBinding.enforcedAccessMode,
+                      }
+                    : {
+                        ok: false,
+                        blockedCode: deepBinding.blockedCode,
+                        reason: deepBinding.reason,
+                      },
+            },
+            message: `Loaded AI Review policy and receipt state for task ${reviewTaskId}.`,
+          };
+        }
+
+        if (params.action === "update_review_policy") {
+          const nextOneTime =
+            params.oneTimeOverride === undefined
+              ? undefined
+              : params.oneTimeOverride === null
+                ? null
+                : {
+                    stage: params.oneTimeOverride.stage,
+                    ...(params.oneTimeOverride.method !== undefined
+                      ? { method: params.oneTimeOverride.method }
+                      : {}),
+                    ...(params.oneTimeOverride.artifactScope !== undefined
+                      ? { artifactScope: params.oneTimeOverride.artifactScope }
+                      : {}),
+                    requestedAt: nowIso,
+                  };
+          const updatedMode = applyReviewPolicyUpdate({
+            thread,
+            planReview: params.planReview,
+            deliveryReview: params.deliveryReview,
+            scope: params.reviewScope,
+            source: "user_instruction",
+            oneTimeOverride: nextOneTime,
+            clientLocale: params.clientLocale,
+          });
+          yield* threadManagement
+            .dispatch({
+              type: "thread.coordinator-mode.set",
+              commandId,
+              threadId,
+              coordinatorMode: updatedMode,
+              ...(params.clientLocale ? { clientLocale: params.clientLocale } : {}),
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: `Unable to update AI Review policy: ${String(error)}`,
+                  }),
+              ),
+            );
+          return {
+            status: "applied" as const,
+            applied: true,
+            data: {
+              taskId: updatedMode.activeTaskId ?? reviewTaskId,
+              reviewSettings: updatedMode.reviewSettings,
+              coordinatorEnabled: updatedMode.enabled,
+            },
+            message: `Updated AI Review policy (At design sign-off: ${updatedMode.reviewSettings?.planReview ?? "auto"}, Before feature delivery: ${updatedMode.reviewSettings?.deliveryReview ?? "auto"}) with zero reviewer calls.`,
+          };
+        }
+
+        if (params.action === "dispatch_review") {
+          const rawPhase = params.reviewPhase;
+          if (!rawPhase) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "dispatch_review requires reviewPhase ('plan' | 'design' | 'delivery').",
+            });
+          }
+          const stage: CoordinatorReviewStage = rawPhase === "delivery" ? "delivery" : "design";
+          const artifactScope =
+            params.artifactScope?.trim() || params.artifactVersion?.trim() || `${stage}-artifact`;
+          const question =
+            params.question?.trim() ||
+            params.summary?.trim() ||
+            `Evaluate the ${stage} artifact against its stated acceptance criteria.`;
+
+          if (Option.isNone(settingsOption) || Option.isNone(providerRegistryOption)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                "Unable to dispatch review because server settings or provider registry is unavailable.",
+            });
+          }
+          const settings = yield* settingsOption.value.getSettings.pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to read server settings for AI Review dispatch.",
+                }),
+            ),
+          );
+          const providers = yield* providerRegistryOption.value.getProviders.pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to read provider catalog for AI Review dispatch.",
+                }),
+            ),
+          );
+          const orchestrationCapableInstanceIds = Option.isSome(adapterRegistryOption)
+            ? yield* adapterRegistryOption.value.list().pipe(
+                Effect.map((ids) => new Set(ids)),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
+
+          let workspaceCwd: string | null = thread.worktreePath;
+          if (!workspaceCwd) {
+            const projectServiceOption = yield* Effect.serviceOption(ProjectService.ProjectService);
+            if (Option.isSome(projectServiceOption)) {
+              const project = yield* projectServiceOption.value
+                .getById(thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none()));
+              if (Option.isSome(project)) {
+                workspaceCwd = project.value.workspaceRoot;
+              }
+            }
+          }
+
+          const explicitBinding: ModelSelection | null =
+            params.providerInstanceId?.trim() && params.model?.trim()
+              ? {
+                  instanceId: ProviderInstanceId.make(params.providerInstanceId.trim()),
+                  model: params.model.trim(),
+                }
+              : null;
+
+          let persistSeq = 0;
+          const outcome = yield* dispatchAiReview({
+            thread,
+            activeRun,
+            latestRun: records.runs.at(-1),
+            settings,
+            providers,
+            orchestrationCapableInstanceIds,
+            workspaceCwd,
+            stage,
+            trigger: params.reviewTrigger,
+            requestedMethod: params.reviewMethod,
+            explicitBinding,
+            artifactScope,
+            contentFingerprint: params.artifactVersion?.trim() || undefined,
+            question,
+            criteria: params.criteria,
+            evidence: params.evidence,
+            verification: params.verification,
+            missingObtainableEvidence: params.missingEvidence,
+            limitations: params.limitations,
+            dependencyVersions: params.dependencyVersions,
+            isSmallVerifiedChange: params.isSmallVerifiedChange,
+            hasMaterialRisk: params.hasMaterialRisk,
+            packetSelfContained: params.packetSelfContained,
+            needsWorkspaceInspection: params.needsWorkspaceInspection,
+            userAuthorizedRepair: params.userAuthorizedRepair,
+            authorizedRepairScope: params.authorizedRepairScope,
+            forceRerun: params.forceRerun,
+            clientLocale: params.clientLocale,
+            now,
+            singlePassTransport: Option.isSome(textGeneratorsOption)
+              ? {
+                  runIsolated: (req) => textGeneratorsOption.value.generateSinglePassIsolated(req),
+                }
+              : undefined,
+            deepDispatcher: {
+              dispatchDeep: Effect.fn("dispatchDeep")(function* (req) {
+                const delegateCmdId = CommandId.make(`${commandId}:deep:${req.attemptId}`);
+                const dispatched = yield* threadManagement
+                  .dispatch({
+                    type: "delegated_task.request",
+                    createdBy: "agent",
+                    creationSource: "mcp",
+                    commandId: delegateCmdId,
+                    parentThreadId: threadId,
+                    parentRunId: activeRun.id,
+                    parentNodeId: activeRun.rootNodeId!,
+                    task: req.packet,
+                    title: `AI Deep Review (${req.stage})`,
+                    modelSelection: req.target,
+                    runtimeMode: req.readOnly ? "approval-required" : thread.runtimeMode,
+                    interactionMode: req.readOnly ? "plan" : "default",
+                    coordinatorTaskId: req.taskId,
+                    coordinatorStepKind: req.stage === "design" ? "review_plan" : "review_delivery",
+                    expectedTarget: req.target,
+                    expectedTargetSource: "review_only",
+                    completionWake: "always",
+                  })
+                  .pipe(
+                    Effect.mapError((error) => ({
+                      message: `Unable to dispatch deep review task: ${String(error)}`,
+                    })),
+                  );
+                const taskEvent = dispatched.storedEvents.find(
+                  (entry) => entry.event.type === "subagent.updated",
+                );
+                const subagent =
+                  taskEvent && taskEvent.event.type === "subagent.updated"
+                    ? taskEvent.event.payload
+                    : undefined;
+                return {
+                  reviewRunId: subagent?.id ?? req.attemptId,
+                  ...(subagent?.childThreadId ? { childThreadId: subagent.childThreadId } : {}),
+                };
+              }),
+            },
+            readLatestMode: () =>
+              threadManagement.getThreadRecords(threadId, []).pipe(
+                Effect.map((r) => r.thread.coordinatorMode),
+                Effect.orElseSucceed(() => undefined),
+              ),
+            persistMode: (nextMode) =>
+              threadManagement
+                .dispatch({
+                  type: "thread.coordinator-mode.set",
+                  commandId: CommandId.make(`${commandId}:review:${++persistSeq}`),
+                  threadId,
+                  coordinatorMode: { ...nextMode, source: "model_auto" },
+                })
+                .pipe(Effect.asVoid, Effect.ignore),
+          });
+
+          return {
+            status: outcome.decision === "blocked" ? ("ok" as const) : ("applied" as const),
+            applied: outcome.decision !== "blocked",
+            data: {
+              decision: outcome.decision,
+              taskId: outcome.taskId,
+              stage: outcome.stage,
+              method: outcome.method,
+              trigger: outcome.trigger,
+              storedPolicy: outcome.storedPolicy,
+              providerCalls: outcome.providerCalls,
+              reused: outcome.reused,
+              joinedInFlight: outcome.joinedInFlight,
+              stopAfterDesignSignOff: outcome.stopAfterDesignSignOff,
+              missingEvidence: outcome.missingEvidence,
+              blockedCode: outcome.blockedCode ?? null,
+              manualHandoffPacket: outcome.manualHandoffPacket ?? null,
+              record: outcome.record,
+            },
+            message: outcome.reason,
+          };
+        }
+
+        // action === "record_review" (works in BOTH ordinary chat and coordinator mode)
+        const rawPhase = params.reviewPhase;
+        const artifactVersion = params.artifactVersion?.trim();
+        const reviewStatus = params.reviewStatus;
+        if (!rawPhase || !artifactVersion || !reviewStatus) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "record_review requires explicit reviewPhase, artifactVersion, and reviewStatus.",
+          });
+        }
+        const stage: CoordinatorReviewStage = rawPhase === "delivery" ? "delivery" : "design";
+        const hasReviewerModel =
+          params.providerInstanceId !== undefined &&
+          params.providerInstanceId.trim().length > 0 &&
+          params.model !== undefined &&
+          params.model.trim().length > 0;
+        const hasReviewRunId =
+          params.reviewRunId !== undefined && params.reviewRunId.trim().length > 0;
+        const hostVerifiedRun =
+          hasReviewRunId &&
+          (records.runs.some((run) => run.id === params.reviewRunId!.trim()) ||
+            records.subagents.some(
+              (sub) =>
+                sub.id === params.reviewRunId!.trim() ||
+                sub.childThreadId === params.reviewRunId!.trim(),
+            ) ||
+            (reviewModeBase.reviewReceipts ?? []).some(
+              (receipt) => receipt.reviewRunId === params.reviewRunId!.trim(),
+            ));
+
+        if (
+          reviewStatus === "passed" &&
+          params.manualHandoff !== true &&
+          !hasReviewerModel &&
+          !hasReviewRunId
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Recording a passed review requires attributable reviewer evidence (providerInstanceId + model, host-verified reviewRunId, or explicit manualHandoff).",
+          });
+        }
+
+        const recorded = recordFullIdentityReviewOutcome({
+          mode: reviewModeBase,
+          taskId: reviewTaskId,
+          stage,
+          trigger: params.reviewTrigger ?? "policy",
+          method: params.reviewMethod,
+          artifactScope: params.artifactScope,
+          contentFingerprint: artifactVersion,
+          questionDigest: params.question
+            ? computeReviewQuestionDigest(params.question)
+            : undefined,
+          resolvedBindingRevision: params.resolvedBindingRevision,
+          protocolRevision: params.protocolRevision,
+          status: reviewStatus,
+          verdictSummary: params.summary ?? `${stage} review (${reviewStatus}).`,
+          blockingFindings: params.findings,
+          missingEvidence: params.missingEvidence,
+          currentDependencyVersions: params.dependencyVersions,
+          currentArtifactFingerprint: params.currentArtifactFingerprint,
+          reviewerModelSelection: hasReviewerModel
+            ? {
+                instanceId: ProviderInstanceId.make(params.providerInstanceId!.trim()),
+                model: params.model!.trim(),
+              }
+            : undefined,
+          reviewRunId: hasReviewRunId ? params.reviewRunId!.trim() : undefined,
+          hostVerifiedRun,
+          manualHandoff: params.manualHandoff,
+          manualHandoffVerifiedOrigin: params.manualHandoffVerifiedOrigin,
+          interactionMode: thread.interactionMode,
+          forceRerun: params.forceRerun,
+          now,
+        });
+        yield* threadManagement
+          .dispatch({
+            type: "thread.coordinator-mode.set",
+            commandId,
+            threadId,
+            coordinatorMode: { ...recorded.updatedMode, source: "model_auto" },
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Unable to record review state: ${String(error)}`,
+                }),
+            ),
+          );
+        return {
+          status: "applied" as const,
+          applied: true,
+          data: {
+            taskId: reviewTaskId,
+            skipped: recorded.skipped,
+            reused: recorded.reused,
+            stale: recorded.stale,
+            effectiveMode: recorded.effectivePolicy,
+            method: recorded.method,
+            trigger: recorded.trigger,
+            stopAfterPlanDelivery: recorded.stopAfterPlanDelivery,
+            record: recorded.record,
+          },
+          message: recorded.skipped
+            ? `Skipped ${stage} review (stored policy is off and trigger is policy).`
+            : recorded.reused
+              ? `Reused matching ${stage} ${recorded.method} review (${recorded.record?.originalReviewId ?? recorded.record?.reviewId}) with zero additional provider calls.`
+              : recorded.stale
+                ? `Recorded late ${stage} review for ${artifactVersion} as stale against current artifact.`
+                : `Recorded ${stage} review (${recorded.record?.status ?? reviewStatus}) for artifact "${artifactVersion}".`,
+        };
+      }
+
+      if (!isCoordinatorEligibleThread(thread) || thread.coordinatorMode?.enabled !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "cobyte_coordinator_route routing actions are only available in an active coordinator main thread.",
         });
       }
       const mode: ThreadCoordinatorMode = thread.coordinatorMode;
@@ -501,12 +999,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
         activeStrategy === "auto" ||
         activeStrategy === "model_relay" ||
         activeStrategy === "split_and_relay";
-      const now = yield* DateTime.now;
       const taskId = mode.activeTaskId ?? activeRun.coordinatorTaskId ?? `task:${activeRun.id}`;
-      const stableRequestKey =
-        params.clientRequestId?.trim() ||
-        `${activeRun.id}:${params.action}:${params.stageId?.trim() || params.route || params.reviewPhase || "default"}`;
-      const commandId = CommandId.make(`coord-route:${threadId}:${stableRequestKey}`);
 
       if (params.action === "select_route") {
         if (params.route === undefined) {
@@ -815,85 +1308,6 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             params.action === "return_to_main"
               ? `Queued return handoff to resident main-chat model ${residentMain.instanceId}/${residentMain.model}.`
               : `Queued stage "${stageId}" handoff to ${targetSelection.instanceId}/${targetSelection.model} (resident main-chat model unchanged).`,
-        };
-      }
-
-      if (params.action === "record_review") {
-        const phase = params.reviewPhase;
-        const artifactVersion = params.artifactVersion?.trim();
-        const reviewStatus = params.reviewStatus;
-        if (!phase || !artifactVersion || !reviewStatus) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              "record_review requires explicit reviewPhase, artifactVersion, and reviewStatus.",
-          });
-        }
-        const hasReviewerModel =
-          params.providerInstanceId !== undefined &&
-          params.providerInstanceId.trim().length > 0 &&
-          params.model !== undefined &&
-          params.model.trim().length > 0;
-        const hasReviewRunId =
-          params.reviewRunId !== undefined && params.reviewRunId.trim().length > 0;
-        if (reviewStatus === "passed" && !hasReviewerModel && !hasReviewRunId) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              "Recording a passed review requires attributable reviewer evidence (providerInstanceId + model or reviewRunId).",
-          });
-        }
-        const evaluated = evaluateCoordinatorReviewAction({
-          mode: { ...mode, activeTaskId: taskId },
-          taskId,
-          kind: phase,
-          artifactVersion,
-          status: reviewStatus,
-          verdictSummary: params.summary ?? `${phase} review (${reviewStatus}).`,
-          blockingFindings: params.findings,
-          reviewerModelSelection: hasReviewerModel
-            ? {
-                instanceId: ProviderInstanceId.make(params.providerInstanceId!.trim()),
-                model: params.model!.trim(),
-              }
-            : undefined,
-          reviewRunId: hasReviewRunId ? params.reviewRunId!.trim() : undefined,
-          interactionMode: thread.interactionMode,
-          forceRerun: params.forceRerun,
-          now,
-        });
-        yield* threadManagement
-          .dispatch({
-            type: "thread.coordinator-mode.set",
-            commandId,
-            threadId,
-            coordinatorMode: { ...evaluated.updatedMode, source: "model_auto" },
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: `Unable to record review state: ${String(error)}`,
-                }),
-            ),
-          );
-        return {
-          status: "applied" as const,
-          applied: true,
-          data: {
-            taskId,
-            skipped: evaluated.skipped,
-            reused: evaluated.reused,
-            effectiveMode: evaluated.effectiveMode,
-            stopAfterPlanDelivery: evaluated.stopAfterPlanDelivery,
-            record: evaluated.record,
-          },
-          message: evaluated.skipped
-            ? `Skipped ${phase} review (mode is off).`
-            : evaluated.reused
-              ? `Reused passed ${phase} review for unchanged artifact version "${artifactVersion}".`
-              : `Recorded ${phase} review (${evaluated.record?.status ?? reviewStatus}) for artifact "${artifactVersion}".`,
         };
       }
 

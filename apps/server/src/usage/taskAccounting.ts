@@ -570,6 +570,15 @@ export function buildFamilyTaskAccounting(
   // cleanly separated under `thread:${rootThreadId}` (`coverageScope: "thread_level"`).
   const legacyTaskId = `thread:${rootThreadId}`;
   const runsByTaskId = new Map<string, Array<IndexedRunRef>>();
+  const reviewAttemptsByTaskId = new Map<
+    string,
+    Array<{
+      readonly thread: FamilyThreadAccountingRecords["thread"];
+      readonly attempt: NonNullable<
+        NonNullable<OrchestrationV2AppThread["coordinatorMode"]>["reviewAttempts"]
+      >[number];
+    }>
+  >();
   const coverageByTaskId = new Map<string, TaskAccountingCoverageScope>();
 
   for (const entry of familyThreads) {
@@ -595,10 +604,31 @@ export function buildFamilyTaskAccounting(
         coverageByTaskId.set(taskId, coverage);
       }
     }
+    for (const reviewAttempt of entry.thread.coordinatorMode?.reviewAttempts ?? []) {
+      if (
+        input.filterRunId !== undefined &&
+        input.filterRunId !== null &&
+        reviewAttempt.runId !== input.filterRunId
+      ) {
+        continue;
+      }
+      const taskId = reviewAttempt.taskId;
+      const bucket = reviewAttemptsByTaskId.get(taskId);
+      const item = { thread: entry.thread, attempt: reviewAttempt };
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        reviewAttemptsByTaskId.set(taskId, [item]);
+      }
+      if (!coverageByTaskId.has(taskId)) {
+        coverageByTaskId.set(taskId, "task");
+      }
+    }
   }
 
   // Filter to requested taskId if specified.
-  const taskIdsToBuild = [...runsByTaskId.keys()].filter(
+  const allTaskIds = new Set<string>([...runsByTaskId.keys(), ...reviewAttemptsByTaskId.keys()]);
+  const taskIdsToBuild = [...allTaskIds].filter(
     (taskId) => input.filterTaskId === undefined || taskId === input.filterTaskId,
   );
 
@@ -606,7 +636,8 @@ export function buildFamilyTaskAccounting(
 
   for (const taskId of taskIdsToBuild) {
     const taskRuns = runsByTaskId.get(taskId) ?? [];
-    if (taskRuns.length === 0) continue;
+    const taskReviewAttempts = reviewAttemptsByTaskId.get(taskId) ?? [];
+    if (taskRuns.length === 0 && taskReviewAttempts.length === 0) continue;
 
     const coverageScope = coverageByTaskId.get(taskId) ?? "thread_level";
     const routesUsed = new Set<CoordinatorExecutionRoute>();
@@ -1028,6 +1059,132 @@ export function buildFamilyTaskAccounting(
           ...(evidence === undefined ? {} : { evidence }),
         });
       }
+    }
+
+    // Emit host-observed isolated single-pass review attempts (including billed failures and retries)
+    // once per distinct `attemptId` while leaving unavailable model, usage, or pricing fields unknown.
+    for (const { thread, attempt: reviewAttempt } of taskReviewAttempts) {
+      const startMs = Date.parse(reviewAttempt.startedAt);
+      const endMs = reviewAttempt.completedAt ? Date.parse(reviewAttempt.completedAt) : null;
+      if (Number.isFinite(startMs) && (receivedAtMs === null || startMs < receivedAtMs)) {
+        receivedAtMs = startMs;
+      }
+      if (endMs !== null && Number.isFinite(endMs) && (endedAtMs === null || endMs > endedAtMs)) {
+        endedAtMs = endMs;
+      }
+      if (reviewAttempt.status === "failed" || reviewAttempt.status === "interrupted") {
+        reworkCount += 1;
+      }
+      const canonicalObserved =
+        reviewAttempt.observedModel !== null
+          ? canonicalizeObservedModel(reviewAttempt.observedModel, {
+              providerInstanceId: reviewAttempt.providerInstanceId,
+              modelAliases: input.modelAliases,
+              providers,
+            }).canonicalModel
+          : null;
+      const billing = resolveAttemptBillingContext({
+        providerInstanceId: reviewAttempt.providerInstanceId,
+        model: canonicalObserved ?? reviewAttempt.dispatchedTarget.model,
+        timestampMs: Number.isFinite(startMs) ? startMs : null,
+        settings,
+        providerByInstanceId,
+      });
+      const rawTokens: RawTokenInput =
+        reviewAttempt.usageAvailable && reviewAttempt.usage !== null
+          ? {
+              uncachedInputTokens: reviewAttempt.usage.uncachedInputTokens,
+              cachedInputTokens: reviewAttempt.usage.cachedInputTokens,
+              cacheCreationTokens: reviewAttempt.usage.cacheCreationTokens,
+              outputTokens: reviewAttempt.usage.outputTokens,
+              reasoningTokens: reviewAttempt.usage.reasoningTokens,
+            }
+          : {};
+      const reportedCost: CurrencyAmount | null =
+        reviewAttempt.usage?.reportedCostUsd != null &&
+        Number.isFinite(reviewAttempt.usage.reportedCostUsd)
+          ? { currency: "USD" as CurrencyCode, amount: reviewAttempt.usage.reportedCostUsd }
+          : null;
+      const textGenConfig = settings.textGenerators[reviewAttempt.providerInstanceId];
+      const usageProvider =
+        textGenConfig?.kind === "anthropic"
+          ? "claude"
+          : textGenConfig?.kind === "openaiCompatible"
+            ? "codex"
+            : usageProviderForDriver(
+                providerByInstanceId.get(reviewAttempt.providerInstanceId)?.driver ??
+                  reviewAttempt.providerInstanceId,
+              );
+      const publicApiEquivalentUsd =
+        reviewAttempt.usageAvailable && canonicalObserved !== null
+          ? priceFallbackTokensPublicUsd({
+              usageProvider,
+              model: canonicalObserved,
+              tokens: rawTokens,
+              timestampMs: Number.isFinite(startMs) ? startMs : null,
+              rateTable: input.rateTable,
+              priceOverrides: input.priceOverrides,
+              modelAliases: input.modelAliases,
+              ...(input.providerRateModel === undefined
+                ? {}
+                : { providerRateModel: input.providerRateModel }),
+            })
+          : null;
+      const mismatchDetected =
+        canonicalObserved !== null &&
+        canonicalObserved.toLowerCase() !== reviewAttempt.dispatchedTarget.model.toLowerCase();
+      observations.push({
+        id: `review-attempt:${reviewAttempt.attemptId}`,
+        ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
+        taskId,
+        parentTaskId: thread.id === rootThreadId ? null : taskId,
+        threadId: thread.id,
+        runId: (reviewAttempt.runId ?? `run:review:${reviewAttempt.attemptId}`) as RunId,
+        attemptId: reviewAttempt.attemptId,
+        stageId: `review:${reviewAttempt.stage}`,
+        stepKind: reviewAttempt.stage === "design" ? "review_plan" : "review_delivery",
+        providerInstanceId: reviewAttempt.providerInstanceId,
+        dispatchedModel: reviewAttempt.dispatchedTarget.model,
+        observedModel: canonicalObserved,
+        observedRawModel: reviewAttempt.observedRawModel,
+        observationSource: reviewAttempt.observationSource,
+        billingMode:
+          billing.billingMode === "unknown" && textGenConfig !== undefined
+            ? "pay_as_you_go"
+            : billing.billingMode,
+        billingAccountId: billing.billingAccountId,
+        nativeRequestId: reviewAttempt.providerRequestId,
+        dedupeKey: `review-attempt:${reviewAttempt.attemptId}`,
+        tokens: rawTokens,
+        reportedCost,
+        publicApiEquivalentUsd,
+        startedAtMs: Number.isFinite(startMs) ? startMs : null,
+        completedAtMs: endMs !== null && Number.isFinite(endMs) ? endMs : null,
+        status: reviewAttempt.status,
+        evidence: {
+          attemptId: reviewAttempt.attemptId,
+          attemptOrdinal: reviewAttempt.attemptOrdinal,
+          ...(reviewAttempt.runId ? { runId: reviewAttempt.runId } : {}),
+          stageId: `review:${reviewAttempt.stage}`,
+          taskId,
+          expectedTarget: reviewAttempt.requestedBinding,
+          expectedSource: "review_only",
+          dispatchedTarget: reviewAttempt.dispatchedTarget,
+          dispatchedAt: reviewAttempt.startedAt,
+          observedModel: canonicalObserved,
+          observedRawModel: reviewAttempt.observedRawModel,
+          observedCanonicalModel: canonicalObserved,
+          observationSource: reviewAttempt.observationSource,
+          observedAt: reviewAttempt.completedAt,
+          mismatchDetected,
+          ...(mismatchDetected
+            ? {
+                mismatchDetail: `Dispatched ${reviewAttempt.dispatchedTarget.model} but observed ${canonicalObserved}.`,
+              }
+            : {}),
+          status: reviewAttempt.status,
+        },
+      });
     }
 
     const terminalState = inferTerminalState(orderedTaskRuns);

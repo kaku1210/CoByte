@@ -71,6 +71,7 @@ import {
   latestNativeContextUsage,
 } from "@cobyte/provider-core/server/handoffBudget";
 import {
+  buildAiReviewPolicyInstructions,
   buildCoordinatorInstructions,
   wrapInlineCoordinatorInstructions,
 } from "@cobyte/provider-core/server/orchestrationInstructions";
@@ -2306,7 +2307,10 @@ export const layer: Layer.Layer<
                 }).pipe(Effect.as(undefined)),
               ),
             )
-          : undefined;
+          : projection.thread.coordinatorMode?.reviewSettings !== undefined &&
+              isCoordinatorEligibleThread(projection.thread)
+            ? buildAiReviewPolicyInstructions(projection.thread.coordinatorMode)
+            : undefined;
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;
       const inlineDeliveryLock = yield* Semaphore.make(1);

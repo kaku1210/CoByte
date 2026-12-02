@@ -3,15 +3,19 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   IsoDateTime,
   isTaskChildLineage,
   resolveThreadCoordinatorStrategy,
   type CoordinatorExecutionRoute,
   type CoordinatorPolicySource,
+  type CoordinatorReviewMethod,
   type CoordinatorReviewMode,
   type CoordinatorReviewRecord,
+  type CoordinatorReviewSettings,
   type CoordinatorReviewStatus,
+  type CoordinatorReviewTrigger,
   type CoordinatorRouteDecision,
   type CoordinatorStepKind,
   type CoordinatorStrategy,
@@ -29,8 +33,12 @@ import {
   type RunId,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
-import { resolveCoordinatorSwitchPresetInstruction } from "@cobyte/shared/coordinatorSwitchInstructions";
+import {
+  resolveAiReviewPolicySwitchInstruction,
+  resolveCoordinatorSwitchPresetInstruction,
+} from "@cobyte/shared/coordinatorSwitchInstructions";
 import * as DateTime from "effect/DateTime";
+import { recordFullIdentityReviewOutcome } from "../review/AiReviewRuntimeService.ts";
 
 const ACTIVE_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "preparing",
@@ -91,8 +99,13 @@ function resolveCoordinatorTaskIdForRun(input: {
   }
   const mode = thread.coordinatorMode;
   const latestRun = runs.at(-1);
-  if (mode?.enabled === true) {
-    const existingTaskId = mode.activeTaskId ?? latestRun?.coordinatorTaskId;
+  const hasReviewTracking =
+    mode?.reviewSettings !== undefined ||
+    mode?.activeTaskId != null ||
+    command.coordinatorStepKind === "review_plan" ||
+    command.coordinatorStepKind === "review_delivery";
+  if (mode?.enabled === true || hasReviewTracking) {
+    const existingTaskId = mode?.activeTaskId ?? latestRun?.coordinatorTaskId;
     const isContinuationStep =
       command.coordinatorStepKind !== undefined &&
       CONTINUATION_STEP_KINDS.has(command.coordinatorStepKind);
@@ -246,31 +259,139 @@ export function evaluateCoordinatorModeSwitch(
   const nowIso = IsoDateTime.make(DateTime.formatIso(now));
   const isRunning = activeRun !== undefined && ACTIVE_RUN_STATUSES.has(activeRun.status);
 
-  // Internal route/stage/review persistence should not trigger a mid-run strategy switch steer.
+  const previousReview: CoordinatorReviewSettings =
+    previousMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const nextReview: CoordinatorReviewSettings =
+    nextMode?.reviewSettings ?? previousMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const reviewPolicyChanged =
+    nextMode !== null &&
+    (previousReview.planReview !== nextReview.planReview ||
+      previousReview.deliveryReview !== nextReview.deliveryReview ||
+      JSON.stringify(previousReview.oneTimeOverride ?? null) !==
+        JSON.stringify(nextReview.oneTimeOverride ?? null));
+  const collaborationChanged =
+    previousStrategy !== nextStrategy ||
+    (previousMode?.enabled ?? false) !== (nextMode?.enabled ?? false) ||
+    (previousMode !== null &&
+      nextMode !== null &&
+      (previousMode.templateId !== nextMode.templateId ||
+        JSON.stringify(previousMode.tierModelOverrides ?? null) !==
+          JSON.stringify(nextMode.tierModelOverrides ?? null)));
+
+  // Internal route/stage/review receipt persistence should not trigger a mid-run steer.
   const isPolicyMetadataOnlyUpdate =
     nextMode !== null &&
-    previousMode !== null &&
-    (nextMode.source === "model_auto" ||
-      (previousStrategy === nextStrategy &&
-        previousMode.enabled === nextMode.enabled &&
-        previousMode.templateId === nextMode.templateId &&
-        JSON.stringify(previousMode.tierModelOverrides ?? null) ===
-          JSON.stringify(nextMode.tierModelOverrides ?? null)));
+    (nextMode.source === "model_auto" || (!collaborationChanged && !reviewPolicyChanged));
   if (isPolicyMetadataOnlyUpdate) {
     const merged: ThreadCoordinatorMode = {
       ...previousMode,
       ...nextMode,
-      policyVersion: previousMode.policyVersion ?? nextMode.policyVersion ?? 1,
+      policyVersion: previousMode?.policyVersion ?? nextMode.policyVersion ?? 1,
       residentMainModelSelection:
         nextMode.residentMainModelSelection ??
-        previousMode.residentMainModelSelection ??
+        previousMode?.residentMainModelSelection ??
         thread.modelSelection,
       preferredLocale: effectiveLocale,
+      ...(nextMode.reviewReceipts === undefined && previousMode?.reviewReceipts !== undefined
+        ? { reviewReceipts: previousMode.reviewReceipts }
+        : {}),
+      ...(nextMode.reviewAttempts === undefined && previousMode?.reviewAttempts !== undefined
+        ? { reviewAttempts: previousMode.reviewAttempts }
+        : {}),
     };
     return {
       coordinatorMode: merged,
       switchReceipt: merged.switchReceipt ?? null,
       steeringInstruction: null,
+    };
+  }
+
+  // Review-policy-only edit (in ordinary chat OR coordinator mode, idle OR mid-run):
+  // persists immediately, keeps collaboration strategy and main chat model unchanged,
+  // leaves in-flight review attempts untouched, and notifies a steering-capable live run.
+  if (nextMode !== null && !collaborationChanged && reviewPolicyChanged) {
+    const policyVersion = (previousMode?.policyVersion ?? 0) + 1;
+    let deliveryKind: CoordinatorSwitchDeliveryKind;
+    let status: CoordinatorSwitchReceiptStatus;
+    let steeringInstruction: string | null = null;
+    let reason: string;
+
+    if (!isRunning) {
+      deliveryKind = "immediate";
+      status = "adopted";
+      reason = "AI Review policy saved for the next review decision.";
+    } else if (hasInProgressToolCall(activeTurnItems) || activeSteeringInterruptsTools) {
+      deliveryKind = "tool_in_progress_defer";
+      status = "pending";
+      reason =
+        "A tool call is running; the updated AI Review policy applies at the next pending review decision.";
+    } else if (supportsActiveSteering) {
+      deliveryKind = "safe_steer";
+      status = "delivered";
+      steeringInstruction = resolveAiReviewPolicySwitchInstruction({
+        planReview: nextReview.planReview,
+        deliveryReview: nextReview.deliveryReview,
+        clientLocale: effectiveLocale,
+      });
+      reason = "Delivered AI Review policy update to the active run for pending decisions.";
+    } else {
+      deliveryKind = "queued_next_stage";
+      status = "pending";
+      reason =
+        "Active session does not support mid-turn steering; updated AI Review policy applies to the next pending review decision.";
+    }
+
+    const boundTaskId =
+      nextMode.activeTaskId ?? previousMode?.activeTaskId ?? activeRun?.coordinatorTaskId ?? null;
+    const boundStageId =
+      nextMode.activeStageId ??
+      previousMode?.activeStageId ??
+      activeRun?.coordinatorStageId ??
+      null;
+    const switchReceipt: CoordinatorSwitchReceipt = {
+      policyVersion,
+      requestedStrategy: nextStrategy,
+      status,
+      deliveryKind,
+      boundTaskId,
+      boundRunId: activeRun?.id ?? null,
+      boundStageId,
+      ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+      clientLocale: effectiveLocale,
+      ...(steeringInstruction === null ? {} : { presetInstruction: steeringInstruction }),
+      reason,
+      updatedAt: nowIso,
+    };
+
+    const merged: ThreadCoordinatorMode = {
+      ...previousMode,
+      ...nextMode,
+      enabled: previousMode?.enabled ?? nextMode.enabled,
+      strategy: previousMode?.strategy ?? nextMode.strategy ?? nextStrategy,
+      templateId:
+        previousMode?.templateId ?? nextMode.templateId ?? DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      policyVersion,
+      reviewSettings: nextReview,
+      residentMainModelSelection:
+        previousMode?.residentMainModelSelection ??
+        nextMode.residentMainModelSelection ??
+        thread.modelSelection,
+      preferredLocale: effectiveLocale,
+      switchReceipt,
+      ...(previousMode?.reviewReceipts !== undefined && nextMode.reviewReceipts === undefined
+        ? { reviewReceipts: previousMode.reviewReceipts }
+        : {}),
+      ...(previousMode?.reviewAttempts !== undefined && nextMode.reviewAttempts === undefined
+        ? { reviewAttempts: previousMode.reviewAttempts }
+        : {}),
+      ...(previousMode?.latestReview !== undefined && nextMode.latestReview === undefined
+        ? { latestReview: previousMode.latestReview }
+        : {}),
+    };
+    return {
+      coordinatorMode: merged,
+      switchReceipt,
+      steeringInstruction,
     };
   }
 
@@ -559,8 +680,19 @@ export interface EvaluateCoordinatorReviewActionInput {
   readonly status: CoordinatorReviewStatus;
   readonly verdictSummary: string;
   readonly blockingFindings?: ReadonlyArray<string> | undefined;
+  readonly missingEvidence?: ReadonlyArray<string> | undefined;
   readonly reviewerModelSelection?: ModelSelection | null | undefined;
   readonly reviewRunId?: string | undefined;
+  readonly trigger?: CoordinatorReviewTrigger | undefined;
+  readonly method?: CoordinatorReviewMethod | undefined;
+  readonly artifactScope?: string | undefined;
+  readonly questionDigest?: string | undefined;
+  readonly resolvedBindingRevision?: string | undefined;
+  readonly protocolRevision?: string | undefined;
+  readonly currentArtifactFingerprint?: string | null | undefined;
+  readonly hostVerifiedRun?: boolean | undefined;
+  readonly manualHandoff?: boolean | undefined;
+  readonly manualHandoffVerifiedOrigin?: boolean | undefined;
   readonly interactionMode: ProviderInteractionMode;
   readonly forceRerun?: boolean | undefined;
   readonly now: DateTime.Utc;
@@ -569,111 +701,141 @@ export interface EvaluateCoordinatorReviewActionInput {
 export interface EvaluatedCoordinatorReviewAction {
   readonly skipped: boolean;
   readonly reused: boolean;
+  readonly stale: boolean;
   readonly effectiveMode: CoordinatorReviewMode;
+  readonly method: CoordinatorReviewMethod;
+  readonly trigger: CoordinatorReviewTrigger;
   readonly stopAfterPlanDelivery: boolean;
   readonly record: CoordinatorReviewRecord | null;
   readonly updatedMode: ThreadCoordinatorMode;
 }
 
 /**
- * Records or reuses an independent plan/delivery review outcome while honoring review mode,
- * task + artifact + policy deduplication, failure preservation, and plan-only boundaries.
+ * Records or reuses an independent plan/delivery review outcome using full-identity versioned
+ * receipts while preserving backward compatibility for legacy `latestReview`-only threads.
  */
 export function evaluateCoordinatorReviewAction(
   input: EvaluateCoordinatorReviewActionInput,
 ): EvaluatedCoordinatorReviewAction {
   const { mode, taskId, kind, artifactVersion, interactionMode, now } = input;
+  const stage = kind === "delivery" ? "delivery" : "design";
+  const trigger: CoordinatorReviewTrigger = input.trigger ?? "policy";
   const effectiveMode: CoordinatorReviewMode =
     kind === "plan"
       ? (mode.reviewSettings?.planReview ?? "auto")
       : (mode.reviewSettings?.deliveryReview ?? "auto");
-  const stopAfterPlanDelivery = kind === "plan" && interactionMode === "plan";
-  const nowIso = IsoDateTime.make(DateTime.formatIso(now));
 
-  if (effectiveMode === "off") {
-    return {
-      skipped: true,
-      reused: false,
-      effectiveMode,
-      stopAfterPlanDelivery,
-      record: null,
-      updatedMode: mode,
-    };
-  }
+  // Bridge pre-Track-3b threads that only persisted `latestReview` without `reviewReceipts`.
+  const bridgedReceipts: ReadonlyArray<CoordinatorReviewRecord> =
+    mode.reviewReceipts && mode.reviewReceipts.length > 0
+      ? mode.reviewReceipts
+      : mode.latestReview
+        ? [
+            {
+              ...mode.latestReview,
+              provenanceSource:
+                mode.latestReview.provenanceSource ??
+                (mode.latestReview.reviewRunId ||
+                (mode.latestReview.providerInstanceId && mode.latestReview.model)
+                  ? "host_provider_run"
+                  : "caller_unverified"),
+            },
+          ]
+        : [];
 
-  const concreteMode: "single_turn" | "deep" = effectiveMode === "deep" ? "deep" : "single_turn";
-  const existing = mode.latestReview;
+  // If the thread has only a legacy `latestReview` without an `identityKey`, preserve Track 2's
+  // exact legacy pass-reuse behavior while routing all new records through full-identity lookup.
+  const concreteMode: CoordinatorReviewMethod =
+    input.method ?? (effectiveMode === "deep" ? "deep" : "single_turn");
+  const existingLegacy = mode.latestReview;
   const existingHasAttributableEvidence =
-    existing !== undefined &&
-    existing !== null &&
-    ((existing.providerInstanceId !== undefined &&
-      existing.providerInstanceId !== null &&
-      existing.model !== undefined &&
-      existing.model !== null &&
-      existing.model.trim().length > 0) ||
-      (existing.reviewRunId !== undefined &&
-        existing.reviewRunId !== null &&
-        existing.reviewRunId.trim().length > 0));
-
-  // Only reuse a prior pass when task, phase, artifact identity/version, and review policy all match,
-  // attributable reviewer evidence exists, AND the incoming review is not reporting a failure/block.
+    existingLegacy !== undefined &&
+    existingLegacy !== null &&
+    ((existingLegacy.providerInstanceId !== undefined &&
+      existingLegacy.providerInstanceId !== null &&
+      existingLegacy.model !== undefined &&
+      existingLegacy.model !== null &&
+      existingLegacy.model.trim().length > 0) ||
+      (existingLegacy.reviewRunId !== undefined &&
+        existingLegacy.reviewRunId !== null &&
+        existingLegacy.reviewRunId.trim().length > 0));
   if (
     input.forceRerun !== true &&
+    trigger === "policy" &&
+    effectiveMode !== "off" &&
     input.status === "passed" &&
-    existing !== undefined &&
-    existing !== null &&
-    existing.taskId === taskId &&
-    existing.kind === kind &&
-    existing.artifactVersion === artifactVersion &&
-    existing.mode === concreteMode &&
-    existing.status === "passed" &&
+    input.questionDigest === undefined &&
+    input.resolvedBindingRevision === undefined &&
+    existingLegacy !== undefined &&
+    existingLegacy !== null &&
+    existingLegacy.identityKey === undefined &&
+    existingLegacy.taskId === taskId &&
+    existingLegacy.kind === kind &&
+    existingLegacy.artifactVersion === artifactVersion &&
+    existingLegacy.mode === concreteMode &&
+    existingLegacy.status === "passed" &&
     existingHasAttributableEvidence
   ) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(now));
     const reusedRecord: CoordinatorReviewRecord = {
-      ...existing,
-      reusedFromReviewId: existing.reviewId,
+      ...existingLegacy,
+      reusedFromReviewId: existingLegacy.reviewId,
+      originalReviewId: existingLegacy.originalReviewId ?? existingLegacy.reviewId,
       completedAt: nowIso,
     };
     return {
       skipped: false,
       reused: true,
+      stale: false,
       effectiveMode,
-      stopAfterPlanDelivery,
+      method: concreteMode,
+      trigger,
+      stopAfterPlanDelivery: kind === "plan" && interactionMode === "plan",
       record: reusedRecord,
       updatedMode: { ...mode, latestReview: reusedRecord },
     };
   }
 
-  const record: CoordinatorReviewRecord = {
-    reviewId: `review:${taskId}:${kind}:${DateTime.toEpochMillis(now)}`,
+  const outcome = recordFullIdentityReviewOutcome({
+    mode:
+      mode.reviewReceipts === undefined && bridgedReceipts.length > 0
+        ? { ...mode, reviewReceipts: [...bridgedReceipts] }
+        : mode,
     taskId,
-    kind,
-    mode: concreteMode,
-    artifactVersion,
+    stage,
+    trigger,
+    method: input.method,
+    artifactScope: input.artifactScope,
+    contentFingerprint: artifactVersion,
+    questionDigest: input.questionDigest,
+    resolvedBindingRevision: input.resolvedBindingRevision,
+    protocolRevision: input.protocolRevision,
     status: input.status,
-    verdictSummary: input.verdictSummary.trim().slice(0, 600),
-    ...(input.blockingFindings === undefined || input.blockingFindings.length === 0
-      ? {}
-      : { blockingFindings: input.blockingFindings.slice(0, 20) }),
-    ...(input.reviewerModelSelection
-      ? {
-          providerInstanceId: input.reviewerModelSelection.instanceId,
-          model: input.reviewerModelSelection.model,
-        }
-      : {}),
-    ...(input.reviewRunId !== undefined && input.reviewRunId.trim().length > 0
-      ? { reviewRunId: input.reviewRunId.trim() }
-      : {}),
-    createdAt: nowIso,
-    completedAt: nowIso,
-  };
+    verdictSummary: input.verdictSummary,
+    blockingFindings: input.blockingFindings,
+    missingEvidence: input.missingEvidence,
+    currentArtifactFingerprint: input.currentArtifactFingerprint,
+    reviewerModelSelection: input.reviewerModelSelection,
+    reviewRunId: input.reviewRunId,
+    hostVerifiedRun:
+      input.hostVerifiedRun ??
+      (input.reviewRunId !== undefined || input.reviewerModelSelection !== undefined),
+    manualHandoff: input.manualHandoff,
+    manualHandoffVerifiedOrigin: input.manualHandoffVerifiedOrigin,
+    interactionMode,
+    forceRerun: input.forceRerun,
+    now,
+  });
 
   return {
-    skipped: false,
-    reused: false,
-    effectiveMode,
-    stopAfterPlanDelivery,
-    record,
-    updatedMode: { ...mode, latestReview: record },
+    skipped: outcome.skipped,
+    reused: outcome.reused,
+    stale: outcome.stale,
+    effectiveMode: outcome.effectivePolicy,
+    method: outcome.method,
+    trigger: outcome.trigger,
+    stopAfterPlanDelivery: outcome.stopAfterPlanDelivery,
+    record: outcome.record,
+    updatedMode: outcome.updatedMode,
   };
 }
