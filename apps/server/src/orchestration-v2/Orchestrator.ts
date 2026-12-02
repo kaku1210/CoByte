@@ -11,6 +11,7 @@ import {
   buildCoordinatorRunMetadata,
   buildInitialAttemptTargetFields,
   evaluateCoordinatorModeSwitch,
+  isModelRelayReturnToMainRun,
   markCoordinatorSwitchAdopted,
 } from "./coordinatorRouting.ts";
 import {
@@ -3397,12 +3398,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           strategy: needsFullContext ? "full_thread_summary" : "delta_context",
         });
       }
+      const isQueuedModelRelayReturn = isModelRelayReturnToMainRun(queuedRun);
+      const queuedCoveredRunIdSet = new Set(coveredRuns.map((run) => run.id));
+      const queuedEarlyConstraintRun =
+        isQueuedModelRelayReturn && !needsFullContext
+          ? projection.runs.find(
+              (run) =>
+                isHandoffSourceRun(run) &&
+                run.ordinal >= contextBoundary &&
+                !queuedCoveredRunIdSet.has(run.id),
+            )
+          : undefined;
+      const queuedEarlyConstraintItems =
+        queuedEarlyConstraintRun === undefined
+          ? undefined
+          : (yield* readHandoffItems(threadId, [queuedEarlyConstraintRun.id])).filter(
+              (item) => item.type === "user_message" || item.type === "proposed_plan",
+            );
       const handoff =
         transferId === null || latestHandoffRun === undefined
           ? null
           : yield* contextHandoffService
               .prepareProviderHandoff({
                 threadId,
+                threadTitle: projection.thread.title,
+                projectId: projection.thread.projectId,
+                cwd: projection.thread.worktreePath,
+                coordinatorMode: projection.thread.coordinatorMode,
+                isModelRelayReturn: isQueuedModelRelayReturn,
+                ...(queuedEarlyConstraintItems === undefined
+                  ? {}
+                  : { earlyConstraintItems: queuedEarlyConstraintItems }),
                 targetRunId: queuedRun.id,
                 transferId,
                 fromProviderThreadIds: Array.from(
@@ -11044,12 +11070,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }
+    const isDirectModelRelayReturn = isModelRelayReturnToMainRun(command);
+    const directCoveredRunIdSet = new Set(providerSwitchCoveredRuns.map((run) => run.id));
+    const directEarlyConstraintRun =
+      isDirectModelRelayReturn && !providerSwitchNeedsFullContext
+        ? projection.runs.find(
+            (run) =>
+              isHandoffSourceRun(run) &&
+              run.ordinal >= contextBoundary &&
+              !directCoveredRunIdSet.has(run.id),
+          )
+        : undefined;
+    const directEarlyConstraintItems =
+      directEarlyConstraintRun === undefined
+        ? undefined
+        : (yield* readHandoffItems(command.threadId, [directEarlyConstraintRun.id])).filter(
+            (item) => item.type === "user_message" || item.type === "proposed_plan",
+          );
     const providerSwitchHandoff =
       providerSwitchTransferId === null || latestHandoffRun === undefined
         ? null
         : yield* contextHandoffService
             .prepareProviderHandoff({
               threadId: command.threadId,
+              threadTitle: projection.thread.title,
+              projectId: projection.thread.projectId,
+              cwd: projection.thread.worktreePath,
+              coordinatorMode: projection.thread.coordinatorMode,
+              isModelRelayReturn: isDirectModelRelayReturn,
+              ...(directEarlyConstraintItems === undefined
+                ? {}
+                : { earlyConstraintItems: directEarlyConstraintItems }),
               targetRunId: runId,
               transferId: providerSwitchTransferId,
               fromProviderThreadIds: Array.from(

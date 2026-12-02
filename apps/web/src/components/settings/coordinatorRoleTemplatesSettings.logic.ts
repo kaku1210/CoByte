@@ -18,6 +18,12 @@ import type { CoordinatorResolutionSettingsSlice } from "@cobyte/shared/coordina
 import { createModelSelection } from "@cobyte/shared/model";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { msg } from "gt-react";
+
+import {
+  EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
+  parseExternalCompactionInteger,
+} from "./providerExternalCompaction.logic";
 
 const decodeTemplateId = Schema.decodeUnknownOption(CoordinatorRoleTemplateId);
 const decodeTemplateConfig = Schema.decodeUnknownOption(CoordinatorRoleTemplateConfig);
@@ -33,6 +39,7 @@ export interface CoordinatorRoleTemplateDraft {
   readonly delegationStrategy: CoordinatorDelegationStrategy;
   readonly instructions: string;
   readonly tierModels: CoordinatorTierModelSelections;
+  readonly externalCompactionTriggerTokensInput: string;
 }
 
 export function isBuiltInTemplateCustomized(
@@ -91,6 +98,7 @@ export function createEmptyCoordinatorTemplateDraft(
     delegationStrategy: BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG.delegationStrategy,
     instructions: "",
     tierModels: { ...DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS },
+    externalCompactionTriggerTokensInput: "",
   };
 }
 
@@ -112,6 +120,11 @@ export function createEditCoordinatorTemplateDraft(
       L1: template.tierModels.L1,
       L2: template.tierModels.L2,
     },
+    externalCompactionTriggerTokensInput:
+      template.externalCompactionTriggerTokens !== undefined &&
+      template.externalCompactionTriggerTokens !== null
+        ? String(template.externalCompactionTriggerTokens)
+        : "",
   };
 }
 
@@ -147,6 +160,23 @@ export function validateCoordinatorTemplateDraft(
       return { ok: false, error: `Template ID "${id}" already exists.` };
     }
   }
+  const trimmedCompactionTrigger = draft.externalCompactionTriggerTokensInput.trim();
+  let externalCompactionTriggerTokens: number | null = null;
+  if (trimmedCompactionTrigger.length > 0) {
+    const parsedTrigger = parseExternalCompactionInteger(
+      trimmedCompactionTrigger,
+      EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
+    );
+    if (!parsedTrigger.ok) {
+      return {
+        ok: false,
+        error: msg(
+          "External compaction trigger override must be a whole number between 10,000 and 1,000,000.",
+        ),
+      };
+    }
+    externalCompactionTriggerTokens = parsedTrigger.value;
+  }
   const decodedConfig = decodeTemplateConfig({
     name: trimmedName,
     description: draft.description.trim(),
@@ -155,6 +185,7 @@ export function validateCoordinatorTemplateDraft(
     preferDelegation: draft.preferDelegation,
     delegationStrategy: draft.delegationStrategy,
     instructions: draft.instructions.trim(),
+    externalCompactionTriggerTokens,
   });
   if (Option.isNone(decodedConfig)) {
     return {
@@ -206,6 +237,13 @@ export function buildDraftCoordinatorPreviewSettings(
   const previewId = Option.isSome(decodedId)
     ? decodedId.value
     : CoordinatorRoleTemplateId.make("__draft_preview__");
+  const parsedPreviewTrigger =
+    draft.externalCompactionTriggerTokensInput.trim().length > 0
+      ? parseExternalCompactionInteger(
+          draft.externalCompactionTriggerTokensInput,
+          EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
+        )
+      : null;
   const config: CoordinatorRoleTemplateConfig = {
     name: draft.name.trim() || "Untitled template",
     description: draft.description.trim(),
@@ -214,6 +252,7 @@ export function buildDraftCoordinatorPreviewSettings(
     preferDelegation: draft.preferDelegation,
     delegationStrategy: draft.delegationStrategy,
     instructions: draft.instructions.trim(),
+    externalCompactionTriggerTokens: parsedPreviewTrigger?.ok ? parsedPreviewTrigger.value : null,
   };
   return {
     templateId: previewId,

@@ -27,6 +27,9 @@ export type {
   BranchNameGenerationResult,
   CommitMessageGenerationInput,
   CommitMessageGenerationResult,
+  ContinuationSummaryGenerationInput,
+  ContinuationSummaryGenerationResult,
+  ContinuationSummaryReason,
   PrContentGenerationInput,
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
@@ -50,6 +53,7 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateSubtaskSummary"
+  | "generateContinuationSummary"
   | "generateTranscriptionPostProcessing";
 
 const resolveInstance = (
@@ -237,6 +241,83 @@ export const make = Effect.gen(function* () {
         (service, modelSelection) => service.generateSubtaskSummary({ ...input, modelSelection }),
       );
     }),
+    // Never silently fall back to another provider (which could be an expensive pay-per-token channel).
+    generateContinuationSummary: Effect.fn("TextGeneration.generateContinuationSummary")(
+      function* (input) {
+        const selection = input.modelSelection;
+        const textGenerator = yield* textGenerators.runner(selection.instanceId);
+        if (textGenerator !== undefined) {
+          return yield* TextGenerationOperations.fromRunner(
+            "TextGenerator",
+            textGenerator,
+          ).generateContinuationSummary(input);
+        }
+        const instance = yield* registry.getInstance(selection.instanceId);
+        if (instance === undefined) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `External compaction target '${selection.instanceId}' is not registered.`,
+          });
+        }
+        const snapshot = yield* instance.snapshot.getSnapshot;
+        if (!snapshot.enabled) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `External compaction target '${selection.instanceId}' is disabled.`,
+          });
+        }
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        if (
+          settings !== null &&
+          input.projectId != null &&
+          !resolveProjectProviderInstanceEnabled(settings, input.projectId, selection.instanceId)
+        ) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `External compaction target '${selection.instanceId}' is disabled for this project.`,
+          });
+        }
+        if (!snapshot.installed || snapshot.auth.status === "unauthenticated") {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `External compaction target '${selection.instanceId}' is not installed or authenticated.`,
+          });
+        }
+        if (snapshot.status === "error" || !isProviderAvailable(snapshot)) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail:
+              snapshot.message ??
+              snapshot.unavailableReason ??
+              `External compaction target '${selection.instanceId}' is currently unavailable.`,
+          });
+        }
+        if (!isProviderTextGenerationCapable(snapshot)) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `External compaction target '${selection.instanceId}' does not support text generation.`,
+          });
+        }
+        const modelInfo = snapshot.models.find((candidate) => candidate.slug === selection.model);
+        if (modelInfo?.supportsTextGeneration === false) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `Model '${selection.model}' on '${selection.instanceId}' does not support text generation.`,
+          });
+        }
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        if (exhaustedUsageWindow(snapshot, now, selection.model)) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `External compaction target '${selection.instanceId}/${selection.model}' has exhausted its usage window.`,
+          });
+        }
+        return yield* installationGate.execute(
+          selection.instanceId,
+          instance.textGeneration.generateContinuationSummary(input),
+        );
+      },
+    ),
     generateTranscriptionPostProcessing: Effect.fn(
       "TextGeneration.generateTranscriptionPostProcessing",
     )(function (input) {

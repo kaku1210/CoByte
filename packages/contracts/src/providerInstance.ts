@@ -2,25 +2,19 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProviderExternalCompactionSettings } from "./externalCompaction.ts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  defaultInstanceIdForDriver,
+  isProviderDriverKind,
+} from "./providerIds.ts";
 import { SecretReference } from "./secretReference.ts";
 
-const PROVIDER_SLUG_MAX_CHARS = 64;
-const PROVIDER_SLUG_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+export { ProviderDriverKind, ProviderInstanceId, defaultInstanceIdForDriver, isProviderDriverKind };
+
 const ENVIRONMENT_VARIABLE_NAME_MAX_CHARS = 128;
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-
-const slugSchema = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(PROVIDER_SLUG_MAX_CHARS),
-  Schema.isPattern(PROVIDER_SLUG_PATTERN),
-);
-
-export const ProviderDriverKind = slugSchema.pipe(Schema.brand("ProviderDriverKind"));
-export type ProviderDriverKind = typeof ProviderDriverKind.Type;
-
-export const isProviderDriverKind = Schema.is(ProviderDriverKind);
-
-export const ProviderInstanceId = slugSchema.pipe(Schema.brand("ProviderInstanceId"));
-export type ProviderInstanceId = typeof ProviderInstanceId.Type;
 
 export const ProviderInstanceEnvironmentVariableName = TrimmedNonEmptyString.check(
   Schema.isMaxLength(ENVIRONMENT_VARIABLE_NAME_MAX_CHARS),
@@ -79,6 +73,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   config: Schema.optionalKey(Schema.Unknown),
+  externalCompaction: Schema.optionalKey(ProviderExternalCompactionSettings),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
 
@@ -102,7 +97,3 @@ export type ProviderInstanceMutation = typeof ProviderInstanceMutation.Type;
 
 export const ProviderInstanceConfigMap = Schema.Record(ProviderInstanceId, ProviderInstanceConfig);
 export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
-
-/** Driver-kind ids keep stored selections routable without migration. */
-export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
-  ProviderInstanceId.make(driver);

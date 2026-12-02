@@ -24,6 +24,7 @@ import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalo
 import { isMuseUsageLimitFailure } from "./usageLimits.ts";
 import type { ProviderTextGeneration } from "@cobyte/provider-core/server/textGeneration";
 import {
+  generatedContinuationSummary,
   generatedSubtaskSummary,
   generatedThreadTitle,
   investigationUnsupported,
@@ -33,6 +34,7 @@ import { ThreadPromptSuggestionResult } from "@cobyte/contracts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildContinuationSummaryPrompt,
   buildPrContentPrompt,
   buildSubtaskSummaryPrompt,
   buildThreadTitlePrompt,
@@ -416,6 +418,23 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     });
     return yield* generatedSubtaskSummary(generated);
   });
+  const generateContinuationSummary: ProviderTextGeneration["generateContinuationSummary"] =
+    Effect.fn("MuseTextGeneration.generateContinuationSummary")(function* (input) {
+      const generated = yield* runMuseJson({
+        operation: "generateContinuationSummary",
+        ...buildContinuationSummaryPrompt({
+          threadId: input.threadId,
+          threadTitle: input.threadTitle,
+          reason: input.reason,
+          coveredRunOrdinals: input.coveredRunOrdinals,
+          conversationTranscript: input.conversationTranscript,
+          additionalContext: input.additionalContext,
+          summaryMaxTokens: input.summaryMaxTokens,
+        }),
+        modelSelection: input.modelSelection,
+      });
+      return yield* generatedContinuationSummary(generated);
+    });
   const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
     "MuseTextGeneration.generatePromptSuggestion",
   )(function (input) {
@@ -433,6 +452,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateSubtaskSummary,
+    generateContinuationSummary,
     generateTranscriptionPostProcessing,
     generatePromptSuggestion,
   } satisfies ProviderTextGeneration;

@@ -100,6 +100,7 @@ import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
+import { ProviderExternalCompactionSection } from "./ProviderExternalCompactionSection";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
@@ -1018,6 +1019,25 @@ export function EnvironmentProviderSettings({
         modelPreferences={settings.providerModelPreferences?.[row.instanceId]}
         favorites={favorites}
         actions={actions}
+        externalCompaction={
+          mode === "editor" ? (
+            <ProviderExternalCompactionSection
+              instanceId={row.instanceId}
+              instance={row.explicitInstance ?? { driver: row.driver }}
+              environmentId={environmentId}
+              settings={settings}
+              serverProviders={serverProviders}
+              readOnly={readOnly}
+              onChange={(nextExternalCompaction) => {
+                const currentInstance = row.explicitInstance ?? { driver: row.driver };
+                void actions.updateInstance(row.instanceId, currentInstance, {
+                  ...currentInstance,
+                  externalCompaction: nextExternalCompaction,
+                });
+              }}
+            />
+          ) : undefined
+        }
       />
     );
   };
@@ -1307,6 +1327,7 @@ function ProviderInstanceRow({
   modelPreferences,
   favorites,
   actions,
+  externalCompaction,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
@@ -1329,6 +1350,7 @@ function ProviderInstanceRow({
     | undefined;
   readonly favorites: UnifiedSettings["favorites"];
   readonly actions: ProviderInstanceRowActions;
+  readonly externalCompaction?: ReactNode;
 }) {
   const gt = useGT();
   const allProjects = useProjects();
@@ -1395,6 +1417,7 @@ function ProviderInstanceRow({
         ) : undefined
       }
       canWriteSettings={canWriteSettings}
+      externalCompaction={externalCompaction}
       setup={
         mode === "editor" && driver === "antigravity" ? (
           <ProviderSetupSection

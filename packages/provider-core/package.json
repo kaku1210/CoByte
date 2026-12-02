@@ -39,6 +39,10 @@
       "types": "./src/server/errors.ts",
       "import": "./src/server/errors.ts"
     },
+    "./server/externalCompaction": {
+      "types": "./src/server/externalCompaction.ts",
+      "import": "./src/server/externalCompaction.ts"
+    },
     "./server/failure": {
       "types": "./src/server/failure.ts",
       "import": "./src/server/failure.ts"

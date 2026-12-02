@@ -1,0 +1,1291 @@
+import {
+  CheckpointScopeId,
+  ContextHandoffId,
+  ContextTransferId,
+  CoordinatorRoleTemplateId,
+  DEFAULT_SERVER_SETTINGS,
+  EventId,
+  MessageId,
+  NodeId,
+  OrchestrationV2DomainEvent,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
+  RunId,
+  TextGenerationError,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+  type ServerSettings as ServerSettingsContract,
+} from "@cobyte/contracts";
+import * as IdAllocator from "@cobyte/provider-core/server/IdAllocator";
+import type { ContinuationSummaryGenerationInput } from "@cobyte/provider-core/server/textGeneration";
+import { it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect, vi } from "vite-plus/test";
+
+import * as ServerConfig from "../config.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as ContextHandoffService from "./ContextHandoffService.ts";
+import { isModelRelayReturnToMainRun } from "./coordinatorRouting.ts";
+import * as EventSink from "./EventSink.ts";
+import {
+  evaluateTurnBoundaryExternalCompaction,
+  EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
+  isExternalContinuationSummaryHandoff,
+  shouldUseExternalSummaryForProviderHandoff,
+} from "./ExternalCompaction.ts";
+import * as IdleCompactionService from "./IdleCompactionService.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+import * as RunExecutionService from "./RunExecutionService.ts";
+import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+
+const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
+
+const NOW_MS = Date.parse("2026-10-20T12:00:00.000Z");
+const at = (offsetMs = 0) => DateTime.makeUnsafe(NOW_MS + offsetMs);
+
+const FABLE_ID = ProviderInstanceId.make("claudeAgent_fableai");
+const NEON_ID = ProviderInstanceId.make("antigravity_gemini_ultra_endto1217");
+const NEON_SELECTION = { instanceId: NEON_ID, model: "gemini-4-neon" };
+const FABLE_SELECTION = { instanceId: FABLE_ID, model: "claude-fable-5-2" };
+const COORDINATOR_TEMPLATE_ID = CoordinatorRoleTemplateId.make("fable-coordinator");
+
+function makeFableSettings(overrides?: {
+  readonly enabled?: boolean;
+  readonly triggerContextTokens?: number;
+  readonly rawToolOutputRecentTurns?: number;
+  readonly modelSelection?: typeof NEON_SELECTION | null;
+  readonly summaryMaxTokens?: number;
+  readonly templateTriggerOverride?: number | null;
+  readonly idleCompaction?: ServerSettingsContract["idleCompaction"];
+}): ServerSettingsContract {
+  return {
+    ...DEFAULT_SERVER_SETTINGS,
+    ...(overrides?.idleCompaction !== undefined
+      ? { idleCompaction: overrides.idleCompaction }
+      : {}),
+    providerInstances: {
+      [FABLE_ID]: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        externalCompaction: {
+          enabled: overrides?.enabled ?? true,
+          triggerContextTokens: overrides?.triggerContextTokens ?? 85_000,
+          rawToolOutputRecentTurns: overrides?.rawToolOutputRecentTurns ?? 2,
+          modelSelection:
+            overrides?.modelSelection !== undefined ? overrides.modelSelection : NEON_SELECTION,
+          summaryMaxTokens: overrides?.summaryMaxTokens ?? 36_000,
+        },
+      },
+    },
+    coordinatorRoleTemplates: {
+      [COORDINATOR_TEMPLATE_ID]: {
+        name: "Fable Coordinator",
+        description: "Trigger earlier in coordinator mode",
+        mode: "code",
+        tierModels: { L0: null, L1: null, L2: null },
+        preferDelegation: true,
+        delegationStrategy: "tiered",
+        instructions: "",
+        externalCompactionTriggerTokens:
+          overrides?.templateTriggerOverride !== undefined
+            ? overrides.templateTriggerOverride
+            : 65_000,
+      },
+    },
+  };
+}
+
+function makeUserItem(input: {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly ordinal: number;
+  readonly text: string;
+}): OrchestrationV2TurnItem {
+  return {
+    id: TurnItemId.make(`item:user-${input.runId}-${input.ordinal}`),
+    threadId: input.threadId,
+    runId: input.runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: input.ordinal,
+    status: "completed",
+    title: null,
+    startedAt: at(),
+    completedAt: at(),
+    updatedAt: at(),
+    type: "user_message",
+    messageId: MessageId.make(`msg:${input.runId}-${input.ordinal}`),
+    text: input.text,
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+    inputIntent: "turn_start",
+  };
+}
+
+function makeCommandItem(input: {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly ordinal: number;
+  readonly command: string;
+  readonly output: string;
+}): OrchestrationV2TurnItem {
+  return {
+    id: TurnItemId.make(`item:cmd-${input.runId}-${input.ordinal}`),
+    threadId: input.threadId,
+    runId: input.runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: input.ordinal,
+    status: "completed",
+    title: null,
+    startedAt: at(),
+    completedAt: at(),
+    updatedAt: at(),
+    type: "command_execution",
+    input: input.command,
+    output: input.output,
+    exitCode: 0,
+  };
+}
+
+describe("ExternalCompaction decision policy and relay routing", () => {
+  it("evaluates turn-boundary threshold for ordinary chat, coordinator override, skips, and misconfiguration", () => {
+    const settings = makeFableSettings();
+    const threadId = ThreadId.make("thread:decision");
+    const run = {
+      id: RunId.make("run:4"),
+      ordinal: 4,
+      freshContext: undefined,
+      providerInstanceId: FABLE_ID,
+      modelSelection: FABLE_SELECTION,
+    };
+    const providerThread = {
+      id: ProviderThreadId.make("pt:1"),
+      providerInstanceId: FABLE_ID,
+      nativeThreadRef: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        nativeId: "native-1",
+        strength: "strong" as const,
+      },
+      contextUsage: { usedTokens: 70_000, updatedAt: DateTime.formatIso(at()) },
+    };
+
+    // Ordinary chat at 70k is below provider's 85k threshold.
+    expect(
+      evaluateTurnBoundaryExternalCompaction({
+        settings,
+        thread: { id: threadId, coordinatorMode: null },
+        run,
+        providerThread,
+        usedTokens: 70_000,
+        isSlashCommand: false,
+        isNativeFork: false,
+        hasPendingNativeBackgroundWork: false,
+      }).action,
+    ).toBe("skip");
+
+    // Ordinary chat at 85k triggers compaction.
+    const ordinaryCompact = evaluateTurnBoundaryExternalCompaction({
+      settings,
+      thread: { id: threadId, coordinatorMode: null },
+      run,
+      providerThread,
+      usedTokens: 85_000,
+      isSlashCommand: false,
+      isNativeFork: false,
+      hasPendingNativeBackgroundWork: false,
+    });
+    expect(ordinaryCompact.action).toBe("compact");
+    expect(ordinaryCompact.policy.triggerSource).toBe("provider_instance");
+
+    // Coordinator mode with 65k override triggers at 66k!
+    const coordinatorCompact = evaluateTurnBoundaryExternalCompaction({
+      settings,
+      thread: {
+        id: threadId,
+        coordinatorMode: {
+          enabled: true,
+          templateId: COORDINATOR_TEMPLATE_ID,
+        },
+      },
+      run,
+      providerThread,
+      usedTokens: 66_000,
+      isSlashCommand: false,
+      isNativeFork: false,
+      hasPendingNativeBackgroundWork: false,
+    });
+    expect(coordinatorCompact.action).toBe("compact");
+    expect(coordinatorCompact.policy.triggerSource).toBe("coordinator_template");
+    expect(coordinatorCompact.policy.triggerContextTokens).toBe(65_000);
+
+    // Skips slash commands, freshContext, and pending native background work.
+    expect(
+      evaluateTurnBoundaryExternalCompaction({
+        settings,
+        thread: { id: threadId, coordinatorMode: null },
+        run,
+        providerThread,
+        usedTokens: 95_000,
+        isSlashCommand: true,
+        isNativeFork: false,
+        hasPendingNativeBackgroundWork: false,
+      }),
+    ).toMatchObject({ action: "skip", reason: "slash_command" });
+
+    expect(
+      evaluateTurnBoundaryExternalCompaction({
+        settings,
+        thread: { id: threadId, coordinatorMode: null },
+        run: { ...run, freshContext: true },
+        providerThread,
+        usedTokens: 95_000,
+        isSlashCommand: false,
+        isNativeFork: false,
+        hasPendingNativeBackgroundWork: false,
+      }),
+    ).toMatchObject({ action: "skip", reason: "fresh_context" });
+
+    expect(
+      evaluateTurnBoundaryExternalCompaction({
+        settings,
+        thread: { id: threadId, coordinatorMode: null },
+        run,
+        providerThread,
+        usedTokens: 95_000,
+        isSlashCommand: false,
+        isNativeFork: false,
+        hasPendingNativeBackgroundWork: true,
+      }),
+    ).toMatchObject({ action: "skip", reason: "pending_background_work" });
+
+    // Enabled without a summarizer model reports observable misconfiguration instead of crashing.
+    expect(
+      evaluateTurnBoundaryExternalCompaction({
+        settings: makeFableSettings({ modelSelection: null }),
+        thread: { id: threadId, coordinatorMode: null },
+        run,
+        providerThread,
+        usedTokens: 90_000,
+        isSlashCommand: false,
+        isNativeFork: false,
+        hasPendingNativeBackgroundWork: false,
+      }),
+    ).toMatchObject({ action: "misconfigured", reason: "missing_model_selection" });
+  });
+
+  it("identifies model_relay return-to-main runs and routes provider handoffs through external summary", () => {
+    expect(
+      isModelRelayReturnToMainRun({
+        coordinatorStepKind: "verify",
+        coordinatorRoute: "model_relay",
+      }),
+    ).toBe(true);
+    expect(
+      isModelRelayReturnToMainRun({
+        coordinatorStepKind: "verify",
+        coordinatorRoute: "split_and_relay",
+      }),
+    ).toBe(true);
+    expect(
+      isModelRelayReturnToMainRun({
+        coordinatorStepKind: "relay",
+        coordinatorRoute: "model_relay",
+      }),
+    ).toBe(false);
+
+    const enabledPolicy = {
+      enabled: true,
+      triggerContextTokens: 85_000,
+      triggerSource: "provider_instance" as const,
+      providerTriggerContextTokens: 85_000,
+      templateTriggerOverrideTokens: null,
+      rawToolOutputRecentTurns: 3,
+      modelSelection: NEON_SELECTION,
+      summaryMaxTokens: 36_000,
+    };
+
+    expect(
+      shouldUseExternalSummaryForProviderHandoff({
+        policy: enabledPolicy,
+        isModelRelayReturn: true,
+        rawHistoryBytes: 2_000,
+        portableBudgetBytes: 64_000,
+      }),
+    ).toEqual({ useExternalSummary: true, summaryReason: "model_relay_return" });
+
+    expect(
+      shouldUseExternalSummaryForProviderHandoff({
+        policy: enabledPolicy,
+        isModelRelayReturn: false,
+        rawHistoryBytes: 90_000,
+        portableBudgetBytes: 64_000,
+      }),
+    ).toEqual({ useExternalSummary: true, summaryReason: "provider_handoff" });
+
+    expect(
+      shouldUseExternalSummaryForProviderHandoff({
+        policy: enabledPolicy,
+        isModelRelayReturn: false,
+        rawHistoryBytes: 10_000,
+        portableBudgetBytes: 64_000,
+      }),
+    ).toEqual({ useExternalSummary: false, reason: "fits_portable_budget" });
+  });
+});
+
+describe("IdleCompactionService interaction with external compaction", () => {
+  it.effect(
+    "skips Claude before-cache-expires self-/compact when externalCompaction is enabled",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const threadId = ThreadId.make("thread:fable-idle");
+        const runId = RunId.make("run:fable-1");
+        const providerThreadId = ProviderThreadId.make("pt:fable-1");
+        const messageId = MessageId.make("msg:fable-1");
+        const nodeId = NodeId.make("node:fable-1");
+        const data: OrchestrationV2ThreadProjection = {
+          thread: {
+            id: threadId,
+            projectId: ProjectId.make("project:1"),
+            title: "Fable long chat",
+            createdBy: "user",
+            creationSource: "web",
+            providerInstanceId: FABLE_ID,
+            modelSelection: FABLE_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThreadId,
+            lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+            forkedFrom: null,
+            createdAt: at(-60_000),
+            updatedAt: at(),
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: at(),
+            deletedAt: null,
+          },
+          runs: [
+            {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: FABLE_ID,
+              modelSelection: FABLE_SELECTION,
+              providerThreadId,
+              userMessageId: messageId,
+              rootNodeId: nodeId,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: at(-60_000),
+              startedAt: at(-60_000),
+              completedAt: at(),
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          ],
+          messages: [
+            {
+              id: messageId,
+              threadId,
+              runId,
+              nodeId,
+              role: "user",
+              text: "Keep working",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: at(-60_000),
+              updatedAt: at(-60_000),
+            },
+          ],
+          providerThreads: [
+            {
+              id: providerThreadId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: FABLE_ID,
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: nodeId,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              pendingBackgroundTasks: [],
+              createdAt: at(-60_000),
+              updatedAt: at(),
+            },
+          ],
+          providerTurns: [
+            {
+              id: ProviderTurnId.make("turn:fable-1"),
+              providerThreadId,
+              nodeId,
+              runAttemptId: null,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "completed",
+              startedAt: at(-60_000),
+              completedAt: at(),
+              tokenUsage: {
+                usedTokens: 250_000,
+                promptCacheExpiresAt: DateTime.formatIso(at(2 * 60_000)),
+                updatedAt: DateTime.formatIso(at()),
+              },
+            },
+          ],
+          runtimeRequests: [],
+          turnItems: [],
+          contextTransfers: [],
+          attempts: [],
+          nodes: [],
+          subagents: [],
+          providerSessions: [],
+          plans: [],
+          checkpointScopes: [],
+          checkpoints: [],
+          contextHandoffs: [],
+          visibleTurnItems: [],
+          updatedAt: at(),
+        };
+
+        let dispatches = 0;
+        const done = yield* Deferred.make<void>();
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (...args) => {
+              end(...args);
+              if (span.name === "IdleCompactionService.compactWhenDue") {
+                Deferred.doneUnsafe(done, Effect.void);
+              }
+            };
+            return span;
+          },
+        });
+
+        const deps = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.make({
+              id: EventId.make("evt:fable-done"),
+              type: "run.updated",
+              threadId,
+              runId,
+              occurredAt: at(),
+              payload: data.runs[0]!,
+            }),
+            dispatch: () =>
+              Effect.sync(() => {
+                dispatches += 1;
+                return { sequence: 1, storedEvents: [] };
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThread: () => Effect.succeed(data.thread),
+            getThreadRecords: () => Effect.succeed(data),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed(
+              makeFableSettings({ enabled: true, idleCompaction: "beforeCacheExpires" }),
+            ),
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* IdleCompactionService.make;
+          yield* service.start();
+          yield* Deferred.await(done);
+        }).pipe(Effect.provide(deps), Effect.withTracer(tracer));
+
+        expect(dispatches).toBe(0);
+      }),
+  );
+});
+
+describe("ContextHandoffService external compaction and model_relay return", () => {
+  it.effect(
+    "uses external 4-section structured summary with early constraint items on model_relay return",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:relay-return");
+        const receivedInputs: ContinuationSummaryGenerationInput[] = [];
+        const verboseOutput = Array.from(
+          { length: 30 },
+          (_, i) => `tool-line-${i + 1}: ${"verbose-output-text ".repeat(3)}`,
+        ).join("\n");
+
+        const earlyConstraint = makeUserItem({
+          threadId,
+          runId: RunId.make("run:1"),
+          ordinal: 1,
+          text: "EARLY HARD CONSTRAINT: Keep public API 100% backward compatible.",
+        });
+        const relayTurnItems = [
+          makeUserItem({
+            threadId,
+            runId: RunId.make("run:2"),
+            ordinal: 2,
+            text: "Implement stage 1 on worker model",
+          }),
+          makeCommandItem({
+            threadId,
+            runId: RunId.make("run:2"),
+            ordinal: 3,
+            command: "pnpm test",
+            output: verboseOutput,
+          }),
+          makeUserItem({
+            threadId,
+            runId: RunId.make("run:3"),
+            ordinal: 4,
+            text: "Apply fix on worker model",
+          }),
+          makeCommandItem({
+            threadId,
+            runId: RunId.make("run:3"),
+            ordinal: 5,
+            command: "pnpm typecheck",
+            output: verboseOutput,
+          }),
+          makeUserItem({
+            threadId,
+            runId: RunId.make("run:4"),
+            ordinal: 6,
+            text: "Final worker check before returning to main",
+          }),
+          makeCommandItem({
+            threadId,
+            runId: RunId.make("run:4"),
+            ordinal: 7,
+            command: "git status",
+            output: verboseOutput,
+          }),
+        ];
+
+        const testLayer = ContextHandoffService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              ServerSettings.layerTest(makeFableSettings({ rawToolOutputRecentTurns: 1 })),
+              Layer.mock(TextGeneration.TextGeneration)({
+                generateContinuationSummary: (input) =>
+                  Effect.sync(() => {
+                    receivedInputs.push(input);
+                    return {
+                      goalAndHardConstraints:
+                        "Keep public API 100% backward compatible while completing Task 4.",
+                      completedChangesAndFiles: "Worker updated server services.",
+                      openIssuesAndVerification: "Main model verification pending.",
+                      nextConcreteSteps: "Review worker diff and run tests.",
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+
+        const handoff = yield* Effect.gen(function* () {
+          const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+          return yield* service.prepareProviderHandoff({
+            threadId,
+            threadTitle: "Relay return test",
+            cwd: "/repo",
+            isModelRelayReturn: true,
+            earlyConstraintItems: [earlyConstraint],
+            targetRunId: RunId.make("run:5"),
+            transferId: ContextTransferId.make("transfer:relay-1"),
+            fromProviderThreadIds: [ProviderThreadId.make("pt:worker")],
+            toProviderThreadId: ProviderThreadId.make("pt:main"),
+            fromProviderInstanceId: NEON_ID,
+            toProviderInstanceId: FABLE_ID,
+            coveredRunOrdinals: { from: 2, to: 4 },
+            strategy: "delta_since_target_last_seen",
+            items: relayTurnItems,
+            createdAt: at(),
+          });
+        }).pipe(Effect.provide(testLayer));
+
+        expect(receivedInputs).toHaveLength(1);
+        expect(receivedInputs[0]!.reason).toBe("model_relay_return");
+        expect(receivedInputs[0]!.modelSelection).toEqual(NEON_SELECTION);
+        // Early hard constraint from run 1 was preserved in summarizer input!
+        expect(receivedInputs[0]!.conversationTranscript).toContain(
+          "EARLY HARD CONSTRAINT: Keep public API 100% backward compatible.",
+        );
+        // Older worker tool outputs (runs 2 & 3) were folded while latest turn (run 4) stayed raw!
+        expect(receivedInputs[0]!.conversationTranscript).toContain("[Folded command output");
+        expect(isExternalContinuationSummaryHandoff(handoff)).toBe(true);
+        expect(handoff.history?.messages[0]?.kind).toBe(EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND);
+        expect(handoff.summaryText).toContain("## 1. Goal & Hard Constraints");
+        expect(handoff.summaryText).toContain("## 4. Next Concrete Steps");
+        expect(handoff.createdByProviderInstanceId).toBe(NEON_ID);
+      }),
+  );
+
+  it.effect(
+    "degrades gracefully to folded portable handoff when external summarizer fails on provider handoff",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:relay-fallback");
+        const verboseOutput = Array.from(
+          { length: 30 },
+          (_, i) => `log-${i + 1}: ${"payload ".repeat(6)}`,
+        ).join("\n");
+
+        const testLayer = ContextHandoffService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              ServerSettings.layerTest(makeFableSettings({ rawToolOutputRecentTurns: 1 })),
+              Layer.mock(TextGeneration.TextGeneration)({
+                generateContinuationSummary: () =>
+                  Effect.fail(
+                    new TextGenerationError({
+                      operation: "generateContinuationSummary",
+                      detail: "External summarizer timed out",
+                    }),
+                  ),
+              }),
+            ),
+          ),
+        );
+
+        const handoff = yield* Effect.gen(function* () {
+          const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+          return yield* service.prepareProviderHandoff({
+            threadId,
+            threadTitle: "Relay fallback test",
+            cwd: "/repo",
+            isModelRelayReturn: true,
+            targetRunId: RunId.make("run:4"),
+            transferId: ContextTransferId.make("transfer:relay-fallback"),
+            fromProviderThreadIds: [ProviderThreadId.make("pt:worker")],
+            toProviderThreadId: ProviderThreadId.make("pt:main"),
+            fromProviderInstanceId: NEON_ID,
+            toProviderInstanceId: FABLE_ID,
+            coveredRunOrdinals: { from: 1, to: 3 },
+            strategy: "delta_since_target_last_seen",
+            items: [
+              makeUserItem({
+                threadId,
+                runId: RunId.make("run:1"),
+                ordinal: 1,
+                text: "First step",
+              }),
+              makeCommandItem({
+                threadId,
+                runId: RunId.make("run:1"),
+                ordinal: 2,
+                command: "pnpm test",
+                output: verboseOutput,
+              }),
+              makeUserItem({
+                threadId,
+                runId: RunId.make("run:2"),
+                ordinal: 3,
+                text: "Latest step",
+              }),
+            ],
+            createdAt: at(),
+          });
+        }).pipe(Effect.provide(testLayer));
+
+        // Did not throw or corrupt handoff; fell back to folded portable history with explicit note!
+        expect(isExternalContinuationSummaryHandoff(handoff)).toBe(false);
+        expect(handoff.history?.coverage).toContain("fell back to folded portable history handoff");
+        expect(handoff.summaryText).toContain("[Folded command output");
+        expect(handoff.summaryText).toContain("Latest step");
+      }),
+  );
+});
+
+describe("ProviderTurnStartService turn-boundary external compaction", () => {
+  function runTurnStartScenario(options: {
+    readonly usedTokens: number;
+    readonly coordinatorActive?: boolean;
+    readonly modelSelection?: typeof NEON_SELECTION | null;
+    readonly summarizerFails?: boolean;
+    readonly withPendingDeltaHandoff?: boolean;
+  }) {
+    const threadId = ThreadId.make("thread:turn-start-ext-compact");
+    const projectId = ProjectId.make("project:turn-start-ext-compact");
+    const run1Id = RunId.make("run:1");
+    const run2Id = RunId.make("run:2");
+    const run3Id = RunId.make("run:3");
+    const rootNodeId = NodeId.make("node:run3");
+    const attemptId = RunAttemptId.make("attempt:run3");
+    const providerThreadId = ProviderThreadId.make("pt:fable");
+    const providerSessionId = ProviderSessionId.make("ps:fable");
+    const checkpointScopeId = CheckpointScopeId.make("scope:1");
+    const msg3Id = MessageId.make("msg:run3");
+    const deltaHandoffId = ContextHandoffId.make("handoff:delta-run3");
+
+    const oldNativeRef = {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      nativeId: "native-old-session",
+      strength: "strong" as const,
+    };
+    const freshNativeRef = {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      nativeId: "native-fresh-session",
+      strength: "strong" as const,
+    };
+
+    const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
+      id: providerThreadId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: FABLE_ID,
+      providerSessionId,
+      appThreadId: threadId,
+      ownerNodeId: null,
+      nativeThreadRef: oldNativeRef,
+      nativeConversationHeadRef: null,
+      status: "idle",
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 3,
+      handoffIds: options.withPendingDeltaHandoff ? [deltaHandoffId] : [],
+      forkedFrom: null,
+      contextUsage: {
+        usedTokens: options.usedTokens,
+        maxTokens: 200_000,
+      },
+      createdAt: at(-120_000),
+      updatedAt: at(),
+    };
+
+    const completedRun = (id: RunId, ordinal: number): OrchestrationV2Run => ({
+      id,
+      threadId,
+      ordinal,
+      providerInstanceId: FABLE_ID,
+      modelSelection: FABLE_SELECTION,
+      providerThreadId,
+      userMessageId: MessageId.make(`msg:${id}`),
+      rootNodeId: NodeId.make(`node:${id}`),
+      activeAttemptId: RunAttemptId.make(`attempt:${id}`),
+      status: "completed",
+      requestedAt: at(-60_000),
+      startedAt: at(-60_000),
+      completedAt: at(-30_000),
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+
+    const startingRun: OrchestrationV2Run = {
+      id: run3Id,
+      threadId,
+      ordinal: 3,
+      providerInstanceId: FABLE_ID,
+      modelSelection: FABLE_SELECTION,
+      providerThreadId,
+      userMessageId: msg3Id,
+      rootNodeId,
+      activeAttemptId: attemptId,
+      status: "starting",
+      requestedAt: at(),
+      startedAt: null,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: options.withPendingDeltaHandoff ? deltaHandoffId : null,
+    };
+
+    const verboseOutput = Array.from(
+      { length: 25 },
+      (_, idx) => `old-line-${idx + 1}: ${"verbose-data ".repeat(4)}`,
+    ).join("\n");
+    const historyItems: OrchestrationV2TurnItem[] = [
+      makeUserItem({
+        threadId,
+        runId: run1Id,
+        ordinal: 1,
+        text: "Original goal & hard constraints",
+      }),
+      makeCommandItem({
+        threadId,
+        runId: run1Id,
+        ordinal: 2,
+        command: "pnpm test",
+        output: verboseOutput,
+      }),
+      makeUserItem({ threadId, runId: run2Id, ordinal: 3, text: "Second turn task" }),
+    ];
+
+    let projection: OrchestrationV2ThreadProjection = {
+      thread: {
+        id: threadId,
+        projectId,
+        title: "Fable turn boundary test",
+        createdBy: "user",
+        creationSource: "web",
+        providerInstanceId: FABLE_ID,
+        modelSelection: FABLE_SELECTION,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: providerThreadId,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        ...(options.coordinatorActive
+          ? {
+              coordinatorMode: {
+                enabled: true,
+                templateId: COORDINATOR_TEMPLATE_ID,
+              },
+            }
+          : {}),
+        createdAt: at(-120_000),
+        updatedAt: at(),
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: at(),
+        deletedAt: null,
+      },
+      runs: [completedRun(run1Id, 1), completedRun(run2Id, 2), startingRun],
+      nodes: [
+        {
+          id: rootNodeId,
+          threadId,
+          runId: run3Id,
+          parentNodeId: null,
+          rootNodeId,
+          kind: "root_turn",
+          status: "pending",
+          countsForRun: true,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId,
+          startedAt: at(),
+          completedAt: null,
+        },
+      ],
+      attempts: [
+        {
+          id: attemptId,
+          runId: run3Id,
+          attemptOrdinal: 1,
+          rootNodeId,
+          providerInstanceId: FABLE_ID,
+          providerThreadId,
+          providerTurnId: null,
+          reason: "initial",
+          status: "pending",
+          startedAt: at(),
+          completedAt: null,
+        },
+      ],
+      providerThreads: [providerThread],
+      providerSessions: [],
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("turn:run2"),
+          providerThreadId,
+          nodeId: NodeId.make(`node:${run2Id}`),
+          runAttemptId: RunAttemptId.make(`attempt:${run2Id}`),
+          nativeTurnRef: null,
+          ordinal: 2,
+          status: "completed",
+          startedAt: at(-40_000),
+          completedAt: at(-30_000),
+          tokenUsage: {
+            usedTokens: options.usedTokens,
+            maxTokens: 200_000,
+            updatedAt: DateTime.formatIso(at(-30_000)),
+          },
+        },
+      ],
+      messages: [
+        {
+          id: msg3Id,
+          threadId,
+          runId: run3Id,
+          nodeId: rootNodeId,
+          role: "user",
+          text: "Continue with step 3",
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: at(),
+          updatedAt: at(),
+        },
+      ],
+      checkpointScopes: [
+        {
+          id: checkpointScopeId,
+          threadId,
+          runId: run3Id,
+          nodeId: rootNodeId,
+          parentScopeId: null,
+          providerThreadId,
+          kind: "root_run",
+          ordinalWithinParent: 0,
+          advancesAppRunCount: true,
+          label: "Workspace",
+          cwd: "/repo",
+          createdAt: at(-120_000),
+        },
+      ],
+      checkpoints: [],
+      subagents: [],
+      plans: [],
+      runtimeRequests: [],
+      contextTransfers: [],
+      contextHandoffs: options.withPendingDeltaHandoff
+        ? [
+            {
+              id: deltaHandoffId,
+              transferId: null,
+              threadId,
+              targetRunId: run3Id,
+              fromProviderThreadIds: [ProviderThreadId.make("pt:other")],
+              toProviderThreadId: providerThreadId,
+              coveredRunOrdinals: { from: 2, to: 2 },
+              strategy: "delta_since_target_last_seen",
+              status: "ready",
+              summaryMessageId: null,
+              summaryText: "Older delta",
+              createdByProviderInstanceId: null,
+              createdAt: at(-10_000),
+              updatedAt: at(-10_000),
+            },
+          ]
+        : [],
+      turnItems: historyItems,
+      visibleTurnItems: [],
+      updatedAt: at(),
+    };
+
+    const events: Array<OrchestrationV2DomainEvent> = [];
+    const ensureThreadCalls: Array<{ forceNewNativeThread?: boolean | undefined }> = [];
+    const resumeThreadCalls: Array<string> = [];
+    const deliveredTurns: Array<{
+      readonly providerThread: OrchestrationV2ThreadProjection["providerThreads"][number];
+      readonly message: { readonly text: string };
+    }> = [];
+
+    const providerSession = {
+      id: providerSessionId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: FABLE_ID,
+      status: "ready" as const,
+      cwd: "/repo",
+      model: FABLE_SELECTION.model,
+      capabilities: CodexProviderCapabilitiesV2,
+      createdAt: at(-120_000),
+      updatedAt: at(),
+      lastError: null,
+    };
+
+    const session = {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerSession,
+      ensureThread: vi.fn((req: { forceNewNativeThread?: boolean }) => {
+        ensureThreadCalls.push({ forceNewNativeThread: req.forceNewNativeThread });
+        return Effect.succeed({
+          ...providerThread,
+          nativeThreadRef: freshNativeRef,
+          contextUsage: undefined,
+        });
+      }),
+      resumeThread: vi.fn(() => {
+        resumeThreadCalls.push(providerThread.nativeThreadRef?.nativeId ?? "");
+        return Effect.succeed(providerThread);
+      }),
+      startTurn: vi.fn(
+        (turnInput: {
+          readonly providerThread: OrchestrationV2ThreadProjection["providerThreads"][number];
+          readonly message: { readonly text: string };
+        }) =>
+          Effect.sync(() => {
+            deliveredTurns.push(turnInput);
+          }),
+      ),
+    };
+
+    const settings = makeFableSettings({
+      rawToolOutputRecentTurns: 1,
+      modelSelection:
+        options.modelSelection !== undefined ? options.modelSelection : NEON_SELECTION,
+    });
+
+    let nextPosition = 100;
+    const contextHandoffLayer = ContextHandoffService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          ServerSettings.layerTest(settings),
+          Layer.mock(TextGeneration.TextGeneration)({
+            generateContinuationSummary: () =>
+              options.summarizerFails
+                ? Effect.fail(
+                    new TextGenerationError({
+                      operation: "generateContinuationSummary",
+                      detail: "Summarizer HTTP 503",
+                    }),
+                  )
+                : Effect.succeed({
+                    goalAndHardConstraints: "Original goal & hard constraints preserved.",
+                    completedChangesAndFiles: "Completed run 1 and run 2 edits.",
+                    openIssuesAndVerification: "Step 3 verification pending.",
+                    nextConcreteSteps: "Execute step 3 cleanly on fresh session.",
+                  }),
+          }),
+        ),
+      ),
+    );
+
+    const layer = ProviderTurnStart.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          contextHandoffLayer,
+          IdAllocator.layer,
+          Path.layer,
+          ServerSettings.layerTest(settings),
+          layerNoTaskFolders,
+          Layer.mock(ServerConfig.ServerConfig)({
+            baseDir: "/tmp/t3-home",
+            worktreesDir: "/tmp/t3-worktrees",
+          } as ServerConfig.ServerConfig["Service"]),
+          Layer.succeed(FileSystem.FileSystem, {
+            exists: () => Effect.succeed(true),
+            realPath: (target: string) => Effect.succeed(target),
+          } as never),
+          Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+            runForThread: () => Effect.succeed({ status: "no-script" }),
+          }),
+          Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
+          Layer.mock(GitWorkflow.GitWorkflowService)({}),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: () => Effect.succeedSome({ workspaceRoot: "/repo" } as never),
+          }),
+          Layer.mock(ProviderAuthService.ProviderAuthService)({
+            tryHandlePromptCommand: () => Effect.succeed(false),
+          }),
+          Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+            allocate: () => Effect.sync(() => (nextPosition += 1)),
+          }),
+          Layer.mock(RuntimePolicy.RuntimePolicyV2)({
+            resolve: () =>
+              Effect.succeed({
+                cwd: "/repo",
+                runtimeMode: "full-access",
+              } as never),
+          }),
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+            open: () => Effect.succeed(session as never),
+            get: () => Effect.succeedNone,
+          }),
+          Layer.mock(RunExecutionService.RunExecutionServiceV2)({
+            startRootRun: (req) => req.session.startTurn(req as never).pipe(Effect.orDie),
+            forkBaseline: () => Effect.succeed(Effect.void),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            write: ({ events: incoming }) =>
+              Effect.sync(() => {
+                for (const event of incoming) {
+                  expect(isDomainEvent(event)).toBe(true);
+                  events.push(event);
+                  projection = ProjectionStore.applyToProjection(projection, event);
+                }
+                return [];
+              }),
+            writeIfRunCurrent: ({ events: incoming, activeAttemptId, expectedStatus }) =>
+              Effect.sync(() => {
+                const current = projection.runs.find((candidate) => candidate.id === run3Id);
+                const committed =
+                  current !== undefined &&
+                  current.activeAttemptId === activeAttemptId &&
+                  current.status === expectedStatus;
+                if (committed) {
+                  for (const event of incoming) {
+                    expect(isDomainEvent(event)).toBe(true);
+                    events.push(event);
+                    projection = ProjectionStore.applyToProjection(projection, event);
+                  }
+                }
+                return { committed, storedEvents: [] };
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getForkSourceRunIds: () => Effect.succeed([]),
+            getThreadRecords: () => Effect.succeed(projection),
+            getRun: (_threadId, id) =>
+              Effect.succeed(projection.runs.find((candidate) => candidate.id === id)),
+            getTurnStartContext: () =>
+              Effect.succeed({
+                ...projection,
+                hasConversation: true,
+              }),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            getTurnStartHistory: () => Effect.succeed(historyItems),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const turnStart = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+      yield* turnStart.start({ threadId, runId: run3Id });
+      return {
+        events,
+        ensureThreadCalls,
+        resumeThreadCalls,
+        startedRootRuns: deliveredTurns,
+        projection,
+      };
+    }).pipe(Effect.provide(layer));
+  }
+
+  it.effect(
+    "compacts at turn boundary on crossing threshold, rotates to fresh native session, supersedes stale delta handoff, and delivers 4-section summary",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runTurnStartScenario({
+          usedTokens: 90_000,
+          withPendingDeltaHandoff: true,
+        });
+
+        expect(result.ensureThreadCalls).toEqual([{ forceNewNativeThread: true }]);
+        expect(result.resumeThreadCalls).toEqual([]);
+        expect(result.startedRootRuns).toHaveLength(1);
+        expect(result.startedRootRuns[0]!.providerThread.nativeThreadRef?.nativeId).toBe(
+          "native-fresh-session",
+        );
+        // Inline context carries the 4-section structured summary onto the fresh native session!
+        expect(result.startedRootRuns[0]!.message.text).toContain("## 1. Goal & Hard Constraints");
+        expect(result.startedRootRuns[0]!.message.text).toContain(
+          "Original goal & hard constraints preserved.",
+        );
+        expect(result.startedRootRuns[0]!.message.text).toContain("## 4. Next Concrete Steps");
+
+        // Observable compaction turn item was committed with before/after token counts.
+        const compactionItems = result.events
+          .filter((event) => event.type === "turn-item.updated")
+          .map((event) => event.payload)
+          .filter((item) => item.type === "compaction");
+        expect(compactionItems).toHaveLength(1);
+        expect(compactionItems[0]!.beforeTokenCount).toBe(90_000);
+        expect(compactionItems[0]!.afterTokenCount).toBeGreaterThan(0);
+
+        // Redundant same-run delta handoff was superseded cleanly.
+        const superseded = result.projection.contextHandoffs.find(
+          (handoff) => handoff.id === "handoff:delta-run3",
+        );
+        expect(superseded?.status).toBe("superseded");
+      }),
+  );
+
+  it.effect("triggers earlier at CoordinatorRoleTemplate override threshold (65k vs 85k)", () =>
+    Effect.gen(function* () {
+      const result = yield* runTurnStartScenario({
+        usedTokens: 68_000,
+        coordinatorActive: true,
+      });
+
+      expect(result.ensureThreadCalls).toEqual([{ forceNewNativeThread: true }]);
+      expect(result.startedRootRuns[0]!.providerThread.nativeThreadRef?.nativeId).toBe(
+        "native-fresh-session",
+      );
+      expect(result.startedRootRuns[0]!.message.text).toContain("## 1. Goal & Hard Constraints");
+    }),
+  );
+
+  it.effect(
+    "continues existing native session with observable warning notice when summarizer fails",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runTurnStartScenario({
+          usedTokens: 92_000,
+          summarizerFails: true,
+        });
+
+        // Must NOT replace or corrupt the existing native session!
+        expect(result.ensureThreadCalls).toEqual([]);
+        expect(result.resumeThreadCalls).toEqual(["native-old-session"]);
+        expect(result.startedRootRuns).toHaveLength(1);
+        expect(result.startedRootRuns[0]!.providerThread.nativeThreadRef?.nativeId).toBe(
+          "native-old-session",
+        );
+
+        const notices = result.events
+          .filter((event) => event.type === "turn-item.updated")
+          .map((event) => event.payload)
+          .filter((item) => item.type === "system_notice");
+        expect(notices).toHaveLength(1);
+        expect(notices[0]!.title).toBe("External compaction skipped");
+        expect(notices[0]!.level).toBe("warning");
+        expect(notices[0]!.message).toContain("Summarizer HTTP 503");
+      }),
+  );
+
+  it.effect(
+    "continues existing native session with observable warning notice when enabled without a selected model",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runTurnStartScenario({
+          usedTokens: 92_000,
+          modelSelection: null,
+        });
+
+        expect(result.ensureThreadCalls).toEqual([]);
+        expect(result.resumeThreadCalls).toEqual(["native-old-session"]);
+
+        const notices = result.events
+          .filter((event) => event.type === "turn-item.updated")
+          .map((event) => event.payload)
+          .filter((item) => item.type === "system_notice");
+        expect(notices).toHaveLength(1);
+        expect(notices[0]!.title).toBe("External compaction skipped");
+        expect(notices[0]!.message).toContain("no external compaction model is selected");
+      }),
+  );
+});

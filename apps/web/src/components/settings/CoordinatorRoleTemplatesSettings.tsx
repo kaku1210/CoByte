@@ -19,6 +19,7 @@ import { pickModelSelection } from "@cobyte/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { EyeIcon, LayersIcon, PencilIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
+import { useGT, useMessages } from "gt-react";
 
 import { useUiLanguage } from "../../i18n/useUiLanguage";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -109,6 +110,8 @@ function CoordinatorRoleTemplateEditorDialog({
   readonly onSave: (id: CoordinatorRoleTemplateId, config: CoordinatorRoleTemplateConfig) => void;
 }) {
   const { text: uiText } = useUiLanguage();
+  const gt = useGT();
+  const messages = useMessages();
   const navigate = useNavigate();
   const [draft, setDraft] = useState<CoordinatorRoleTemplateDraft>(initialDraft);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -392,6 +395,33 @@ function CoordinatorRoleTemplateEditorDialog({
             </div>
 
             <div className="space-y-1.5">
+              <Label htmlFor="coordinator-template-compaction-trigger">
+                {gt("External compaction trigger override (optional)")}
+              </Label>
+              <Input
+                id="coordinator-template-compaction-trigger"
+                size="sm"
+                type="text"
+                inputMode="numeric"
+                value={draft.externalCompactionTriggerTokensInput}
+                placeholder={gt("Inherit provider threshold (e.g. 65000)")}
+                onChange={(event) => {
+                  setErrorMessage(null);
+                  setDraft((current) => ({
+                    ...current,
+                    externalCompactionTriggerTokensInput: event.target.value,
+                  }));
+                }}
+                data-testid="coordinator-template-compaction-trigger-input"
+              />
+              <p className="text-2xs text-muted-foreground">
+                {gt(
+                  "Optional token threshold (10,000–1,000,000) that overrides the provider instance's external compaction trigger while this coordinator template is active. Leave blank to inherit the provider setting.",
+                )}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label htmlFor="coordinator-template-instructions">
                   {uiText("Extra coordinator instructions")}
@@ -434,7 +464,9 @@ function CoordinatorRoleTemplateEditorDialog({
                 data-testid="coordinator-template-editor-error"
                 className="text-xs font-medium text-destructive"
               >
-                {uiText(errorMessage)}
+                {messages(errorMessage) !== errorMessage
+                  ? messages(errorMessage)
+                  : uiText(errorMessage)}
               </p>
             ) : null}
           </div>
@@ -459,6 +491,7 @@ function CoordinatorRoleTemplateEditorDialog({
 
 export function CoordinatorRoleTemplatesSettings() {
   const { text: uiText } = useUiLanguage();
+  const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -658,6 +691,16 @@ export function CoordinatorRoleTemplatesSettings() {
                       ? uiText("Prefer delegation")
                       : uiText("Flexible execution")}{" "}
                     · {uiText(summarizeTierOverrides(template.tierModels))}
+                    {template.externalCompactionTriggerTokens !== undefined &&
+                    template.externalCompactionTriggerTokens !== null ? (
+                      <>
+                        {" "}
+                        ·{" "}
+                        {gt("External compaction: {tokens} tokens", {
+                          tokens: template.externalCompactionTriggerTokens,
+                        })}
+                      </>
+                    ) : null}
                   </span>
                 </span>
               }

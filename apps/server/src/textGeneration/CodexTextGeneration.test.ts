@@ -770,6 +770,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           generateBranchName: () => Effect.die("unused"),
           generateReviewGuide: () => Effect.die("unused"),
           generateSubtaskSummary: () => Effect.die("unused"),
+          generateContinuationSummary: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generatePromptSuggestion: () => Effect.die("unused"),
           generateThreadTitle: (input) =>
@@ -883,6 +884,7 @@ it.effect(
           generateBranchName: () => Effect.die("unused"),
           generateThreadTitle: () => Effect.die("unused"),
           generateSubtaskSummary: () => Effect.die("unused"),
+          generateContinuationSummary: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generatePromptSuggestion: () => Effect.die("unused"),
           generateReviewGuide: (input) =>

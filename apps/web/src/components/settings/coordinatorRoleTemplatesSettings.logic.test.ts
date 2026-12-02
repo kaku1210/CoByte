@@ -17,6 +17,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildDraftCoordinatorPreviewSettings,
   canCreateCoordinatorRoleTemplate,
+  createEditCoordinatorTemplateDraft,
   createEmptyCoordinatorTemplateDraft,
   isBuiltInTemplateCustomized,
   pickInitialExplicitTierModel,
@@ -202,5 +203,64 @@ describe("coordinatorRoleTemplatesSettings.logic", () => {
     expect(summarizeTierOverrides({ L0: null, L1: null, L2: null })).toBe(
       "All tiers follow current",
     );
+  });
+
+  it("parses, validates, and preserves optional externalCompactionTriggerTokens overrides", () => {
+    const existing = new Set<string>(["default", "general-batch"]);
+    const empty = createEmptyCoordinatorTemplateDraft(existing);
+    expect(empty.externalCompactionTriggerTokensInput).toBe("");
+
+    const validOverride = validateCoordinatorTemplateDraft(
+      {
+        ...empty,
+        name: "Fable Coordinator",
+        id: "fable-coordinator",
+        externalCompactionTriggerTokensInput: "65,000",
+      },
+      existing,
+    );
+    expect(validOverride.ok).toBe(true);
+    if (validOverride.ok) {
+      expect(validOverride.config.externalCompactionTriggerTokens).toBe(65_000);
+    }
+
+    const blankInherits = validateCoordinatorTemplateDraft(
+      {
+        ...empty,
+        name: "Inheriting Coordinator",
+        id: "inheriting-coordinator",
+        externalCompactionTriggerTokensInput: "   ",
+      },
+      existing,
+    );
+    expect(blankInherits.ok).toBe(true);
+    if (blankInherits.ok) {
+      expect(blankInherits.config.externalCompactionTriggerTokens).toBeNull();
+    }
+
+    const invalidOverride = validateCoordinatorTemplateDraft(
+      {
+        ...empty,
+        name: "Invalid Threshold",
+        id: "invalid-threshold",
+        externalCompactionTriggerTokensInput: "5000",
+      },
+      existing,
+    );
+    expect(invalidOverride.ok).toBe(false);
+
+    const editDraft = createEditCoordinatorTemplateDraft({
+      id: CoordinatorRoleTemplateId.make("fable-coordinator"),
+      builtIn: false,
+      name: "Fable Coordinator",
+      description: "",
+      mode: "code",
+      tierModels: { L0: null, L1: null, L2: null },
+      preferDelegation: true,
+      delegationStrategy: "tiered",
+      instructions: "",
+      externalCompactionTriggerTokens: 65_000,
+    });
+    expect(editDraft.externalCompactionTriggerTokensInput).toBe("65000");
   });
 });

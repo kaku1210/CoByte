@@ -290,6 +290,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       protect("generateReviewGuide", nativeGeneration.generateReviewGuide(value)),
     generateSubtaskSummary: (value) =>
       protect("generateSubtaskSummary", nativeGeneration.generateSubtaskSummary(value)),
+    generateContinuationSummary: (value) =>
+      protect("generateContinuationSummary", nativeGeneration.generateContinuationSummary(value)),
     generateTranscriptionPostProcessing: (value) =>
       protect(
         "generateTranscriptionPostProcessing",

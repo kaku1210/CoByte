@@ -718,6 +718,7 @@ interface ProviderInstanceCardProps {
   readonly headerAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
   readonly runtime?: ReactNode;
+  readonly externalCompaction?: ReactNode;
   readonly hiddenModels: ReadonlyArray<string>;
   readonly favoriteModels: ReadonlyArray<string>;
   readonly modelOrder: ReadonlyArray<string>;
@@ -792,6 +793,7 @@ export function ProviderInstanceCard({
   headerAction,
   setup,
   runtime,
+  externalCompaction,
   hiddenModels,
   favoriteModels,
   modelOrder,
@@ -1483,6 +1485,8 @@ export function ProviderInstanceCard({
           readOnly={readOnly}
         />
       ) : null}
+
+      {externalCompaction}
 
       {driverOption !== undefined ? (
         <SettingsSection title={gt("Models")}>

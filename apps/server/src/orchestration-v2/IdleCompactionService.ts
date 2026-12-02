@@ -7,6 +7,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@cobyte/contracts";
+import { readProviderExternalCompactionSettings } from "@cobyte/shared/externalCompaction";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -40,8 +41,14 @@ export const make = Effect.gen(function* () {
         const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
           ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
           : thread.providerInstanceId === "claudeAgent";
+        const externalCompactionEnabled = readProviderExternalCompactionSettings(
+          Object.hasOwn(current.providerInstances, thread.providerInstanceId)
+            ? current.providerInstances[thread.providerInstanceId]
+            : undefined,
+        ).enabled;
         if (
           !claudeInstance ||
+          externalCompactionEnabled ||
           resolveIdleCompaction(current, thread.providerInstanceId) !== "beforeCacheExpires" ||
           !resolveProjectProviderInstanceEnabled(
             current,
@@ -78,7 +85,13 @@ export const make = Effect.gen(function* () {
             contextTransferStatuses: ["pending"],
           },
         );
+        const recordExternalCompactionEnabled = readProviderExternalCompactionSettings(
+          Object.hasOwn(current.providerInstances, records.thread.providerInstanceId)
+            ? current.providerInstances[records.thread.providerInstanceId]
+            : undefined,
+        ).enabled;
         if (
+          recordExternalCompactionEnabled ||
           resolveIdleCompaction(current, records.thread.providerInstanceId) !==
             "beforeCacheExpires" ||
           !resolveProjectProviderInstanceEnabled(
