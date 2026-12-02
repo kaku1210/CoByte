@@ -336,4 +336,125 @@ describe("TextGeneration.generateContinuationSummary strict target routing", () 
         expect(calls).toEqual([]);
       }),
   );
+
+  it.effect(
+    "rejects missing/removed catalog slugs while allowing explicitly configured custom slugs",
+    () =>
+      Effect.gen(function* () {
+        const cheapId = ProviderInstanceId.make("antigravity_gemini_ultra_endto1217");
+        const calls: ModelSelection[] = [];
+        const instances = [
+          makeFakeInstance({
+            instanceId: cheapId,
+            driver: ProviderDriverKind.make("antigravity"),
+            onSummarize: (selection) => calls.push(selection),
+          }),
+        ];
+
+        const service = yield* TextGeneration.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+                listInstances: Effect.succeed(instances),
+                getInstance: (id) =>
+                  Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+              }),
+              ServerSettings.layerTest({
+                providerInstances: {
+                  [cheapId]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {
+                      customModels: [{ slug: "custom-fast-summarizer", name: "Custom Fast" }],
+                    },
+                  },
+                },
+              }),
+              Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+              Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+                resolveLink: () => Effect.die("unused"),
+              }),
+              ProviderInstallationGate.layer,
+            ),
+          ),
+        );
+
+        const missingFailure = yield* service
+          .generateContinuationSummary({
+            cwd: "/repo",
+            threadId: "thread:missing-slug",
+            threadTitle: "Missing slug",
+            reason: "external_compaction",
+            coveredRunOrdinals: { from: 1, to: 2 },
+            conversationTranscript: "User: keep costs bounded",
+            modelSelection: { instanceId: cheapId, model: "removed-model-slug" },
+          })
+          .pipe(Effect.flip);
+
+        expect(missingFailure.detail).toContain("is not available");
+        expect(calls).toEqual([]);
+
+        const customResult = yield* service.generateContinuationSummary({
+          cwd: "/repo",
+          threadId: "thread:custom-slug",
+          threadTitle: "Custom slug",
+          reason: "external_compaction",
+          coveredRunOrdinals: { from: 1, to: 2 },
+          conversationTranscript: "User: keep costs bounded",
+          modelSelection: { instanceId: cheapId, model: "custom-fast-summarizer" },
+        });
+        expect(customResult).toEqual(SAMPLE_SUMMARY);
+        expect(calls).toEqual([{ instanceId: cheapId, model: "custom-fast-summarizer" }]);
+      }),
+  );
+
+  it.effect("fails closed for project-scoped requests when reading server settings fails", () =>
+    Effect.gen(function* () {
+      const cheapId = ProviderInstanceId.make("antigravity_gemini_ultra_endto1217");
+      const calls: ModelSelection[] = [];
+      const instances = [
+        makeFakeInstance({
+          instanceId: cheapId,
+          driver: ProviderDriverKind.make("antigravity"),
+          onSummarize: (selection) => calls.push(selection),
+        }),
+      ];
+
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed(instances),
+              getInstance: (id) =>
+                Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+            }),
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.fail(new Error("settings disk unavailable") as never),
+            }),
+            Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+
+      const failure = yield* service
+        .generateContinuationSummary({
+          cwd: "/repo",
+          projectId: ProjectId.make("project:restricted"),
+          threadId: "thread:settings-fail",
+          threadTitle: "Settings fail",
+          reason: "external_compaction",
+          coveredRunOrdinals: { from: 1, to: 2 },
+          conversationTranscript: "User: restricted project",
+          modelSelection: { instanceId: cheapId, model: "gemini-4-neon" },
+        })
+        .pipe(Effect.flip);
+
+      expect(failure.detail).toContain("Could not read provider settings");
+      expect(calls).toEqual([]);
+    }),
+  );
 });

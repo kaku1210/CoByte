@@ -940,3 +940,60 @@ it.effect(
       );
     }),
 );
+
+it.layer(layerCodexTextGenerationTest)(
+  "CodexTextGeneration exact model for continuation summary",
+  (it) => {
+    it.effect(
+      "rejects an unlisted or removed slug before spawning codex without family or default fallback",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-codex-strict-" });
+          const markerPath = path.join(tempDir, "spawned.txt");
+          const codexPath = writeFakeCli({
+            directory: path.join(tempDir, "bin"),
+            name: "codex",
+            source: [
+              'import * as NodeFS from "node:fs";',
+              `NodeFS.writeFileSync(${JSON.stringify(markerPath)}, process.argv.slice(2).join(" "));`,
+              "process.exit(1);",
+            ].join("\n"),
+          });
+          const config = decodeCodexSettings({ binaryPath: codexPath });
+          const textGeneration = yield* makeCodexTextGeneration(
+            config,
+            undefined,
+            Effect.succeed([
+              {
+                slug: "gpt-5.4",
+                name: "GPT 5.4",
+                isCustom: false,
+                isDefault: true,
+                capabilities: null,
+              },
+            ]),
+          );
+
+          const failure = yield* Effect.flip(
+            textGeneration.generateContinuationSummary({
+              cwd: tempDir,
+              threadId: "thread:codex-strict",
+              threadTitle: "Codex strict",
+              reason: "external_compaction",
+              coveredRunOrdinals: { from: 1, to: 3 },
+              conversationTranscript: "User: do not fall back to expensive default",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.4-mini",
+              },
+            }),
+          );
+
+          expect(failure.detail).toContain("is not available on Codex");
+          expect(yield* fs.exists(markerPath)).toBe(false);
+        }).pipe(Effect.scoped),
+    );
+  },
+);

@@ -147,6 +147,14 @@ describe("ProviderExternalCompactionSection", () => {
     await userEvent.tab();
     expect(savedChanges.at(-1)?.triggerContextTokens).toBe(82_000);
 
+    // Pressing Escape cancels a numeric edit and must NOT commit on blur.
+    const commitCountBeforeEscape = savedChanges.length;
+    await userEvent.clear(triggerInput);
+    await userEvent.type(triggerInput, "77000");
+    await userEvent.keyboard("{Escape}");
+    expect(savedChanges).toHaveLength(commitCountBeforeEscape);
+    await expect.element(triggerInput).toHaveValue("82000");
+
     // Valid raw tool turns and summary budget commit and persist.
     const rawTurnsInput = page.getByTestId("provider-external-compaction-raw-turns-input");
     await userEvent.clear(rawTurnsInput);

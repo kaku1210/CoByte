@@ -11,6 +11,7 @@ import {
   renderHistory,
   selectHistory,
 } from "@cobyte/provider-core/server/handoffBudget";
+import { EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND } from "./ExternalCompaction.ts";
 
 // A first word with a second slash is a path, not a command.
 const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
@@ -84,7 +85,15 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
       budget,
     });
-    if (historyCost(selected.messages, selected.context) > budget) {
+    const requiredSummaryItemIds = messages
+      .filter((message) => message.kind === EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND)
+      .map((message) => message.itemId);
+    const droppedRequiredSummary =
+      requiredSummaryItemIds.length > 0 &&
+      !requiredSummaryItemIds.every((itemId) =>
+        selected.messages.some((message) => message.itemId === itemId),
+      );
+    if (droppedRequiredSummary || historyCost(selected.messages, selected.context) > budget) {
       if (input.deferInline)
         return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
       return yield* new ContextHandoffBudgetError();

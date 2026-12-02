@@ -38,6 +38,7 @@ import {
   handoffTokenCapConfig,
   handoffCoverage,
   historicalMessage,
+  historyCost,
   renderHistory,
   selectHistory,
 } from "@cobyte/provider-core/server/handoffBudget";
@@ -67,6 +68,7 @@ export class ExternalCompactionSummarizationError extends Schema.TaggedError<Ext
       "empty_history",
       "model_unavailable",
       "timeout",
+      "budget_exceeded",
     ]),
     detail: Schema.String,
     cause: Schema.optional(Schema.Defect()),
@@ -178,6 +180,8 @@ export interface ContextHandoffServiceV2Shape {
     readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
     readonly additionalContext?: string | undefined;
     readonly policy: ResolvedExternalCompactionPolicy;
+    /** Optional target delivery byte budget used to fit and preflight the serialized summary before rotating. */
+    readonly receivingDeliveryBudgetBytes?: number | undefined;
     readonly timeoutMs?: number | undefined;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<
@@ -1108,16 +1112,6 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
                   ),
               }),
             );
-          const rendered = renderContinuationSummary({
-            threadId: input.sourceThreadId ?? input.threadId,
-            coveredRunOrdinals: input.coveredRunOrdinals,
-            reason: input.reason,
-            summarizerModel,
-            summary: generated,
-            summaryMaxTokens: input.policy.summaryMaxTokens,
-            foldedStats: folded.stats,
-            additionalContext: input.additionalContext,
-          });
           const handoffId = yield* idAllocator.allocate
             .contextHandoff({
               threadId: input.threadId,
@@ -1143,6 +1137,85 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             additionalContext: `External structured continuation summary (${input.reason}, summarizer=${summarizerModel.instanceId}/${summarizerModel.model}, foldedToolOutputs=${folded.stats.foldedToolCount}, rawRecentTurns=${folded.stats.recentRawTurns}).`,
           });
           const summaryItemId = TurnItemId.make(`external-summary:${handoffId}`);
+          const omittedItemIds = input.items.slice(-20).map((item) => item.id);
+          const buildSummaryMessage = (text: string) => ({
+            role: "assistant" as const,
+            text,
+            threadId: input.sourceThreadId ?? input.threadId,
+            runId: null,
+            itemId: summaryItemId,
+            providerThreadId: input.toProviderThreadId,
+            status: "completed" as const,
+            kind: EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
+          });
+          let rendered = renderContinuationSummary({
+            threadId: input.sourceThreadId ?? input.threadId,
+            coveredRunOrdinals: input.coveredRunOrdinals,
+            reason: input.reason,
+            summarizerModel,
+            summary: generated,
+            summaryMaxTokens: input.policy.summaryMaxTokens,
+            foldedStats: folded.stats,
+            additionalContext: input.additionalContext,
+          });
+          if (input.receivingDeliveryBudgetBytes !== undefined) {
+            const receivingBudget = Math.max(0, Math.floor(input.receivingDeliveryBudgetBytes));
+            const rawDeliveryCoverage = `Context handoff (${input.strategy}):\n${coverage}`;
+            const deliveryCoverage =
+              historyCost([], rawDeliveryCoverage) > Math.min(4_000, receivingBudget / 2)
+                ? `Context handoff (${input.strategy}). 1 handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with cobyte_thread_read({threadId:"${input.sourceThreadId ?? input.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`
+                : rawDeliveryCoverage;
+            let fitsReceivingBudget = false;
+            let currentMaxBytes = Buffer.byteLength(rendered.text, "utf8");
+            for (let attemptIndex = 0; attemptIndex < 5; attemptIndex += 1) {
+              const selected = selectHistory({
+                messages: [buildSummaryMessage(rendered.text)],
+                coverage: deliveryCoverage,
+                omittedItems: input.items.length,
+                omittedItemIds,
+                budget: receivingBudget,
+              });
+              const retainedSummary = selected.messages.some(
+                (message) => message.itemId === summaryItemId,
+              );
+              if (
+                retainedSummary &&
+                historyCost(selected.messages, selected.context) <= receivingBudget
+              ) {
+                fitsReceivingBudget = true;
+                break;
+              }
+              const availableForMessage = receivingBudget - historyCost([], selected.context) - 768;
+              if (availableForMessage < 320) {
+                break;
+              }
+              const nextMaxBytes =
+                attemptIndex === 0
+                  ? Math.min(currentMaxBytes - 1, Math.floor(availableForMessage * 0.85))
+                  : Math.floor(Math.min(currentMaxBytes, availableForMessage) * 0.72);
+              if (nextMaxBytes < 256) {
+                break;
+              }
+              currentMaxBytes = nextMaxBytes;
+              rendered = renderContinuationSummary({
+                threadId: input.sourceThreadId ?? input.threadId,
+                coveredRunOrdinals: input.coveredRunOrdinals,
+                reason: input.reason,
+                summarizerModel,
+                summary: generated,
+                summaryMaxTokens: input.policy.summaryMaxTokens,
+                foldedStats: folded.stats,
+                additionalContext: input.additionalContext,
+                maxBytes: currentMaxBytes,
+              });
+            }
+            if (!fitsReceivingBudget) {
+              return yield* new ExternalCompactionSummarizationError({
+                reason: "budget_exceeded",
+                detail: `Rendered continuation summary could not fit within the receiving model's delivery budget (${receivingBudget} bytes).`,
+              });
+            }
+          }
           const handoff: OrchestrationV2ContextHandoff = {
             id: handoffId,
             transferId: input.transferId,
@@ -1156,21 +1229,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             summaryMessageId: null,
             summaryText: rendered.text,
             history: {
-              messages: [
-                {
-                  role: "assistant",
-                  text: rendered.text,
-                  threadId: input.sourceThreadId ?? input.threadId,
-                  runId: null,
-                  itemId: summaryItemId,
-                  providerThreadId: input.toProviderThreadId,
-                  status: "completed",
-                  kind: EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
-                },
-              ],
+              messages: [buildSummaryMessage(rendered.text)],
               coverage,
               omittedItems: input.items.length,
-              omittedItemIds: input.items.slice(-20).map((item) => item.id),
+              omittedItemIds,
             },
             createdByProviderInstanceId: summarizerModel.instanceId,
             createdAt: input.createdAt,

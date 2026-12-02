@@ -21,7 +21,8 @@ export type ExternalCompactionTriggerDecision =
         | "native_fork"
         | "no_native_session"
         | "below_threshold"
-        | "pending_background_work";
+        | "pending_background_work"
+        | "already_compacted_for_run";
       readonly policy: ResolvedExternalCompactionPolicy;
       readonly usedTokens: number;
     }
@@ -57,6 +58,7 @@ export function evaluateTurnBoundaryExternalCompaction(input: {
   readonly isSlashCommand: boolean;
   readonly isNativeFork: boolean;
   readonly hasPendingNativeBackgroundWork: boolean;
+  readonly alreadyCompactedForRun?: boolean | undefined;
 }): ExternalCompactionTriggerDecision {
   const policy = resolveExternalCompactionPolicy({
     settings: input.settings,
@@ -67,6 +69,9 @@ export function evaluateTurnBoundaryExternalCompaction(input: {
 
   if (!policy.enabled) {
     return { action: "skip", reason: "disabled", policy, usedTokens };
+  }
+  if (input.alreadyCompactedForRun === true) {
+    return { action: "skip", reason: "already_compacted_for_run", policy, usedTokens };
   }
   if (input.run.freshContext === true) {
     return { action: "skip", reason: "fresh_context", policy, usedTokens };

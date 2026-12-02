@@ -12,7 +12,7 @@ import {
 import { readProviderExternalCompactionSettings } from "@cobyte/shared/externalCompaction";
 import { createModelSelection, pickModelSelection } from "@cobyte/shared/model";
 import { AlertTriangleIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useGT } from "gt-react";
 
 import { getTextGenerationModelOptionsByInstance } from "../../modelSelection";
@@ -52,6 +52,7 @@ function ExternalCompactionNumberInput(props: {
   const [draft, setDraft] = useState(String(props.value));
   const [previousValue, setPreviousValue] = useState(props.value);
   const [error, setError] = useState<string | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
 
   if (props.value !== previousValue) {
     setPreviousValue(props.value);
@@ -60,6 +61,10 @@ function ExternalCompactionNumberInput(props: {
   }
 
   const commit = () => {
+    if (skipNextBlurCommitRef.current) {
+      skipNextBlurCommitRef.current = false;
+      return;
+    }
     const parsed = parseExternalCompactionInteger(draft, props.bounds);
     if (!parsed.ok) {
       setError(props.invalidMessage);
@@ -88,14 +93,17 @@ function ExternalCompactionNumberInput(props: {
           aria-invalid={error !== null || undefined}
           data-testid={props.testId}
           onChange={(event) => {
+            skipNextBlurCommitRef.current = false;
             setDraft(event.target.value);
             if (error !== null) setError(null);
           }}
           onBlur={commit}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
+              skipNextBlurCommitRef.current = false;
               event.currentTarget.blur();
             } else if (event.key === "Escape") {
+              skipNextBlurCommitRef.current = true;
               setDraft(String(props.value));
               setError(null);
               event.currentTarget.blur();
@@ -160,6 +168,7 @@ export function ProviderExternalCompactionSection(props: {
     currentInstanceId: props.instanceId,
     entries: targets.entries,
     providers: targets.providers,
+    settings: props.settings,
   });
 
   const applyPatch = (patch: Partial<ProviderExternalCompactionSettings>) => {

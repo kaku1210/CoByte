@@ -57,7 +57,14 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
           .pipe(Effect.interruptible, Effect.timeout("5 seconds"), Effect.ignore),
       );
       const model = request.modelSelection.model;
+      const requireExactModel = request.operation === "generateContinuationSummary";
       const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
+      if (requireExactModel && (model.length === 0 || model === "default")) {
+        return yield* new TextGenerationError({
+          operation: request.operation,
+          detail: "External compaction requires an explicit model selection.",
+        });
+      }
       if (model.length > 0 && model !== "default" && modelOption?.currentValue !== model) {
         const modelState = started.sessionSetupResult.models;
         const isCustomModel = readCustomModelEntries(input.settings.customModels).some(
@@ -71,13 +78,31 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
             yield* runtime.setConfigOption(modelOption.id, model, {
               allowUnlistedValue: isCustomModel,
             });
+          } else if (requireExactModel) {
+            return yield* new TextGenerationError({
+              operation: request.operation,
+              detail: `Model '${model}' is not available on the ACP agent.`,
+            });
           }
-        } else if (
-          modelState != null &&
-          modelState.currentModelId !== model &&
-          (isCustomModel || modelState.availableModels.some((choice) => choice.modelId === model))
-        ) {
-          yield* runtime.setSessionModel(model);
+        } else if (modelState != null) {
+          if (modelState.currentModelId !== model) {
+            if (
+              isCustomModel ||
+              modelState.availableModels.some((choice) => choice.modelId === model)
+            ) {
+              yield* runtime.setSessionModel(model);
+            } else if (requireExactModel) {
+              return yield* new TextGenerationError({
+                operation: request.operation,
+                detail: `Model '${model}' is not available on the ACP agent.`,
+              });
+            }
+          }
+        } else if (requireExactModel) {
+          return yield* new TextGenerationError({
+            operation: request.operation,
+            detail: `The ACP agent cannot select model '${model}'.`,
+          });
         }
       }
       yield* runtime.prompt({ prompt: [{ type: "text", text: request.prompt }] });

@@ -8,6 +8,7 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@cobyte/contracts";
 import * as DateTime from "effect/DateTime";
+import { readCustomModelEntries } from "@cobyte/shared/model";
 import { exhaustedUsageWindow } from "@cobyte/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@cobyte/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
@@ -266,9 +267,17 @@ export const make = Effect.gen(function* () {
             detail: `External compaction target '${selection.instanceId}' is disabled.`,
           });
         }
-        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (cause) =>
+              new TextGenerationError({
+                operation: "generateContinuationSummary",
+                detail: "Could not read provider settings for external compaction.",
+                cause,
+              }),
+          ),
+        );
         if (
-          settings !== null &&
           input.projectId != null &&
           !resolveProjectProviderInstanceEnabled(settings, input.projectId, selection.instanceId)
         ) {
@@ -298,7 +307,25 @@ export const make = Effect.gen(function* () {
             detail: `External compaction target '${selection.instanceId}' does not support text generation.`,
           });
         }
+        const instanceConfig = settings.providerInstances[selection.instanceId]?.config;
+        const configuredCustomModels =
+          instanceConfig !== null &&
+          typeof instanceConfig === "object" &&
+          "customModels" in instanceConfig
+            ? readCustomModelEntries(
+                (instanceConfig as { readonly customModels?: unknown }).customModels,
+              )
+            : [];
         const modelInfo = snapshot.models.find((candidate) => candidate.slug === selection.model);
+        const isConfiguredCustomModel = configuredCustomModels.some(
+          (entry) => entry.slug === selection.model,
+        );
+        if (modelInfo === undefined && !isConfiguredCustomModel) {
+          return yield* new TextGenerationError({
+            operation: "generateContinuationSummary",
+            detail: `Model '${selection.model}' is not available on '${selection.instanceId}'.`,
+          });
+        }
         if (modelInfo?.supportsTextGeneration === false) {
           return yield* new TextGenerationError({
             operation: "generateContinuationSummary",

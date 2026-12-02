@@ -742,6 +742,7 @@ export interface ProjectionStoreV2Shape {
   readonly getTurnStartHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
+    options?: { readonly includeToolItems?: boolean | undefined },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
@@ -5682,15 +5683,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const getTurnStartHistory: ProjectionStoreV2Shape["getTurnStartHistory"] = Effect.fn(
       "ProjectionStore.getTurnStartHistory",
     )(
-      function* (threadId, runIds) {
-        const rows = yield* sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId}
-            AND type IN ('user_message','assistant_message','command_execution','error',
-              'run_interrupt_result','file_change','proposed_plan')
-            AND ${runIds === undefined ? sql`1` : sql`run_id IN ${sql.in(runIds)}`}
-          ORDER BY ordinal ASC, turn_item_id ASC
-        `;
+      function* (threadId, runIds, options) {
+        const includeToolItems = options?.includeToolItems === true;
+        const rows = includeToolItems
+          ? yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${threadId}
+                AND type IN ('user_message','assistant_message','command_execution','error',
+                  'run_interrupt_result','file_change','proposed_plan','dynamic_tool',
+                  'file_search','web_search','subagent','handoff','compaction')
+                AND ${runIds === undefined ? sql`1` : sql`run_id IN ${sql.in(runIds)}`}
+              ORDER BY ordinal ASC, turn_item_id ASC
+            `
+          : yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${threadId}
+                AND type IN ('user_message','assistant_message','command_execution','error',
+                  'run_interrupt_result','file_change','proposed_plan')
+                AND ${runIds === undefined ? sql`1` : sql`run_id IN ${sql.in(runIds)}`}
+              ORDER BY ordinal ASC, turn_item_id ASC
+            `;
         return yield* decodeRows(decodeTurnItemPayload, threadId)(rows);
       },
       (effect, threadId, _runIds) =>

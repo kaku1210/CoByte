@@ -187,6 +187,38 @@ describe("providerExternalCompaction.logic", () => {
       }),
     ).toEqual({ status: "ready" });
 
+    // Removed/missing catalog slug must report unavailable rather than ready.
+    expect(
+      evaluateExternalCompactionTargetStatus({
+        enabled: true,
+        modelSelection: { instanceId: neonId, model: "removed-low-cost-slug" },
+        currentInstanceId: fableId,
+        entries,
+        providers,
+      }),
+    ).toEqual({ status: "unavailable", reason: "not_found" });
+
+    // Explicitly configured custom model slug is recognized as ready.
+    expect(
+      evaluateExternalCompactionTargetStatus({
+        enabled: true,
+        modelSelection: { instanceId: neonId, model: "custom-low-cost" },
+        currentInstanceId: fableId,
+        entries,
+        providers,
+        settings: {
+          providerInstances: {
+            [neonId]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              config: { customModels: [{ slug: "custom-low-cost", name: "Custom Low Cost" }] },
+            },
+          },
+          textGenerators: {},
+        },
+      }),
+    ).toEqual({ status: "ready" });
+
     // Anchor picker prefers an alternate ready channel over the same channel.
     expect(
       pickInitialExternalCompactionAnchor({

@@ -454,11 +454,13 @@ export interface RenderContinuationSummaryInput {
   readonly summaryMaxTokens?: number | undefined;
   readonly foldedStats?: ToolOutputFoldingStats | undefined;
   readonly additionalContext?: string | undefined;
+  /** Optional hard UTF-8 byte ceiling (e.g. derived from the receiving model's delivery budget). */
+  readonly maxBytes?: number | undefined;
 }
 
 /**
  * Renders the 4-section structured continuation summary and deterministically enforces
- * `summaryMaxTokens` while preserving Goal & Hard Constraints first.
+ * `summaryMaxTokens` (and optional `maxBytes`) while preserving Goal & Hard Constraints first.
  */
 export function renderContinuationSummary(input: RenderContinuationSummaryInput): {
   readonly text: string;
@@ -469,7 +471,11 @@ export function renderContinuationSummary(input: RenderContinuationSummaryInput)
     2_000,
     Math.floor(input.summaryMaxTokens ?? DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS),
   );
-  const maxBytes = maxTokens * BYTES_PER_TOKEN;
+  const tokenBudgetBytes = maxTokens * BYTES_PER_TOKEN;
+  const maxBytes =
+    input.maxBytes === undefined
+      ? tokenBudgetBytes
+      : Math.max(256, Math.min(tokenBudgetBytes, Math.floor(input.maxBytes)));
 
   const foldingNote =
     input.foldedStats && input.foldedStats.foldedToolCount > 0
@@ -526,7 +532,7 @@ export function renderContinuationSummary(input: RenderContinuationSummaryInput)
   }
 
   const overheadBytes = Buffer.byteLength(assemble(["", "", "", ""]), "utf8") + 64;
-  const availableBodyBytes = Math.max(512, maxBytes - overheadBytes);
+  const availableBodyBytes = Math.max(0, maxBytes - overheadBytes);
 
   // Allocate guaranteed share for Section 1 (Goal & Hard Constraints) first, then distribute remaining bytes.
   const sectionBytes = rawBodies.map((body) => Buffer.byteLength(body, "utf8"));
@@ -598,4 +604,13 @@ export function continuationSummaryDeliveryBudget(input: {
   return input.maxDeliveryBytes === undefined
     ? byteBudget
     : Math.min(byteBudget, input.maxDeliveryBytes);
+}
+
+/**
+ * Estimates token consumption of a single persisted turn item for external compaction threshold
+ * checks when provider usage telemetry (`usedTokens`) is unavailable.
+ */
+export function estimateTurnItemTokensForCompaction(item: OrchestrationV2TurnItem): number {
+  const rendered = renderTranscriptEntry(item, new Map());
+  return rendered === null ? 0 : estimateTextTokens(rendered);
 }

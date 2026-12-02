@@ -265,12 +265,20 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const listed = models.filter((candidate) => !candidate.isCustom);
       // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
       const requestedFamily = codexModelFamily(requestedModel);
-      const matchedModel =
+      const exactModel =
         models.find((candidate) => candidate.slug === requestedModel)?.slug ??
         // Managed snapshots omit configured custom models; send those as requested.
         readCustomModelEntries(codexConfig.customModels).find(
           (entry) => entry.slug === requestedModel,
-        )?.slug ??
+        )?.slug;
+      if (operation === "generateContinuationSummary" && exactModel === undefined) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Model '${requestedModel}' is not available on Codex.`,
+        });
+      }
+      const matchedModel =
+        exactModel ??
         listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
       const model =
         matchedModel ??

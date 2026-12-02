@@ -45,9 +45,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { isModelRelayReturnToMainRun } from "./coordinatorRouting.ts";
 import * as EventSink from "./EventSink.ts";
@@ -746,11 +748,17 @@ describe("ContextHandoffService external compaction and model_relay return", () 
 
 describe("ProviderTurnStartService turn-boundary external compaction", () => {
   function runTurnStartScenario(options: {
-    readonly usedTokens: number;
+    readonly usedTokens?: number | undefined;
     readonly coordinatorActive?: boolean;
     readonly modelSelection?: typeof NEON_SELECTION | null;
     readonly summarizerFails?: boolean;
     readonly withPendingDeltaHandoff?: boolean;
+    readonly withPriorFullSummaryHandoff?: boolean;
+    readonly alreadyCompactedForRun?: boolean;
+    readonly modelContextWindow?: number | undefined;
+    readonly largeSummaryChars?: number | undefined;
+    readonly cancelBeforeCompactionCommit?: boolean;
+    readonly extraHistoryItems?: ReadonlyArray<OrchestrationV2TurnItem>;
   }) {
     const threadId = ThreadId.make("thread:turn-start-ext-compact");
     const projectId = ProjectId.make("project:turn-start-ext-compact");
@@ -790,10 +798,14 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
       lastRunOrdinal: 3,
       handoffIds: options.withPendingDeltaHandoff ? [deltaHandoffId] : [],
       forkedFrom: null,
-      contextUsage: {
-        usedTokens: options.usedTokens,
-        maxTokens: 200_000,
-      },
+      ...(options.usedTokens === undefined
+        ? {}
+        : {
+            contextUsage: {
+              usedTokens: options.usedTokens,
+              maxTokens: options.modelContextWindow ?? 200_000,
+            },
+          }),
       createdAt: at(-120_000),
       updatedAt: at(),
     };
@@ -853,7 +865,10 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
         output: verboseOutput,
       }),
       makeUserItem({ threadId, runId: run2Id, ordinal: 3, text: "Second turn task" }),
+      ...(options.extraHistoryItems ?? []),
     ];
+    const priorFullSummaryHandoffId = ContextHandoffId.make("handoff:prior-full-run1");
+    const committedRun3SummaryHandoffId = ContextHandoffId.make("handoff:committed-run3");
 
     let projection: OrchestrationV2ThreadProjection = {
       thread: {
@@ -909,6 +924,20 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
       ],
       attempts: [
         {
+          id: RunAttemptId.make(`attempt:${run2Id}`),
+          runId: run2Id,
+          attemptOrdinal: 1,
+          rootNodeId: NodeId.make(`node:${run2Id}`),
+          providerInstanceId: FABLE_ID,
+          providerThreadId,
+          providerTurnId: ProviderTurnId.make("turn:run2"),
+          nativeThreadId: oldNativeRef.nativeId,
+          reason: "initial",
+          status: "completed",
+          startedAt: at(-40_000),
+          completedAt: at(-30_000),
+        },
+        {
           id: attemptId,
           runId: run3Id,
           attemptOrdinal: 1,
@@ -935,11 +964,15 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
           status: "completed",
           startedAt: at(-40_000),
           completedAt: at(-30_000),
-          tokenUsage: {
-            usedTokens: options.usedTokens,
-            maxTokens: 200_000,
-            updatedAt: DateTime.formatIso(at(-30_000)),
-          },
+          ...(options.usedTokens === undefined
+            ? {}
+            : {
+                tokenUsage: {
+                  usedTokens: options.usedTokens,
+                  maxTokens: options.modelContextWindow ?? 200_000,
+                  updatedAt: DateTime.formatIso(at(-30_000)),
+                },
+              }),
         },
       ],
       messages: [
@@ -979,26 +1012,102 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
       plans: [],
       runtimeRequests: [],
       contextTransfers: [],
-      contextHandoffs: options.withPendingDeltaHandoff
-        ? [
-            {
-              id: deltaHandoffId,
-              transferId: null,
-              threadId,
-              targetRunId: run3Id,
-              fromProviderThreadIds: [ProviderThreadId.make("pt:other")],
-              toProviderThreadId: providerThreadId,
-              coveredRunOrdinals: { from: 2, to: 2 },
-              strategy: "delta_since_target_last_seen",
-              status: "ready",
-              summaryMessageId: null,
-              summaryText: "Older delta",
-              createdByProviderInstanceId: null,
-              createdAt: at(-10_000),
-              updatedAt: at(-10_000),
-            },
-          ]
-        : [],
+      contextHandoffs: [
+        ...(options.withPendingDeltaHandoff
+          ? [
+              {
+                id: deltaHandoffId,
+                transferId: null,
+                threadId,
+                targetRunId: run3Id,
+                fromProviderThreadIds: [ProviderThreadId.make("pt:other")],
+                toProviderThreadId: providerThreadId,
+                coveredRunOrdinals: { from: 2, to: 2 },
+                strategy: "delta_since_target_last_seen" as const,
+                status: "ready" as const,
+                summaryMessageId: null,
+                summaryText: "Older delta",
+                createdByProviderInstanceId: null,
+                createdAt: at(-10_000),
+                updatedAt: at(-10_000),
+              },
+            ]
+          : []),
+        ...(options.withPriorFullSummaryHandoff
+          ? [
+              {
+                id: priorFullSummaryHandoffId,
+                transferId: null,
+                threadId,
+                targetRunId: run2Id,
+                fromProviderThreadIds: [providerThreadId],
+                toProviderThreadId: providerThreadId,
+                coveredRunOrdinals: { from: 1, to: 1 },
+                strategy: "full_thread_summary" as const,
+                status: "ready" as const,
+                summaryMessageId: null,
+                summaryText: "Prior full summary from earlier rotation",
+                history: {
+                  messages: [
+                    {
+                      role: "assistant" as const,
+                      text: "Prior full summary from earlier rotation",
+                      threadId,
+                      runId: null,
+                      itemId: TurnItemId.make("external-summary:prior-run1"),
+                      providerThreadId,
+                      status: "completed" as const,
+                      kind: EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
+                    },
+                  ],
+                  coverage: "Prior coverage",
+                  omittedItems: 1,
+                  omittedItemIds: [],
+                },
+                createdByProviderInstanceId: NEON_ID,
+                createdAt: at(-45_000),
+                updatedAt: at(-45_000),
+              },
+            ]
+          : []),
+        ...(options.alreadyCompactedForRun
+          ? [
+              {
+                id: committedRun3SummaryHandoffId,
+                transferId: null,
+                threadId,
+                targetRunId: run3Id,
+                fromProviderThreadIds: [providerThreadId],
+                toProviderThreadId: providerThreadId,
+                coveredRunOrdinals: { from: 1, to: 2 },
+                strategy: "full_thread_summary" as const,
+                status: "ready" as const,
+                summaryMessageId: null,
+                summaryText: "Already committed run3 summary",
+                history: {
+                  messages: [
+                    {
+                      role: "assistant" as const,
+                      text: "Already committed run3 summary",
+                      threadId,
+                      runId: null,
+                      itemId: TurnItemId.make("external-summary:committed-run3"),
+                      providerThreadId,
+                      status: "completed" as const,
+                      kind: EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
+                    },
+                  ],
+                  coverage: "Run3 coverage",
+                  omittedItems: 2,
+                  omittedItemIds: [],
+                },
+                createdByProviderInstanceId: NEON_ID,
+                createdAt: at(-5_000),
+                updatedAt: at(-5_000),
+              },
+            ]
+          : []),
+      ],
       turnItems: historyItems,
       visibleTurnItems: [],
       updatedAt: at(),
@@ -1007,6 +1116,7 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
     const events: Array<OrchestrationV2DomainEvent> = [];
     const ensureThreadCalls: Array<{ forceNewNativeThread?: boolean | undefined }> = [];
     const resumeThreadCalls: Array<string> = [];
+    const forgetLoadedCalls: Array<string> = [];
     const deliveredTurns: Array<{
       readonly providerThread: OrchestrationV2ThreadProjection["providerThreads"][number];
       readonly message: { readonly text: string };
@@ -1028,6 +1138,9 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
     const session = {
       driver: ProviderDriverKind.make("claudeAgent"),
       providerSession,
+      ...(options.modelContextWindow === undefined
+        ? {}
+        : { getModelContextWindow: () => options.modelContextWindow }),
       ensureThread: vi.fn((req: { forceNewNativeThread?: boolean }) => {
         ensureThreadCalls.push({ forceNewNativeThread: req.forceNewNativeThread });
         return Effect.succeed({
@@ -1058,6 +1171,10 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
     });
 
     let nextPosition = 100;
+    const filler =
+      options.largeSummaryChars !== undefined && options.largeSummaryChars > 0
+        ? "x".repeat(options.largeSummaryChars)
+        : "";
     const contextHandoffLayer = ContextHandoffService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -1073,10 +1190,10 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
                     }),
                   )
                 : Effect.succeed({
-                    goalAndHardConstraints: "Original goal & hard constraints preserved.",
-                    completedChangesAndFiles: "Completed run 1 and run 2 edits.",
-                    openIssuesAndVerification: "Step 3 verification pending.",
-                    nextConcreteSteps: "Execute step 3 cleanly on fresh session.",
+                    goalAndHardConstraints: `Original goal & hard constraints preserved. ${filler}`,
+                    completedChangesAndFiles: `Completed run 1 and run 2 edits. ${filler}`,
+                    openIssuesAndVerification: `Step 3 verification pending. ${filler}`,
+                    nextConcreteSteps: `Execute step 3 cleanly on fresh session. ${filler}`,
                   }),
           }),
         ),
@@ -1123,6 +1240,10 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
             open: () => Effect.succeed(session as never),
             get: () => Effect.succeedNone,
+            forgetLoadedProviderThread: (req) =>
+              Effect.sync(() => {
+                forgetLoadedCalls.push(req.providerThread.nativeThreadRef?.nativeId ?? "none");
+              }),
           }),
           Layer.mock(RunExecutionService.RunExecutionServiceV2)({
             startRootRun: (req) => req.session.startTurn(req as never).pipe(Effect.orDie),
@@ -1140,6 +1261,12 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
               }),
             writeIfRunCurrent: ({ events: incoming, activeAttemptId, expectedStatus }) =>
               Effect.sync(() => {
+                if (
+                  options.cancelBeforeCompactionCommit &&
+                  incoming.some((event) => event.type === "context-handoff.updated")
+                ) {
+                  return { committed: false, storedEvents: [] };
+                }
                 const current = projection.runs.find((candidate) => candidate.id === run3Id);
                 const committed =
                   current !== undefined &&
@@ -1179,6 +1306,7 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
         events,
         ensureThreadCalls,
         resumeThreadCalls,
+        forgetLoadedCalls,
         startedRootRuns: deliveredTurns,
         projection,
       };
@@ -1287,5 +1415,301 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
         expect(notices[0]!.title).toBe("External compaction skipped");
         expect(notices[0]!.message).toContain("no external compaction model is selected");
       }),
+  );
+
+  it.effect(
+    "fits an oversized 4-section summary into a tight receiving model window and delivers the summary intact",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runTurnStartScenario({
+          usedTokens: 92_000,
+          modelContextWindow: 16_000,
+          largeSummaryChars: 24_000,
+        });
+
+        expect(result.ensureThreadCalls).toEqual([{ forceNewNativeThread: true }]);
+        expect(result.startedRootRuns).toHaveLength(1);
+        const promptText = result.startedRootRuns[0]!.message.text;
+        expect(promptText).toContain("## 1. Goal & Hard Constraints");
+        expect(promptText).toContain("## 4. Next Concrete Steps");
+        expect(promptText).toContain("Original goal & hard constraints preserved.");
+      }),
+  );
+
+  it.effect(
+    "refuses delivery when an external continuation summary message is dropped by a tiny budget",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:delivery-budget-reject");
+        const providerThreadId = ProviderThreadId.make("pt:delivery-budget-reject");
+        const summaryItemId = TurnItemId.make("external-summary:too-large");
+        const failure = yield* Effect.flip(
+          deliverContextHandoffs({
+            handoffs: [
+              {
+                id: ContextHandoffId.make("handoff:too-large"),
+                transferId: null,
+                threadId,
+                targetRunId: RunId.make("run:9"),
+                fromProviderThreadIds: [providerThreadId],
+                toProviderThreadId: providerThreadId,
+                coveredRunOrdinals: { from: 1, to: 8 },
+                strategy: "full_thread_summary",
+                status: "ready",
+                summaryMessageId: null,
+                summaryText: "A".repeat(8_000),
+                history: {
+                  messages: [
+                    {
+                      role: "assistant",
+                      text: "A".repeat(8_000),
+                      threadId,
+                      runId: null,
+                      itemId: summaryItemId,
+                      providerThreadId,
+                      status: "completed",
+                      kind: EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
+                    },
+                  ],
+                  coverage: "Coverage header",
+                  omittedItems: 4,
+                  omittedItemIds: [],
+                },
+                createdByProviderInstanceId: NEON_ID,
+                createdAt: at(-1_000),
+                updatedAt: at(-1_000),
+              },
+            ],
+            providerThread: {
+              id: providerThreadId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: FABLE_ID,
+              providerSessionId: ProviderSessionId.make("ps:delivery-budget"),
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                nativeId: "native-tight",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 9,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: at(-10_000),
+              updatedAt: at(),
+            },
+            budget: 1_200,
+            alreadyDeliveredItemIds: new Set(),
+            persist: () => Effect.void,
+          }),
+        );
+        expect(failure._tag).toBe("ContextHandoffBudgetError");
+      }),
+  );
+
+  it.effect(
+    "supersedes prior full summaries alongside deltas, commits replacement ref atomically, forgets runtime on cancelled write, and skips double rotation on replay",
+    () =>
+      Effect.gen(function* () {
+        // 1. Both delta and prior full_thread_summary are superseded, and provider-thread.updated commits in the same compaction batch.
+        const rotated = yield* runTurnStartScenario({
+          usedTokens: 92_000,
+          withPendingDeltaHandoff: true,
+          withPriorFullSummaryHandoff: true,
+        });
+        expect(
+          rotated.projection.contextHandoffs.find((h) => h.id === "handoff:delta-run3")?.status,
+        ).toBe("superseded");
+        expect(
+          rotated.projection.contextHandoffs.find((h) => h.id === "handoff:prior-full-run1")
+            ?.status,
+        ).toBe("superseded");
+        const firstHandoffEventIdx = rotated.events.findIndex(
+          (event) => event.type === "context-handoff.updated",
+        );
+        const providerThreadBeforeHandoffIdx = rotated.events.findIndex(
+          (event, index) =>
+            index < firstHandoffEventIdx &&
+            event.type === "provider-thread.updated" &&
+            event.payload.nativeThreadRef?.nativeId === "native-fresh-session",
+        );
+        expect(providerThreadBeforeHandoffIdx).toBeGreaterThanOrEqual(0);
+
+        // 2. If the run is cancelled before compaction commits, the replacement runtime is forgotten cleanly.
+        const cancelled = yield* runTurnStartScenario({
+          usedTokens: 92_000,
+          cancelBeforeCompactionCommit: true,
+        });
+        expect(cancelled.ensureThreadCalls).toEqual([{ forceNewNativeThread: true }]);
+        expect(cancelled.forgetLoadedCalls).toEqual(["native-fresh-session"]);
+        expect(cancelled.startedRootRuns).toEqual([]);
+
+        // 3. Replay when this run already has a committed external compaction summary does NOT rotate again.
+        const replayed = yield* runTurnStartScenario({
+          usedTokens: 92_000,
+          alreadyCompactedForRun: true,
+        });
+        expect(replayed.ensureThreadCalls).toEqual([]);
+        expect(replayed.resumeThreadCalls).toEqual(["native-old-session"]);
+      }),
+  );
+
+  it.effect(
+    "triggers turn-boundary compaction using native history estimation when provider telemetry is absent",
+    () =>
+      Effect.gen(function* () {
+        const bigBody = "important-evidence ".repeat(18_000);
+        const result = yield* runTurnStartScenario({
+          usedTokens: undefined,
+          extraHistoryItems: [
+            {
+              id: TurnItemId.make("item:run2-large-tool"),
+              threadId: ThreadId.make("thread:turn-start-ext-compact"),
+              runId: RunId.make("run:2"),
+              nodeId: NodeId.make("node:run:2"),
+              providerThreadId: ProviderThreadId.make("pt:fable"),
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 4,
+              status: "completed",
+              title: "Large dynamic tool output",
+              startedAt: at(-35_000),
+              completedAt: at(-34_000),
+              updatedAt: at(-34_000),
+              type: "dynamic_tool",
+              toolName: "read_file",
+              input: { path: "big.log" },
+              output: bigBody,
+            },
+          ],
+        });
+
+        expect(result.ensureThreadCalls).toEqual([{ forceNewNativeThread: true }]);
+        expect(result.startedRootRuns).toHaveLength(1);
+        expect(result.startedRootRuns[0]!.providerThread.nativeThreadRef?.nativeId).toBe(
+          "native-fresh-session",
+        );
+      }),
+  );
+
+  it.effect(
+    "reads recent dynamic_tool, file_search, web_search, and subagent items from real SQLite ProjectionStore when includeToolItems is set",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:sqlite-tool-projection");
+        const projectId = ProjectId.make("project:sqlite-tool-projection");
+        const run1Id = RunId.make("run:sqlite-1");
+        const node1Id = NodeId.make("node:sqlite-1");
+        const ptId = ProviderThreadId.make("pt:sqlite-1");
+
+        const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
+          {
+            id: EventId.make("evt:1"),
+            type: "thread.created",
+            threadId,
+            occurredAt: at(-20_000),
+            payload: {
+              id: threadId,
+              projectId,
+              title: "SQLite tool projection test",
+              createdBy: "user",
+              creationSource: "web",
+              providerInstanceId: FABLE_ID,
+              modelSelection: FABLE_SELECTION,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: ptId,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              createdAt: at(-20_000),
+              updatedAt: at(-20_000),
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: at(-20_000),
+              deletedAt: null,
+            },
+          },
+          {
+            id: EventId.make("evt:2"),
+            type: "turn-item.updated",
+            threadId,
+            runId: run1Id,
+            occurredAt: at(-10_000),
+            payload: {
+              id: TurnItemId.make("item:sqlite-tool"),
+              threadId,
+              runId: run1Id,
+              nodeId: node1Id,
+              providerThreadId: ptId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: "Verification evidence tool",
+              startedAt: at(-10_000),
+              completedAt: at(-9_000),
+              updatedAt: at(-9_000),
+              type: "dynamic_tool",
+              toolName: "verify_suite",
+              input: { target: "ExternalCompaction" },
+              output: "PASS: 42/42 assertions verified",
+            },
+          },
+          {
+            id: EventId.make("evt:3"),
+            type: "turn-item.updated",
+            threadId,
+            runId: run1Id,
+            occurredAt: at(-8_000),
+            payload: {
+              id: TurnItemId.make("item:sqlite-search"),
+              threadId,
+              runId: run1Id,
+              nodeId: node1Id,
+              providerThreadId: ptId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: "File search",
+              startedAt: at(-8_000),
+              completedAt: at(-7_500),
+              updatedAt: at(-7_500),
+              type: "file_search",
+              pattern: "ExternalCompaction",
+              results: [{ fileName: "ExternalCompaction.ts" }],
+            },
+          },
+        ];
+
+        for (const event of events) {
+          yield* store.apply(event);
+        }
+        const defaultHistory = yield* store.getTurnStartHistory(threadId);
+        expect(defaultHistory.map((item) => item.type)).toEqual([]);
+
+        const compactionHistory = yield* store.getTurnStartHistory(threadId, undefined, {
+          includeToolItems: true,
+        });
+        expect(compactionHistory.map((item) => item.type)).toEqual(["dynamic_tool", "file_search"]);
+      }).pipe(
+        Effect.provide(
+          ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+        ),
+      ),
   );
 });

@@ -10,9 +10,10 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
+  type UnifiedSettings,
 } from "@cobyte/contracts";
 import { readProviderExternalCompactionSettings } from "@cobyte/shared/externalCompaction";
-import { createModelSelection } from "@cobyte/shared/model";
+import { createModelSelection, readCustomModelEntries } from "@cobyte/shared/model";
 
 import type { ProviderInstanceEntry } from "../../providerInstances";
 
@@ -86,6 +87,7 @@ export function evaluateExternalCompactionTargetStatus(input: {
   readonly currentInstanceId: ProviderInstanceId;
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings?: Pick<UnifiedSettings, "providerInstances" | "textGenerators"> | undefined;
 }): ExternalCompactionTargetStatus {
   if (!input.enabled) {
     return { status: "disabled" };
@@ -110,7 +112,23 @@ export function evaluateExternalCompactionTargetStatus(input: {
   if (provider?.supportsTextGeneration === false) {
     return { status: "unavailable", reason: "unsupported" };
   }
-  const matchedModel = provider?.models.find((model) => model.slug === selection.model);
+  const isTextGenerator =
+    input.settings !== undefined &&
+    Object.hasOwn(input.settings.textGenerators, selection.instanceId);
+  const instanceConfig = input.settings?.providerInstances[selection.instanceId]?.config;
+  const isConfiguredCustomModel =
+    instanceConfig !== null &&
+    typeof instanceConfig === "object" &&
+    "customModels" in instanceConfig &&
+    readCustomModelEntries(
+      (instanceConfig as { readonly customModels?: unknown }).customModels,
+    ).some((customModel) => customModel.slug === selection.model);
+  const matchedModel =
+    entry.models.find((model) => model.slug === selection.model) ??
+    provider?.models.find((model) => model.slug === selection.model);
+  if (!isTextGenerator && matchedModel === undefined && !isConfiguredCustomModel) {
+    return { status: "unavailable", reason: "not_found" };
+  }
   if (matchedModel?.supportsTextGeneration === false) {
     return { status: "unavailable", reason: "unsupported" };
   }
