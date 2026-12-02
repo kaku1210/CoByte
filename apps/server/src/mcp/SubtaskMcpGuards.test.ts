@@ -914,6 +914,130 @@ describe("Subtask MCP guards, children scope, privilege-safe inbox, and causatio
   );
 
   it.effect(
+    "allows a parent to reply to a direct child's interim report while capping runaway ping-pong",
+    () => {
+      const capturedTurns: Array<CapturedTurn> = [];
+      const projectId = ProjectId.make("project:mcp-interim-reply");
+      const env = makeMcpHarness({ projectId, capturedTurns });
+      const l0 = ThreadId.make("thread:mcp-interim:l0");
+      const l1 = ThreadId.make("thread:mcp-interim:l1");
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:interim:create-l0"),
+          threadId: l0,
+          projectId,
+          title: "Coordinator L0",
+          modelSelection: env.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:interim:l0-r1"),
+          threadId: l0,
+          messageId: MessageId.make("msg:interim:l0-r1"),
+          text: "Bootstrap L0",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const l0Run1 = (yield* orchestrator.getThreadProjection(l0)).runs[0]!;
+        yield* completeRun({ threadId: l0, runId: l0Run1.id, replyText: "L0 ready." });
+
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("cmd:interim:fork-l1"),
+          sourceThreadId: l0,
+          targetThreadId: l1,
+          subtask: true,
+          title: "Track F",
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        // Start a user turn on L0, send work to L1, then finish L0 so L1's interim reports wake L0.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:interim:l0-r2"),
+          threadId: l0,
+          messageId: MessageId.make("msg:interim:l0-r2"),
+          text: "Coordinate Track F",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const l0Run2 = (yield* orchestrator.getThreadProjection(l0)).runs.at(-1)!;
+        const sendTask = yield* callTool(l0, "cobyte_thread_send", {
+          threadId: l1,
+          message: "Investigate design tradeoff",
+        });
+        assert.notEqual(sendTask.isError, true);
+        yield* worker.drain();
+        yield* completeRun({ threadId: l0, runId: l0Run2.id, replyText: "Waiting for Track F." });
+
+        // Up to 3 bounded interim clarification round-trips succeed without hitting causationChain.
+        for (let round = 1; round <= 3; round += 1) {
+          const interimRaw = yield* callTool(l1, "cobyte_thread_send", {
+            threadId: l0,
+            reportKind: "interim",
+            message: `Clarification #${round}: should we pick option A?`,
+          });
+          assert.notEqual(interimRaw.isError, true);
+          yield* worker.drain();
+          const l1Run = (yield* orchestrator.getThreadProjection(l1)).runs.at(-1)!;
+          yield* completeRun({
+            threadId: l1,
+            runId: l1Run.id,
+            replyText: `Waiting for parent ruling #${round}.`,
+          });
+
+          const replyRaw = yield* callTool(l0, "cobyte_thread_send", {
+            threadId: l1,
+            message: `Ruling #${round}: go with option A.`,
+          });
+          assert.notEqual(replyRaw.isError, true);
+          yield* worker.drain();
+          const l0ReplyRun = (yield* orchestrator.getThreadProjection(l0)).runs.at(-1)!;
+          yield* completeRun({
+            threadId: l0,
+            runId: l0ReplyRun.id,
+            replyText: `Sent ruling #${round}.`,
+          });
+        }
+
+        // A 4th consecutive interim report without any user turn hits the loop safety cap.
+        const fourthInterimRaw = yield* callTool(l1, "cobyte_thread_send", {
+          threadId: l0,
+          reportKind: "interim",
+          message: "Clarification #4: another ping-pong?",
+        });
+        assert.notEqual(fourthInterimRaw.isError, true);
+        yield* worker.drain();
+        const fourthReplyRaw = yield* callTool(l0, "cobyte_thread_send", {
+          threadId: l1,
+          message: "Reply #4 should be capped",
+        });
+        assert.equal(fourthReplyRaw.isError, true);
+        assert.include(String(declaredFailure(fourthReplyRaw)?.message ?? ""), "causationChain");
+      }).pipe(Effect.provide(env.layer));
+    },
+  );
+
+  it.effect(
     "cobyte_subtask_escalate enforces L1-only guard, holds low-privilege escalations in L0 inbox without auto-wake, and L0 fulfills idempotently via delegate_task(escalationRequestId)",
     () => {
       const capturedTurns: Array<CapturedTurn> = [];

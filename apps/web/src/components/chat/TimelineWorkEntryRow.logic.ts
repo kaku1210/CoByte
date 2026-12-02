@@ -177,7 +177,11 @@ export function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconNa
       ? "zap"
       : "circle-alert";
   }
-  if (workEntry.itemType === "user_input_request" || workEntry.itemType === "approval_request") {
+  if (
+    workEntry.itemType === "user_input_request" ||
+    workEntry.itemType === "approval_request" ||
+    workEntry.questionAnswer !== undefined
+  ) {
     return "message-circle";
   }
   if (workEntry.itemType === "todo_list") return "list-todo";

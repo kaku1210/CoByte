@@ -1,6 +1,11 @@
 import type { ThreadId } from "@cobyte/contracts";
 
-export type CausationChainIntent = "send" | "child_report" | "escalation" | "delegation";
+export type CausationChainIntent =
+  | "send"
+  | "child_report"
+  | "parent_reply"
+  | "escalation"
+  | "delegation";
 
 export function mergeCausationChains(
   ...chains: ReadonlyArray<ReadonlyArray<ThreadId> | undefined>
@@ -149,6 +154,37 @@ export function computeOutboundCausationChain(input: {
       (mergedIncoming[mergedIncoming.length - 1] === input.targetThreadId ||
         ancestors.has(input.targetThreadId));
     const base = targetIsDirectReturn
+      ? mergedIncoming.filter((id) => id !== input.targetThreadId)
+      : mergedIncoming;
+    const chain = mergeCausationChains(base, [input.callerThreadId]);
+    const loopDetected = chain.includes(input.targetThreadId);
+    return {
+      causationChain: chain,
+      loopDetected,
+      ...(loopDetected
+        ? {
+            loopReason: `Cross-thread auto-wake loop detected: thread ${input.targetThreadId} is already in causationChain.`,
+          }
+        : {}),
+    };
+  }
+
+  if (input.intent === "parent_reply") {
+    // Allow a parent woken by a direct child's interim report or question notice to reply back to
+    // that child while still blocking self-cycles, indirect loops, and explicit chain overrides.
+    if (mergedIncoming.includes(input.callerThreadId)) {
+      return {
+        causationChain: mergedIncoming,
+        loopDetected: true,
+        loopReason: `Cross-thread auto-wake loop detected: thread ${input.callerThreadId} is already in causationChain.`,
+      };
+    }
+    const explicitSet = new Set(input.explicitChain ?? []);
+    const targetIsDirectChildTrigger =
+      !explicitSet.has(input.targetThreadId) &&
+      mergedIncoming.length > 0 &&
+      mergedIncoming[mergedIncoming.length - 1] === input.targetThreadId;
+    const base = targetIsDirectChildTrigger
       ? mergedIncoming.filter((id) => id !== input.targetThreadId)
       : mergedIncoming;
     const chain = mergeCausationChains(base, [input.callerThreadId]);

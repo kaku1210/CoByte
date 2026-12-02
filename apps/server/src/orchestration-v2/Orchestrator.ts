@@ -15,6 +15,10 @@ import {
   markCoordinatorSwitchAdopted,
 } from "./coordinatorRouting.ts";
 import {
+  isDelegatedTaskQuestionCatchupMessageId,
+  matchesDelegatedTaskQuestionMessageId,
+} from "./delegatedTaskQuestionIds.ts";
+import {
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -2913,7 +2917,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (request) =>
         request.kind === "user_input" &&
         request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+        matchesDelegatedTaskQuestionMessageId(messageId, threadId, request.id),
     );
   });
 
@@ -9036,7 +9040,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || commandNotice)
+        : (noticeKind === "delegated_task" &&
+            !isDelegatedTaskQuestionCatchupMessageId(command.messageId)) ||
+          commandNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
