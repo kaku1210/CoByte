@@ -2,11 +2,28 @@ name: Mobile iOS Shell
 
 # Builds apps/remote/dist, locks it into the Capacitor shell and verifies the Xcode archive.
 # This workflow is secret-free: signed builds and TestFlight uploads live in release-mobile-ios.yml.
+# The Linux shell-checks job runs on pull_request; the macOS archive job is manual
+# (workflow_dispatch) on a GitHub-hosted runner so PR validation never waits on macOS capacity.
 on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: >-
+          GitHub-hosted macOS runner for the archive job (default macos-latest).
+          Enter macos-15 to pin an image, or one of your own registered macOS runner labels.
+        type: string
+        default: macos-latest
+      XCODE_APP:
+        description: >-
+          Xcode app directory to build with (for example /Applications/Xcode_26.0.app).
+          Leave empty to use the runner's xcode-select default.
+        type: string
+        default: ""
   pull_request:
     paths:
       - mobile-shell/**
       - .github/workflows/mobile-ios-shell.yml
+      - .github/workflows/release-mobile-ios.yml
 
 permissions:
   contents: read
@@ -36,14 +53,42 @@ jobs:
 
   ios-archive:
     name: iOS archive
+    # Manual only: macOS runner capacity must not gate PR validation.
+    if: github.event_name == 'workflow_dispatch'
     needs: shell-checks
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     env:
       CAPACITOR_TELEMETRY: "false"
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Probe Xcode
+        shell: bash
+        env:
+          XCODE_APP: ${{ inputs.XCODE_APP }}
+        run: |
+          found=$(ls -d /Applications/Xcode*.app 2>/dev/null || true)
+          if [ -z "$found" ]; then
+            echo "::error::No /Applications/Xcode*.app found on this runner; install Xcode before building the iOS shell."
+            exit 1
+          fi
+          if [ -n "$XCODE_APP" ]; then
+            if [ ! -d "$XCODE_APP" ]; then
+              echo "::error::XCODE_APP '$XCODE_APP' does not exist on this runner. Available: $found"
+              exit 1
+            fi
+            # xcode-select only accepts paths on the same volume on some hosts;
+            # DEVELOPER_DIR is the portable override, and it must outlive this step.
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer" 2>/dev/null || echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+            echo "Pinned Xcode: $XCODE_APP" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Using the runner's default Xcode ($(xcode-select -p 2>/dev/null || echo unknown))" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          xcodebuild -version
+          echo "- Xcode app: \`$(xcode-select -p | sed 's|/Contents/Developer$||')\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Available: \`$found\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Setup toolchain
         uses: ./.github/actions/setup-ci-deps

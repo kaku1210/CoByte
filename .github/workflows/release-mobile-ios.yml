@@ -7,6 +7,18 @@ name: Release mobile iOS
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: >-
+          GitHub-hosted macOS runner for the release build (default macos-latest).
+          Enter macos-15 to pin an image, or one of your own registered macOS runner labels.
+        type: string
+        default: macos-latest
+      XCODE_APP:
+        description: >-
+          Xcode app directory to build with (for example /Applications/Xcode_26.0.app).
+          Leave empty to use the runner's xcode-select default.
+        type: string
+        default: ""
       upload_testflight:
         description: Upload the signed IPA to TestFlight (needs all signing secrets)
         type: boolean
@@ -22,7 +34,7 @@ concurrency:
 jobs:
   release:
     name: Sign and upload
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_CERT_PASSWORD != '' && secrets.IOS_PROFILE_APP_BASE64 != '' && secrets.IOS_PROFILE_WIDGET_BASE64 != '' && secrets.IOS_PROFILE_SHARE_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
@@ -42,6 +54,30 @@ jobs:
 
       - name: Setup toolchain
         uses: ./.github/actions/setup-ci-deps
+
+      - name: Probe Xcode
+        shell: bash
+        env:
+          XCODE_APP: ${{ inputs.XCODE_APP }}
+        run: |
+          found=$(ls -d /Applications/Xcode*.app 2>/dev/null || true)
+          if [ -z "$found" ]; then
+            echo "::error::No /Applications/Xcode*.app found on this runner; install Xcode before building the iOS shell."
+            exit 1
+          fi
+          if [ -n "$XCODE_APP" ]; then
+            if [ ! -d "$XCODE_APP" ]; then
+              echo "::error::XCODE_APP '$XCODE_APP' does not exist on this runner. Available: $found"
+              exit 1
+            fi
+            # xcode-select only accepts paths on the same volume on some hosts;
+            # DEVELOPER_DIR is the portable override, and it must outlive this step.
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer" 2>/dev/null || echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+            echo "Pinned Xcode: $XCODE_APP" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Using the runner's default Xcode ($(xcode-select -p 2>/dev/null || echo unknown))" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          xcodebuild -version
 
       - name: Build apps/remote
         run: vp run --filter @cobyte/remote build
