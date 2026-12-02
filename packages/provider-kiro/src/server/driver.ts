@@ -55,6 +55,7 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     generateThreadTitle: () => unsupported("generateThreadTitle"),
     generateReviewGuide: () => unsupported("generateReviewGuide"),
     generateSubtaskSummary: () => unsupported("generateSubtaskSummary"),
+    generateContinuationSummary: () => unsupported("generateContinuationSummary"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
     generatePromptSuggestion: () => unsupported("generatePromptSuggestion"),
   };

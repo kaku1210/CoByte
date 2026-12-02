@@ -231,6 +231,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateSubtaskSummary(input),
         v2: v2.generateSubtaskSummary(input),
       }),
+    generateContinuationSummary: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.generateContinuationSummary(input),
+        v2: v2.generateContinuationSummary(input),
+      }),
     generateReviewGuide: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateReviewGuide(input),

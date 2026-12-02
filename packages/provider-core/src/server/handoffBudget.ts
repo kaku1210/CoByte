@@ -109,6 +109,7 @@ export function handoffBudget(input: {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly nativeContextEstimate: number;
   readonly modelContextWindow?: number | undefined;
+  readonly maxByteCap?: number | undefined;
 }): number {
   const usage = input.providerThread.contextUsage;
   const window = Math.min(
@@ -121,12 +122,13 @@ export function handoffBudget(input: {
     Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
   // Small windows would otherwise reserve all of themselves for work.
   const workReserve = Math.min(Math.max(16_000, Math.ceil(window / 4)), Math.ceil(window / 2));
+  const byteCap = input.maxByteCap ?? HANDOFF_BYTE_CAP;
   return Math.max(
     0,
     Math.min(
       input.tokenCap,
       // Cap imported history only; adapters own attachment transport limits.
-      HANDOFF_BYTE_CAP,
+      byteCap,
       window - native - current - workReserve,
     ),
   );

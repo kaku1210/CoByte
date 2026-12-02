@@ -7,6 +7,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { ExternalCompactionTriggerTokens } from "./externalCompaction.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
@@ -75,6 +76,8 @@ export const CoordinatorRoleTemplateConfig = Schema.Struct({
   instructions: TrimmedString.check(
     Schema.isMaxLength(COORDINATOR_ROLE_TEMPLATE_INSTRUCTIONS_MAX_LENGTH),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** Optional context-token threshold override for external compaction in coordinator mode. */
+  externalCompactionTriggerTokens: Schema.optional(Schema.NullOr(ExternalCompactionTriggerTokens)),
 });
 export type CoordinatorRoleTemplateConfig = typeof CoordinatorRoleTemplateConfig.Type;
 
@@ -106,6 +109,7 @@ export const BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG: CoordinatorRoleTemplateC
   preferDelegation: true,
   delegationStrategy: "tiered",
   instructions: "",
+  externalCompactionTriggerTokens: null,
 };
 
 export const BUILT_IN_COORDINATOR_ROLE_TEMPLATE: CoordinatorRoleTemplate = {
@@ -123,6 +127,7 @@ const BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_CONFIG: CoordinatorRoleTe
   preferDelegation: true,
   delegationStrategy: "tiered",
   instructions: "",
+  externalCompactionTriggerTokens: null,
 };
 
 export const BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE: CoordinatorRoleTemplate = {

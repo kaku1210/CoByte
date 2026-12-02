@@ -10,10 +10,15 @@ import {
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@cobyte/shared/git";
 import { extractJsonObject } from "@cobyte/shared/schemaJson";
 
-import type { ProviderTextGeneration, SubtaskSummaryGenerationResult } from "./textGeneration.ts";
+import type {
+  ContinuationSummaryGenerationResult,
+  ProviderTextGeneration,
+  SubtaskSummaryGenerationResult,
+} from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildContinuationSummaryPrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildSubtaskSummaryPrompt,
@@ -136,6 +141,52 @@ export const generatedSubtaskSummary = (
     openQuestions: normalizeSummaryList(raw.openQuestions),
     keyAnchors: normalizeSummaryList(raw.keyAnchors),
     summary,
+  });
+};
+
+export const generatedContinuationSummary = (
+  raw: ContinuationSummaryGenerationResult,
+): Effect.Effect<ContinuationSummaryGenerationResult, TextGenerationError> => {
+  const goalAndHardConstraints = raw.goalAndHardConstraints.trim();
+  const completedChangesAndFiles = raw.completedChangesAndFiles.trim();
+  const openIssuesAndVerification = raw.openIssuesAndVerification.trim();
+  const nextConcreteSteps = raw.nextConcreteSteps.trim();
+  if (goalAndHardConstraints.length === 0) {
+    return Effect.fail(
+      new TextGenerationError({
+        operation: "generateContinuationSummary",
+        detail: "The model returned an empty goalAndHardConstraints section.",
+      }),
+    );
+  }
+  if (
+    completedChangesAndFiles.length === 0 &&
+    openIssuesAndVerification.length === 0 &&
+    nextConcreteSteps.length === 0
+  ) {
+    return Effect.fail(
+      new TextGenerationError({
+        operation: "generateContinuationSummary",
+        detail: "The model returned no continuation details outside goalAndHardConstraints.",
+      }),
+    );
+  }
+  if (
+    goalAndHardConstraints.toLowerCase() === "goalandhardconstraints" &&
+    nextConcreteSteps.toLowerCase() === "nextconcretesteps"
+  ) {
+    return Effect.fail(
+      new TextGenerationError({
+        operation: "generateContinuationSummary",
+        detail: "The model returned placeholder schema keys instead of a continuation summary.",
+      }),
+    );
+  }
+  return Effect.succeed({
+    goalAndHardConstraints,
+    completedChangesAndFiles,
+    openIssuesAndVerification,
+    nextConcreteSteps,
   });
 };
 
@@ -284,6 +335,25 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     return yield* generatedSubtaskSummary(generated);
   });
 
+  const generateContinuationSummary: ProviderTextGeneration["generateContinuationSummary"] =
+    Effect.fn(`${name}.generateContinuationSummary`)(function* (input) {
+      const generated = yield* run({
+        operation: "generateContinuationSummary",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildContinuationSummaryPrompt({
+          threadId: input.threadId,
+          threadTitle: input.threadTitle,
+          reason: input.reason,
+          coveredRunOrdinals: input.coveredRunOrdinals,
+          conversationTranscript: input.conversationTranscript,
+          additionalContext: input.additionalContext,
+          summaryMaxTokens: input.summaryMaxTokens,
+        }),
+      });
+      return yield* generatedContinuationSummary(generated);
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -291,6 +361,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateThreadTitle,
     generateReviewGuide,
     generateSubtaskSummary,
+    generateContinuationSummary,
     generateTranscriptionPostProcessing,
     generatePromptSuggestion,
   } satisfies ProviderTextGeneration;

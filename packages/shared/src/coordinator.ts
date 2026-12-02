@@ -154,6 +154,7 @@ function toRoleTemplate(
     preferDelegation: config.preferDelegation,
     delegationStrategy: config.delegationStrategy,
     instructions: config.instructions,
+    externalCompactionTriggerTokens: config.externalCompactionTriggerTokens ?? null,
   };
 }
 

@@ -496,6 +496,10 @@
       "types": "./src/claudeCompaction.ts",
       "import": "./src/claudeCompaction.ts"
     },
+    "./externalCompaction": {
+      "types": "./src/externalCompaction.ts",
+      "import": "./src/externalCompaction.ts"
+    },
     "./nodeSqliteClient": {
       "types": "./src/nodeSqliteClient.ts",
       "import": "./src/nodeSqliteClient.ts"

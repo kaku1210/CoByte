@@ -149,6 +149,31 @@ export interface SubtaskSummaryGenerationResult {
   readonly summary: string;
 }
 
+export type ContinuationSummaryReason =
+  | "external_compaction"
+  | "model_relay_return"
+  | "provider_handoff";
+
+export interface ContinuationSummaryGenerationInput {
+  readonly cwd: string;
+  readonly threadId: string;
+  readonly threadTitle: string;
+  readonly reason: ContinuationSummaryReason;
+  readonly coveredRunOrdinals: { readonly from: number; readonly to: number };
+  readonly conversationTranscript: string;
+  readonly additionalContext?: string | undefined;
+  readonly summaryMaxTokens?: number | undefined;
+  readonly modelSelection: ModelSelection;
+  readonly projectId?: ProjectId | null | undefined;
+}
+
+export interface ContinuationSummaryGenerationResult {
+  readonly goalAndHardConstraints: string;
+  readonly completedChangesAndFiles: string;
+  readonly openIssuesAndVerification: string;
+  readonly nextConcreteSteps: string;
+}
+
 export interface ProviderTextGeneration {
   readonly generatePromptSuggestion: (
     input: PromptSuggestionGenerationInput,
@@ -177,6 +202,10 @@ export interface ProviderTextGeneration {
   readonly generateSubtaskSummary: (
     input: SubtaskSummaryGenerationInput,
   ) => Effect.Effect<SubtaskSummaryGenerationResult, TextGenerationError>;
+
+  readonly generateContinuationSummary: (
+    input: ContinuationSummaryGenerationInput,
+  ) => Effect.Effect<ContinuationSummaryGenerationResult, TextGenerationError>;
 
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
