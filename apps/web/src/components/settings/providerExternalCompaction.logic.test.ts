@@ -4,6 +4,7 @@ import {
   DEFAULT_EXTERNAL_COMPACTION_TRIGGER_TOKENS,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ModelCapabilities,
   type ServerProvider,
 } from "@cobyte/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -11,12 +12,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   buildExternalCompactionSettingsUpdate,
+  canConfigureExternalCompactionModelTraits,
   evaluateExternalCompactionTargetStatus,
   EXTERNAL_COMPACTION_RAW_TOOL_TURNS_BOUNDS,
   EXTERNAL_COMPACTION_SUMMARY_BUDGET_BOUNDS,
   EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
   parseExternalCompactionInteger,
+  pickExternalCompactionModelSelection,
   pickInitialExternalCompactionAnchor,
+  resolveExternalCompactionEffectiveModelOptions,
 } from "./providerExternalCompaction.logic";
 
 function makeProvider(input: {
@@ -25,7 +29,11 @@ function makeProvider(input: {
   readonly enabled?: boolean;
   readonly status?: ServerProvider["status"];
   readonly supportsTextGeneration?: boolean;
-  readonly models?: ReadonlyArray<{ slug: string; supportsTextGeneration?: boolean }>;
+  readonly models?: ReadonlyArray<{
+    slug: string;
+    supportsTextGeneration?: boolean;
+    capabilities?: ModelCapabilities | null;
+  }>;
 }): ServerProvider {
   return {
     instanceId: ProviderInstanceId.make(input.id),
@@ -44,7 +52,7 @@ function makeProvider(input: {
       slug: model.slug,
       name: model.slug,
       isCustom: false,
-      capabilities: null,
+      capabilities: model.capabilities ?? null,
       ...(model.supportsTextGeneration !== undefined
         ? { supportsTextGeneration: model.supportsTextGeneration }
         : {}),
@@ -227,5 +235,200 @@ describe("providerExternalCompaction.logic", () => {
         defaultTextGenerationSelection: { instanceId: fableId, model: "claude-fable-5-2" },
       }),
     ).toEqual({ instanceId: neonId, model: "gemini-4-neon" });
+  });
+
+  it("resolves effective lightweight strength defaults and seeds newly picked summarizer models", () => {
+    const antigravityId = ProviderInstanceId.make("antigravity_ultra");
+    const codexId = ProviderInstanceId.make("codex");
+    const generatorId = ProviderInstanceId.make("openrouter-fast");
+    const hydrogenCapabilities: ModelCapabilities = {
+      optionDescriptors: [
+        {
+          id: "thought_level",
+          label: "Thought level",
+          type: "select",
+          role: "reasoning",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High", isDefault: true },
+          ],
+          currentValue: "high",
+        },
+      ],
+    };
+    const codexCapabilities: ModelCapabilities = {
+      optionDescriptors: [
+        {
+          id: "reasoningEffort",
+          label: "Reasoning effort",
+          type: "select",
+          role: "reasoning",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true },
+          ],
+          currentValue: "high",
+        },
+      ],
+    };
+    const providers = [
+      makeProvider({
+        id: antigravityId,
+        driver: "antigravity",
+        models: [
+          { slug: "gemini-4-hydrogen", capabilities: hydrogenCapabilities },
+          { slug: "gemini-pro-orchestrator", capabilities: { optionDescriptors: [] } },
+        ],
+      }),
+      makeProvider({
+        id: codexId,
+        driver: "codex",
+        models: [{ slug: "gpt-6.2-sol", capabilities: codexCapabilities }],
+      }),
+      makeProvider({
+        id: generatorId,
+        driver: "openrouter",
+        models: [{ slug: "google/gemini-2.5-flash" }],
+      }),
+    ];
+    const entries = deriveProviderInstanceEntries(providers);
+    const settings = {
+      textGenerators: {
+        [generatorId]: {
+          kind: "openaiCompatible" as const,
+          label: "OpenRouter",
+          baseUrl: "https://openrouter.ai/api/v1",
+          apiKey: "",
+          enabled: true,
+        },
+      },
+    };
+
+    const antigravityEntry = entries.find((entry) => entry.instanceId === antigravityId);
+    expect(
+      resolveExternalCompactionEffectiveModelOptions({
+        selection: { instanceId: antigravityId, model: "gemini-4-hydrogen" },
+        entry: antigravityEntry,
+        isTextGenerator: false,
+      }),
+    ).toEqual([{ id: "thought_level", value: "low" }]);
+
+    expect(
+      resolveExternalCompactionEffectiveModelOptions({
+        selection: {
+          instanceId: antigravityId,
+          model: "gemini-4-hydrogen",
+          options: [{ id: "thought_level", value: "high" }],
+        },
+        entry: antigravityEntry,
+        isTextGenerator: false,
+      }),
+    ).toEqual([{ id: "thought_level", value: "high" }]);
+
+    // Newly picked provider models start with lightweight reasoning defaults.
+    const pickedHydrogen = pickExternalCompactionModelSelection({
+      current: null,
+      instanceId: antigravityId,
+      model: "gemini-4-hydrogen",
+      entries,
+      settings,
+    });
+    expect(pickedHydrogen).toEqual({
+      instanceId: antigravityId,
+      model: "gemini-4-hydrogen",
+      options: [{ id: "thought_level", value: "low" }],
+    });
+
+    // Re-picking the exact same model keeps explicit strength overrides intact.
+    const explicitHigh = {
+      instanceId: antigravityId,
+      model: "gemini-4-hydrogen",
+      options: [{ id: "thought_level", value: "high" }],
+    };
+    expect(
+      pickExternalCompactionModelSelection({
+        current: explicitHigh,
+        instanceId: antigravityId,
+        model: "gemini-4-hydrogen",
+        entries,
+        settings,
+      }),
+    ).toEqual(explicitHigh);
+
+    // Switching to another provider model seeds that model's reasoning option.
+    expect(
+      pickExternalCompactionModelSelection({
+        current: explicitHigh,
+        instanceId: codexId,
+        model: "gpt-6.2-sol",
+        entries,
+        settings,
+      }),
+    ).toEqual({
+      instanceId: codexId,
+      model: "gpt-6.2-sol",
+      options: [{ id: "reasoningEffort", value: "low" }],
+    });
+
+    // Models with no reasoning descriptors and text generators stay option-free.
+    expect(
+      pickExternalCompactionModelSelection({
+        current: explicitHigh,
+        instanceId: antigravityId,
+        model: "gemini-pro-orchestrator",
+        entries,
+        settings,
+      }),
+    ).toEqual({
+      instanceId: antigravityId,
+      model: "gemini-pro-orchestrator",
+    });
+    expect(
+      pickExternalCompactionModelSelection({
+        current: explicitHigh,
+        instanceId: generatorId,
+        model: "google/gemini-2.5-flash",
+        entries,
+        settings,
+      }),
+    ).toEqual({
+      instanceId: generatorId,
+      model: "google/gemini-2.5-flash",
+    });
+
+    // Trait picker eligibility allows ready and same-channel warnings, excludes unavailable and text generators.
+    expect(
+      canConfigureExternalCompactionModelTraits({
+        selection: pickedHydrogen,
+        targetStatus: { status: "ready" },
+        entry: antigravityEntry,
+        settings,
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureExternalCompactionModelTraits({
+        selection: pickedHydrogen,
+        targetStatus: { status: "same_channel_warning" },
+        entry: antigravityEntry,
+        settings,
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureExternalCompactionModelTraits({
+        selection: pickedHydrogen,
+        targetStatus: { status: "unavailable", reason: "disabled" },
+        entry: antigravityEntry,
+        settings,
+      }),
+    ).toBe(false);
+    expect(
+      canConfigureExternalCompactionModelTraits({
+        selection: { instanceId: generatorId, model: "google/gemini-2.5-flash" },
+        targetStatus: { status: "ready" },
+        entry: entries.find((entry) => entry.instanceId === generatorId),
+        settings,
+      }),
+    ).toBe(false);
   });
 });

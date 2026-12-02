@@ -170,4 +170,106 @@ describe("ProviderExternalCompactionSection", () => {
     await userEvent.tab();
     expect(savedChanges.at(-1)?.summaryMaxTokens).toBe(38_000);
   });
+
+  it("renders a model strength picker beside the summarizer model and persists strength changes", async () => {
+    const savedChanges: ProviderExternalCompactionSettings[] = [];
+    const providersWithStrength: ReadonlyArray<ServerProvider> = [
+      SERVER_PROVIDERS[0]!,
+      {
+        ...SERVER_PROVIDERS[1]!,
+        models: [
+          {
+            slug: "gemini-4-hydrogen",
+            name: "Gemini 4 Hydrogen",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thought level",
+                  type: "select",
+                  role: "reasoning",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High", isDefault: true },
+                    { id: "xhigh", label: "Extra High" },
+                  ],
+                  currentValue: "high",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const baseSettings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [FABLE_ID]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+        [NEON_ID]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+      },
+    };
+
+    function Harness() {
+      const [instance, setInstance] = useState<ProviderInstanceConfig>({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        externalCompaction: {
+          enabled: true,
+          triggerContextTokens: 85_000,
+          rawToolOutputRecentTurns: 3,
+          // Legacy saved selection without explicit options must display runtime "Low" default.
+          modelSelection: { instanceId: NEON_ID, model: "gemini-4-hydrogen" },
+          summaryMaxTokens: 36_000,
+        },
+      });
+      return (
+        <ProviderExternalCompactionSection
+          instanceId={FABLE_ID}
+          instance={instance}
+          environmentId={ENV_ID}
+          settings={baseSettings}
+          serverProviders={providersWithStrength}
+          onChange={(next) => {
+            savedChanges.push(next);
+            setInstance((current) => ({ ...current, externalCompaction: next }));
+          }}
+        />
+      );
+    }
+
+    await using _screen = await render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+    );
+
+    const lowTrigger = page.getByRole("button", { name: "Low" });
+    await expect.element(lowTrigger).toBeVisible();
+
+    await userEvent.click(lowTrigger);
+    await userEvent.click(page.getByRole("menuitemradio", { name: /High/i }).first());
+
+    expect(savedChanges.at(-1)?.modelSelection).toEqual({
+      instanceId: NEON_ID,
+      model: "gemini-4-hydrogen",
+      options: [{ id: "thought_level", value: "high" }],
+    });
+    const highTrigger = page.getByRole("button", { name: "High" });
+    await expect.element(highTrigger).toBeVisible();
+
+    await userEvent.click(highTrigger);
+    await userEvent.click(page.getByRole("menuitemradio", { name: /Low/i }).first());
+
+    expect(savedChanges.at(-1)?.modelSelection).toEqual({
+      instanceId: NEON_ID,
+      model: "gemini-4-hydrogen",
+      options: [{ id: "thought_level", value: "low" }],
+    });
+
+    await userEvent.click(page.getByTestId("provider-external-compaction-clear-model"));
+    expect(savedChanges.at(-1)?.modelSelection).toBeNull();
+    await expect.element(page.getByRole("button", { name: "Low" })).not.toBeInTheDocument();
+  });
 });
