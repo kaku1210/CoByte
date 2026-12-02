@@ -252,6 +252,52 @@ export type CoordinatorSwitchReceipt = typeof CoordinatorSwitchReceipt.Type;
 export const CoordinatorReviewMode = Schema.Literals(["auto", "off", "single_turn", "deep"]);
 export type CoordinatorReviewMode = typeof CoordinatorReviewMode.Type;
 
+export const CoordinatorReviewStage = Schema.Literals(["design", "delivery"]);
+export type CoordinatorReviewStage = typeof CoordinatorReviewStage.Type;
+
+export const CoordinatorReviewMethod = Schema.Literals(["single_turn", "deep"]);
+export type CoordinatorReviewMethod = typeof CoordinatorReviewMethod.Type;
+
+export const CoordinatorReviewTrigger = Schema.Literals(["policy", "explicit_user_once"]);
+export type CoordinatorReviewTrigger = typeof CoordinatorReviewTrigger.Type;
+
+export const CoordinatorReviewVerdict = Schema.Literals([
+  "pass",
+  "changes_required",
+  "needs_evidence",
+]);
+export type CoordinatorReviewVerdict = typeof CoordinatorReviewVerdict.Type;
+
+export const CoordinatorReviewProvenanceSource = Schema.Literals([
+  "host_single_pass_adapter",
+  "host_deep_review_dispatch",
+  "host_provider_run",
+  "manual_handoff",
+  "caller_unverified",
+]);
+export type CoordinatorReviewProvenanceSource = typeof CoordinatorReviewProvenanceSource.Type;
+
+export const CoordinatorReviewEnforcedAccessMode = Schema.Literals([
+  "isolated_packet_only",
+  "scoped_readonly_workspace",
+  "authorized_scoped_repair",
+  "unverified",
+]);
+export type CoordinatorReviewEnforcedAccessMode = typeof CoordinatorReviewEnforcedAccessMode.Type;
+
+/**
+ * Explicit one-time review override (e.g., `$ai-review` or natural-language once request),
+ * stored separately from persistent milestone policies so applying it never mutates saved choices.
+ */
+export const CoordinatorOneTimeReviewOverride = Schema.Struct({
+  stage: CoordinatorReviewStage,
+  method: Schema.optional(Schema.NullOr(CoordinatorReviewMethod)),
+  artifactScope: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  requestedAt: IsoDateTime,
+  consumedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type CoordinatorOneTimeReviewOverride = typeof CoordinatorOneTimeReviewOverride.Type;
+
 export const CoordinatorReviewSettings = Schema.Struct({
   planReview: CoordinatorReviewMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("auto" as const)),
@@ -260,6 +306,11 @@ export const CoordinatorReviewSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("auto" as const)),
   ),
   scope: Schema.optional(Schema.Literals(["task", "thread"])),
+  planReviewScope: Schema.optional(Schema.Literals(["task", "thread"])),
+  deliveryReviewScope: Schema.optional(Schema.Literals(["task", "thread"])),
+  planReviewSource: Schema.optional(CoordinatorPolicySource),
+  deliveryReviewSource: Schema.optional(CoordinatorPolicySource),
+  oneTimeOverride: Schema.optional(Schema.NullOr(CoordinatorOneTimeReviewOverride)),
   singleTurnModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   deepReviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
@@ -276,9 +327,53 @@ export const CoordinatorReviewStatus = Schema.Literals([
   "pending",
   "passed",
   "changes_requested",
+  "needs_evidence",
   "blocked",
+  "failed",
+  "cancelled",
+  "stale",
 ]);
 export type CoordinatorReviewStatus = typeof CoordinatorReviewStatus.Type;
+
+export const CoordinatorReviewIdentity = Schema.Struct({
+  rootTaskId: TrimmedNonEmptyString,
+  stage: CoordinatorReviewStage,
+  artifactScope: TrimmedNonEmptyString,
+  contentFingerprint: TrimmedNonEmptyString,
+  questionDigest: TrimmedNonEmptyString,
+  method: CoordinatorReviewMethod,
+  resolvedBindingRevision: TrimmedNonEmptyString,
+  protocolRevision: TrimmedNonEmptyString,
+});
+export type CoordinatorReviewIdentity = typeof CoordinatorReviewIdentity.Type;
+
+export const CoordinatorReviewFinding = Schema.Struct({
+  severity: Schema.Literals(["blocking", "major", "minor", "info"]),
+  affectedCriterion: Schema.optional(Schema.String),
+  evidence: Schema.String,
+  effect: Schema.optional(Schema.String),
+  correctiveAction: Schema.optional(Schema.String),
+  verificationCriterion: Schema.optional(Schema.String),
+  ownerThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  ownerRole: Schema.optional(Schema.String),
+});
+export type CoordinatorReviewFinding = typeof CoordinatorReviewFinding.Type;
+
+export const CoordinatorReviewDependencyVersion = Schema.Struct({
+  reference: TrimmedNonEmptyString,
+  observedVersion: TrimmedNonEmptyString,
+});
+export type CoordinatorReviewDependencyVersion = typeof CoordinatorReviewDependencyVersion.Type;
+
+export const CoordinatorReviewObservedUsage = Schema.Struct({
+  uncachedInputTokens: NonNegativeInt,
+  cachedInputTokens: NonNegativeInt,
+  cacheCreationTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  reasoningTokens: NonNegativeInt,
+  reportedCostUsd: Schema.optional(Schema.NullOr(Schema.Finite)),
+});
+export type CoordinatorReviewObservedUsage = typeof CoordinatorReviewObservedUsage.Type;
 
 export const CoordinatorReviewRecord = Schema.Struct({
   reviewId: TrimmedNonEmptyString,
@@ -294,10 +389,87 @@ export const CoordinatorReviewRecord = Schema.Struct({
   model: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   reviewRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   reusedFromReviewId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  identityKey: Schema.optional(TrimmedNonEmptyString),
+  identity: Schema.optional(CoordinatorReviewIdentity),
+  attemptId: Schema.optional(TrimmedNonEmptyString),
+  originalReviewId: Schema.optional(TrimmedNonEmptyString),
+  originalAttemptId: Schema.optional(TrimmedNonEmptyString),
+  trigger: Schema.optional(CoordinatorReviewTrigger),
+  verdict: Schema.optional(Schema.NullOr(CoordinatorReviewVerdict)),
+  provenanceSource: Schema.optional(CoordinatorReviewProvenanceSource),
+  requestedBinding: Schema.optional(Schema.NullOr(ModelSelection)),
+  resolvedBinding: Schema.optional(Schema.NullOr(ModelSelection)),
+  observedModel: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  observedRawModel: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  observationSource: Schema.optional(
+    Schema.Literals([
+      "provider_turn_receipt",
+      "provider_usage_record",
+      "provider_request_echo",
+      "late_usage_backfill",
+      "unknown",
+    ]),
+  ),
+  providerRequestId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  responseLanguage: Schema.optional(TrimmedNonEmptyString),
+  enforcedAccessMode: Schema.optional(CoordinatorReviewEnforcedAccessMode),
+  observedToolCalls: Schema.optional(NonNegativeInt),
+  observedProviderCalls: Schema.optional(NonNegativeInt),
+  workspaceAccessGranted: Schema.optional(Schema.Boolean),
+  writeAccessAuthorizedScope: Schema.optional(Schema.Array(Schema.String)),
+  findings: Schema.optional(Schema.Array(CoordinatorReviewFinding)),
+  coveredCriteria: Schema.optional(Schema.Array(Schema.String)),
+  limitations: Schema.optional(Schema.Array(Schema.String)),
+  inspectedDependencies: Schema.optional(Schema.Array(CoordinatorReviewDependencyVersion)),
+  nextOwner: Schema.optional(Schema.NullOr(Schema.String)),
+  nextAction: Schema.optional(Schema.NullOr(Schema.String)),
+  stale: Schema.optional(Schema.Boolean),
+  staleReason: Schema.optional(Schema.NullOr(Schema.String)),
+  blockedReason: Schema.optional(Schema.NullOr(Schema.String)),
+  manualHandoffPacket: Schema.optional(Schema.NullOr(Schema.String)),
+  observedUsage: Schema.optional(Schema.NullOr(CoordinatorReviewObservedUsage)),
+  billingProvenanceVerified: Schema.optional(Schema.Boolean),
+  reworkParentThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  reworkTargetThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   createdAt: IsoDateTime,
   completedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type CoordinatorReviewRecord = typeof CoordinatorReviewRecord.Type;
+
+/**
+ * Host-observed provider request accounting record for isolated text-only single-pass review calls,
+ * including billed failures and explicit retries, projected once per distinct `attemptId` into
+ * `TaskAccountingAttemptEntry`.
+ */
+export const CoordinatorReviewAttemptAccountingRecord = Schema.Struct({
+  attemptId: TrimmedNonEmptyString,
+  attemptOrdinal: PositiveInt,
+  reviewId: TrimmedNonEmptyString,
+  taskId: TrimmedNonEmptyString,
+  stage: CoordinatorReviewStage,
+  method: CoordinatorReviewMethod,
+  providerInstanceId: ProviderInstanceId,
+  requestedBinding: Schema.NullOr(ModelSelection),
+  dispatchedTarget: ModelSelection,
+  observedModel: Schema.NullOr(TrimmedNonEmptyString),
+  observedRawModel: Schema.NullOr(TrimmedNonEmptyString),
+  observationSource: Schema.Literals([
+    "provider_turn_receipt",
+    "provider_usage_record",
+    "provider_request_echo",
+    "late_usage_backfill",
+    "unknown",
+  ]),
+  providerRequestId: Schema.NullOr(TrimmedNonEmptyString),
+  usageAvailable: Schema.Boolean,
+  usage: Schema.NullOr(CoordinatorReviewObservedUsage),
+  status: Schema.Literals(["completed", "failed", "interrupted", "cancelled"]),
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  runId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+});
+export type CoordinatorReviewAttemptAccountingRecord =
+  typeof CoordinatorReviewAttemptAccountingRecord.Type;
 
 export const CoordinatorRouteDecision = Schema.Struct({
   taskId: TrimmedNonEmptyString,
@@ -394,7 +566,12 @@ export const ThreadCoordinatorMode = Schema.Struct({
   preferredLocale: Schema.optional(TrimmedNonEmptyString),
   switchReceipt: Schema.optional(Schema.NullOr(CoordinatorSwitchReceipt)),
   reviewSettings: Schema.optional(CoordinatorReviewSettings),
+  /** UI summary of the most recent review outcome; full-identity lookup uses `reviewReceipts`. */
   latestReview: Schema.optional(Schema.NullOr(CoordinatorReviewRecord)),
+  /** Bounded full-identity versioned review receipts persisted across reload and reconnect. */
+  reviewReceipts: Schema.optional(Schema.Array(CoordinatorReviewRecord)),
+  /** Host-observed request/usage records for isolated review calls fed into task accounting. */
+  reviewAttempts: Schema.optional(Schema.Array(CoordinatorReviewAttemptAccountingRecord)),
   routeHistory: Schema.optional(Schema.Array(CoordinatorRouteDecision)),
 });
 export type ThreadCoordinatorMode = typeof ThreadCoordinatorMode.Type;

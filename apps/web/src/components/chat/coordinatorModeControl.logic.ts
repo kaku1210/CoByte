@@ -267,12 +267,40 @@ export function buildCoordinatorReviewSettingsMode(input: {
   readonly reviewSettings: CoordinatorReviewSettings;
   readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
+  const strategy: CoordinatorStrategy =
+    input.currentMode?.strategy ?? (input.enabled ? "auto" : "off");
   return {
     ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled: input.enabled,
+    strategy,
+    source: "user_menu",
     templateId: input.templateId,
     reviewSettings: input.reviewSettings,
     ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
+  };
+}
+
+/**
+ * Resolves the effective milestone review policies for a thread or draft, falling back to
+ * server review defaults (which themselves default to `auto` for both milestones) without
+ * duplicating state between `AiReviewControl` and `CoordinatorModeControl`.
+ */
+export function resolveEffectiveThreadReviewSettings(
+  coordinatorMode: ThreadCoordinatorMode | null | undefined,
+  settings?: Pick<CoordinatorResolutionSettingsSlice, "coordinatorReviewDefaults"> | undefined,
+): CoordinatorReviewSettings {
+  const baseDefaults = settings?.coordinatorReviewDefaults ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const threadReview = coordinatorMode?.reviewSettings;
+  if (!threadReview) {
+    return {
+      ...baseDefaults,
+      planReview: baseDefaults.planReview ?? "auto",
+      deliveryReview: baseDefaults.deliveryReview ?? "auto",
+    };
+  }
+  return {
+    ...baseDefaults,
+    ...threadReview,
   };
 }
 
@@ -358,8 +386,10 @@ export function resolveCoordinatorControlState(input: {
   const residentMainModelSelection =
     input.coordinatorMode?.residentMainModelSelection ?? input.rootModelSelection ?? null;
   const stageModelSelection = input.coordinatorMode?.stageModelSelection ?? null;
-  const reviewSettings: CoordinatorReviewSettings =
-    input.coordinatorMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const reviewSettings: CoordinatorReviewSettings = resolveEffectiveThreadReviewSettings(
+    input.coordinatorMode,
+    input.settings,
+  );
   const selectedTemplateId =
     input.coordinatorMode?.templateId ??
     (callerTier === "L1" && input.inheritedRootTemplateId

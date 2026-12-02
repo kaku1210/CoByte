@@ -47,9 +47,25 @@ export const COORDINATOR_ROUTE_LABELS = {
 export const COORDINATOR_REVIEW_MODE_LABELS = {
   auto: msg("Auto"),
   off: msg("Off"),
-  single_turn: msg("Single-turn"),
-  deep: msg("Deep"),
+  single_turn: msg("Single-pass review"),
+  deep: msg("Deep review"),
 } as const satisfies Record<CoordinatorReviewMode, string>;
+
+export const COORDINATOR_REVIEW_STAGE_LABELS = {
+  design: msg("At design sign-off"),
+  delivery: msg("Before feature delivery"),
+} as const;
+
+export const COORDINATOR_REVIEW_STATUS_LABELS = {
+  pending: msg("Review pending"),
+  passed: msg("Passed"),
+  changes_requested: msg("Changes required"),
+  needs_evidence: msg("Needs evidence"),
+  blocked: msg("Blocked"),
+  failed: msg("Failed"),
+  cancelled: msg("Cancelled"),
+  stale: msg("Stale"),
+} as const;
 
 export const COORDINATOR_SWITCH_RECEIPT_LABELS = {
   pending: msg("Pending"),
@@ -149,6 +165,20 @@ export function coordinatorReviewModeLabel(
   resolve: MFunctionType = mFallback,
 ): string {
   return resolve(COORDINATOR_REVIEW_MODE_LABELS[mode]);
+}
+
+export function coordinatorReviewStageLabel(
+  stage: "design" | "delivery",
+  resolve: MFunctionType = mFallback,
+): string {
+  return resolve(COORDINATOR_REVIEW_STAGE_LABELS[stage]);
+}
+
+export function coordinatorReviewStatusLabel(
+  status: keyof typeof COORDINATOR_REVIEW_STATUS_LABELS,
+  resolve: MFunctionType = mFallback,
+): string {
+  return resolve(COORDINATOR_REVIEW_STATUS_LABELS[status]);
 }
 
 export function modelTargetOriginLabel(

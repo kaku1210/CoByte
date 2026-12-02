@@ -1,4 +1,4 @@
-import type { CoordinatorStrategy } from "@cobyte/contracts";
+import type { CoordinatorReviewMode, CoordinatorStrategy } from "@cobyte/contracts";
 
 type SupportedLocaleKey = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "sv" | "zh";
 
@@ -101,4 +101,112 @@ export function resolveCoordinatorSwitchPresetInstruction(
   const locale = normalizeLocaleKey(clientLocale);
   const table = PRESET_SWITCH_INSTRUCTIONS[strategy];
   return table[locale] ?? table.en;
+}
+
+const REVIEW_MODE_NAMES: Readonly<
+  Record<
+    CoordinatorReviewMode,
+    Readonly<Partial<Record<SupportedLocaleKey, string>>> & { readonly en: string }
+  >
+> = {
+  auto: {
+    en: "Auto",
+    zh: "自动",
+    de: "Automatisch",
+    es: "Automático",
+    fr: "Automatique",
+    ja: "自動",
+    ko: "자동",
+    "pt-BR": "Automático",
+    ru: "Авто",
+    sv: "Automatisk",
+  },
+  off: {
+    en: "Off",
+    zh: "关闭",
+    de: "Aus",
+    es: "Desactivado",
+    fr: "Désactivé",
+    ja: "オフ",
+    ko: "끄기",
+    "pt-BR": "Desativado",
+    ru: "Выкл.",
+    sv: "Av",
+  },
+  single_turn: {
+    en: "Single-pass review",
+    zh: "单次评审",
+    de: "Einzelprüfung",
+    es: "Revisión de una pasada",
+    fr: "Revue en un passage",
+    ja: "単発レビュー",
+    ko: "단일 패스 리뷰",
+    "pt-BR": "Revisão de passagem única",
+    ru: "Однопроходная проверка",
+    sv: "Engångsgranskning",
+  },
+  deep: {
+    en: "Deep review",
+    zh: "深度评审",
+    de: "Tiefenprüfung",
+    es: "Revisión profunda",
+    fr: "Revue approfondie",
+    ja: "詳細レビュー",
+    ko: "심층 리뷰",
+    "pt-BR": "Revisão profunda",
+    ru: "Глубокая проверка",
+    sv: "Djupgranskning",
+  },
+};
+
+const REVIEW_POLICY_SWITCH_TEMPLATES: Readonly<
+  Partial<Record<SupportedLocaleKey, (plan: string, delivery: string) => string>>
+> & { readonly en: (plan: string, delivery: string) => string } = {
+  en: (plan, delivery) =>
+    `AI Review policy updated: At design sign-off = ${plan}; Before feature delivery = ${delivery}. Apply this to your next pending review decision without restarting any in-flight review attempt.`,
+  zh: (plan, delivery) =>
+    `AI 评审策略已更新：设计确认时 = ${plan}；功能交付前 = ${delivery}。请将此更新应用于下一次待决评审，不要打断正在进行的评审请求。`,
+  de: (plan, delivery) =>
+    `KI-Prüfungsrichtlinie aktualisiert: Bei Entwurfsfreigabe = ${plan}; Vor Funktionsübergabe = ${delivery}. Wende dies bei der nächsten ausstehenden Prüfentscheidung an, ohne laufende Prüfungen neu zu starten.`,
+  es: (plan, delivery) =>
+    `Política de revisión de IA actualizada: En la aprobación del diseño = ${plan}; Antes de la entrega de la función = ${delivery}. Aplica esto en tu próxima decisión de revisión pendiente sin reiniciar intentos en curso.`,
+  fr: (plan, delivery) =>
+    `Politique de revue IA mise à jour : À la validation du design = ${plan} ; Avant la livraison de la fonctionnalité = ${delivery}. Appliquez ceci à la prochaine décision de revue en attente sans relancer une revue en cours.`,
+  ja: (plan, delivery) =>
+    `AIレビュー方針が更新されました：設計承認時 = ${plan}、機能納品前 = ${delivery}。進行中のレビューを再起動せず、次の未決定のレビュー判断から適用してください。`,
+  ko: (plan, delivery) =>
+    `AI 리뷰 정책이 업데이트되었습니다: 설계 승인 시 = ${plan}; 기능 전달 전 = ${delivery}. 진행 중인 리뷰 시도를 재시작하지 말고 다음 대기 중인 리뷰 결정에 적용하세요.`,
+  "pt-BR": (plan, delivery) =>
+    `Política de revisão por IA atualizada: Na aprovação do design = ${plan}; Antes da entrega do recurso = ${delivery}. Aplique isso à próxima decisão de revisão pendente sem reiniciar tentativas em andamento.`,
+  ru: (plan, delivery) =>
+    `Политика ИИ-проверки обновлена: При утверждении дизайна = ${plan}; Перед сдачей функции = ${delivery}. Примените это к следующему ожидающему решению о проверке, не перезапуская текущие попытки.`,
+  sv: (plan, delivery) =>
+    `AI-granskningspolicy uppdaterad: Vid designgodkännande = ${plan}; Före funktionsleverans = ${delivery}. Tillämpa detta vid nästa väntande granskningsbeslut utan att starta om pågående försök.`,
+};
+
+/**
+ * Returns the localized short mid-run steering instruction for an AI Review policy change,
+ * resolving each label and template with per-string English fallback.
+ */
+export function resolveAiReviewPolicySwitchInstruction(input: {
+  readonly planReview: CoordinatorReviewMode;
+  readonly deliveryReview: CoordinatorReviewMode;
+  readonly clientLocale?: string | null | undefined;
+  readonly customCatalog?: Readonly<Partial<Record<string, string>>> | undefined;
+}): string {
+  const locale = normalizeLocaleKey(input.clientLocale);
+  const planLabel =
+    input.customCatalog?.[`mode.${input.planReview}`] ??
+    REVIEW_MODE_NAMES[input.planReview][locale] ??
+    REVIEW_MODE_NAMES[input.planReview].en;
+  const deliveryLabel =
+    input.customCatalog?.[`mode.${input.deliveryReview}`] ??
+    REVIEW_MODE_NAMES[input.deliveryReview][locale] ??
+    REVIEW_MODE_NAMES[input.deliveryReview].en;
+  const customTemplate = input.customCatalog?.["policyUpdatedTemplate"];
+  if (typeof customTemplate === "string" && customTemplate.trim().length > 0) {
+    return customTemplate.replace("{plan}", planLabel).replace("{delivery}", deliveryLabel);
+  }
+  const formatter = REVIEW_POLICY_SWITCH_TEMPLATES[locale] ?? REVIEW_POLICY_SWITCH_TEMPLATES.en;
+  return formatter(planLabel, deliveryLabel);
 }

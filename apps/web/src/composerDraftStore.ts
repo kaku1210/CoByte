@@ -7,6 +7,7 @@ import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import {
   ResponseContextRecord,
   ElementContextDetails,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
@@ -1861,7 +1862,19 @@ function coordinatorModesEqual(
   if (left == null || right == null) {
     return (left ?? null) === (right ?? null);
   }
-  if (left.enabled !== right.enabled || left.templateId !== right.templateId) {
+  if (
+    left.enabled !== right.enabled ||
+    left.templateId !== right.templateId ||
+    left.strategy !== right.strategy ||
+    left.scope !== right.scope ||
+    left.source !== right.source ||
+    left.preferredLocale !== right.preferredLocale
+  ) {
+    return false;
+  }
+  if (
+    JSON.stringify(left.reviewSettings ?? null) !== JSON.stringify(right.reviewSettings ?? null)
+  ) {
     return false;
   }
   const leftOverrides = left.tierModelOverrides;
@@ -2567,50 +2580,118 @@ export function partializeComposerDraftStoreState(
       continue;
     }
     const { worktreeRepositories, coordinatorMode, ...persistedDraftThread } = draftThread;
+    const cloneSelection = (
+      selection:
+        | {
+            readonly instanceId: ProviderInstanceId;
+            readonly model: string;
+            readonly options?: ReadonlyArray<{
+              readonly id: string;
+              readonly value: string | boolean;
+            }>;
+          }
+        | null
+        | undefined,
+    ) =>
+      selection === undefined || selection === null
+        ? selection
+        : {
+            instanceId: selection.instanceId,
+            model: selection.model,
+            ...(selection.options !== undefined
+              ? { options: selection.options.map((option) => ({ ...option })) }
+              : {}),
+          };
     const persistedCoordinatorMode =
       coordinatorMode === undefined || coordinatorMode === null
         ? coordinatorMode
         : {
             enabled: coordinatorMode.enabled,
-            templateId: coordinatorMode.templateId,
+            templateId: coordinatorMode.templateId ?? DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            ...(coordinatorMode.strategy !== undefined
+              ? { strategy: coordinatorMode.strategy }
+              : {}),
+            ...(coordinatorMode.scope !== undefined ? { scope: coordinatorMode.scope } : {}),
+            ...(coordinatorMode.source !== undefined ? { source: coordinatorMode.source } : {}),
+            ...(coordinatorMode.preferredLocale !== undefined
+              ? { preferredLocale: coordinatorMode.preferredLocale }
+              : {}),
+            ...(coordinatorMode.residentMainModelSelection !== undefined
+              ? {
+                  residentMainModelSelection: cloneSelection(
+                    coordinatorMode.residentMainModelSelection,
+                  ),
+                }
+              : {}),
+            ...(coordinatorMode.reviewSettings !== undefined
+              ? {
+                  reviewSettings: {
+                    planReview: coordinatorMode.reviewSettings.planReview,
+                    deliveryReview: coordinatorMode.reviewSettings.deliveryReview,
+                    ...(coordinatorMode.reviewSettings.scope !== undefined
+                      ? { scope: coordinatorMode.reviewSettings.scope }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.planReviewScope !== undefined
+                      ? { planReviewScope: coordinatorMode.reviewSettings.planReviewScope }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.deliveryReviewScope !== undefined
+                      ? { deliveryReviewScope: coordinatorMode.reviewSettings.deliveryReviewScope }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.planReviewSource !== undefined
+                      ? { planReviewSource: coordinatorMode.reviewSettings.planReviewSource }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.deliveryReviewSource !== undefined
+                      ? {
+                          deliveryReviewSource: coordinatorMode.reviewSettings.deliveryReviewSource,
+                        }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.oneTimeOverride !== undefined
+                      ? {
+                          oneTimeOverride:
+                            coordinatorMode.reviewSettings.oneTimeOverride === null
+                              ? null
+                              : { ...coordinatorMode.reviewSettings.oneTimeOverride },
+                        }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.singleTurnModelSelection !== undefined
+                      ? {
+                          singleTurnModelSelection: cloneSelection(
+                            coordinatorMode.reviewSettings.singleTurnModelSelection,
+                          ),
+                        }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.deepReviewModelSelection !== undefined
+                      ? {
+                          deepReviewModelSelection: cloneSelection(
+                            coordinatorMode.reviewSettings.deepReviewModelSelection,
+                          ),
+                        }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.reviewModelSelection !== undefined
+                      ? {
+                          reviewModelSelection: cloneSelection(
+                            coordinatorMode.reviewSettings.reviewModelSelection,
+                          ),
+                        }
+                      : {}),
+                    ...(coordinatorMode.reviewSettings.reviewOnlyInstanceIds !== undefined
+                      ? {
+                          reviewOnlyInstanceIds: [
+                            ...coordinatorMode.reviewSettings.reviewOnlyInstanceIds,
+                          ],
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
             ...(coordinatorMode.tierModelOverrides !== undefined
               ? {
                   tierModelOverrides: {
                     ...(coordinatorMode.tierModelOverrides.L1 !== undefined
-                      ? {
-                          L1:
-                            coordinatorMode.tierModelOverrides.L1 === null
-                              ? null
-                              : {
-                                  instanceId: coordinatorMode.tierModelOverrides.L1.instanceId,
-                                  model: coordinatorMode.tierModelOverrides.L1.model,
-                                  ...(coordinatorMode.tierModelOverrides.L1.options !== undefined
-                                    ? {
-                                        options: coordinatorMode.tierModelOverrides.L1.options.map(
-                                          (option) => ({ ...option }),
-                                        ),
-                                      }
-                                    : {}),
-                                },
-                        }
+                      ? { L1: cloneSelection(coordinatorMode.tierModelOverrides.L1) }
                       : {}),
                     ...(coordinatorMode.tierModelOverrides.L2 !== undefined
-                      ? {
-                          L2:
-                            coordinatorMode.tierModelOverrides.L2 === null
-                              ? null
-                              : {
-                                  instanceId: coordinatorMode.tierModelOverrides.L2.instanceId,
-                                  model: coordinatorMode.tierModelOverrides.L2.model,
-                                  ...(coordinatorMode.tierModelOverrides.L2.options !== undefined
-                                    ? {
-                                        options: coordinatorMode.tierModelOverrides.L2.options.map(
-                                          (option) => ({ ...option }),
-                                        ),
-                                      }
-                                    : {}),
-                                },
-                        }
+                      ? { L2: cloneSelection(coordinatorMode.tierModelOverrides.L2) }
                       : {}),
                   },
                 }

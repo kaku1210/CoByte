@@ -24,6 +24,7 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import {
   TEXT_GENERATOR_DRIVERS,
   type TextGeneratorConnection,
+  type TextGeneratorObservedResult,
   TextGeneratorRequestError,
 } from "./textGeneratorDrivers.ts";
 
@@ -35,6 +36,15 @@ export class TextGenerators extends Context.Service<
     readonly runner: (
       id: ProviderInstanceId,
     ) => Effect.Effect<TextGenerationOperations.Runner | undefined>;
+    /**
+     * Executes a single isolated, fresh-context, tool-less, retry-less inference call against
+     * an explicitly configured text generator with zero fallback to any other provider.
+     */
+    readonly generateSinglePassIsolated: (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly model: string;
+      readonly prompt: string;
+    }) => Effect.Effect<TextGeneratorObservedResult, TextGeneratorRequestError>;
     readonly listModels: (
       input: ListTextGeneratorModelsInput,
     ) => Effect.Effect<ListTextGeneratorModelsResult, TextGeneratorError>;
@@ -122,6 +132,37 @@ export const make = Effect.gen(function* () {
     return TextGenerationOperations.withoutInvestigation(label, runnerFor(config));
   });
 
+  const generateSinglePassIsolated = Effect.fn("TextGenerators.generateSinglePassIsolated")(
+    function* (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly model: string;
+      readonly prompt: string;
+    }) {
+      if (allowListed) {
+        return yield* new TextGeneratorRequestError({
+          detail: "Your organization's provider policy turns off text generators.",
+        });
+      }
+      const config = yield* readConfig(input.instanceId);
+      if (config === undefined) {
+        return yield* new TextGeneratorRequestError({
+          detail: `Text-only connection "${input.instanceId}" is not configured.`,
+        });
+      }
+      const label = generatorLabel(config);
+      if (!config.enabled) {
+        return yield* new TextGeneratorRequestError({
+          detail: `${label} is off. Turn it on in Settings → Providers.`,
+        });
+      }
+      const connection = yield* connect(config);
+      const driver = TEXT_GENERATOR_DRIVERS[config.kind];
+      return yield* driver
+        .generateObserved(connection, input.model, input.prompt)
+        .pipe(Effect.provideService(HttpClient.HttpClient, http));
+    },
+  );
+
   const listModels = Effect.fn("TextGenerators.listModels")(
     function* (input: ListTextGeneratorModelsInput) {
       if (allowListed) {
@@ -186,7 +227,7 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
   );
 
-  return TextGenerators.of({ runner, listModels });
+  return TextGenerators.of({ runner, generateSinglePassIsolated, listModels });
 });
 
 export const layer = Layer.effect(TextGenerators, make).pipe(

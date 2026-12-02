@@ -26,6 +26,7 @@ import {
   COORDINATOR_TIER_SHORT_ROLE_LABELS,
   COORDINATOR_TIER_SOURCE_LABELS,
   coordinatorReviewModeLabel,
+  coordinatorReviewStageLabel,
   coordinatorRouteLabel,
   coordinatorStrategyLabel,
   coordinatorSwitchDeliveryDescription,
@@ -943,7 +944,7 @@ export function CoordinatorModeControl({
                           htmlFor="coordinator-plan-review-select"
                           className="block text-3xs font-medium text-muted-foreground"
                         >
-                          {gt("Plan review")}
+                          {coordinatorReviewStageLabel("design", m)}
                         </label>
                         <Select
                           value={state.reviewSettings.planReview}
@@ -980,7 +981,7 @@ export function CoordinatorModeControl({
                           htmlFor="coordinator-delivery-review-select"
                           className="block text-3xs font-medium text-muted-foreground"
                         >
-                          {gt("Delivery review")}
+                          {coordinatorReviewStageLabel("delivery", m)}
                         </label>
                         <Select
                           value={state.reviewSettings.deliveryReview}

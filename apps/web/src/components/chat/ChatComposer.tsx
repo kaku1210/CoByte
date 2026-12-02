@@ -314,6 +314,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import { AiReviewControl } from "./AiReviewControl";
 import { CoordinatorModeControl } from "./CoordinatorModeControl";
 import { SharedWorktreeCoordinationBanner } from "./SharedWorktreeCoordinationBanner";
 import { Kbd } from "../ui/kbd";
@@ -2752,6 +2753,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  const handleAiReviewModeChange = useStableCallback((next: ThreadCoordinatorMode) => {
+    if (!canOperateThread) return;
+    if (props.onCoordinatorModeChange) {
+      props.onCoordinatorModeChange(next);
+      return;
+    }
+    if (routeKind === "draft") {
+      useComposerDraftStore
+        .getState()
+        .setDraftThreadContext(composerDraftTarget, { coordinatorMode: next });
+    }
+  });
   const composerControls = (
     <ComposerControlsBar
       leadingControls={
@@ -2772,6 +2785,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               onChange={props.onCoordinatorModeChange}
             />
           ) : null}
+          <AiReviewControl
+            coordinatorMode={props.coordinatorMode}
+            settings={settings}
+            size={composerControlsCollapsed ? "xs" : "sm"}
+            isRunning={phase === "running" || phase === "connecting"}
+            disabled={!canOperateThread}
+            onChange={handleAiReviewModeChange}
+          />
           <PromptSuggestionControl
             state={promptSuggestionState}
             onRegenerate={generateWithPreference}

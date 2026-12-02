@@ -16,10 +16,45 @@ export interface TextGeneratorConnection {
   readonly label: string;
 }
 
-/** Why a model API call failed, worded for the person who configured it. */
+/** Observed token usage returned by a text-only model API response (exclusive channels). */
+export interface TextGeneratorObservedUsage {
+  readonly uncachedInputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly reportedCostUsd: number | null;
+}
+
+/** Observed result of a single isolated text-only inference request. */
+export interface TextGeneratorObservedResult {
+  readonly text: string;
+  readonly observedModel: string | null;
+  readonly providerRequestId: string | null;
+  readonly usage: TextGeneratorObservedUsage | null;
+  readonly finishReason: string | null;
+}
+
+const ObservedUsageSchema = Schema.Struct({
+  uncachedInputTokens: Schema.Number,
+  cachedInputTokens: Schema.Number,
+  cacheCreationTokens: Schema.Number,
+  outputTokens: Schema.Number,
+  reasoningTokens: Schema.Number,
+  reportedCostUsd: Schema.NullOr(Schema.Number),
+});
+
+/** Why a model API call failed, worded for the person who configured it. Preserves any billed transport observations. */
 export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorRequestError>()(
   "TextGeneratorRequestError",
-  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+    httpStatus: Schema.optional(Schema.Number),
+    observedModel: Schema.optional(Schema.NullOr(Schema.String)),
+    providerRequestId: Schema.optional(Schema.NullOr(Schema.String)),
+    usage: Schema.optional(Schema.NullOr(ObservedUsageSchema)),
+  },
 ) {}
 
 export interface TextGeneratorDriver {
@@ -29,6 +64,15 @@ export interface TextGeneratorDriver {
     model: string,
     prompt: string,
   ) => Effect.Effect<string, TextGeneratorRequestError, HttpClient.HttpClient>;
+  /**
+   * Executes one fresh, isolated, tool-less inference request with retries disabled and returns
+   * host-observed model, request ID, and usage fields without fabricating unavailable metadata.
+   */
+  readonly generateObserved: (
+    connection: TextGeneratorConnection,
+    model: string,
+    prompt: string,
+  ) => Effect.Effect<TextGeneratorObservedResult, TextGeneratorRequestError, HttpClient.HttpClient>;
   readonly listModels: (
     connection: TextGeneratorConnection,
   ) => Effect.Effect<
@@ -63,12 +107,10 @@ const describeStatus = (label: string, status: number, message: string | undefin
 const endpoint = (connection: TextGeneratorConnection, path: string) =>
   `${connection.baseUrl.replace(/\/+$/, "")}${path}`;
 
-/** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
-const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
-  label: string,
-  request: HttpClientRequest.HttpClientRequest,
-  schema: S,
-) {
+/** Sends a request and decodes a 2xx JSON body alongside response headers; anything else becomes a readable error. */
+const sendJsonWithMeta = Effect.fn("TextGenerator.sendJsonWithMeta")(function* <
+  S extends Schema.Top,
+>(label: string, request: HttpClientRequest.HttpClientRequest, schema: S) {
   const http = yield* HttpClient.HttpClient;
   const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
     // A redirect could carry the key to another origin.
@@ -82,6 +124,11 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
         }),
     ),
   );
+  const headerRequestId =
+    response.headers["x-request-id"] ??
+    response.headers["request-id"] ??
+    response.headers["openai-request-id"] ??
+    null;
   const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
   if (response.status < 200 || response.status >= 300) {
     const message = decodeApiErrorBody(body).pipe((option) =>
@@ -89,17 +136,32 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
     );
     return yield* new TextGeneratorRequestError({
       detail: describeStatus(label, response.status, message),
+      httpStatus: response.status,
+      ...(headerRequestId ? { providerRequestId: headerRequestId } : {}),
     });
   }
-  return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
+  const decoded = yield* Schema.decodeUnknownEffect(schema)(body).pipe(
     Effect.mapError(
       (cause) =>
         new TextGeneratorRequestError({
           detail: `${label} returned a reply CoByte couldn't read.`,
           cause,
+          httpStatus: response.status,
+          ...(headerRequestId ? { providerRequestId: headerRequestId } : {}),
         }),
     ),
   );
+  return { data: decoded, headerRequestId };
+});
+
+/** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
+const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
+  label: string,
+  request: HttpClientRequest.HttpClientRequest,
+  schema: S,
+) {
+  const { data } = yield* sendJsonWithMeta(label, request, schema);
+  return data;
 });
 
 const withTimeout =
@@ -123,11 +185,42 @@ const readModel = (entry: { readonly id: string; readonly name?: string | undefi
   return id ? { id, name: entry.name?.trim() || id } : undefined;
 };
 
+const nonNegInt = (value: number | null | undefined): number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+
 const ChatCompletion = Schema.Struct({
+  id: Schema.optional(Schema.NullOr(Schema.String)),
+  model: Schema.optional(Schema.NullOr(Schema.String)),
+  usage: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        prompt_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+        completion_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+        cost: Schema.optional(Schema.NullOr(Schema.Number)),
+        prompt_tokens_details: Schema.optional(
+          Schema.NullOr(
+            Schema.Struct({
+              cached_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+            }),
+          ),
+        ),
+        completion_tokens_details: Schema.optional(
+          Schema.NullOr(
+            Schema.Struct({
+              reasoning_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+            }),
+          ),
+        ),
+      }),
+    ),
+  ),
   choices: Schema.Array(
     Schema.Struct({
       finish_reason: Schema.NullOr(Schema.String),
-      message: Schema.Struct({ content: Schema.NullOr(Schema.String) }),
+      message: Schema.Struct({
+        content: Schema.NullOr(Schema.String),
+        tool_calls: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+      }),
     }),
   ),
 });
@@ -135,26 +228,95 @@ const OpenAIModelList = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) })),
 });
 
+function extractOpenAiObservedUsage(
+  usage: (typeof ChatCompletion.Type)["usage"],
+): TextGeneratorObservedUsage | null {
+  if (!usage) return null;
+  const hasAny =
+    typeof usage.prompt_tokens === "number" ||
+    typeof usage.completion_tokens === "number" ||
+    typeof usage.cost === "number";
+  if (!hasAny) return null;
+  const cached = nonNegInt(usage.prompt_tokens_details?.cached_tokens);
+  const grossPrompt = nonNegInt(usage.prompt_tokens);
+  const uncachedInputTokens = Math.max(0, grossPrompt - cached);
+  const outputTokens = nonNegInt(usage.completion_tokens);
+  const reasoningTokens = nonNegInt(usage.completion_tokens_details?.reasoning_tokens);
+  const reportedCostUsd =
+    typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0
+      ? usage.cost
+      : null;
+  return {
+    uncachedInputTokens,
+    cachedInputTokens: cached,
+    cacheCreationTokens: 0,
+    outputTokens,
+    reasoningTokens,
+    reportedCostUsd,
+  };
+}
+
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
-  generate: (connection, model, prompt) => {
+  generate: (connection, model, prompt) =>
+    openAICompatible.generateObserved(connection, model, prompt).pipe(Effect.map((r) => r.text)),
+  generateObserved: (connection, model, prompt) => {
     const { label } = connection;
     let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
+      // Single user message, no tools, no conversation history, no retries.
       HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
     );
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, ChatCompletion).pipe(
-      Effect.flatMap((completion) => {
+    return sendJsonWithMeta(label, request, ChatCompletion).pipe(
+      Effect.flatMap(({ data: completion, headerRequestId }) => {
         const choice = completion.choices[0];
+        const observedModel =
+          typeof completion.model === "string" && completion.model.trim().length > 0
+            ? completion.model.trim()
+            : null;
+        const providerRequestId =
+          typeof completion.id === "string" && completion.id.trim().length > 0
+            ? completion.id.trim()
+            : headerRequestId;
+        const usage = extractOpenAiObservedUsage(completion.usage);
+        const toolCalls = choice?.message.tool_calls;
+        if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+          return Effect.fail(
+            new TextGeneratorRequestError({
+              detail: `${label} attempted a tool call during isolated single-pass inference.`,
+              observedModel,
+              providerRequestId,
+              usage,
+            }),
+          );
+        }
         const text = choice?.message.content?.trim();
         if (choice?.finish_reason === "length") {
           return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} reached its output limit.`,
+              observedModel,
+              providerRequestId,
+              usage,
+            }),
           );
         }
         return text
-          ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+          ? Effect.succeed({
+              text,
+              observedModel,
+              providerRequestId,
+              usage,
+              finishReason: choice?.finish_reason ?? null,
+            })
+          : Effect.fail(
+              new TextGeneratorRequestError({
+                detail: `${label} returned no text.`,
+                observedModel,
+                providerRequestId,
+                usage,
+              }),
+            );
       }),
       withTimeout(label, GENERATE_TIMEOUT),
     );
@@ -172,7 +334,19 @@ const openAICompatible: TextGeneratorDriver = {
 
 const ANTHROPIC_VERSION = "2023-06-01";
 const AnthropicMessage = Schema.Struct({
+  id: Schema.optional(Schema.NullOr(Schema.String)),
+  model: Schema.optional(Schema.NullOr(Schema.String)),
   stop_reason: Schema.NullOr(Schema.String),
+  usage: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        input_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+        output_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+        cache_read_input_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+        cache_creation_input_tokens: Schema.optional(Schema.NullOr(Schema.Number)),
+      }),
+    ),
+  ),
   content: Schema.Array(
     Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }),
   ),
@@ -185,6 +359,26 @@ const AnthropicModelPage = Schema.Struct({
   last_id: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+function extractAnthropicObservedUsage(
+  usage: (typeof AnthropicMessage.Type)["usage"],
+): TextGeneratorObservedUsage | null {
+  if (!usage) return null;
+  const hasAny =
+    typeof usage.input_tokens === "number" ||
+    typeof usage.output_tokens === "number" ||
+    typeof usage.cache_read_input_tokens === "number" ||
+    typeof usage.cache_creation_input_tokens === "number";
+  if (!hasAny) return null;
+  return {
+    uncachedInputTokens: nonNegInt(usage.input_tokens),
+    cachedInputTokens: nonNegInt(usage.cache_read_input_tokens),
+    cacheCreationTokens: nonNegInt(usage.cache_creation_input_tokens),
+    outputTokens: nonNegInt(usage.output_tokens),
+    reasoningTokens: 0,
+    reportedCostUsd: null,
+  };
+}
+
 const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: string) =>
   request.pipe(
     HttpClientRequest.setHeader("x-api-key", apiKey),
@@ -193,7 +387,9 @@ const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: 
 
 const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
-  generate: (connection, model, prompt) => {
+  generate: (connection, model, prompt) =>
+    anthropic.generateObserved(connection, model, prompt).pipe(Effect.map((r) => r.text)),
+  generateObserved: (connection, model, prompt) => {
     const { label } = connection;
     const request = anthropicRequest(
       HttpClientRequest.post(endpoint(connection, "/messages")).pipe(
@@ -205,11 +401,38 @@ const anthropic: TextGeneratorDriver = {
       ),
       connection.apiKey,
     );
-    return sendJson(label, request, AnthropicMessage).pipe(
-      Effect.flatMap((message) => {
+    return sendJsonWithMeta(label, request, AnthropicMessage).pipe(
+      Effect.flatMap(({ data: message, headerRequestId }) => {
+        const observedModel =
+          typeof message.model === "string" && message.model.trim().length > 0
+            ? message.model.trim()
+            : null;
+        const providerRequestId =
+          typeof message.id === "string" && message.id.trim().length > 0
+            ? message.id.trim()
+            : headerRequestId;
+        const usage = extractAnthropicObservedUsage(message.usage);
+        if (
+          message.stop_reason === "tool_use" ||
+          message.content.some((block) => block.type === "tool_use")
+        ) {
+          return Effect.fail(
+            new TextGeneratorRequestError({
+              detail: `${label} attempted tool use during isolated single-pass inference.`,
+              observedModel,
+              providerRequestId,
+              usage,
+            }),
+          );
+        }
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} reached its output limit.`,
+              observedModel,
+              providerRequestId,
+              usage,
+            }),
           );
         }
         const text = message.content
@@ -217,8 +440,21 @@ const anthropic: TextGeneratorDriver = {
           .join("")
           .trim();
         return text
-          ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+          ? Effect.succeed({
+              text,
+              observedModel,
+              providerRequestId,
+              usage,
+              finishReason: message.stop_reason,
+            })
+          : Effect.fail(
+              new TextGeneratorRequestError({
+                detail: `${label} returned no text.`,
+                observedModel,
+                providerRequestId,
+                usage,
+              }),
+            );
       }),
       withTimeout(label, GENERATE_TIMEOUT),
     );

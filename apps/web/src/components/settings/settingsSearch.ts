@@ -332,6 +332,22 @@ export const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "ai-review-single-pass-model",
+    title: msg("Single-pass review model"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("ai review single pass isolated text generator model reviewer")],
+    environmentOnly: true,
+  },
+  {
+    id: "ai-review-deep-model",
+    title: msg("Deep review model"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("ai review deep workspace agent model reviewer verification")],
+    environmentOnly: true,
+  },
+  {
     id: "coordinator-role-templates",
     title: msg("Coordinator role templates"),
     to: "/settings/threads",

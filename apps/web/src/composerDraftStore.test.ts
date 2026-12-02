@@ -18,6 +18,7 @@ import {
 } from "@cobyte/client-runtime/environment";
 import { DEFAULT_UNIFIED_SETTINGS } from "@cobyte/contracts/settings";
 import {
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   defaultInstanceIdForDriver,
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
@@ -2963,6 +2964,56 @@ describe("composerDraftStore checkout pull request", () => {
         partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
       ).toMatchObject({ checkoutPullRequest: checkout, worktreeRepositories: ["/work/api"] });
       expect(legacy).not.toHaveProperty("worktreeRepositories");
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+      resetComposerDraftStore();
+    }
+  });
+
+  it("persists AI Review milestone policies and one-time override on draft coordinatorMode across reload", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      resetComposerDraftStore();
+      const reviewDraftId = DraftId.make("draft-ai-review-persist");
+      store().setProjectDraftThreadId(projectRef, reviewDraftId, {
+        threadId: ThreadId.make("thread-ai-review-persist"),
+        branch: "main",
+      });
+      store().setDraftThreadContext(reviewDraftId, {
+        coordinatorMode: {
+          enabled: false,
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          strategy: "off",
+          source: "user_menu",
+          preferredLocale: "zh-CN",
+          reviewSettings: {
+            planReview: "off",
+            planReviewScope: "thread",
+            planReviewSource: "user_menu",
+            deliveryReview: "single_turn",
+            deliveryReviewScope: "thread",
+            deliveryReviewSource: "user_menu",
+            scope: "thread",
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(300);
+
+      const persisted =
+        partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[reviewDraftId];
+      expect(persisted?.coordinatorMode?.enabled).toBe(false);
+      expect(persisted?.coordinatorMode?.strategy).toBe("off");
+      expect(persisted?.coordinatorMode?.preferredLocale).toBe("zh-CN");
+      expect(persisted?.coordinatorMode?.reviewSettings?.planReview).toBe("off");
+      expect(persisted?.coordinatorMode?.reviewSettings?.deliveryReview).toBe("single_turn");
+
+      await useComposerDraftStore.persist.rehydrate();
+      const restored = store().getDraftSession(reviewDraftId)?.coordinatorMode;
+      expect(restored?.enabled).toBe(false);
+      expect(restored?.reviewSettings?.planReview).toBe("off");
+      expect(restored?.reviewSettings?.deliveryReview).toBe("single_turn");
     } finally {
       await useComposerDraftStore.persist.clearStorage();
       vi.useRealTimers();
