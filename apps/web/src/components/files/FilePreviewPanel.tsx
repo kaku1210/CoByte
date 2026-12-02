@@ -114,6 +114,7 @@ import {
   remapFileCommentAnnotations,
   promptFileCommentEntries,
 } from "./fileCommentAnnotations";
+import { installFileSelectionScroll } from "./fileSelectionScroll";
 import { installFileEditorDismissal } from "./fileEditorDismissal";
 import {
   FILE_LINK_REVEAL_ATTRIBUTE,
@@ -1047,6 +1048,11 @@ function EditableFileSurface({
       onDismiss: () => setSelectedRange(null),
     });
   }, [hasOpenCommentForm, setSelectedRange]);
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- tracks native selection drags outside the editable viewport
+  useEffect(() => {
+    const root = surfaceRef.current;
+    if (root) return installFileSelectionScroll(root);
+  }, []);
   const handleLineSelectionEnd = (range: SelectedLineRange | null) => {
     setSelectedRange(range);
     if (range) {

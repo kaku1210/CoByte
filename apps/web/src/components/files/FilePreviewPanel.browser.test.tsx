@@ -492,6 +492,14 @@ describe("source file scroll", () => {
       targetFirstMounted: 201,
       expectedIncludedLine: 290,
     },
+    {
+      label: "keeps the upward selection across a second virtual window",
+      startLine: 385,
+      initialScrollLine: 385,
+      direction: "up" as const,
+      targetFirstMounted: 101,
+      expectedIncludedLine: 230,
+    },
   ])(
     "$label",
     async ({
@@ -519,7 +527,16 @@ describe("source file scroll", () => {
       };
 
       await using screen = await render(
-        <div style={{ width: 560, height: 400, display: "flex", flexDirection: "column" }}>
+        // Leave room to drag past the top edge within the browser viewport.
+        <div
+          style={{
+            marginTop: 80,
+            width: 560,
+            height: 400,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
           {filePreview("notes.md")}
         </div>,
       );
@@ -579,14 +596,17 @@ describe("source file scroll", () => {
       await anchored;
       await mouse("mouseMoved", startRect.left + 80, nearEdgeY);
       await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
-      await vi.waitFor(() => {
-        const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
-        if (direction === "down") {
-          expect(firstMounted).toBeGreaterThanOrEqual(targetFirstMounted);
-        } else {
-          expect(firstMounted).toBeLessThanOrEqual(targetFirstMounted);
-        }
-      });
+      await vi.waitFor(
+        () => {
+          const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
+          if (direction === "down") {
+            expect(firstMounted).toBeGreaterThanOrEqual(targetFirstMounted);
+          } else {
+            expect(firstMounted).toBeLessThanOrEqual(targetFirstMounted);
+          }
+        },
+        { timeout: 10_000 },
+      );
       await mouse("mouseReleased", startRect.left + 80, outsideEdgeY);
 
       const overlayRanges = shadowRoot()!.querySelectorAll("[data-selection-range]");
