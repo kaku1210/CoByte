@@ -9,7 +9,7 @@
     "test": "node --test test/relay.test.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "stage": "node scripts/stage-deploy.mjs",
-    "verify": "node scripts/stage-deploy.mjs --dry-run",
+    "verify": "node scripts/stage-deploy.mjs --dry-run --allow-missing-wrangler",
     "deploy:dry-run": "node scripts/stage-deploy.mjs --dry-run",
     "deploy": "node scripts/stage-deploy.mjs --deploy"
   },

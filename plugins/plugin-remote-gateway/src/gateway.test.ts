@@ -70,6 +70,17 @@ describe("consented remote sessions", () => {
     vi.setSystemTime(late.expiresAt);
     await expect(gateway.handle(pair.hello)).rejects.toMatchObject({ status: 403 });
   });
+  it("rejects non-finite or non-positive inviteTtlMs values and retains the 60s upper bound", async () => {
+    for (const badTtl of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -50]) {
+      const { gateway } = host({ inviteTtlMs: badTtl });
+      gateway.enable();
+      await expect(gateway.invite()).rejects.toThrow(/finite positive number/u);
+    }
+    const { gateway } = host({ inviteTtlMs: 999_999 });
+    gateway.enable();
+    const clamped = await gateway.invite();
+    expect(clamped.expiresAt).toBe(epoch + 60_000);
+  });
   it("authenticates the invite before consumption and coalesces concurrent redemption", async () => {
     const { gateway } = host();
     gateway.enable();

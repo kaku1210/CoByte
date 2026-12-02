@@ -96,8 +96,11 @@ Serving the static PWA from the same Worker origin keeps `connect-src 'self'` st
 **One-command staging & verification (cross-platform):**
 
 ```sh
-# Build apps/remote, stage into infra/cobyte-relay-cf/public, verify _headers/CSP/module sandbox
-# and zero-effect bundle budget, validate wrangler.toml, and run wrangler deploy --dry-run
+# Build apps/remote, stage into infra/cobyte-relay-cf/public, verify _headers/CSP/module sandbox,
+# precache list, Vite zero-effect manifest, and wrangler.toml (allows missing local Wrangler CLI)
+vp run --filter @cobyte/relay-cf verify
+
+# Full co-hosted dry-run including `wrangler deploy --dry-run` (requires Wrangler CLI installed)
 vp run --filter @cobyte/relay-cf deploy:dry-run
 
 # Deploy the verified co-hosted bundle directly

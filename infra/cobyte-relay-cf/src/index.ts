@@ -76,6 +76,7 @@ const worker: ExportedHandler<RelayEnv> = {
       }
       const headers = baseSecurityHeaders(APP_CSP);
       headers.set("Content-Type", "text/plain; charset=utf-8");
+      headers.set("X-CoByte-Relay-Impl", "cloudflare-worker");
       return new Response("ok\n", { status: 200, headers });
     }
 

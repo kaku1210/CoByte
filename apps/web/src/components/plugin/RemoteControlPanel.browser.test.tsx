@@ -186,3 +186,80 @@ it("runs read-only multi-transport diagnostics and renders security and channel 
     .element(screen.getByText("Connectivity & security diagnostics"))
     .not.toBeInTheDocument();
 });
+
+it("aborts and discards an in-flight diagnostics refresh when Hide diagnostics is clicked", async () => {
+  using _desktop = desktopAt("http://127.0.0.1:3773");
+  const status: RemoteControlStatus = {
+    enabled: true,
+    devices: [],
+  };
+  const report: RemoteControlDiagnostics = {
+    checkedAt: 1_700_000_000_000,
+    gatewayEnabled: true,
+    activeTunnelCount: 0,
+    pairedDeviceCount: 0,
+    pendingDeviceCount: 0,
+    activeStreamCount: 0,
+    security: {
+      e2eeReady: true,
+      popReady: true,
+      killSwitchReady: true,
+      originPolicyCompliant: true,
+      egressGuardEnforced: true,
+      zeroPlaintextSecrets: true,
+    },
+    transports: [
+      {
+        kind: "lan-direct",
+        configured: true,
+        reachable: true,
+        status: "ready",
+        endpoint: "http://127.0.0.1:3773",
+        rttMs: 1.0,
+        tlsRequired: false,
+        originPolicyCompliant: true,
+        wssHandshakeCompliant: null,
+      },
+    ],
+  };
+
+  let diagCount = 0;
+  let secondSignal: AbortSignal | undefined;
+  const pendingSecond: { resolve: ((res: Response) => void) | null } = { resolve: null };
+  vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    const request = JSON.parse(String(init.body)) as RemoteControlAction;
+    if (request.action === "diagnostics") {
+      diagCount += 1;
+      if (diagCount === 1) return Response.json(report);
+      secondSignal = init.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        pendingSecond.resolve = resolve;
+      });
+    }
+    return Response.json(status);
+  });
+
+  await using screen = await render(<RemoteControlPanel />);
+  await screen.getByRole("button", { name: "Run Diagnostics" }).click();
+  await expect.element(screen.getByText("Connectivity & security diagnostics")).toBeVisible();
+
+  // Trigger a repeat refresh and click Hide diagnostics before it completes.
+  await screen.getByRole("button", { name: "Run Diagnostics" }).click();
+  await expect.element(screen.getByRole("button", { name: "Running diagnostics…" })).toBeDisabled();
+
+  await screen.getByRole("button", { name: "Hide diagnostics" }).click();
+  expect(secondSignal?.aborted).toBe(true);
+  await expect
+    .element(screen.getByText("Connectivity & security diagnostics"))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Run Diagnostics" })).toBeEnabled();
+
+  // Even if the stale promise resolves after abort, the panel must remain hidden.
+  pendingSecond.resolve?.(Response.json(report));
+  await Promise.resolve();
+  await Promise.resolve();
+  await expect.element(screen.getByRole("button", { name: "Run Diagnostics" })).toBeEnabled();
+  await expect
+    .element(screen.getByText("Connectivity & security diagnostics"))
+    .not.toBeInTheDocument();
+});

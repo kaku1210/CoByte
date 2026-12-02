@@ -286,7 +286,7 @@ func TestPairFailureCircuitAndHealth(t *testing.T) {
 		status int
 		policy string
 	}{
-		{"/healthz", 200, appPolicy}, {"/", 200, appPolicy}, {"/module.html", 200, framePolicy}, {"/.git/config", 404, appPolicy}, {"/?token=redacted", 400, appPolicy},
+		{"/healthz", 200, appPolicy}, {"/", 200, appPolicy}, {"/module", 200, framePolicy}, {"/module.html", 200, framePolicy}, {"/remote/module", 404, appPolicy}, {"/.git/config", 404, appPolicy}, {"/?token=redacted", 400, appPolicy},
 	} {
 		res, err := f.client.Get(f.url + tt.path)
 		if err != nil {
@@ -295,6 +295,9 @@ func TestPairFailureCircuitAndHealth(t *testing.T) {
 		res.Body.Close()
 		if res.StatusCode != tt.status || res.Header.Get("Content-Security-Policy") != tt.policy {
 			t.Errorf("unexpected response for %s: %d", tt.path, res.StatusCode)
+		}
+		if tt.path == "/healthz" && res.Header.Get("X-CoByte-Relay-Impl") != "go" {
+			t.Errorf("expected X-CoByte-Relay-Impl: go on /healthz, got %q", res.Header.Get("X-CoByte-Relay-Impl"))
 		}
 	}
 }

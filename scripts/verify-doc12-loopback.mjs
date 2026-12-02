@@ -12,11 +12,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
+import { buildDocumentPolicy, framePolicy } from "../apps/remote/headers.mjs";
 import { RemoteGateway } from "../plugins/plugin-remote-gateway/src/index.ts";
 import {
   base64url,
   beginPair,
+  fromBase64url,
   identityKeys,
+  moduleSigningKeys,
   openReply,
   publicKey,
   sealRequest,
@@ -313,6 +316,7 @@ function parseArgs(argv) {
     format: "markdown",
     floodSeconds: 3,
     latSamples: 200,
+    allowMissingGo: false,
     jsonOut: "",
     mdOut: "",
   };
@@ -323,7 +327,8 @@ function parseArgs(argv) {
       parsed.floodSeconds = Math.max(1, Math.min(60, Number(argv[++i]) || 3));
     } else if (arg === "--lat-samples" && argv[i + 1]) {
       parsed.latSamples = Math.max(20, Math.min(2000, Number(argv[++i]) || 200));
-    } else if (arg === "--json-out" && argv[i + 1]) parsed.jsonOut = argv[++i];
+    } else if (arg === "--allow-missing-go") parsed.allowMissingGo = true;
+    else if (arg === "--json-out" && argv[i + 1]) parsed.jsonOut = argv[++i];
     else if (arg === "--md-out" && argv[i + 1]) parsed.mdOut = argv[++i];
     else if (arg === "--help" || arg === "-h") {
       console.log(
@@ -334,6 +339,7 @@ function parseArgs(argv) {
           "  --format <markdown|json>   Stdout output format (default: markdown)",
           "  --flood-seconds <n>        SEC-09 flood duration in seconds (default: 3, max: 60)",
           "  --lat-samples <n>          LAT-08 relay exchange samples (default: 200)",
+          "  --allow-missing-go         Exit 0 with NOT_RUN report when Go toolchain is unavailable",
           "  --json-out <path>          Optional path to write structured JSON report",
           "  --md-out <path>            Optional path to write Markdown report",
         ].join("\n"),
@@ -395,7 +401,7 @@ async function runHarness(options) {
       goVersion,
       floodSeconds: options.floodSeconds,
       latSamples: options.latSamples,
-      ok: true,
+      ok: Boolean(options.allowMissingGo),
       results,
     };
   }
@@ -691,25 +697,33 @@ async function runHarness(options) {
 
           const wireBuf = wireTap.getCapturedBuffer();
           const logBuf = Buffer.concat([...relayStdoutChunks, ...relayStderrChunks]);
-          const canaries = [
-            "COBYTE_CANARY_991",
-            "COBYTE_REPLY_CANARY_992",
-            "COBYTE_MEDIA_CANARY_993",
-            "COBYTE_SSE_CANARY_994",
-            invite.code,
+          const wireAndLogCanaries = [
+            ["chat_canary", "COBYTE_CANARY_991"],
+            ["reply_canary", "COBYTE_REPLY_CANARY_992"],
+            ["media_canary", "COBYTE_MEDIA_CANARY_993"],
+            ["sse_canary", "COBYTE_SSE_CANARY_994"],
+            ["invite_code", invite.code],
+          ];
+          const logOnlyCredentials = [
+            ["host_token", hostToken],
+            ["route_token", routeToken],
           ];
           const hits = [];
-          for (const token of canaries) {
-            const needle = Buffer.from(token, "utf8");
-            if (wireBuf.includes(needle)) hits.push(`wire:${token}`);
-            if (logBuf.includes(needle)) hits.push(`log:${token}`);
+          for (const [label, secret] of wireAndLogCanaries) {
+            const needle = Buffer.from(secret, "utf8");
+            if (wireBuf.includes(needle)) hits.push(`wire:${label}`);
+            if (logBuf.includes(needle)) hits.push(`log:${label}`);
+          }
+          for (const [label, secret] of logOnlyCredentials) {
+            const needle = Buffer.from(secret, "utf8");
+            if (logBuf.includes(needle)) hits.push(`log:${label}`);
           }
           return {
             ok: wireBuf.byteLength > 0 && hits.length === 0,
             detail:
               hits.length === 0
-                ? `0 plaintext hits across ${wireBuf.byteLength} captured TCP wire bytes + ${logBuf.byteLength} relay log bytes (chat, reply, 64KiB media, SSE, invite code verified)`
-                : `Plaintext canary leak detected: ${hits.join(", ")}`,
+                ? `0 plaintext hits across ${wireBuf.byteLength} captured TCP wire bytes + ${logBuf.byteLength} relay log bytes (chat, reply, 64KiB media, SSE, invite code, host/route log checks verified)`
+                : `Plaintext canary/credential leak detected: ${hits.join(", ")}`,
             metrics: {
               wireBytes: wireBuf.byteLength,
               logBytes: logBuf.byteLength,
@@ -1042,63 +1056,104 @@ async function runHarness(options) {
         const verifiedBytes = await verifySignedModule(session.signingKey, bundle);
         if (verifiedBytes.byteLength === 0) throw new Error("Empty signed module bytes");
 
+        // Exercise a real, successfully imported foreign Ed25519 key (not an incompatible ECDSA key).
+        const foreignSigning = await moduleSigningKeys();
+        const foreignKey = await publicKey(foreignSigning.publicKey);
+        const importedForeign = await crypto.subtle.importKey(
+          "spki",
+          fromBase64url(foreignKey),
+          { name: "Ed25519" },
+          false,
+          ["verify"],
+        );
+        if (importedForeign.algorithm.name !== "Ed25519") {
+          throw new Error("Expected imported foreign Ed25519 verification key");
+        }
         let wrongKeyRejected = false;
         try {
-          const fakeKey = await publicKey((await identityKeys()).publicKey);
-          await verifySignedModule(fakeKey, bundle);
-        } catch {
-          wrongKeyRejected = true;
+          await verifySignedModule(foreignKey, bundle);
+        } catch (err) {
+          wrongKeyRejected = err instanceof Error && err.message === "Invalid module signature";
         }
         let tamperRejected = false;
         try {
           await verifySignedModule(session.signingKey, { ...bundle, asset: "YQ" });
-        } catch {
-          tamperRejected = true;
+        } catch (err) {
+          tamperRejected = err instanceof Error && err.message === "Module digest mismatch";
         }
         if (!wrongKeyRejected || !tamperRejected) {
           throw new Error(
-            "Signed module verification failed to reject forged key or tampered asset",
+            `Signed module verification mismatch (wrongKeyRejected=${wrongKeyRejected}, tamperRejected=${tamperRejected})`,
           );
         }
         return {
           ok: true,
-          detail: `Valid module verified (${verifiedBytes.byteLength} B); forged signing key and tampered asset digest 100% rejected`,
+          detail: `Valid module verified (${verifiedBytes.byteLength} B); valid foreign Ed25519 key rejected at signature check & tampered asset rejected at SHA-256 digest check`,
         };
       },
     );
 
-    // SEC-08: Strict app CSP + /module.html iframe sandbox header verification on relay static responses.
+    // SEC-08: Exact app CSP + /module and /module.html iframe sandbox header verification on relay static responses.
     await recordCheck(
       "SEC-08",
       "Security",
-      "Strict app CSP & /module.html iframe sandbox header check",
+      "Strict app CSP & /module iframe sandbox header check",
       async () => {
+        const expectedAppCsp = buildDocumentPolicy("");
         const rootRes = await fetch(`${relayBaseUrl}/`, {
           headers: { "X-Forwarded-For": "198.51.100.19" },
         });
-        const frameRes = await fetch(`${relayBaseUrl}/module.html`, {
+        const frameHtmlRes = await fetch(`${relayBaseUrl}/module.html`, {
           headers: { "X-Forwarded-For": "198.51.100.19" },
         });
-        const appCsp = rootRes.headers.get("content-security-policy") ?? "";
-        const frameCsp = frameRes.headers.get("content-security-policy") ?? "";
-        const appOk =
-          rootRes.status === 200 &&
-          appCsp.includes("default-src 'self'") &&
-          appCsp.includes("script-src 'self'") &&
-          appCsp.includes("frame-ancestors 'none'");
-        const frameOk =
-          frameRes.status === 200 &&
-          frameCsp.includes("sandbox allow-scripts") &&
-          frameCsp.includes("connect-src 'none'");
-        if (!appOk || !frameOk) {
+        const frameAliasRes = await fetch(`${relayBaseUrl}/module`, {
+          headers: { "X-Forwarded-For": "198.51.100.19" },
+        });
+        const remoteAliasRes = await fetch(`${relayBaseUrl}/remote/module`, {
+          headers: { "X-Forwarded-For": "198.51.100.19" },
+        });
+        const remoteHtmlAliasRes = await fetch(`${relayBaseUrl}/remote/module.html`, {
+          headers: { "X-Forwarded-For": "198.51.100.19" },
+        });
+
+        const assertSecurityHeaders = (label, res, expectedCsp) => {
+          const actualCsp = res.headers.get("content-security-policy") ?? "";
+          if (res.status !== 200) {
+            throw new Error(`${label} expected HTTP 200, got ${res.status}`);
+          }
+          if (actualCsp !== expectedCsp) {
+            throw new Error(
+              `${label} CSP mismatch.\n  expected: ${expectedCsp}\n  actual:   ${actualCsp}`,
+            );
+          }
+          for (const [name, expected] of [
+            ["referrer-policy", "no-referrer"],
+            ["x-content-type-options", "nosniff"],
+            ["cache-control", "no-store"],
+          ]) {
+            const actual = res.headers.get(name) ?? "";
+            if (actual !== expected) {
+              throw new Error(
+                `${label} header ${name} mismatch: expected "${expected}", got "${actual}"`,
+              );
+            }
+          }
+        };
+
+        assertSecurityHeaders("/", rootRes, expectedAppCsp);
+        assertSecurityHeaders("/module.html", frameHtmlRes, framePolicy);
+        assertSecurityHeaders("/module", frameAliasRes, framePolicy);
+
+        // Root-hosted Go relay must reject unmounted /remote/module* aliases with 404 (never serve 200 with weak CSP).
+        if (remoteAliasRes.status !== 404 || remoteHtmlAliasRes.status !== 404) {
           throw new Error(
-            `CSP mismatch: root=${rootRes.status} (${appCsp}), frame=${frameRes.status} (${frameCsp})`,
+            `Expected 404 for unmounted /remote/module aliases on root-hosted Go relay, got /remote/module=${remoteAliasRes.status}, /remote/module.html=${remoteHtmlAliasRes.status}`,
           );
         }
         return {
           ok: true,
           detail:
-            "Root shell enforces default-src 'self' + frame-ancestors 'none'; /module.html enforces sandbox allow-scripts + connect-src 'none'",
+            "/ matches exact appPolicy; /module and /module.html match exact framePolicy (+ no-referrer, nosniff, no-store); unmounted /remote/module* aliases rejected (404)",
         };
       },
     );
@@ -1116,7 +1171,7 @@ async function runHarness(options) {
         let attackerSent = 0;
         let attacker401 = 0;
         let attacker429 = 0;
-        let attackerRetryAfterSeen = false;
+        let attacker429MissingRetryAfter = 0;
         let attackerOther = 0;
 
         let healthyOk = 0;
@@ -1139,7 +1194,9 @@ async function runHarness(options) {
               });
               if (res.status === 429) {
                 attacker429 += 1;
-                if (res.headers.get("retry-after") === "60") attackerRetryAfterSeen = true;
+                if (res.headers.get("retry-after") !== "60") {
+                  attacker429MissingRetryAfter += 1;
+                }
               } else if (res.status === 401) {
                 attacker401 += 1;
               } else {
@@ -1180,25 +1237,51 @@ async function runHarness(options) {
           healthyWorker(),
         ]);
 
+        // Verify sustained limiting after the flood: sequential probes from the tripped IP must all return 429 + Retry-After: 60.
+        let sustained429 = 0;
+        for (let i = 0; i < 3; i += 1) {
+          const res = await fetch(`${relayBaseUrl}/v1/remote/exchange`, {
+            method: "POST",
+            body: JSON.stringify({ kind: "hello", deviceId: "flood-post" }),
+            headers: {
+              Authorization: "Bearer invalid-attacker-token-0123456789abcdef",
+              "Content-Type": "application/octet-stream",
+              "X-Forwarded-For": "203.0.113.99",
+            },
+            signal: AbortSignal.timeout(5_000),
+          });
+          if (res.status === 429 && res.headers.get("retry-after") === "60") {
+            sustained429 += 1;
+          } else {
+            attackerOther += 1;
+          }
+        }
+
         const healthAfter = await fetch(`${relayBaseUrl}/healthz`, {
           headers: { "X-Forwarded-For": "198.51.100.20" },
         });
         const healthOk = healthAfter.status === 200 && (await healthAfter.text()).trim() === "ok";
         const rate = Math.round(attackerSent / options.floodSeconds);
         const ok =
-          attacker429 > 0 &&
-          attackerRetryAfterSeen &&
+          attackerOther === 0 &&
+          attacker429MissingRetryAfter === 0 &&
+          attacker401 <= 11 &&
+          attacker429 >= 10 &&
+          sustained429 === 3 &&
           healthyOk > 0 &&
           healthyFailed === 0 &&
           healthOk;
         return {
           ok,
-          detail: `Attacker flood ${attackerSent} reqs (~${rate} req/s, ${options.floodSeconds}s): ${attacker401}x 401 -> ${attacker429}x 429 (Retry-After: 60), ${attackerOther} other; healthy client: ${healthyOk}/${healthyOk + healthyFailed} OK (0 drops); /healthz ok`,
+          detail: `Attacker flood ${attackerSent} reqs (~${rate} req/s, ${options.floodSeconds}s): ${attacker401}x 401 -> ${attacker429}x 429 (all Retry-After: 60), ${sustained429}/3 post-flood 429, ${attackerOther} unexpected; healthy client: ${healthyOk}/${healthyOk + healthyFailed} OK (0 drops); /healthz ok`,
           metrics: {
             attackerSent,
             attackerReqPerSec: rate,
             attacker401,
             attacker429,
+            attacker429MissingRetryAfter,
+            attackerOther,
+            sustained429,
             healthyOk,
             healthyFailed,
           },

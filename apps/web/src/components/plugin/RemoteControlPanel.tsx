@@ -443,6 +443,9 @@ export function RemoteControlPanel() {
               size="xs"
               variant="ghost"
               onClick={() => {
+                diagnosticsAbort.current?.abort();
+                diagnosticsAbort.current = null;
+                setDiagnosticsLoading(false);
                 setDiagnostics(null);
                 setDiagnosticsFailed(false);
               }}

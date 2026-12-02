@@ -16,6 +16,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -257,6 +258,18 @@ it.effect(
         method: "bearer-access-token",
         scopes: [AuthAccessWriteScope],
       });
+      const reader = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: ["orchestration:read"],
+      });
+      const secretStore = Context.get(ctx, SecretStore.ServerSecretStore);
+      const controlPlane = Context.get(ctx, PluginControlPlane);
+      const legacyToken = "legacy-plaintext-relay-token-0123456789abcdef";
+      yield* secretStore.set(
+        "remote-gateway-relay-host-token",
+        new TextEncoder().encode(legacyToken),
+      );
       const { admin, pairDevice } = httpClient(origin, owner.token);
 
       yield* Effect.promise(async () => {
@@ -270,6 +283,22 @@ it.effect(
           ).status,
         ).toBe(403);
 
+        // Read-scoped GET diagnostics must succeed without leaking or mutating legacy credentials.
+        const readOnlyRes = await fetch(origin + "/api/remote/diagnostics", {
+          headers: { Authorization: "Bearer " + reader.token },
+        });
+        expect(readOnlyRes.status).toBe(200);
+        const readOnlyText = await readOnlyRes.text();
+        expect(readOnlyText).not.toContain(legacyToken);
+      });
+
+      const preservedLegacy = yield* secretStore.get("remote-gateway-relay-host-token");
+      expect(Option.isSome(preservedLegacy)).toBe(true);
+      if (Option.isSome(preservedLegacy)) {
+        expect(new TextDecoder().decode(preservedLegacy.value)).toBe(legacyToken);
+      }
+
+      yield* Effect.promise(async () => {
         // Configure a relay URL + host token secret (never dialed while gateway is paused).
         const secretHostToken = "super-secret-relay-operator-token-0123456789abcdef";
         expect(
@@ -285,6 +314,12 @@ it.effect(
           ).status,
         ).toBe(200);
 
+        // Verify audit-only policy is honestly reported as egressGuardEnforced: false.
+        controlPlane.kernel.egress.updatePolicy({
+          ...controlPlane.kernel.egress.getPolicy(),
+          mode: "audit-only",
+        });
+
         const pausedDiagRes = await fetch(origin + "/api/remote/diagnostics", {
           headers: { Authorization: "Bearer " + owner.token },
         });
@@ -297,6 +332,7 @@ it.effect(
             e2eeReady: boolean;
             popReady: boolean;
             killSwitchReady: boolean;
+            egressGuardEnforced: boolean;
             zeroPlaintextSecrets: boolean;
           };
           transports: Array<{ kind: string; status: string; reachable: boolean }>;
@@ -306,6 +342,7 @@ it.effect(
           e2eeReady: true,
           popReady: true,
           killSwitchReady: true,
+          egressGuardEnforced: false,
           zeroPlaintextSecrets: true,
         });
         expect(pausedDiag.transports.find((t) => t.kind === "lan-direct")).toMatchObject({
@@ -313,7 +350,7 @@ it.effect(
           status: "degraded",
         });
 
-        // Clear unreachable relay, enable gateway, pair a device, and verify action: "diagnostics".
+        // Clear unreachable relay, enable gateway, pair a device, and verify strict mode + action: "diagnostics".
         expect(
           (
             await admin(
@@ -325,6 +362,11 @@ it.effect(
         expect((await admin({ action: "enable" }, owner.token)).status).toBe(200);
         const paired = await pairDevice("chat");
 
+        controlPlane.kernel.egress.updatePolicy({
+          ...controlPlane.kernel.egress.getPolicy(),
+          mode: "strict",
+        });
+
         const activeDiagRes = await admin({ action: "diagnostics" }, owner.token);
         expect(activeDiagRes.status).toBe(200);
         const activeText = await activeDiagRes.text();
@@ -335,6 +377,9 @@ it.effect(
           pairedDeviceCount: number;
           pendingDeviceCount: number;
           activeTunnelCount: number;
+          security: {
+            egressGuardEnforced: boolean;
+          };
           transports: Array<{
             kind: string;
             status: string;
@@ -348,6 +393,9 @@ it.effect(
           pairedDeviceCount: 1,
           pendingDeviceCount: 0,
           activeTunnelCount: 0,
+          security: {
+            egressGuardEnforced: true,
+          },
         });
         const lan = activeDiag.transports.find((t) => t.kind === "lan-direct");
         expect(lan).toMatchObject({

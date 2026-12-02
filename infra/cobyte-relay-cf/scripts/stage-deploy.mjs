@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /* oxlint-disable cobyte/no-global-process-runtime -- Standalone zero-dependency Node CLI runs outside an Effect runtime. */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -15,10 +16,12 @@ import {
 import { APP_CSP, FRAME_CSP } from "../src/security.ts";
 
 const MAX_REMOTE_GZIP_BYTES = 120 * 1024;
+export const STAGING_OWNER_MARKER = ".cobyte-cf-staged";
 const REQUIRED_STATIC_FILES = [
   "index.html",
   "module.html",
   "module-frame.js",
+  "module-frame.css",
   "manifest.webmanifest",
   "offline-worker.js",
   "icon.svg",
@@ -38,8 +41,19 @@ const EFFECT_BUNDLE_PATTERNS = [
 const EXTERNAL_HTML_TAG_PATTERN =
   /<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["']\s*https?:\/\//iu;
 
-const FORBIDDEN_WRANGLER_SECRET_PATTERN =
-  /^\s*(?:COBYTE_RELAY_HOST_TOKEN|[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PRIVATE_KEY)[A-Z0-9_]*)\s*=/iu;
+const FORBIDDEN_SECRET_KEY_PATTERN =
+  /^(?:COBYTE_RELAY_HOST_TOKEN|.*(?:SECRET|TOKEN|PASSWORD|PRIVATE_KEY).*)$/iu;
+
+const ALLOWED_WRANGLER_VARS = new Set(["ALLOWED_ORIGINS"]);
+const UNSAFE_EXISTING_DIR_MARKERS = [
+  ".git",
+  "package.json",
+  "wrangler.toml",
+  "tsconfig.json",
+  "src",
+  "scripts",
+  "test",
+];
 
 /**
  * Resolve a bare HTTPS origin for split-origin static hosting, matching apps/remote/vite.config.ts.
@@ -104,26 +118,325 @@ function stripTomlComment(line) {
 }
 
 /**
- * Minimal deterministic TOML parser covering wrangler.toml tables, arrays of tables, strings, booleans, and string arrays.
+ * Decode a TOML basic string (`"..."`) without echoing raw input in errors.
+ * @param {string} raw
+ * @param {number} lineNumber
+ */
+function decodeTomlBasicString(raw, lineNumber) {
+  let out = "";
+  for (let i = 1; i < raw.length - 1; i += 1) {
+    const ch = raw[i];
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    i += 1;
+    if (i >= raw.length - 1) {
+      throw new Error(`Invalid TOML escape sequence on line ${lineNumber}`);
+    }
+    const esc = raw[i];
+    switch (esc) {
+      case "b":
+        out += "\b";
+        break;
+      case "t":
+        out += "\t";
+        break;
+      case "n":
+        out += "\n";
+        break;
+      case "f":
+        out += "\f";
+        break;
+      case "r":
+        out += "\r";
+        break;
+      case '"':
+        out += '"';
+        break;
+      case "\\":
+        out += "\\";
+        break;
+      case "u": {
+        const hex = raw.slice(i + 1, i + 5);
+        if (!/^[0-9a-fA-F]{4}$/u.test(hex)) {
+          throw new Error(`Invalid TOML unicode escape on line ${lineNumber}`);
+        }
+        out += String.fromCodePoint(Number.parseInt(hex, 16));
+        i += 4;
+        break;
+      }
+      case "U": {
+        const hex = raw.slice(i + 1, i + 9);
+        if (!/^[0-9a-fA-F]{8}$/u.test(hex)) {
+          throw new Error(`Invalid TOML unicode escape on line ${lineNumber}`);
+        }
+        const codePoint = Number.parseInt(hex, 16);
+        if (codePoint > 0x10ffff) {
+          throw new Error(`Invalid TOML unicode escape on line ${lineNumber}`);
+        }
+        out += String.fromCodePoint(codePoint);
+        i += 8;
+        break;
+      }
+      default:
+        throw new Error(`Invalid TOML escape sequence on line ${lineNumber}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Find the first top-level `=` outside quotes and brackets/braces.
+ * @param {string} text
+ */
+function findTopLevelEquals(text) {
+  let quote = "";
+  let escaped = false;
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === '"' && ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "[" || ch === "{") {
+      depth += 1;
+      continue;
+    }
+    if (ch === "]" || ch === "}") {
+      depth -= 1;
+      continue;
+    }
+    if (ch === "=" && depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Split a comma-delimited TOML list (array or inline table) outside quotes and nested delimiters.
+ * @param {string} inner
+ * @param {number} lineNumber
+ */
+function splitTopLevelCommas(inner, lineNumber) {
+  /** @type {string[]} */
+  const parts = [];
+  let quote = "";
+  let escaped = false;
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === '"' && ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "[" || ch === "{") {
+      depth += 1;
+      continue;
+    }
+    if (ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth < 0) {
+        throw new Error(`Unbalanced TOML delimiter on line ${lineNumber}`);
+      }
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quote || depth !== 0) {
+    throw new Error(`Unterminated TOML expression on line ${lineNumber}`);
+  }
+  const tail = inner.slice(start).trim();
+  if (tail.length > 0) parts.push(tail);
+  return parts;
+}
+
+/**
+ * Parse a TOML dotted/quoted key path (e.g., `vars."COBYTE_RELAY_HOST_TOKEN"`).
+ * @param {string} rawKey
+ * @param {number} lineNumber
+ * @returns {string[]}
+ */
+function parseTomlKeyPath(rawKey, lineNumber) {
+  /** @type {string[]} */
+  const parts = [];
+  let i = 0;
+  const len = rawKey.length;
+  while (i < len) {
+    while (i < len && /\s/u.test(rawKey[i] ?? "")) i += 1;
+    if (i >= len) break;
+    const ch = rawKey[i];
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      let escaped = false;
+      while (j < len) {
+        const c = rawKey[j];
+        if (escaped) {
+          escaped = false;
+          j += 1;
+          continue;
+        }
+        if (ch === '"' && c === "\\") {
+          escaped = true;
+          j += 1;
+          continue;
+        }
+        if (c === ch) break;
+        j += 1;
+      }
+      if (j >= len || rawKey[j] !== ch) {
+        throw new Error(`Unterminated quoted TOML key on line ${lineNumber}`);
+      }
+      const token = rawKey.slice(i, j + 1);
+      parts.push(ch === '"' ? decodeTomlBasicString(token, lineNumber) : token.slice(1, -1));
+      i = j + 1;
+    } else {
+      let j = i;
+      while (j < len && /[A-Za-z0-9_-]/u.test(rawKey[j] ?? "")) j += 1;
+      if (j === i) {
+        throw new Error(`Invalid TOML key on line ${lineNumber}`);
+      }
+      parts.push(rawKey.slice(i, j));
+      i = j;
+    }
+    while (i < len && /\s/u.test(rawKey[i] ?? "")) i += 1;
+    if (i < len) {
+      if (rawKey[i] !== ".") {
+        throw new Error(`Invalid TOML dotted key on line ${lineNumber}`);
+      }
+      i += 1;
+      while (i < len && /\s/u.test(rawKey[i] ?? "")) i += 1;
+      if (i >= len) {
+        throw new Error(`Trailing dot in TOML key on line ${lineNumber}`);
+      }
+    }
+  }
+  if (parts.length === 0) {
+    throw new Error(`Empty TOML key on line ${lineNumber}`);
+  }
+  return parts;
+}
+
+/** Parse a TOML value without echoing raw values into thrown errors. */
+function parseTomlValue(raw, lineNumber, pathPrefix, keyEntries) {
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  if (/^-?\d+(?:\.\d+)?$/u.test(raw)) return Number(raw);
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    return decodeTomlBasicString(raw, lineNumber);
+  }
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
+    return raw.slice(1, -1);
+  }
+  if (raw.startsWith("[") && raw.endsWith("]")) {
+    const inner = raw.slice(1, -1).trim();
+    if (!inner) return [];
+    return splitTopLevelCommas(inner, lineNumber)
+      .filter((part) => part.length > 0)
+      .map((part) => parseTomlValue(part, lineNumber, pathPrefix, keyEntries));
+  }
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    const inner = raw.slice(1, -1).trim();
+    /** @type {Record<string, unknown>} */
+    const table = {};
+    if (!inner) return table;
+    for (const part of splitTopLevelCommas(inner, lineNumber)) {
+      if (!part) continue;
+      const eq = findTopLevelEquals(part);
+      if (eq <= 0) {
+        throw new Error(`Invalid TOML inline table entry on line ${lineNumber}`);
+      }
+      const subPath = parseTomlKeyPath(part.slice(0, eq).trim(), lineNumber);
+      const valRaw = part.slice(eq + 1).trim();
+      const fullPath = [...pathPrefix, ...subPath];
+      keyEntries.push({ path: fullPath, line: lineNumber });
+      setNestedTomlValue(
+        table,
+        subPath,
+        parseTomlValue(valRaw, lineNumber, fullPath, keyEntries),
+        lineNumber,
+      );
+    }
+    return table;
+  }
+  throw new Error(`Unsupported TOML value on line ${lineNumber}`);
+}
+
+/** Assign a value at a dotted key path inside a TOML table object. */
+function setNestedTomlValue(target, keyPath, value, lineNumber) {
+  let cursor = target;
+  for (let i = 0; i < keyPath.length - 1; i += 1) {
+    const segment = keyPath[i];
+    if (!segment) continue;
+    const existing = cursor[segment];
+    if (existing === undefined) {
+      const next = {};
+      cursor[segment] = next;
+      cursor = next;
+    } else if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
+      cursor = /** @type {Record<string, unknown>} */ (existing);
+    } else {
+      throw new Error(`Conflicting TOML table path on line ${lineNumber}`);
+    }
+  }
+  const leaf = keyPath[keyPath.length - 1];
+  if (!leaf) throw new Error(`Invalid TOML key on line ${lineNumber}`);
+  cursor[leaf] = value;
+}
+
+/**
+ * Parse a TOML document and capture decoded key paths with line numbers for security validation.
  * @param {string} source
  */
-export function parseSimpleToml(source) {
+function parseSimpleTomlDocument(source) {
   /** @type {Record<string, unknown>} */
   const root = {};
   /** @type {Record<string, unknown>} */
   let current = root;
+  /** @type {string[]} */
+  let currentPath = [];
+  /** @type {Array<{ path: string[]; line: number }>} */
+  const keyEntries = [];
   const lines = source.split(/\r?\n/u);
 
   for (let idx = 0; idx < lines.length; idx += 1) {
+    const lineNumber = idx + 1;
     const cleaned = stripTomlComment(lines[idx] ?? "").trim();
     if (!cleaned) continue;
 
     if (cleaned.startsWith("[[") && cleaned.endsWith("]]")) {
-      const pathParts = cleaned
-        .slice(2, -2)
-        .split(".")
-        .map((part) => part.trim())
-        .filter(Boolean);
+      const pathParts = parseTomlKeyPath(cleaned.slice(2, -2).trim(), lineNumber);
+      keyEntries.push({ path: pathParts, line: lineNumber });
       /** @type {Record<string, unknown>} */
       let cursor = root;
       for (let p = 0; p < pathParts.length - 1; p += 1) {
@@ -135,7 +448,7 @@ export function parseSimpleToml(source) {
         cursor = /** @type {Record<string, unknown>} */ (cursor[key]);
       }
       const leaf = pathParts[pathParts.length - 1];
-      if (!leaf) throw new Error(`Invalid TOML array-of-tables header on line ${idx + 1}`);
+      if (!leaf) throw new Error(`Invalid TOML array-of-tables header on line ${lineNumber}`);
       if (!Array.isArray(cursor[leaf])) {
         cursor[leaf] = [];
       }
@@ -143,15 +456,13 @@ export function parseSimpleToml(source) {
       const item = {};
       /** @type {Array<unknown>} */ (cursor[leaf]).push(item);
       current = item;
+      currentPath = pathParts;
       continue;
     }
 
     if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
-      const pathParts = cleaned
-        .slice(1, -1)
-        .split(".")
-        .map((part) => part.trim())
-        .filter(Boolean);
+      const pathParts = parseTomlKeyPath(cleaned.slice(1, -1).trim(), lineNumber);
+      keyEntries.push({ path: pathParts, line: lineNumber });
       /** @type {Record<string, unknown>} */
       let cursor = root;
       for (const key of pathParts) {
@@ -161,66 +472,118 @@ export function parseSimpleToml(source) {
         cursor = /** @type {Record<string, unknown>} */ (cursor[key]);
       }
       current = cursor;
+      currentPath = pathParts;
       continue;
     }
 
-    const eqIndex = cleaned.indexOf("=");
+    const eqIndex = findTopLevelEquals(cleaned);
     if (eqIndex <= 0) {
-      throw new Error(`Invalid TOML assignment on line ${idx + 1}: ${cleaned}`);
+      throw new Error(`Invalid TOML assignment on line ${lineNumber}`);
     }
-    const key = cleaned.slice(0, eqIndex).trim();
+    const keyPath = parseTomlKeyPath(cleaned.slice(0, eqIndex).trim(), lineNumber);
     const rawValue = cleaned.slice(eqIndex + 1).trim();
-    current[key] = parseTomlValue(rawValue, idx + 1);
+    const fullPath = [...currentPath, ...keyPath];
+    keyEntries.push({ path: fullPath, line: lineNumber });
+    const parsedValue = parseTomlValue(rawValue, lineNumber, fullPath, keyEntries);
+    setNestedTomlValue(current, keyPath, parsedValue, lineNumber);
   }
 
-  return root;
+  return { parsed: root, keyEntries };
 }
 
 /**
- * @param {string} raw
- * @param {number} lineNumber
- * @returns {unknown}
+ * Deterministic TOML parser covering wrangler.toml tables, arrays of tables, quoted/dotted keys,
+ * strings, booleans, numbers, arrays, and inline tables.
+ * @param {string} source
  */
-function parseTomlValue(raw, lineNumber) {
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  if (/^-?\d+$/u.test(raw)) return Number(raw);
-  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
-    return raw.slice(1, -1);
-  }
-  if (raw.startsWith("[") && raw.endsWith("]")) {
-    const inner = raw.slice(1, -1).trim();
-    if (!inner) return [];
-    return inner.split(",").map((part) => parseTomlValue(part.trim(), lineNumber));
-  }
-  throw new Error(`Unsupported TOML value on line ${lineNumber}: ${raw}`);
+export function parseSimpleToml(source) {
+  return parseSimpleTomlDocument(source).parsed;
 }
 
 /**
- * Validate wrangler.toml security, zero-telemetry, Durable Objects free-plan SQLite migration, and optional [assets] rules.
+ * Validate wrangler.toml security, zero-telemetry, Durable Objects free-plan SQLite migration,
+ * allowlisted Worker [vars], and optional [assets] rules without echoing any input values.
  * @param {string} tomlText
  * @param {{ readonly baseDir: string; readonly requireAssets?: boolean; readonly expectedAssetsDir?: string }} options
  */
 export function validateWranglerToml(tomlText, options) {
   /** @type {string[]} */
   const errors = [];
-  const lines = tomlText.split(/\r?\n/u);
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const cleaned = stripTomlComment(lines[i] ?? "").trim();
-    if (!cleaned) continue;
-    if (FORBIDDEN_WRANGLER_SECRET_PATTERN.test(cleaned)) {
-      errors.push(`wrangler.toml line ${i + 1} must never contain plaintext secrets: ${cleaned}`);
-    }
-  }
 
   /** @type {Record<string, unknown>} */
   let parsed = {};
+  /** @type {Array<{ path: string[]; line: number }>} */
+  let keyEntries = [];
   try {
-    parsed = parseSimpleToml(tomlText);
+    const doc = parseSimpleTomlDocument(tomlText);
+    parsed = doc.parsed;
+    keyEntries = doc.keyEntries;
   } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
+    errors.push(error instanceof Error ? error.message : "Failed to parse wrangler.toml");
     return { ok: false, errors, parsed };
+  }
+
+  /** @type {Map<string, number>} */
+  const keyLineMap = new Map();
+  const flaggedSecretKeys = new Set();
+  for (const entry of keyEntries) {
+    const joined = entry.path.join(".");
+    keyLineMap.set(joined, entry.line);
+    if (entry.path.some((segment) => FORBIDDEN_SECRET_KEY_PATTERN.test(segment))) {
+      flaggedSecretKeys.add(joined);
+      errors.push(
+        `wrangler.toml line ${entry.line} key "${joined}" must never contain plaintext secrets.`,
+      );
+    }
+  }
+
+  /**
+   * Enforce strict allowlist on `[vars]` and `[env.<name>.vars]`.
+   * @param {unknown} varsValue
+   * @param {string[]} scopeParts
+   */
+  const validateVarsTable = (varsValue, scopeParts) => {
+    if (varsValue === undefined) return;
+    const scopeName = scopeParts.join(".");
+    if (typeof varsValue !== "object" || varsValue === null || Array.isArray(varsValue)) {
+      errors.push(`wrangler.toml [${scopeName}] must be a table.`);
+      return;
+    }
+    for (const [varKey, varVal] of Object.entries(varsValue)) {
+      const fullKey = [...scopeParts, varKey].join(".");
+      if (flaggedSecretKeys.has(fullKey) || FORBIDDEN_SECRET_KEY_PATTERN.test(varKey)) {
+        if (!flaggedSecretKeys.has(fullKey)) {
+          const line = keyLineMap.get(fullKey);
+          errors.push(
+            `wrangler.toml${line ? ` line ${line}` : ""} key "${fullKey}" must never contain plaintext secrets.`,
+          );
+        }
+        continue;
+      }
+      if (!ALLOWED_WRANGLER_VARS.has(varKey)) {
+        const line = keyLineMap.get(fullKey);
+        errors.push(
+          `wrangler.toml [${scopeName}] key "${varKey}"${line ? ` (line ${line})` : ""} is not in the supported non-secret allowlist (${Array.from(ALLOWED_WRANGLER_VARS).join(", ")}).`,
+        );
+        continue;
+      }
+      if (varKey === "ALLOWED_ORIGINS" && typeof varVal !== "string") {
+        errors.push(`wrangler.toml [${scopeName}].ALLOWED_ORIGINS must be a string.`);
+      }
+    }
+  };
+
+  validateVarsTable(parsed.vars, ["vars"]);
+  if (typeof parsed.env === "object" && parsed.env !== null && !Array.isArray(parsed.env)) {
+    for (const [envName, envTable] of Object.entries(parsed.env)) {
+      if (typeof envTable === "object" && envTable !== null && !Array.isArray(envTable)) {
+        validateVarsTable(/** @type {Record<string, unknown>} */ (envTable).vars, [
+          "env",
+          envName,
+          "vars",
+        ]);
+      }
+    }
   }
 
   if (typeof parsed.name !== "string" || parsed.name.trim().length === 0) {
@@ -355,11 +718,50 @@ export function parseHeadersFile(content) {
 }
 
 /**
- * Verify staged static PWA assets, `_headers`, CSP, `/module` iframe framing rules, zero sourcemaps,
- * gzip bundle budget (<= 120 KiB), and zero `effect` runtime leakage.
- * @param {string} assetsDir
- * @param {{ readonly apiOrigin?: string }} [options]
+ * Extract the build-time precache file array from `offline-worker.js`.
+ * @param {string} workerText
  */
+function parseOfflineWorkerPrecacheList(workerText) {
+  if (/\bRELEASE_FILES\b/u.test(workerText) || /\bRELEASE_HASH\b/u.test(workerText)) {
+    return {
+      ok: false,
+      error:
+        "offline-worker.js contains unreplaced build placeholders (RELEASE_FILES/RELEASE_HASH).",
+      files: [],
+    };
+  }
+  const match = workerText.match(/const\s+list\s*=\s*(\[[\s\S]*?\])\s*\.map\(/u);
+  if (!match?.[1]) {
+    return {
+      ok: false,
+      error: 'offline-worker.js is missing build-time precache array ("const list = [...].map(").',
+      files: [],
+    };
+  }
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length === 0 ||
+      !parsed.every((entry) => typeof entry === "string" && entry.trim().length > 0)
+    ) {
+      return {
+        ok: false,
+        error: "offline-worker.js precache array must be a non-empty list of file paths.",
+        files: [],
+      };
+    }
+    return { ok: true, error: null, files: /** @type {string[]} */ (parsed) };
+  } catch {
+    return {
+      ok: false,
+      error: "offline-worker.js precache array is not valid JSON.",
+      files: [],
+    };
+  }
+}
+
+/** Verify staged static assets, _headers/CSP, precache completeness, gzip budget, and Vite zero-effect proof. */
 export async function verifyStagedAssets(assetsDir, options = {}) {
   const apiOrigin = normalizeApiOrigin(options.apiOrigin);
   /** @type {string[]} */
@@ -368,6 +770,8 @@ export async function verifyStagedAssets(assetsDir, options = {}) {
   const jsFiles = [];
   /** @type {string[]} */
   const cssFiles = [];
+  /** @type {Map<string, string>} */
+  const assetJsDigests = new Map();
   let totalGzipBytes = 0;
   let totalRawBytes = 0;
   let fileCount = 0;
@@ -379,6 +783,7 @@ export async function verifyStagedAssets(assetsDir, options = {}) {
       fileCount: 0,
       totalRawBytes: 0,
       totalGzipBytes: 0,
+      zeroEffectProofVerified: false,
     };
   }
 
@@ -392,6 +797,8 @@ export async function verifyStagedAssets(assetsDir, options = {}) {
     if (!entry.isFile()) continue;
     const absPath = NodePath.resolve(entry.parentPath, entry.name);
     const relPath = NodePath.relative(assetsDir, absPath).replaceAll("\\", "/");
+    if (relPath === STAGING_OWNER_MARKER) continue;
+
     const raw = await NodeFSP.readFile(absPath);
     fileCount += 1;
     totalRawBytes += raw.byteLength;
@@ -402,6 +809,9 @@ export async function verifyStagedAssets(assetsDir, options = {}) {
     }
     if (relPath.endsWith(".js") || relPath.endsWith(".mjs")) {
       jsFiles.push(relPath);
+      if (relPath.startsWith("assets/")) {
+        assetJsDigests.set(relPath, NodeCrypto.createHash("sha256").update(raw).digest("hex"));
+      }
       const text = raw.toString("utf8");
       for (const pattern of EFFECT_BUNDLE_PATTERNS) {
         if (pattern.test(text)) {
@@ -431,6 +841,77 @@ export async function verifyStagedAssets(assetsDir, options = {}) {
     errors.push(
       `Staged remote PWA bundle exceeds 120 KiB gzip budget: ${totalGzipBytes} bytes > ${MAX_REMOTE_GZIP_BYTES} bytes.`,
     );
+  }
+
+  // Verify every precache entry referenced by offline-worker.js actually exists so cache.addAll() succeeds.
+  const offlineWorkerPath = NodePath.join(assetsDir, "offline-worker.js");
+  if (NodeFS.existsSync(offlineWorkerPath)) {
+    const workerText = await NodeFSP.readFile(offlineWorkerPath, "utf8");
+    const parsedList = parseOfflineWorkerPrecacheList(workerText);
+    if (!parsedList.ok) {
+      errors.push(parsedList.error ?? "Invalid offline-worker.js precache manifest.");
+    } else {
+      const resolvedRoot = NodePath.resolve(assetsDir);
+      for (const entryPath of parsedList.files) {
+        if (
+          entryPath.startsWith("/") ||
+          entryPath.includes("..") ||
+          entryPath.includes("?") ||
+          entryPath.includes("#")
+        ) {
+          errors.push(`Invalid offline-worker.js precache path: ${entryPath}`);
+          continue;
+        }
+        const candidate = NodePath.resolve(resolvedRoot, entryPath);
+        const rel = NodePath.relative(resolvedRoot, candidate);
+        if (rel.startsWith("..") || NodePath.isAbsolute(rel) || !NodeFS.existsSync(candidate)) {
+          errors.push(
+            `offline-worker.js precache entry is missing from staged assets: ${entryPath}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Verify Vite module-graph zero-effect proof when required or provided.
+  let zeroEffectProofVerified = false;
+  const requireProof = options.requireZeroEffectProof ?? Boolean(options.zeroEffectManifestPath);
+  if (requireProof) {
+    const manifestPath = options.zeroEffectManifestPath;
+    if (!manifestPath || !NodeFS.existsSync(manifestPath)) {
+      errors.push(
+        "Missing Vite module-graph zero-effect manifest (apps/remote/node_modules/.cache/zero-effect-manifest.json). Rebuild apps/remote before staging.",
+      );
+    } else {
+      try {
+        const manifest = JSON.parse(await NodeFSP.readFile(manifestPath, "utf8"));
+        const chunks =
+          manifest &&
+          typeof manifest === "object" &&
+          manifest.verifiedBy === "vite-guardBundle" &&
+          typeof manifest.chunks === "object" &&
+          manifest.chunks !== null &&
+          !Array.isArray(manifest.chunks)
+            ? /** @type {Record<string, unknown>} */ (manifest.chunks)
+            : null;
+        if (!chunks) {
+          errors.push("Invalid Vite module-graph zero-effect manifest format.");
+        } else {
+          let allMatched = assetJsDigests.size > 0;
+          for (const [relPath, actualDigest] of assetJsDigests) {
+            if (chunks[relPath] !== actualDigest) {
+              allMatched = false;
+              errors.push(
+                `Missing or stale Vite module-graph zero-effect proof for ${relPath}. Rebuild apps/remote before staging.`,
+              );
+            }
+          }
+          zeroEffectProofVerified = allMatched;
+        }
+      } catch {
+        errors.push("Failed to parse Vite module-graph zero-effect manifest JSON.");
+      }
+    }
   }
 
   // Verify `_headers` matches exact app CSP and `/module` iframe sandbox isolation policy.
@@ -504,6 +985,7 @@ export async function verifyStagedAssets(assetsDir, options = {}) {
     totalGzipBytes,
     jsFiles,
     cssFiles,
+    zeroEffectProofVerified,
   };
 }
 
@@ -670,17 +1152,158 @@ function buildRemoteApp(repoRoot, apiOrigin) {
 }
 
 /**
- * Copy built static assets from apps/remote/dist into the target directory cleanly.
- * @param {string} sourceDistDir
+ * Normalize paths for overlap checks across POSIX and Windows case-insensitive filesystems.
+ * @param {string} targetPath
+ */
+function normalizeComparePath(targetPath) {
+  const resolved = NodePath.resolve(targetPath);
+  return NodeOS.platform() === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Return true when `ancestor` is identical to `child` or contains `child`.
+ * @param {string} ancestor
+ * @param {string} child
+ */
+function isSameOrAncestorPath(ancestor, child) {
+  const normAncestor = normalizeComparePath(ancestor);
+  const normChild = normalizeComparePath(child);
+  const rel = NodePath.relative(normAncestor, normChild);
+  return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
+}
+
+/** Reject overlapping build/source paths or unowned non-empty staging destinations. */
+export async function assertSafeTargetAssetsDir(sourceDistDir, targetAssetsDir, context = {}) {
+  const resolvedSource = NodePath.resolve(sourceDistDir);
+  const resolvedTarget = NodePath.resolve(targetAssetsDir);
+  const targetRoot = NodePath.parse(resolvedTarget).root;
+
+  if (normalizeComparePath(resolvedTarget) === normalizeComparePath(targetRoot)) {
+    throw new Error(`Refusing to stage into filesystem root: ${resolvedTarget}`);
+  }
+  if (
+    isSameOrAncestorPath(resolvedTarget, resolvedSource) ||
+    isSameOrAncestorPath(resolvedSource, resolvedTarget)
+  ) {
+    throw new Error(
+      `Refusing to stage into a directory that overlaps build source (${resolvedSource}): ${resolvedTarget}`,
+    );
+  }
+  if (context.repoRoot) {
+    const resolvedRepo = NodePath.resolve(context.repoRoot);
+    if (isSameOrAncestorPath(resolvedTarget, resolvedRepo)) {
+      throw new Error(
+        `Refusing to stage into repository root or ancestor (${resolvedRepo}): ${resolvedTarget}`,
+      );
+    }
+    const gitDir = NodePath.join(resolvedRepo, ".git");
+    if (
+      isSameOrAncestorPath(resolvedTarget, gitDir) ||
+      isSameOrAncestorPath(gitDir, resolvedTarget)
+    ) {
+      throw new Error(`Refusing to stage into .git directory: ${resolvedTarget}`);
+    }
+  }
+  if (context.relayDir) {
+    const resolvedRelay = NodePath.resolve(context.relayDir);
+    if (isSameOrAncestorPath(resolvedTarget, resolvedRelay)) {
+      throw new Error(
+        `Refusing to stage into relay root or ancestor (${resolvedRelay}): ${resolvedTarget}`,
+      );
+    }
+    for (const protectedSubdir of ["src", "scripts", "test", "node_modules", ".wrangler"]) {
+      const protectedPath = NodePath.join(resolvedRelay, protectedSubdir);
+      if (
+        isSameOrAncestorPath(resolvedTarget, protectedPath) ||
+        isSameOrAncestorPath(protectedPath, resolvedTarget)
+      ) {
+        throw new Error(
+          `Refusing to stage into protected relay directory (${protectedPath}): ${resolvedTarget}`,
+        );
+      }
+    }
+  }
+
+  if (!NodeFS.existsSync(resolvedTarget)) return;
+
+  const stat = await NodeFSP.lstat(resolvedTarget);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(
+      `Refusing to overwrite non-directory or symlink staging destination: ${resolvedTarget}`,
+    );
+  }
+
+  const entries = await NodeFSP.readdir(resolvedTarget);
+  if (entries.length === 0) return;
+
+  for (const unsafeMarker of UNSAFE_EXISTING_DIR_MARKERS) {
+    if (entries.includes(unsafeMarker)) {
+      throw new Error(
+        `Refusing to replace existing directory containing "${unsafeMarker}": ${resolvedTarget}`,
+      );
+    }
+  }
+  if (!entries.includes(STAGING_OWNER_MARKER)) {
+    throw new Error(
+      `Refusing to replace existing non-empty directory without staging ownership marker (${STAGING_OWNER_MARKER}): ${resolvedTarget}`,
+    );
+  }
+}
+
+/**
+ * Atomically commit a verified temporary staging directory into `targetAssetsDir`.
+ * @param {string} stagingTempDir
  * @param {string} targetAssetsDir
  */
-export async function copyStaticAssets(sourceDistDir, targetAssetsDir) {
+async function commitStagedDirectory(stagingTempDir, targetAssetsDir) {
+  const parentDir = NodePath.dirname(targetAssetsDir);
+  /** @type {string | null} */
+  let backupDir = null;
+
+  if (NodeFS.existsSync(targetAssetsDir)) {
+    backupDir = NodePath.join(
+      parentDir,
+      `.cobyte-cf-backup-${Date.now()}-${NodeCrypto.randomBytes(4).toString("hex")}`,
+    );
+    await NodeFSP.rename(targetAssetsDir, backupDir);
+  }
+
+  try {
+    await NodeFSP.rename(stagingTempDir, targetAssetsDir);
+  } catch (error) {
+    if (backupDir && NodeFS.existsSync(backupDir) && !NodeFS.existsSync(targetAssetsDir)) {
+      await NodeFSP.rename(backupDir, targetAssetsDir).catch(() => {});
+    }
+    throw error;
+  }
+
+  if (backupDir) {
+    await NodeFSP.rm(backupDir, { recursive: true, force: true });
+  }
+}
+
+/** Stage built static assets via a temporary directory into an owned destination. */
+export async function copyStaticAssets(sourceDistDir, targetAssetsDir, context = {}) {
   if (!NodeFS.existsSync(sourceDistDir)) {
     throw new Error(`Built apps/remote dist directory not found: ${sourceDistDir}`);
   }
-  await NodeFSP.rm(targetAssetsDir, { recursive: true, force: true });
-  await NodeFSP.mkdir(targetAssetsDir, { recursive: true });
-  await NodeFSP.cp(sourceDistDir, targetAssetsDir, { recursive: true });
+  await assertSafeTargetAssetsDir(sourceDistDir, targetAssetsDir, context);
+  const parentDir = NodePath.dirname(NodePath.resolve(targetAssetsDir));
+  await NodeFSP.mkdir(parentDir, { recursive: true });
+  const tempDir = await NodeFSP.mkdtemp(NodePath.join(parentDir, ".cobyte-cf-stage-"));
+  try {
+    await NodeFSP.cp(sourceDistDir, tempDir, { recursive: true });
+    await NodeFSP.writeFile(
+      NodePath.join(tempDir, STAGING_OWNER_MARKER),
+      JSON.stringify({ stagedBy: "cobyte-relay-cf/stage-deploy", version: 1 }) + "\n",
+      "utf8",
+    );
+    await commitStagedDirectory(tempDir, NodePath.resolve(targetAssetsDir));
+  } finally {
+    if (NodeFS.existsSync(tempDir)) {
+      await NodeFSP.rm(tempDir, { recursive: true, force: true });
+    }
+  }
 }
 
 /** Run the staging, asset/wrangler verification, optional dry-run, and optional deploy pipeline. */
@@ -690,35 +1313,111 @@ export async function stageAndVerify(options = {}) {
   );
   const repoRoot = NodePath.resolve(options.repoRoot ?? NodePath.resolve(relayDir, "..", ".."));
   const remoteDistDir = NodePath.join(repoRoot, "apps", "remote", "dist");
+  const zeroEffectManifestPath =
+    options.zeroEffectManifestPath ??
+    NodePath.join(
+      repoRoot,
+      "apps",
+      "remote",
+      "node_modules",
+      ".cache",
+      "zero-effect-manifest.json",
+    );
   const assetsDir = NodePath.resolve(relayDir, options.assetsDir ?? "./public");
   const apiOrigin = normalizeApiOrigin(options.apiOrigin);
+  const staticOnly = Boolean(options.staticOnly);
+
+  if (apiOrigin && !staticOnly) {
+    throw new Error(
+      `Split-origin --api-origin (${apiOrigin}) is incompatible with co-hosted Worker deployment because the Worker enforces a strict same-origin CSP (connect-src 'self'). Pass --static-only to stage split-origin static assets for Cloudflare Pages / GitHub Pages, or omit --api-origin for co-hosted Worker deployment.`,
+    );
+  }
+  if (staticOnly && (options.dryRun || options.deploy)) {
+    throw new Error(
+      "--static-only cannot be combined with --dry-run or --deploy (static-only mode stages assets for external static hosting without generating a co-hosted Worker config).",
+    );
+  }
+
+  // Validate target destination safety BEFORE building or mutating anything on disk.
+  await assertSafeTargetAssetsDir(remoteDistDir, assetsDir, { relayDir, repoRoot });
 
   if (!options.skipBuild) {
     buildRemoteApp(repoRoot, apiOrigin);
   }
-
-  await copyStaticAssets(remoteDistDir, assetsDir);
-
-  const assetCheck = await verifyStagedAssets(assetsDir, { apiOrigin });
-  if (!assetCheck.ok) {
-    throw new Error(`Staged asset verification failed:\n- ${assetCheck.errors.join("\n- ")}`);
+  if (!NodeFS.existsSync(remoteDistDir)) {
+    throw new Error(`Built apps/remote dist directory not found: ${remoteDistDir}`);
   }
 
-  const sourceCheck = await verifyWorkerSources(NodePath.join(relayDir, "src"));
-  if (!sourceCheck.ok) {
-    throw new Error(`Worker source verification failed:\n- ${sourceCheck.errors.join("\n- ")}`);
-  }
-
-  const baseWranglerPath = NodePath.join(relayDir, "wrangler.toml");
-  const baseWranglerText = await NodeFSP.readFile(baseWranglerPath, "utf8");
-  const baseValidation = validateWranglerToml(baseWranglerText, {
-    baseDir: relayDir,
-    requireAssets: false,
-  });
-  if (!baseValidation.ok) {
-    throw new Error(
-      `Base wrangler.toml validation failed:\n- ${baseValidation.errors.join("\n- ")}`,
+  // Stage into a fresh temporary directory and validate everything BEFORE touching `assetsDir`.
+  const assetsParent = NodePath.dirname(assetsDir);
+  await NodeFSP.mkdir(assetsParent, { recursive: true });
+  const stagingTempDir = await NodeFSP.mkdtemp(NodePath.join(assetsParent, ".cobyte-cf-stage-"));
+  let assetCheck;
+  let baseWranglerText = "";
+  try {
+    await NodeFSP.cp(remoteDistDir, stagingTempDir, { recursive: true });
+    await NodeFSP.writeFile(
+      NodePath.join(stagingTempDir, STAGING_OWNER_MARKER),
+      JSON.stringify({ stagedBy: "cobyte-relay-cf/stage-deploy", version: 1 }) + "\n",
+      "utf8",
     );
+
+    assetCheck = await verifyStagedAssets(stagingTempDir, {
+      apiOrigin,
+      zeroEffectManifestPath,
+      requireZeroEffectProof: true,
+    });
+    if (!assetCheck.ok) {
+      throw new Error(`Staged asset verification failed:\n- ${assetCheck.errors.join("\n- ")}`);
+    }
+
+    if (!staticOnly) {
+      const sourceCheck = await verifyWorkerSources(NodePath.join(relayDir, "src"));
+      if (!sourceCheck.ok) {
+        throw new Error(`Worker source verification failed:\n- ${sourceCheck.errors.join("\n- ")}`);
+      }
+
+      const baseWranglerPath = NodePath.join(relayDir, "wrangler.toml");
+      baseWranglerText = await NodeFSP.readFile(baseWranglerPath, "utf8");
+      const baseValidation = validateWranglerToml(baseWranglerText, {
+        baseDir: relayDir,
+        requireAssets: false,
+      });
+      if (!baseValidation.ok) {
+        throw new Error(
+          `Base wrangler.toml validation failed:\n- ${baseValidation.errors.join("\n- ")}`,
+        );
+      }
+    }
+
+    await commitStagedDirectory(stagingTempDir, assetsDir);
+  } finally {
+    if (NodeFS.existsSync(stagingTempDir)) {
+      await NodeFSP.rm(stagingTempDir, { recursive: true, force: true });
+    }
+  }
+
+  if (staticOnly) {
+    return {
+      ok: true,
+      mode: "static-only",
+      assetsDir,
+      stagedConfigPath: null,
+      apiOrigin: apiOrigin || null,
+      fileCount: assetCheck.fileCount,
+      totalRawBytes: assetCheck.totalRawBytes,
+      totalGzipBytes: assetCheck.totalGzipBytes,
+      maxGzipBytes: MAX_REMOTE_GZIP_BYTES,
+      zeroEffectBundle: assetCheck.zeroEffectProofVerified,
+      headersAndCspVerified: true,
+      wranglerTomlVerified: false,
+      wranglerDryRun: {
+        status: "not_requested",
+        executable: null,
+        message: "Static-only staging skips co-hosted Worker deployment.",
+      },
+      deployed: false,
+    };
   }
 
   const wranglerStateDir = NodePath.join(relayDir, ".wrangler");
@@ -762,16 +1461,18 @@ export async function stageAndVerify(options = {}) {
   if (options.dryRun || options.deploy) {
     const wranglerBin = resolveWranglerExecutable(relayDir, repoRoot, options.wranglerBin);
     if (!wranglerBin) {
-      if (options.requireWrangler || options.deploy) {
+      const allowSkip =
+        Boolean(options.allowMissingWrangler) && !options.deploy && !options.requireWrangler;
+      if (!allowSkip) {
         throw new Error(
-          `wrangler CLI is not installed locally. Install wrangler or run:\n  npx wrangler deploy ${options.deploy ? "" : "--dry-run "}--config ${stagedConfigPath}`,
+          `wrangler CLI is not installed locally. Install wrangler (or pass --allow-missing-wrangler for static-only dry-run verification) or run:\n  npx wrangler deploy ${options.deploy ? "" : "--dry-run "}--config ${stagedConfigPath}`,
         );
       }
       wranglerDryRun = {
         status: "skipped",
         executable: null,
         message:
-          "wrangler CLI not installed locally; static wrangler.toml + Worker source + staged asset checks passed.",
+          "wrangler CLI not installed locally (skipped via --allow-missing-wrangler); static wrangler.toml + Worker source + staged asset checks passed.",
       };
     } else {
       const outDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-cf-dryrun-"));
@@ -809,14 +1510,15 @@ export async function stageAndVerify(options = {}) {
 
   return {
     ok: true,
+    mode: "cohosted",
     assetsDir,
     stagedConfigPath,
-    apiOrigin: apiOrigin || null,
+    apiOrigin: null,
     fileCount: assetCheck.fileCount,
     totalRawBytes: assetCheck.totalRawBytes,
     totalGzipBytes: assetCheck.totalGzipBytes,
     maxGzipBytes: MAX_REMOTE_GZIP_BYTES,
-    zeroEffectBundle: true,
+    zeroEffectBundle: assetCheck.zeroEffectProofVerified,
     headersAndCspVerified: true,
     wranglerTomlVerified: true,
     wranglerDryRun,
@@ -833,7 +1535,9 @@ function parseArgs(argv) {
     skipBuild: false,
     dryRun: false,
     deploy: false,
+    staticOnly: false,
     requireWrangler: false,
+    allowMissingWrangler: false,
     json: false,
   };
 
@@ -842,7 +1546,9 @@ function parseArgs(argv) {
     if (arg === "--skip-build") parsed.skipBuild = true;
     else if (arg === "--dry-run") parsed.dryRun = true;
     else if (arg === "--deploy") parsed.deploy = true;
+    else if (arg === "--static-only") parsed.staticOnly = true;
     else if (arg === "--require-wrangler") parsed.requireWrangler = true;
+    else if (arg === "--allow-missing-wrangler") parsed.allowMissingWrangler = true;
     else if (arg === "--json") parsed.json = true;
     else if (arg === "--assets-dir" && argv[i + 1]) parsed.assetsDir = argv[++i];
     else if (arg === "--api-origin" && argv[i + 1]) parsed.apiOrigin = argv[++i];
@@ -853,14 +1559,16 @@ function parseArgs(argv) {
           "Usage: node scripts/stage-deploy.mjs [options]",
           "",
           "Options:",
-          "  --assets-dir <dir>    Target directory for staged apps/remote assets (default: ./public)",
-          "  --api-origin <url>    Split-origin HTTPS API origin (COBYTE_REMOTE_API_ORIGIN)",
-          "  --skip-build          Reuse existing apps/remote/dist instead of rebuilding",
-          "  --dry-run             Validate wrangler.toml and run `wrangler deploy --dry-run` if available",
-          "  --deploy              Stage, verify, dry-run, and deploy with wrangler",
-          "  --require-wrangler    Fail if wrangler CLI is not installed locally",
-          "  --wrangler-bin <path> Explicit wrangler executable path",
-          "  --json                Print JSON summary output",
+          "  --assets-dir <dir>         Target directory for staged apps/remote assets (default: ./public)",
+          "  --api-origin <url>         Split-origin HTTPS API origin (requires --static-only)",
+          "  --static-only              Stage and verify static PWA assets only (for Pages / GitHub Pages)",
+          "  --skip-build               Reuse existing apps/remote/dist (requires Vite zero-effect manifest)",
+          "  --dry-run                  Validate wrangler.toml and run `wrangler deploy --dry-run` (fails if Wrangler missing)",
+          "  --allow-missing-wrangler   Allow --dry-run to report SKIPPED when wrangler CLI is not installed locally",
+          "  --deploy                   Stage, verify, dry-run, and deploy with wrangler",
+          "  --require-wrangler         Fail if wrangler CLI is not installed locally (default for --dry-run/--deploy)",
+          "  --wrangler-bin <path>      Explicit wrangler executable path",
+          "  --json                     Print JSON summary output",
         ].join("\n"),
       );
       process.exit(0);
@@ -886,9 +1594,11 @@ if (isEntrypoint) {
         `[cobyte-relay-cf] PASS staged ${summary.fileCount} files (${summary.totalGzipBytes} / ${summary.maxGzipBytes} gzip bytes) -> ${summary.assetsDir}`,
       );
       console.log(
-        `[cobyte-relay-cf] PASS _headers, CSP, /module iframe sandbox, zero-effect bundle, and wrangler.toml verified`,
+        `[cobyte-relay-cf] PASS _headers, CSP, /module iframe sandbox, precache, and Vite zero-effect proof verified`,
       );
-      console.log(`[cobyte-relay-cf] Staged co-hosted config: ${summary.stagedConfigPath}`);
+      if (summary.stagedConfigPath) {
+        console.log(`[cobyte-relay-cf] Staged co-hosted config: ${summary.stagedConfigPath}`);
+      }
       if (summary.wranglerDryRun.status !== "not_requested") {
         console.log(
           `[cobyte-relay-cf] wrangler dry-run: ${summary.wranglerDryRun.status.toUpperCase()} (${summary.wranglerDryRun.message})`,

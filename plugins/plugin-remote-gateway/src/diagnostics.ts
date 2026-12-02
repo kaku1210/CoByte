@@ -1,7 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Read-only host network probe with bounded timeouts and egress-validated DNS lookup.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Read-only host network probe with bounded timeouts and egress-validated DNS/IP checks.
 import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
-import type * as NodeNet from "node:net";
+import * as NodeNet from "node:net";
 import { isAllowedRemoteOrigin } from "@cobyte/surface-bridge/remote";
 import type { RemoteGateway } from "./index.ts";
 import type { RelayTunnelState } from "./relay.ts";
@@ -57,6 +57,7 @@ export interface DiagnosticHttpProbeRequest {
   readonly method: "GET" | "POST" | "OPTIONS";
   readonly headers?: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
+  readonly channel?: RemoteDiagnosticTransportKind;
 }
 
 export interface DiagnosticHttpProbeResponse {
@@ -81,12 +82,20 @@ export interface TailscaleDiagnosticSnapshot {
   readonly detail?: string;
 }
 
+export type DiagnosticAddressValidator = (
+  hostname: string,
+  address: string,
+  family: 4 | 6,
+  channel: RemoteDiagnosticTransportKind | undefined,
+) => { readonly allowed: boolean; readonly reason?: string };
+
 export interface RemoteDiagnosticsInput {
   readonly gateway: RemoteGateway | undefined;
   readonly baseOrigin: string;
+  readonly expectedEnvironmentId?: string | undefined;
   readonly lanEndpoints?: ReadonlyArray<string>;
   readonly clientOriginOverride?: string | undefined;
-  readonly relay: {
+  readonly relay?: {
     readonly url?: string | undefined;
     readonly hasHostToken: boolean;
     readonly state?: RelayTunnelState["state"] | undefined;
@@ -95,18 +104,41 @@ export interface RemoteDiagnosticsInput {
   readonly tailscale?: TailscaleDiagnosticSnapshot | undefined;
   readonly authorizeEgress: (
     url: string,
+    channel?: RemoteDiagnosticTransportKind,
   ) => Promise<{ readonly allowed: boolean; readonly reason?: string }>;
+  /** Whether the active host Egress Guard policy is currently enforcing (not audit-only). */
+  readonly egressGuardEnforced?: boolean | undefined;
   readonly lookup?: NodeNet.LookupFunction | undefined;
+  readonly lookupForChannel?: (
+    channel: RemoteDiagnosticTransportKind,
+  ) => NodeNet.LookupFunction | undefined;
+  readonly validateAddress?: DiagnosticAddressValidator | undefined;
   readonly probeHttp?: DiagnosticHttpProbe | undefined;
   readonly probeTimeoutMs?: number | undefined;
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
-const MAX_PROBE_BODY_BYTES = 1_024;
+const MAX_PROBE_BODY_BYTES = 4_096;
 
 function roundRtt(ms: number): number {
   return Math.max(0, Math.round(ms * 10) / 10);
+}
+
+function unbracketHostname(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const bare = unbracketHostname(hostname).toLowerCase();
+  return bare === "localhost" || bare === "::1" || bare === "127.0.0.1" || bare.startsWith("127.");
+}
+
+function isMetadataAddress(rawIp: string): boolean {
+  const lower = rawIp.toLowerCase();
+  if (lower.startsWith("169.254.") || lower.startsWith("::ffff:169.254.")) return true;
+  if (lower.startsWith("fe80:")) return true;
+  return false;
 }
 
 /** Return strictly protocol + host (no path, query, hash, or embedded credentials). */
@@ -170,29 +202,42 @@ export function validateRelayUrlPolicy(raw: string | undefined): {
   }
 }
 
-/** Classify whether a relay endpoint is a Cloudflare Workers Relay or self-hosted Go cobyte-relay. */
+/**
+ * Classify whether a relay endpoint is a Cloudflare Workers Relay or self-hosted Go cobyte-relay.
+ * Uses the implementation-specific `X-CoByte-Relay-Impl` marker first (so a Go relay behind
+ * Cloudflare proxy headers is never misidentified as a Workers relay), then Workers hostnames.
+ */
 export function classifyRelayTransportKind(
   relayUrl: string,
   healthHeaders?: Readonly<Record<string, string>>,
 ): "cloudflare-relay" | "go-relay" {
+  const impl = healthHeaders?.["x-cobyte-relay-impl"]?.trim().toLowerCase();
+  if (impl === "cloudflare-worker") return "cloudflare-relay";
+  if (impl === "go") return "go-relay";
   try {
     const hostname = new URL(relayUrl).hostname.toLowerCase();
     if (hostname.endsWith(".workers.dev") || hostname.endsWith(".pages.dev")) {
       return "cloudflare-relay";
     }
   } catch {
-    // Fall back to response headers when URL parsing fails.
-  }
-  if (healthHeaders) {
-    if (healthHeaders["cf-ray"]) return "cloudflare-relay";
-    const server = healthHeaders["server"]?.toLowerCase() ?? "";
-    if (server.includes("cloudflare")) return "cloudflare-relay";
+    // Fall through to default self-hosted Go classification.
   }
   return "go-relay";
 }
 
-/** Safe, redirect-free, bounded HTTP(S) probe honoring optional egress-validated DNS lookup. */
-export function createDefaultDiagnosticProbe(lookup?: NodeNet.LookupFunction): DiagnosticHttpProbe {
+/**
+ * Safe, redirect-free, wall-clock-bounded HTTP(S) probe enforcing both literal IP and DNS
+ * address validation before connecting.
+ */
+export function createDefaultDiagnosticProbe(
+  lookup?: NodeNet.LookupFunction,
+  options?: {
+    readonly lookupForChannel?: (
+      channel: RemoteDiagnosticTransportKind,
+    ) => NodeNet.LookupFunction | undefined;
+    readonly validateAddress?: DiagnosticAddressValidator | undefined;
+  },
+): DiagnosticHttpProbe {
   return (request) =>
     new Promise<DiagnosticHttpProbeResponse>((resolve) => {
       let parsed: URL;
@@ -211,26 +256,89 @@ export function createDefaultDiagnosticProbe(lookup?: NodeNet.LookupFunction): D
       }
 
       const start = performance.now();
+      const bareHost = unbracketHostname(parsed.hostname);
+      const literalFamily = NodeNet.isIP(bareHost);
+      // Validate literal IP destinations BEFORE opening a socket (Node skips custom lookup for literal IPs).
+      if (literalFamily === 4 || literalFamily === 6) {
+        if (isMetadataAddress(bareHost)) {
+          resolve({
+            ok: false,
+            status: 0,
+            headers: {},
+            bodyText: "",
+            rttMs: roundRtt(performance.now() - start),
+            error: "Blocked link-local/metadata IP destination",
+          });
+          return;
+        }
+        if (options?.validateAddress) {
+          const verdict = options.validateAddress(
+            parsed.hostname,
+            bareHost,
+            literalFamily,
+            request.channel,
+          );
+          if (!verdict.allowed) {
+            resolve({
+              ok: false,
+              status: 0,
+              headers: {},
+              bodyText: "",
+              rttMs: roundRtt(performance.now() - start),
+              error: verdict.reason
+                ? `Probe destination denied by host policy (${verdict.reason})`
+                : "Probe destination denied by host policy",
+            });
+            return;
+          }
+        }
+      }
+
+      const channelLookup =
+        (request.channel ? options?.lookupForChannel?.(request.channel) : undefined) ?? lookup;
       const transport = parsed.protocol === "https:" ? NodeHttps : NodeHttp;
+      const controller = new AbortController();
       let settled = false;
+      let req: NodeHttp.ClientRequest | undefined;
+
+      const deadlineTimer = setTimeout(
+        () => {
+          controller.abort();
+          req?.destroy(new Error("Probe wall-clock deadline exceeded"));
+          finish({
+            ok: false,
+            status: 0,
+            headers: {},
+            bodyText: "",
+            rttMs: roundRtt(performance.now() - start),
+            error: "Probe timed out",
+          });
+        },
+        Math.max(50, request.timeoutMs),
+      );
+
       const finish = (response: DiagnosticHttpProbeResponse) => {
         if (settled) return;
         settled = true;
+        clearTimeout(deadlineTimer);
         resolve(response);
       };
 
-      const req = transport.request(
+      req = transport.request(
         parsed,
         {
           method: request.method,
           agent: false,
+          signal: controller.signal,
           headers: {
             "Cache-Control": "no-store",
             Connection: "close",
             ...request.headers,
           },
           timeout: request.timeoutMs,
-          ...(lookup && !LOOPBACK_HOSTS.has(parsed.hostname) ? { lookup } : {}),
+          ...(channelLookup && !LOOPBACK_HOSTS.has(parsed.hostname)
+            ? { lookup: channelLookup }
+            : {}),
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -275,7 +383,7 @@ export function createDefaultDiagnosticProbe(lookup?: NodeNet.LookupFunction): D
       );
 
       req.on("timeout", () => {
-        req.destroy(new Error("Probe timed out"));
+        req?.destroy(new Error("Probe timed out"));
       });
       req.on("error", (error) => {
         finish({
@@ -388,25 +496,7 @@ async function probeLanDirectChannel(
 ): Promise<RemoteDiagnosticTransportCheck> {
   const advertisedLan = input.lanEndpoints?.[0];
   const endpoint = sanitizeDiagnosticEndpoint(advertisedLan ?? input.baseOrigin);
-  let baseOriginValid = false;
-  try {
-    baseOriginValid = isAllowedRemoteOrigin(new URL(input.baseOrigin));
-  } catch {
-    baseOriginValid = false;
-  }
-  let overrideValid = true;
-  if (input.clientOriginOverride) {
-    try {
-      overrideValid = isAllowedRemoteOrigin(new URL(input.clientOriginOverride));
-    } catch {
-      overrideValid = false;
-    }
-  }
-
-  const probeUrl = endpoint
-    ? `${sanitizeDiagnosticEndpoint(input.baseOrigin) ?? endpoint}/remote/`
-    : "";
-  if (!probeUrl) {
+  if (!endpoint) {
     return {
       kind: "lan-direct",
       configured: false,
@@ -421,10 +511,50 @@ async function probeLanDirectChannel(
     };
   }
 
+  let targetOriginValid = false;
+  let targetIsLoopback = false;
+  try {
+    const parsedTarget = new URL(endpoint);
+    targetIsLoopback = isLoopbackHostname(parsedTarget.hostname);
+    targetOriginValid = isAllowedRemoteOrigin(parsedTarget);
+  } catch {
+    targetOriginValid = false;
+  }
+  const tlsRequired = !targetIsLoopback;
+
+  let overrideValid = true;
+  if (input.clientOriginOverride) {
+    try {
+      overrideValid = isAllowedRemoteOrigin(new URL(input.clientOriginOverride));
+    } catch {
+      overrideValid = false;
+    }
+  }
+
+  const probeUrl = `${endpoint}/remote/`;
+  const auth = await input.authorizeEgress(probeUrl, "lan-direct");
+  if (!auth.allowed) {
+    return {
+      kind: "lan-direct",
+      configured: true,
+      reachable: false,
+      status: "unreachable",
+      endpoint,
+      rttMs: null,
+      tlsRequired,
+      originPolicyCompliant: targetOriginValid && overrideValid,
+      wssHandshakeCompliant: null,
+      detail: auth.reason
+        ? `Blocked by host Egress Guard (${auth.reason})`
+        : "Blocked by host Egress Guard policy",
+    };
+  }
+
   const res = await probeHttp({
     url: probeUrl,
     method: "GET",
     timeoutMs,
+    channel: "lan-direct",
   });
 
   if (res.status === 0) {
@@ -435,17 +565,17 @@ async function probeLanDirectChannel(
       status: "unreachable",
       endpoint,
       rttMs: null,
-      tlsRequired: false,
-      originPolicyCompliant: baseOriginValid && overrideValid,
+      tlsRequired,
+      originPolicyCompliant: targetOriginValid && overrideValid,
       wssHandshakeCompliant: null,
-      detail: res.error ?? "Local host HTTP probe failed",
+      detail: res.error ?? "Direct host HTTP probe failed",
     };
   }
 
   const csp = res.headers["content-security-policy"] ?? "";
   const hasStrictCsp = csp.includes("default-src 'self'") && csp.includes("frame-ancestors 'none'");
   const originPolicyCompliant =
-    baseOriginValid && overrideValid && (!gatewayEnabled || res.status !== 200 || hasStrictCsp);
+    targetOriginValid && overrideValid && (!gatewayEnabled || res.status !== 200 || hasStrictCsp);
 
   if (!gatewayEnabled) {
     const failClosed = res.status === 404;
@@ -456,16 +586,35 @@ async function probeLanDirectChannel(
       status: "degraded",
       endpoint,
       rttMs: res.rttMs,
-      tlsRequired: false,
+      tlsRequired,
       originPolicyCompliant: originPolicyCompliant && failClosed,
       wssHandshakeCompliant: null,
       detail: failClosed
-        ? "Host listener reachable; remote gateway paused (default-off)"
+        ? targetIsLoopback
+          ? "Loopback listener reachable; remote gateway paused (default-off)"
+          : targetOriginValid
+            ? "LAN listener reachable; remote gateway paused (default-off)"
+            : "LAN listener reachable over plain HTTP (HTTPS required for non-loopback pairing); remote gateway paused"
         : `Unexpected HTTP ${res.status} while gateway is paused`,
     };
   }
 
   if (res.status === 200 && hasStrictCsp) {
+    if (!targetOriginValid) {
+      return {
+        kind: "lan-direct",
+        configured: true,
+        reachable: true,
+        status: "degraded",
+        endpoint,
+        rttMs: res.rttMs,
+        tlsRequired,
+        originPolicyCompliant: false,
+        wssHandshakeCompliant: null,
+        detail:
+          "LAN /remote/ reachable over plain HTTP, but non-loopback origins require HTTPS for WebCrypto pairing",
+      };
+    }
     return {
       kind: "lan-direct",
       configured: true,
@@ -473,12 +622,12 @@ async function probeLanDirectChannel(
       status: originPolicyCompliant ? "ready" : "degraded",
       endpoint,
       rttMs: res.rttMs,
-      tlsRequired: false,
+      tlsRequired,
       originPolicyCompliant,
       wssHandshakeCompliant: null,
-      detail: advertisedLan
-        ? "LAN direct /remote/ PWA ready with strict CSP"
-        : "Loopback direct /remote/ PWA ready with strict CSP",
+      detail: targetIsLoopback
+        ? "Loopback-only direct /remote/ PWA ready with strict CSP (no LAN endpoint advertised)"
+        : "LAN HTTPS direct /remote/ PWA ready with strict CSP",
     };
   }
 
@@ -489,7 +638,7 @@ async function probeLanDirectChannel(
     status: "degraded",
     endpoint,
     rttMs: res.rttMs,
-    tlsRequired: false,
+    tlsRequired,
     originPolicyCompliant,
     wssHandshakeCompliant: null,
     detail:
@@ -505,8 +654,9 @@ async function probeRelayChannels(
   timeoutMs: number,
   gatewayEnabled: boolean,
 ): Promise<readonly [RemoteDiagnosticTransportCheck, RemoteDiagnosticTransportCheck]> {
-  const rawRelayUrl = input.relay.url?.trim();
-  if (!rawRelayUrl) {
+  const relay = input.relay;
+  const rawRelayUrl = relay?.url?.trim();
+  if (!relay || !rawRelayUrl) {
     return [makeUnconfiguredRelayCheck("go-relay"), makeUnconfiguredRelayCheck("cloudflare-relay")];
   }
 
@@ -531,38 +681,63 @@ async function probeRelayChannels(
       : [makeUnconfiguredRelayCheck("go-relay"), failedCheck];
   }
 
-  const egress = await input.authorizeEgress(policy.wssConnectUrl);
-  if (!egress.allowed) {
-    const blockedCheck: RemoteDiagnosticTransportCheck = {
-      kind: initialKind,
-      configured: true,
-      reachable: false,
-      status: "unreachable",
-      endpoint: policy.wsOrigin,
-      rttMs: null,
-      tlsRequired: policy.tlsRequired,
-      originPolicyCompliant: true,
-      wssHandshakeCompliant: false,
-      detail: egress.reason
-        ? `Blocked by host Egress Guard (${egress.reason})`
-        : "Blocked by host Egress Guard policy",
-    };
-    return initialKind === "go-relay"
-      ? [blockedCheck, makeUnconfiguredRelayCheck("cloudflare-relay")]
-      : [makeUnconfiguredRelayCheck("go-relay"), blockedCheck];
+  const probeTargets = [
+    policy.wssConnectUrl,
+    `${policy.httpOrigin}/healthz`,
+    `${policy.httpOrigin}/healthz?probe=1`,
+    `${policy.httpOrigin}/v1/remote/exchange`,
+    `${policy.httpOrigin}/v1/host/connect`,
+  ];
+  for (const targetUrl of probeTargets) {
+    const egress = await input.authorizeEgress(targetUrl, initialKind);
+    if (!egress.allowed) {
+      const blockedCheck: RemoteDiagnosticTransportCheck = {
+        kind: initialKind,
+        configured: true,
+        reachable: false,
+        status: "unreachable",
+        endpoint: policy.wsOrigin,
+        rttMs: null,
+        tlsRequired: policy.tlsRequired,
+        originPolicyCompliant: true,
+        wssHandshakeCompliant: false,
+        detail: egress.reason
+          ? `Blocked by host Egress Guard (${egress.reason})`
+          : "Blocked by host Egress Guard policy",
+      };
+      return initialKind === "go-relay"
+        ? [blockedCheck, makeUnconfiguredRelayCheck("cloudflare-relay")]
+        : [makeUnconfiguredRelayCheck("go-relay"), blockedCheck];
+    }
   }
 
   // Run read-only zero-breaker probes in parallel; never transmit operator secrets or trigger auth failure counters.
   const [healthRes, queryRes, corsRes, methodRes] = await Promise.all([
-    probeHttp({ url: `${policy.httpOrigin}/healthz`, method: "GET", timeoutMs }),
-    probeHttp({ url: `${policy.httpOrigin}/healthz?probe=1`, method: "GET", timeoutMs }),
+    probeHttp({
+      url: `${policy.httpOrigin}/healthz`,
+      method: "GET",
+      timeoutMs,
+      channel: initialKind,
+    }),
+    probeHttp({
+      url: `${policy.httpOrigin}/healthz?probe=1`,
+      method: "GET",
+      timeoutMs,
+      channel: initialKind,
+    }),
     probeHttp({
       url: `${policy.httpOrigin}/v1/remote/exchange`,
       method: "OPTIONS",
       headers: { Origin: "https://untrusted.cobyte.invalid" },
       timeoutMs,
+      channel: initialKind,
     }),
-    probeHttp({ url: `${policy.httpOrigin}/v1/host/connect`, method: "POST", timeoutMs }),
+    probeHttp({
+      url: `${policy.httpOrigin}/v1/host/connect`,
+      method: "POST",
+      timeoutMs,
+      channel: initialKind,
+    }),
   ]);
 
   const detectedKind = classifyRelayTransportKind(rawRelayUrl, healthRes.headers);
@@ -578,7 +753,18 @@ async function probeRelayChannels(
 
   const originPolicyCompliant =
     policy.valid && (!reachable || (queryRejected && untrustedOriginRejected));
-  const wssHandshakeCompliant = reachable ? hostMethodEnforced && healthBodyClean : false;
+
+  // Separate HTTP method enforcement from actual WSS upgrade verification:
+  // report `wssHandshakeCompliant: true` ONLY when a live WSS tunnel is observed connected,
+  // `false` when HTTP/policy/tunnel failed, and `null` (unverified) when HTTP passes while disconnected.
+  const tunnelConnected = gatewayEnabled && relay.connected === true;
+  const tunnelErrored = gatewayEnabled && relay.state === "error";
+  const wssHandshakeCompliant: boolean | null =
+    !reachable || !healthBodyClean || !hostMethodEnforced || tunnelErrored
+      ? false
+      : tunnelConnected
+        ? true
+        : null;
 
   let status: RemoteDiagnosticChannelStatus;
   let detail: string;
@@ -588,28 +774,29 @@ async function probeRelayChannels(
   } else if (!healthBodyClean) {
     status = "degraded";
     detail = `Relay /healthz returned HTTP ${healthRes.status} (expected clean "ok")`;
-  } else if (!originPolicyCompliant || !wssHandshakeCompliant) {
+  } else if (!originPolicyCompliant || !hostMethodEnforced) {
     status = "degraded";
     detail = !queryRejected
       ? "Relay did not reject query parameters (expected 400)"
       : !untrustedOriginRejected
         ? "Relay did not reject untrusted CORS origin (expected 405)"
-        : "Relay /v1/host/connect did not enforce GET WSS upgrade policy";
-  } else if (!input.relay.hasHostToken) {
+        : "Relay /v1/host/connect did not enforce HTTP POST rejection (expected 405)";
+  } else if (!relay.hasHostToken) {
     status = "degraded";
-    detail = "Relay reachable and policy-compliant; operator host token not configured";
+    detail = "Relay HTTP checks passed; operator host token not configured (WSS unverified)";
   } else if (!healthHeadersClean) {
     status = "degraded";
     detail = "Relay reachable; /healthz missing Cache-Control: no-store or CSP header";
-  } else if (gatewayEnabled && input.relay.connected) {
+  } else if (tunnelConnected) {
     status = "ready";
-    detail = "WSS tunnel connected; /healthz and origin policies verified";
-  } else if (gatewayEnabled && input.relay.state === "error") {
+    detail = "WSS tunnel connected; /healthz, HTTP method, and origin policies verified";
+  } else if (tunnelErrored) {
     status = "degraded";
     detail = "Relay /healthz reachable; active WSS tunnel reported an error";
   } else {
-    status = "ready";
-    detail = "Relay /healthz, query rejection, and WSS/origin policies verified";
+    status = "degraded";
+    detail =
+      "Relay HTTP /healthz, query rejection, and POST-405 verified; WSS upgrade unverified until tunnel connects";
   }
 
   const check: RemoteDiagnosticTransportCheck = {
@@ -628,6 +815,35 @@ async function probeRelayChannels(
   return detectedKind === "go-relay"
     ? [check, makeUnconfiguredRelayCheck("cloudflare-relay")]
     : [makeUnconfiguredRelayCheck("go-relay"), check];
+}
+
+function verifyTailscaleEnvironmentDescriptor(
+  bodyText: string,
+  expectedEnvironmentId: string | undefined,
+): { readonly ok: boolean; readonly detail?: string } {
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.environmentId !== "string" ||
+      parsed.environmentId.trim().length === 0
+    ) {
+      return {
+        ok: false,
+        detail: "Tailscale Serve endpoint did not return a CoByte environment descriptor",
+      };
+    }
+    if (expectedEnvironmentId && parsed.environmentId !== expectedEnvironmentId) {
+      return {
+        ok: false,
+        detail: "Tailscale Serve endpoint belongs to a different CoByte host environment",
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, detail: "Tailscale Serve endpoint returned non-JSON environment response" };
+  }
 }
 
 async function probeTailscaleChannel(
@@ -669,27 +885,78 @@ async function probeTailscaleChannel(
   const serveOrigin = sanitizeDiagnosticEndpoint(ts.serveEndpoint ?? undefined);
   if (serveOrigin) {
     const httpsCompliant = serveOrigin.startsWith("https://");
+    const probeUrl = `${serveOrigin}/.well-known/cobyte/environment`;
+    const auth = await input.authorizeEgress(probeUrl, "tailscale");
+    if (!auth.allowed) {
+      return {
+        kind: "tailscale",
+        configured: true,
+        reachable: false,
+        status: "unreachable",
+        endpoint: serveOrigin,
+        rttMs: null,
+        tlsRequired: true,
+        originPolicyCompliant: httpsCompliant,
+        wssHandshakeCompliant: null,
+        detail: auth.reason
+          ? `Tailscale Serve probe blocked by host policy (${auth.reason})`
+          : "Tailscale Serve probe blocked by host policy",
+      };
+    }
     const probe = await probeHttp({
-      url: `${serveOrigin}/.well-known/cobyte/environment`,
+      url: probeUrl,
       method: "GET",
       timeoutMs,
+      channel: "tailscale",
     });
-    const reachable = probe.status >= 200 && probe.status < 500;
+    const reachable = probe.status > 0;
+    if (!reachable) {
+      return {
+        kind: "tailscale",
+        configured: true,
+        reachable: false,
+        status: "unreachable",
+        endpoint: serveOrigin,
+        rttMs: null,
+        tlsRequired: true,
+        originPolicyCompliant: httpsCompliant,
+        wssHandshakeCompliant: null,
+        detail: probe.error ?? "Tailscale Serve endpoint unreachable",
+      };
+    }
+    if (probe.status !== 200) {
+      return {
+        kind: "tailscale",
+        configured: true,
+        reachable: true,
+        status: "degraded",
+        endpoint: serveOrigin,
+        rttMs: probe.rttMs,
+        tlsRequired: true,
+        originPolicyCompliant: httpsCompliant,
+        wssHandshakeCompliant: null,
+        detail: `Tailscale Serve returned HTTP ${probe.status} on /.well-known/cobyte/environment (expected 200)`,
+      };
+    }
+    const descriptorCheck = verifyTailscaleEnvironmentDescriptor(
+      probe.bodyText,
+      input.expectedEnvironmentId,
+    );
     return {
       kind: "tailscale",
       configured: true,
-      reachable,
-      status: reachable && httpsCompliant ? "ready" : reachable ? "degraded" : "unreachable",
+      reachable: true,
+      status: descriptorCheck.ok && httpsCompliant ? "ready" : "degraded",
       endpoint: serveOrigin,
-      rttMs: reachable ? probe.rttMs : null,
+      rttMs: probe.rttMs,
       tlsRequired: true,
       originPolicyCompliant: httpsCompliant,
       wssHandshakeCompliant: null,
-      detail: reachable
-        ? httpsCompliant
-          ? "Tailscale HTTPS Serve endpoint reachable"
-          : "Tailscale endpoint is not using HTTPS"
-        : (probe.error ?? "Tailscale Serve endpoint unreachable"),
+      detail: !httpsCompliant
+        ? "Tailscale endpoint is not using HTTPS"
+        : descriptorCheck.ok
+          ? "Tailscale HTTPS Serve endpoint verified for this CoByte environment"
+          : (descriptorCheck.detail ?? "Tailscale Serve endpoint verification failed"),
     };
   }
 
@@ -719,7 +986,12 @@ export async function runRemoteGatewayDiagnostics(
   input: RemoteDiagnosticsInput,
 ): Promise<RemoteGatewayDiagnosticsReport> {
   const timeoutMs = input.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const probeHttp = input.probeHttp ?? createDefaultDiagnosticProbe(input.lookup);
+  const probeHttp =
+    input.probeHttp ??
+    createDefaultDiagnosticProbe(input.lookup, {
+      ...(input.lookupForChannel ? { lookupForChannel: input.lookupForChannel } : {}),
+      ...(input.validateAddress ? { validateAddress: input.validateAddress } : {}),
+    });
   const snapshot = input.gateway?.diagnosticsSummary() ?? {
     gatewayEnabled: false,
     activeTunnelCount: 0,
@@ -759,7 +1031,7 @@ export async function runRemoteGatewayDiagnostics(
       popReady: cryptoReadiness.popReady,
       killSwitchReady: snapshot.killSwitchReady,
       originPolicyCompliant: configuredOriginCompliant,
-      egressGuardEnforced: true,
+      egressGuardEnforced: input.egressGuardEnforced === true,
       zeroPlaintextSecrets: true,
     },
     transports,

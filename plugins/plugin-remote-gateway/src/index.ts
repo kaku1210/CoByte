@@ -228,8 +228,12 @@ export class RemoteGateway {
   }
   async invite(): Promise<RemoteInvite> {
     const { signal, signing } = this.active();
+    const rawTtl = this.options.inviteTtlMs;
+    if (rawTtl !== undefined && (!Number.isFinite(rawTtl) || rawTtl <= 0)) {
+      throw new Error("RemoteGateway inviteTtlMs must be a finite positive number (<= 60000 ms).");
+    }
     const [host, identity] = await Promise.all([exchangeKeys(), signing]);
-    const ttlMs = Math.min(60_000, Math.max(1, this.options.inviteTtlMs ?? 60_000));
+    const ttlMs = Math.min(60_000, Math.max(1, rawTtl ?? 60_000));
     const invite = {
       code: base64url(crypto.getRandomValues(new Uint8Array(32))),
       hostKey: await publicKey(host.publicKey),

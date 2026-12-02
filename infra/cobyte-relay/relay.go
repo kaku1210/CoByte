@@ -127,6 +127,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-CoByte-Relay-Impl", "go")
 		io.WriteString(w, "ok\n")
 	case hostPath:
 		r.register(w, req, peer)
@@ -144,6 +145,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		name := strings.TrimPrefix(req.URL.Path, "/")
 		if name == "" {
 			name = "index.html"
+		} else if name == "module" {
+			name = "module.html"
 		}
 		if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
 			w.WriteHeader(404)

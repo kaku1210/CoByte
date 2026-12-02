@@ -2,11 +2,15 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeDns from "node:dns";
 import * as NodeFSP from "node:fs/promises";
-import type * as NodeNet from "node:net";
+import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@cobyte/contracts";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
-import type { RemoteGateway, TailscaleDiagnosticSnapshot } from "@cobyte/plugin-remote-gateway";
+import type {
+  RemoteDiagnosticTransportKind,
+  RemoteGateway,
+  TailscaleDiagnosticSnapshot,
+} from "@cobyte/plugin-remote-gateway";
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
 import { buildTailscaleHttpsBaseUrl, readTailscaleStatus } from "@cobyte/tailscale";
 import * as ByteSize from "effect/ByteSize";
@@ -211,7 +215,8 @@ const routes = Effect.gen(function* () {
     return { environmentId: "local", label: "CoByte Host" };
   };
 
-  const resolveRelayConfig = async () => {
+  const resolveRelayConfig = async (options?: { readonly allowMigration?: boolean }) => {
+    const allowMigration = options?.allowMigration === true;
     const host = await resolveHostInfo().catch(() => ({
       environmentId: "local",
       label: "CoByte Host",
@@ -221,9 +226,9 @@ const routes = Effect.gen(function* () {
     const envUrl = tryNormalizeRelayWebSocketUrl(process.env.COBYTE_REMOTE_RELAY_URL);
     const envToken = process.env.COBYTE_RELAY_HOST_TOKEN?.trim() || undefined;
 
-    // Migrate any legacy plaintext host token out of ServerSecretStore into OS keyring bound to its stored origin.
     const legacyPlaintextToken = await readSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME);
-    if (legacyPlaintextToken) {
+    // Migrate or purge legacy plaintext credentials ONLY on write-authorized paths, never on read-scoped GETs.
+    if (allowMigration && legacyPlaintextToken) {
       if (storedUrl) {
         try {
           await writeKeyringToken(
@@ -246,7 +251,7 @@ const routes = Effect.gen(function* () {
       const boundEnvToken = envUrl && envUrl === storedUrl ? envToken : undefined;
       return {
         url: storedUrl,
-        hostToken: storedToken ?? boundEnvToken,
+        hostToken: storedToken ?? legacyPlaintextToken ?? boundEnvToken,
         source: "stored" as const,
         environmentId: host.environmentId,
       };
@@ -385,9 +390,41 @@ const routes = Effect.gen(function* () {
     };
   };
 
+  const isLoopbackIp = (ip: string): boolean => {
+    const lower = ip.toLowerCase();
+    return lower === "::1" || lower.startsWith("127.") || lower.startsWith("::ffff:127.");
+  };
+
+  const isTailnetIp = (ip: string): boolean => {
+    const lower = ip.toLowerCase();
+    const v4 = lower.startsWith("::ffff:") ? lower.slice(7) : lower;
+    const parts = v4.split(".").map(Number);
+    if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
+    }
+    return lower.startsWith("fd7a:115c:a1e0:");
+  };
+
+  const isPrivateLanIp = (ip: string): boolean => {
+    const lower = ip.toLowerCase();
+    const v4 = lower.startsWith("::ffff:") ? lower.slice(7) : lower;
+    const parts = v4.split(".").map(Number);
+    if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      if (parts[0] === 10) return true;
+      if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      return false;
+    }
+    return lower.startsWith("fc") || lower.startsWith("fd");
+  };
+
   const buildDiagnostics = async (base: string) => {
     const { runRemoteGatewayDiagnostics } = await import("@cobyte/plugin-remote-gateway");
-    const relayConfig = await resolveRelayConfig();
+    const host = await resolveHostInfo().catch(() => ({
+      environmentId: "local",
+      label: "CoByte Host",
+    }));
+    const relayConfig = await resolveRelayConfig({ allowMigration: false });
     const baseStatus = current?.status() ?? { enabled: false, devices: [] };
     const tunnel = "relayState" in baseStatus ? baseStatus.relayState : undefined;
     const relayState = !baseStatus.enabled
@@ -405,9 +442,115 @@ const routes = Effect.gen(function* () {
       .map((entry) => entry.httpBaseUrl);
     const tailscale = await resolveTailscaleDiagnostics(tailnetEndpoints);
 
+    const allowedLanOrigins = new Set<string>();
+    for (const candidate of [base, ...lanEndpoints]) {
+      try {
+        allowedLanOrigins.add(new URL(candidate).origin);
+      } catch {
+        // Ignore malformed advertised endpoints.
+      }
+    }
+    let allowedTailscaleOrigin: string | null = null;
+    if (tailscale.serveEndpoint) {
+      try {
+        const parsedServe = new URL(tailscale.serveEndpoint);
+        if (parsedServe.protocol === "https:") {
+          allowedTailscaleOrigin = parsedServe.origin;
+        }
+      } catch {
+        allowedTailscaleOrigin = null;
+      }
+    }
+
+    const validateAddressForChannel = (
+      hostname: string,
+      address: string,
+      family: 4 | 6,
+      channel: RemoteDiagnosticTransportKind | undefined,
+    ): { readonly allowed: boolean; readonly reason?: string } => {
+      if (channel === "tailscale") {
+        if (isLoopbackIp(address) || isTailnetIp(address)) {
+          return { allowed: true };
+        }
+        return { allowed: false, reason: "tailscale_non_tailnet_address" };
+      }
+      if (channel === "lan-direct") {
+        if (isLoopbackIp(address) || isPrivateLanIp(address)) {
+          return { allowed: true };
+        }
+        return { allowed: false, reason: "lan_non_local_address" };
+      }
+      const verdict = verifyResolvedAddresses(
+        hostname,
+        [{ address, family }],
+        plane.kernel.egress.getPolicy(),
+      );
+      return verdict.allowed
+        ? { allowed: true }
+        : { allowed: false, ...(verdict.reason ? { reason: verdict.reason } : {}) };
+    };
+
+    const makeChannelLookup = (channel: RemoteDiagnosticTransportKind): NodeNet.LookupFunction => {
+      if (channel !== "tailscale" && channel !== "lan-direct") {
+        return makeValidatedLookup();
+      }
+      return (hostname, options, callback) => {
+        const wantAll = typeof options === "object" && options !== null && options.all === true;
+        const requestedFamily =
+          typeof options === "number"
+            ? options
+            : typeof options === "object" && options !== null && typeof options.family === "number"
+              ? options.family
+              : 0;
+        NodeDns.lookup(hostname, { all: true, verbatim: true }, (err, addresses) => {
+          if (err) {
+            callback(err, wantAll ? [] : "", 0);
+            return;
+          }
+          for (const entry of addresses) {
+            const verdict = validateAddressForChannel(
+              hostname,
+              entry.address,
+              entry.family === 6 ? 6 : 4,
+              channel,
+            );
+            if (!verdict.allowed) {
+              const denied = new Error(
+                `Diagnostic ${channel} DNS resolution denied (${verdict.reason ?? "policy"}).`,
+              ) as NodeJS.ErrnoException;
+              denied.code = "EACCES";
+              callback(denied, wantAll ? [] : "", 0);
+              return;
+            }
+          }
+          const filtered =
+            requestedFamily === 4 || requestedFamily === 6
+              ? addresses.filter((addr) => addr.family === requestedFamily)
+              : addresses;
+          if (filtered.length === 0) {
+            const notFound = new Error(
+              `No matching address family resolved for ${hostname}.`,
+            ) as NodeJS.ErrnoException;
+            notFound.code = "ENOTFOUND";
+            callback(notFound, wantAll ? [] : "", 0);
+            return;
+          }
+          if (wantAll) {
+            callback(null, filtered);
+            return;
+          }
+          const first = filtered[0]!;
+          callback(null, first.address, first.family);
+        });
+      };
+    };
+
+    const activeEgressPolicy = plane.kernel.egress.getPolicy();
+
     return runRemoteGatewayDiagnostics({
       gateway: current,
       baseOrigin: base,
+      expectedEnvironmentId: host.environmentId,
       lanEndpoints,
       clientOriginOverride: process.env.COBYTE_REMOTE_CLIENT_URL?.trim() || undefined,
       relay: {
@@ -417,16 +560,52 @@ const routes = Effect.gen(function* () {
         connected: relayState === "connected",
       },
       tailscale,
+      egressGuardEnforced: activeEgressPolicy.mode === "strict",
       lookup: makeValidatedLookup(),
-      authorizeEgress: async (url) => {
+      lookupForChannel: makeChannelLookup,
+      validateAddress: validateAddressForChannel,
+      authorizeEgress: async (url, channel) => {
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          return { allowed: false, reason: "invalid_url" };
+        }
+        if (channel === "lan-direct") {
+          if (!allowedLanOrigins.has(parsed.origin)) {
+            return { allowed: false, reason: "lan_origin_not_advertised" };
+          }
+          const bare = parsed.hostname.replace(/^\[|\]$/gu, "");
+          const fam = NodeNet.isIP(bare);
+          if (fam === 4 || fam === 6) {
+            return validateAddressForChannel(parsed.hostname, bare, fam, "lan-direct");
+          }
+          return { allowed: true };
+        }
+        if (channel === "tailscale") {
+          if (
+            !allowedTailscaleOrigin ||
+            parsed.origin !== allowedTailscaleOrigin ||
+            parsed.pathname !== "/.well-known/cobyte/environment"
+          ) {
+            return { allowed: false, reason: "tailscale_destination_not_authorized" };
+          }
+          return { allowed: true };
+        }
         const decision = plane.kernel.egress.evaluateRequest({
           pluginId: "builtin.remote-gateway",
           url,
           method: "GET",
         });
-        return decision.allowed
-          ? { allowed: true }
-          : { allowed: false, ...(decision.reason ? { reason: decision.reason } : {}) };
+        if (!decision.allowed) {
+          return { allowed: false, ...(decision.reason ? { reason: decision.reason } : {}) };
+        }
+        const bare = parsed.hostname.replace(/^\[|\]$/gu, "");
+        const fam = NodeNet.isIP(bare);
+        if (fam === 4 || fam === 6) {
+          return validateAddressForChannel(parsed.hostname, bare, fam, channel);
+        }
+        return { allowed: true };
       },
     });
   };
@@ -561,7 +740,7 @@ const routes = Effect.gen(function* () {
         throw new Error("Cannot both set and clear the relay host token.");
       }
 
-      const previousConfig = await resolveRelayConfig();
+      const previousConfig = await resolveRelayConfig({ allowMigration: true });
       const previousUrl = previousConfig.url ?? null;
       const originChanged = nextUrl !== previousUrl;
 
@@ -664,7 +843,7 @@ const routes = Effect.gen(function* () {
       try {
         await audit("remote.enabled");
         if (current !== gateway) throw new Error("Superseded.");
-        const relayConfig = await resolveRelayConfig();
+        const relayConfig = await resolveRelayConfig({ allowMigration: true });
         if (relayConfig.url) {
           if (!relayConfig.hostToken) throw new Error("Relay host token required.");
           await startRelayTunnel(gateway, relayConfig.url, relayConfig.hostToken);

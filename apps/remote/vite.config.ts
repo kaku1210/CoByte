@@ -25,22 +25,76 @@ function resolveApiOrigin(raw: string | undefined): string {
 
 const apiOrigin = resolveApiOrigin(process.env.COBYTE_REMOTE_API_ORIGIN);
 
-function guardBundle(): Plugin {
+const verifiedWorkerDigests = new Set<string>();
+const verifiedChunkHashes = new Map<string, string>();
+
+function guardBundle(isMainBuild = false): Plugin {
+  let rootDir = "";
   return {
     name: "remote-runtime-budget",
+    configResolved(config) {
+      rootDir = config.root;
+    },
+    buildStart() {
+      if (isMainBuild) {
+        verifiedWorkerDigests.clear();
+        verifiedChunkHashes.clear();
+      }
+    },
     generateBundle(_, outputs) {
       for (const output of Object.values(outputs)) {
-        if (output.type !== "chunk") continue;
-        for (const id of Object.keys(output.modules)) {
-          if (
-            /(?:^|\/)node_modules\/(?:effect|@effect\/[^/]+)(?:\/|$)/u.test(
-              id.replaceAll("\\", "/"),
-            )
-          ) {
-            this.error("Effect runtime entered the remote bundle: " + id);
+        const relName = output.fileName.replaceAll("\\", "/");
+        if (output.type === "chunk") {
+          for (const id of Object.keys(output.modules)) {
+            if (
+              /(?:^|\/)node_modules\/(?:effect|@effect\/[^/]+)(?:\/|$)/u.test(
+                id.replaceAll("\\", "/"),
+              )
+            ) {
+              this.error("Effect runtime entered the remote bundle: " + id);
+            }
           }
+          const digest = NodeCrypto.createHash("sha256").update(output.code, "utf8").digest("hex");
+          if (isMainBuild) {
+            verifiedChunkHashes.set(relName, digest);
+          } else {
+            verifiedWorkerDigests.add(digest);
+          }
+          continue;
+        }
+        if (isMainBuild && relName.startsWith("assets/") && /\.(?:js|mjs)$/u.test(relName)) {
+          const sourceBytes =
+            typeof output.source === "string"
+              ? Buffer.from(output.source, "utf8")
+              : Buffer.from(output.source);
+          const digest = NodeCrypto.createHash("sha256").update(sourceBytes).digest("hex");
+          if (!verifiedWorkerDigests.has(digest)) {
+            this.error("Unverified JS asset emitted without guardBundle module check: " + relName);
+          }
+          verifiedChunkHashes.set(relName, digest);
         }
       }
+    },
+    async closeBundle() {
+      if (!isMainBuild || !rootDir) return;
+      const cacheDir = NodePath.join(rootDir, "node_modules", ".cache");
+      await NodeFSP.mkdir(cacheDir, { recursive: true });
+      await NodeFSP.writeFile(
+        NodePath.join(cacheDir, "zero-effect-manifest.json"),
+        JSON.stringify(
+          {
+            verifiedBy: "vite-guardBundle",
+            chunks: Object.fromEntries(
+              Array.from(verifiedChunkHashes.entries()).sort(([left], [right]) =>
+                left.localeCompare(right),
+              ),
+            ),
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf8",
+      );
     },
   };
 }
@@ -85,7 +139,7 @@ export default defineConfig({
     __COBYTE_REMOTE_API_ORIGIN__: JSON.stringify(apiOrigin),
   },
   plugins: [
-    guardBundle(),
+    guardBundle(true),
     policy,
     staticHostingHeaders(),
     {

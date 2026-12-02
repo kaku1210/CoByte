@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Exercise real Node HTTP trickle server timeouts in unit test.
+import * as NodeHttp from "node:http";
 import { describe, expect, it } from "vite-plus/test";
 import { beginPair, sealRequest } from "@cobyte/surface-bridge/remote";
 import {
@@ -10,7 +12,7 @@ import {
 } from "./index.ts";
 
 describe("remote gateway multi-transport diagnostics", () => {
-  it("sanitizes endpoints and validates strict relay WSS/origin policies", () => {
+  it("sanitizes endpoints, validates relay WSS/origin policies, and identifies relay implementations from explicit markers", () => {
     expect(
       sanitizeDiagnosticEndpoint(
         "wss://user:pass@relay.example.com/v1/host/connect?token=secret#frag",
@@ -36,15 +38,29 @@ describe("remote gateway multi-transport diagnostics", () => {
     });
 
     expect(classifyRelayTransportKind("wss://my-relay.demo.workers.dev")).toBe("cloudflare-relay");
+    expect(
+      classifyRelayTransportKind("wss://relay.example.com", {
+        "x-cobyte-relay-impl": "cloudflare-worker",
+      }),
+    ).toBe("cloudflare-relay");
+    // A Go relay behind Cloudflare CDN carries cf-ray, so explicit x-cobyte-relay-impl must win.
+    expect(
+      classifyRelayTransportKind("wss://relay.example.com", {
+        "x-cobyte-relay-impl": "go",
+        "cf-ray": "9abc-SJC",
+        server: "cloudflare",
+      }),
+    ).toBe("go-relay");
+    // Without an explicit marker or workers.dev/pages.dev domain, generic cf-ray must not misclassify Go relays.
     expect(classifyRelayTransportKind("wss://relay.example.com", { "cf-ray": "9abc-SJC" })).toBe(
-      "cloudflare-relay",
+      "go-relay",
     );
     expect(classifyRelayTransportKind("wss://relay.example.com", { server: "Caddy" })).toBe(
       "go-relay",
     );
   });
 
-  it("probes LAN direct, Cloudflare relay, Go relay, and Tailscale while verifying E2EE/PoP/kill-switch and emitting zero plaintext secrets", async () => {
+  it("probes advertised LAN, Cloudflare relay, Go relay, and Tailscale descriptor while verifying E2EE/PoP/kill-switch and emitting zero plaintext secrets", async () => {
     const gateway = new RemoteGateway({
       audit: async () => {},
       dispatch: async () => ({ ok: true }),
@@ -61,7 +77,7 @@ describe("remote gateway multi-transport diagnostics", () => {
     await gateway.handle(pendingPair.hello);
 
     const probeHttp: DiagnosticHttpProbe = async (req) => {
-      if (req.url === "http://127.0.0.1:3773/remote/") {
+      if (req.url === "https://192.168.1.50:3773/remote/") {
         return {
           ok: true,
           status: 200,
@@ -80,6 +96,7 @@ describe("remote gateway multi-transport diagnostics", () => {
           headers: {
             "cache-control": "no-store",
             "content-security-policy": "default-src 'self'",
+            "x-cobyte-relay-impl": "cloudflare-worker",
             "cf-ray": "abc123-LAX",
           },
           bodyText: "ok\n",
@@ -102,7 +119,13 @@ describe("remote gateway multi-transport diagnostics", () => {
         return { ok: false, status: 405, headers: {}, bodyText: "", rttMs: 23.0 };
       }
       if (req.url === "https://devbox.tailnet.ts.net/.well-known/cobyte/environment") {
-        return { ok: true, status: 200, headers: {}, bodyText: "{}", rttMs: 9.2 };
+        return {
+          ok: true,
+          status: 200,
+          headers: { "content-type": "application/json" },
+          bodyText: JSON.stringify({ environmentId: "env-local-1" }),
+          rttMs: 9.2,
+        };
       }
       return { ok: false, status: 0, headers: {}, bodyText: "", rttMs: 0, error: "Unexpected URL" };
     };
@@ -110,7 +133,9 @@ describe("remote gateway multi-transport diagnostics", () => {
     const report = await runRemoteGatewayDiagnostics({
       gateway,
       baseOrigin: "http://127.0.0.1:3773",
-      lanEndpoints: ["http://192.168.1.50:3773/"],
+      lanEndpoints: ["https://192.168.1.50:3773/"],
+      expectedEnvironmentId: "env-local-1",
+      egressGuardEnforced: true,
       relay: {
         url: "wss://relay.example.workers.dev",
         hasHostToken: true,
@@ -146,8 +171,9 @@ describe("remote gateway multi-transport diagnostics", () => {
       configured: true,
       reachable: true,
       status: "ready",
-      endpoint: "http://192.168.1.50:3773",
+      endpoint: "https://192.168.1.50:3773",
       rttMs: 2.4,
+      tlsRequired: true,
       originPolicyCompliant: true,
       wssHandshakeCompliant: null,
     });
@@ -183,10 +209,220 @@ describe("remote gateway multi-transport diagnostics", () => {
     expect(serialized).not.toContain("routeToken");
   });
 
+  it("flags plain HTTP LAN endpoints, unverified disconnected WSS, mismatched Tailscale descriptors, and non-enforced egress policy", async () => {
+    const gateway = new RemoteGateway({
+      audit: async () => {},
+      dispatch: async () => ({ ok: true }),
+    });
+    gateway.enable();
+
+    const probeHttp: DiagnosticHttpProbe = async (req) => {
+      if (req.url === "http://192.168.1.50:3773/remote/") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { "content-security-policy": "default-src 'self'; frame-ancestors 'none'" },
+          bodyText: "<!doctype html>",
+          rttMs: 1.5,
+        };
+      }
+      if (req.url === "https://relay.example.com/healthz") {
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            "cache-control": "no-store",
+            "content-security-policy": "default-src 'self'",
+            "x-cobyte-relay-impl": "go",
+          },
+          bodyText: "ok\n",
+          rttMs: 14,
+        };
+      }
+      if (req.url === "https://relay.example.com/healthz?probe=1") {
+        return { ok: false, status: 400, headers: {}, bodyText: "", rttMs: 12 };
+      }
+      if (req.method === "OPTIONS" || req.method === "POST") {
+        return { ok: false, status: 405, headers: {}, bodyText: "", rttMs: 12 };
+      }
+      if (req.url === "https://devbox.tailnet.ts.net/.well-known/cobyte/environment") {
+        return {
+          ok: false,
+          status: 404,
+          headers: {},
+          bodyText: "Not Found",
+          rttMs: 8,
+        };
+      }
+      return { ok: false, status: 0, headers: {}, bodyText: "", rttMs: 0, error: "Unexpected URL" };
+    };
+
+    const report = await runRemoteGatewayDiagnostics({
+      gateway,
+      baseOrigin: "http://127.0.0.1:3773",
+      lanEndpoints: ["http://192.168.1.50:3773/"],
+      expectedEnvironmentId: "env-local-1",
+      egressGuardEnforced: false,
+      relay: {
+        url: "wss://relay.example.com",
+        hasHostToken: true,
+        state: "disconnected",
+        connected: false,
+      },
+      tailscale: {
+        available: true,
+        running: true,
+        magicDnsName: "devbox.tailnet.ts.net",
+        httpsServeEnabled: true,
+        serveEndpoint: "https://devbox.tailnet.ts.net/",
+      },
+      authorizeEgress: async () => ({ allowed: true }),
+      probeHttp,
+    });
+
+    expect(report.security.egressGuardEnforced).toBe(false);
+    expect(report.security.originPolicyCompliant).toBe(false);
+
+    const byKind = new Map(report.transports.map((t) => [t.kind, t]));
+    // Plain HTTP LAN endpoint must be marked non-compliant and degraded.
+    expect(byKind.get("lan-direct")).toMatchObject({
+      endpoint: "http://192.168.1.50:3773",
+      reachable: true,
+      status: "degraded",
+      tlsRequired: true,
+      originPolicyCompliant: false,
+    });
+    // HTTP 405 on /v1/host/connect does NOT prove WSS when the host tunnel is disconnected.
+    expect(byKind.get("go-relay")).toMatchObject({
+      endpoint: "wss://relay.example.com",
+      reachable: true,
+      status: "degraded",
+      originPolicyCompliant: true,
+      wssHandshakeCompliant: null,
+    });
+    // HTTP 404 from another service on Tailscale Serve must NOT be marked ready.
+    expect(byKind.get("tailscale")).toMatchObject({
+      endpoint: "https://devbox.tailnet.ts.net",
+      reachable: true,
+      status: "degraded",
+    });
+    expect(byKind.get("tailscale")?.detail).toContain("HTTP 404");
+
+    // Loopback-only mode must label itself explicitly as loopback-only.
+    const loopbackOnly = await runRemoteGatewayDiagnostics({
+      gateway,
+      baseOrigin: "http://127.0.0.1:3773",
+      lanEndpoints: [],
+      expectedEnvironmentId: "env-local-1",
+      egressGuardEnforced: true,
+      tailscale: {
+        available: true,
+        running: true,
+        magicDnsName: "devbox.tailnet.ts.net",
+        httpsServeEnabled: true,
+        serveEndpoint: "https://devbox.tailnet.ts.net/",
+      },
+      authorizeEgress: async () => ({ allowed: true }),
+      probeHttp: async (req) => {
+        if (req.url === "https://devbox.tailnet.ts.net/.well-known/cobyte/environment") {
+          return {
+            ok: true,
+            status: 200,
+            headers: { "content-type": "application/json" },
+            bodyText: JSON.stringify({ environmentId: "env-other-host" }),
+            rttMs: 5.0,
+          };
+        }
+        return {
+          ok: req.url === "http://127.0.0.1:3773/remote/",
+          status: 200,
+          headers: { "content-security-policy": "default-src 'self'; frame-ancestors 'none'" },
+          bodyText: "<!doctype html>",
+          rttMs: 1.0,
+        };
+      },
+    });
+    const loopbackLan = loopbackOnly.transports.find((t) => t.kind === "lan-direct");
+    expect(loopbackLan).toMatchObject({
+      endpoint: "http://127.0.0.1:3773",
+      status: "ready",
+      originPolicyCompliant: true,
+    });
+    expect(loopbackLan?.detail).toContain("Loopback-only");
+    const mismatchedTailscale = loopbackOnly.transports.find((t) => t.kind === "tailscale");
+    expect(mismatchedTailscale).toMatchObject({
+      status: "degraded",
+    });
+    expect(mismatchedTailscale?.detail).toContain("different CoByte host environment");
+  });
+
+  it("enforces wall-clock probe deadlines on trickling servers and blocks literal metadata IPs before connecting", async () => {
+    const gateway = new RemoteGateway({
+      audit: async () => {},
+      dispatch: async () => ({ ok: true }),
+    });
+    gateway.enable();
+
+    const trickleServer = NodeHttp.createServer((_req, res) => {
+      res.writeHead(200, {
+        "Content-Type": "text/html",
+        "Content-Security-Policy": "default-src 'self'",
+      });
+      res.write("a");
+      const timer = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write("b");
+        }
+      }, 60);
+      res.on("close", () => clearInterval(timer));
+    });
+
+    await new Promise<void>((resolve) => trickleServer.listen(0, "127.0.0.1", resolve));
+    const addr = trickleServer.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const report = await runRemoteGatewayDiagnostics({
+        gateway,
+        baseOrigin: `http://127.0.0.1:${port}`,
+        lanEndpoints: [],
+        probeTimeoutMs: 250,
+        egressGuardEnforced: true,
+        authorizeEgress: async () => ({ allowed: true }),
+      });
+      const lan = report.transports.find((t) => t.kind === "lan-direct");
+      expect(lan).toMatchObject({
+        reachable: false,
+        status: "unreachable",
+      });
+      expect(lan?.detail).toContain("Probe timed out");
+
+      // Literal metadata IP must be rejected before any socket connect even without DNS lookup.
+      const metadataReport = await runRemoteGatewayDiagnostics({
+        gateway,
+        baseOrigin: "http://127.0.0.1:1",
+        lanEndpoints: ["https://169.254.169.254:443"],
+        probeTimeoutMs: 250,
+        egressGuardEnforced: true,
+        authorizeEgress: async () => ({ allowed: true }),
+      });
+      const metaLan = metadataReport.transports.find((t) => t.kind === "lan-direct");
+      expect(metaLan).toMatchObject({
+        reachable: false,
+        status: "unreachable",
+      });
+      expect(metaLan?.detail).toContain("Blocked link-local/metadata IP destination");
+    } finally {
+      trickleServer.closeAllConnections();
+      await new Promise<void>((resolve) => trickleServer.close(() => resolve()));
+    }
+  });
+
   it("reports egress-guard denials, non-compliant relays, and unavailable Tailscale honestly", async () => {
     const blockedReport = await runRemoteGatewayDiagnostics({
       gateway: undefined,
       baseOrigin: "http://127.0.0.1:3773",
+      egressGuardEnforced: true,
       relay: {
         url: "wss://blocked-relay.example.com",
         hasHostToken: true,
@@ -197,7 +433,10 @@ describe("remote gateway multi-transport diagnostics", () => {
         magicDnsName: null,
         httpsServeEnabled: null,
       },
-      authorizeEgress: async () => ({ allowed: false, reason: "domain_not_allowlisted" }),
+      authorizeEgress: async (_url, channel) =>
+        channel === "go-relay" || channel === "cloudflare-relay"
+          ? { allowed: false, reason: "domain_not_allowlisted" }
+          : { allowed: true },
       probeHttp: async () => ({
         ok: false,
         status: 404,
@@ -230,6 +469,7 @@ describe("remote gateway multi-transport diagnostics", () => {
     const badPolicyReport = await runRemoteGatewayDiagnostics({
       gateway: undefined,
       baseOrigin: "http://127.0.0.1:3773",
+      egressGuardEnforced: true,
       relay: {
         url: "wss://leaky-relay.example.com",
         hasHostToken: true,
