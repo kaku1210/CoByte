@@ -177,8 +177,13 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
               ],
             },
           },
-          cloudSpeechCredentials: {
-            openai: "sk-supersecretvalue1234567890",
+          textGenerators: {
+            [ProviderInstanceId.make("tg-secret")]: {
+              kind: "openaiCompatible",
+              baseUrl: "https://api.example.com/v1",
+              apiKey: "sk-supersecretvalue1234567890",
+              enabled: true,
+            },
           },
         });
 
@@ -304,7 +309,16 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           // 3. Plaintext secret in settings patch is rejected.
           const secretPatch = yield* callAs(mainScope, "cobyte_settings_control", {
             action: "patch_settings",
-            patch: { cloudSpeechCredentials: { openai: "sk-plaintextsecret999999999" } },
+            patch: {
+              textGenerators: {
+                "tg-plain": {
+                  kind: "openaiCompatible",
+                  baseUrl: "https://api.example.com/v1",
+                  apiKey: "sk-plaintextsecret999999999",
+                  enabled: true,
+                },
+              },
+            },
           });
           expect(secretPatch.isError).toBe(true);
 

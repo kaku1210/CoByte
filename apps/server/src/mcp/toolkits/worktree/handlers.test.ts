@@ -6,7 +6,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  type ManagedPolicySummary,
   type Project,
   type ProviderInteractionMode,
   ProviderInstanceId,
@@ -81,7 +80,6 @@ const handoffFrom = <A, E>(
     readonly layoutRan: Effect.Effect<boolean>;
     readonly setupScriptRuns: ReadonlyArray<string>;
   }) => Effect.Effect<A, E, HandoffServices>,
-  managedPolicy?: ManagedPolicySummary,
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   const scope: McpInvocationContext.McpInvocationScope = {
@@ -147,21 +145,10 @@ const handoffFrom = <A, E>(
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshStatus: () => Effect.die("unused"),
         }),
-        ServerSettings.layerTest({}, managedPolicy),
+        ServerSettings.layerTest(),
       ),
     ),
-    Layer.provideMerge(
-      layerTaskFoldersWithGit(
-        state,
-        managedPolicy === undefined
-          ? undefined
-          : {
-              schemaVersion: 1,
-              organization: managedPolicy.organization,
-              ...(managedPolicy.limits === undefined ? {} : { limits: managedPolicy.limits }),
-            },
-      ),
-    ),
+    Layer.provideMerge(layerTaskFoldersWithGit(state)),
   );
   const dependencies = Layer.mergeAll(
     service,
@@ -270,52 +257,6 @@ it.live("cobyte_worktree_handoff from a Full access thread runs an approved layo
         assert.deepEqual(setupScriptRuns, [result.worktreePath]);
       }),
   ),
-);
-
-const fullAccess: Modes = { runtimeMode: "full-access", interactionMode: "default" };
-const limitedToAuto: ManagedPolicySummary = {
-  organization: "Example Corp",
-  lockedSettings: [],
-  limits: { maxRuntimeMode: "auto" },
-};
-
-it.live(
-  "cobyte_worktree_handoff from a Full access thread above the administrator's limit leaves an approved layout command unrun",
-  () =>
-    handoffFrom(
-      fullAccess,
-      ({ handoff, writeLayout, layoutRan }) =>
-        Effect.gen(function* () {
-          yield* writeLayout;
-          yield* approveLayoutCommands;
-
-          const result = yield* handoff;
-
-          assert.include(
-            result.message,
-            "only have run from a thread in Full access. Example Corp limits threads to Auto. Start the worktree thread yourself.",
-          );
-          assert.isFalse(yield* layoutRan);
-        }),
-      limitedToAuto,
-    ),
-);
-
-it.live(
-  "cobyte_worktree_handoff from a Full access thread above the administrator's limit leaves the setup script unrun",
-  () =>
-    handoffFrom(
-      fullAccess,
-      ({ handoff, setupScriptRuns }) =>
-        Effect.gen(function* () {
-          const result = yield* handoff;
-
-          assert.isString(result.worktreePath);
-          assert.deepEqual(result.setupScript, { status: "skipped" });
-          assert.deepEqual(setupScriptRuns, []);
-        }),
-      limitedToAuto,
-    ),
 );
 
 it.live("cobyte_worktree_handoff neither runs nor approves a layout command nobody approved", () =>

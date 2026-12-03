@@ -10,7 +10,6 @@
   "b57c6134d74c0848": "{version} herunterladen",
   "1eeed583c2254507": "Hol dir eine andere Version von der Release-Seite.",
   "4cd5b64eeb26e1ee": "Releases öffnen",
-  "e611a70bc3e5f4a5": "Die verwaltete Richtlinie deiner Organisation hat den Start von CoByte verhindert. Sende die folgenden Details an deinen IT-Administrator.",
   "4663f91b8bccf372": "CoByte konnte nicht starten",
   "4825d2a18a5fc093": "Details kopieren",
   "3874c9f538653a6d": "Beenden",
@@ -132,14 +131,14 @@
   "4efe084caac396d1": "CoByte-Fernzugriff",
   "6f08248f4b471fe4": "Fernzugriff fehlgeschlagen.",
   "771d5f124de5697a": "Fernzugriff pausieren",
+  "8515eb78efad7624": "Relay verbunden",
+  "6e9a919574a2009c": "Relay verbindet erneut",
+  "4476fec01c5bc3ee": "Relay getrennt",
   "353b08f4363dbb2c": "Ausstehend",
   "0c0f9f9e43da4044": "Live stream",
   "0fe9d4496771d4e1": "Recently active",
   "74a9647a6bff53a1": "Gerät trennen",
   "bccdf13da0357729": "Keine verbundenen Geräte",
   "9c1b20fbc881de5d": "Desktop-Konfiguration",
-  "1b14230874f19eb9": "Bilder",
-  "8515eb78efad7624": "Relay verbunden",
-  "6e9a919574a2009c": "Relay verbindet erneut",
-  "4476fec01c5bc3ee": "Relay getrennt"
+  "1b14230874f19eb9": "Bilder"
 }

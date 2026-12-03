@@ -1,6 +1,6 @@
 import type { DesktopBridge, DesktopUpdateState } from "@cobyte/contracts";
 
-const FALLBACK_TRIAGE_COMMAND = "npx cobyte triage";
+const FALLBACK_DOCTOR_COMMAND = "npx cobyte doctor";
 const DOWNLOAD_URL = "https://cobyte.didyou.eat/download";
 const ISSUE_URL = "https://github.com/kaku1210/CoByte/issues/new";
 const LAST_FAILURE_KEY = "cobyte:boot-failed-at";
@@ -24,17 +24,17 @@ function launcherCommand(launcherPath: string) {
 }
 
 /** Desktop can run its bundled launcher without Node; everything else falls back to npx. */
-export async function resolveTriageCommand(bridge: DesktopBridge | undefined) {
+export async function resolveDoctorCommand(bridge: DesktopBridge | undefined) {
   try {
     const state = await bridge?.cliCommand.getState();
     // Windows reports onPath from its PATH entry alone; only an existing launcher proves it runs.
     if (state?.launcherPath) {
-      return state.onPath ? "t3 triage" : `${launcherCommand(state.launcherPath)} triage`;
+      return state.onPath ? "cobyte doctor" : `${launcherCommand(state.launcherPath)} doctor`;
     }
   } catch (error) {
     console.warn("Could not read the desktop CLI state.", error);
   }
-  return FALLBACK_TRIAGE_COMMAND;
+  return FALLBACK_DOCTOR_COMMAND;
 }
 
 /** The update button only appears when the desktop updater has a newer build to offer. */
@@ -296,7 +296,7 @@ export function showBootError(error: unknown) {
   const updateNote = element("p", { id: "boot-error-update-note", hidden: true });
   if (bridge) mountUpdateButton(bridge, update, updateNote, announce);
 
-  const command = element("code", { textContent: FALLBACK_TRIAGE_COMMAND });
+  const command = element("code", { textContent: FALLBACK_DOCTOR_COMMAND });
   const copyCommand = element("button", {
     className: "boot-error-icon",
     type: "button",
@@ -325,7 +325,7 @@ export function showBootError(error: unknown) {
       },
     ),
   );
-  void resolveTriageCommand(bridge).then((value) => (command.textContent = value));
+  void resolveDoctorCommand(bridge).then((value) => (command.textContent = value));
 
   let report = "(no error message)";
   try {

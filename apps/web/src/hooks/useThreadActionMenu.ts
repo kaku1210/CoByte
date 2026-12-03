@@ -1,7 +1,5 @@
 import { thrownErrorMessage } from "@cobyte/client-runtime/errors";
 import { scopeProjectRef } from "@cobyte/client-runtime/environment";
-import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
-import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -77,9 +75,8 @@ export function useThreadActionMenu(input: {
   /** Omitted where no inline title editor is rendered; the rename item is then disabled. */
   readonly onStartRename?: (() => void) | undefined;
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;
-  readonly canShareWithGuest: boolean;
 }) {
-  const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
+  const { threadRef, projectCwd, onStartRename, onFind } = input;
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -162,7 +159,6 @@ export function useThreadActionMenu(input: {
       hasCompletedRun: thread.latestRun?.completedAt != null,
       supports,
       snoozePresets,
-      canShareWithGuest,
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       moveWithinFamilyTargets,
       moveToProjectTargets,
@@ -184,15 +180,12 @@ export function useThreadActionMenu(input: {
         return;
       }
       if (action.startsWith("snooze:")) {
-        const preset =
-          action === "snooze:custom"
-            ? await requestCustomSnooze()
-            : pickSnoozePreset(
-                snoozePresets,
-                action.slice("snooze:".length),
-                timestampFormat,
-                threadRef.environmentId,
-              );
+        const preset = pickSnoozePreset(
+          snoozePresets,
+          action.slice("snooze:".length),
+          timestampFormat,
+          threadRef.environmentId,
+        );
         if (!preset) return;
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -324,9 +317,6 @@ export function useThreadActionMenu(input: {
         }
         case "mark-unread":
           markThreadUnread(threadRef);
-          return;
-        case "share-guest":
-          openGuestShareDialog(threadRef);
           return;
         case "turn-into-project": {
           const result = await turnThreadIntoProject(threadRef);

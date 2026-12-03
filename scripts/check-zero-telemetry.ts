@@ -23,6 +23,7 @@ const IGNORED_DIRS = new Set([
   ".repos",
   ".t3",
   ".vite-plus",
+  "archive",
   "coverage",
   "dist",
   "dist-electron",

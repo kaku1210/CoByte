@@ -1,5 +1,4 @@
 import {
-  type AgentFeedbackMode,
   type AuthMcpClientAccess,
   type EnvironmentId,
   McpCapabilityUnavailableError,
@@ -118,33 +117,6 @@ export const clientModeCeiling = (client: McpClientCaller | undefined): ClientMo
   };
 };
 
-/**
- * A client approved above an administrator's runtime-mode ceiling acts as if it had narrowed
- * itself to the ceiling, so what it starts and schedules is not refused for a mode it never chose.
- */
-export const withRuntimeModeCeiling = (
-  scope: McpInvocationScope,
-  ceiling: RuntimeMode | undefined,
-): McpInvocationScope => {
-  if (ceiling === undefined) return scope;
-  if (scope.client === undefined) return { ...scope, runtimeModeCeiling: ceiling };
-  const asked = scope.client.narrowedTo;
-  return {
-    ...scope,
-    runtimeModeCeiling: ceiling,
-    client: {
-      ...scope.client,
-      narrowedTo: {
-        runtimeMode:
-          asked !== undefined && runtimeModeRank[asked.runtimeMode] < runtimeModeRank[ceiling]
-            ? asked.runtimeMode
-            : ceiling,
-        interactionMode: asked?.interactionMode ?? "default",
-      },
-    },
-  };
-};
-
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly environmentId: EnvironmentId;
@@ -155,12 +127,8 @@ export interface McpInvocationScope {
   readonly client: McpClientCaller | undefined;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
-  /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
-  readonly agentFeedback?: AgentFeedbackMode;
   /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
   readonly runtimeModeCeiling?: RuntimeMode | undefined;
-  /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
-  readonly workflows?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a CoByte Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -234,20 +202,6 @@ export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
-};
-
-/** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */
-export const hiddenWhileFeedbackOff = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
-};
-
-/** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */
-export const hiddenUnlessWorkflowEvents = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope !== undefined && scope.thread === undefined && scope.workflows === true;
 };
 
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */

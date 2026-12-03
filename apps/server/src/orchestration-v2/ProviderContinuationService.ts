@@ -248,11 +248,6 @@ export const layer = Layer.effectDiscard(
                     projectId: error.projectId,
                     instanceId: error.instanceId,
                   }),
-                OrchestratorRuntimeModeAboveCeilingError: () =>
-                  Effect.logInfo("orchestration-v2.midturn-compaction.above-ceiling", {
-                    threadId: request.threadId,
-                    sourceRunId: midTurn.sourceRunId,
-                  }),
               }),
             );
           return;

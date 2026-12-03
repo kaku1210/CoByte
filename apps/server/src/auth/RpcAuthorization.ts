@@ -137,12 +137,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverSignalProcess]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.scheduledTasksSubscribe]: AuthOrchestrationReadScope,
-  [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
-  [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
-  [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,
-  [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
+  // cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
-  [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  // cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest
   // Delivery logs hold request bodies, so they need the same scope as the URL.
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: AuthOrchestrationOperateScope,

@@ -61,25 +61,6 @@ const settingCopy: Readonly<Partial<Record<string, SettingCopy>>> = {
   "browser-auto-show-floating-preview": {
     title: settingsDetailMessages["settings.browser.preview"],
   },
-  "voice-transcription-destination": {
-    title: settingsDetailMessages["settings.voice.transcribeWith"],
-  },
-  "voice-microphone": { title: settingsDetailMessages["settings.voice.microphone"] },
-  "dictation-shortcut-mode": { title: settingsDetailMessages["settings.voice.shortcut"] },
-  "speech-language": { title: ["Transcription language", "转录语言"] },
-  "speech-dictionary": { title: settingsDetailMessages["settings.voice.dictionary"] },
-  "speech-project-dictionary": { title: ["Project dictionary", "项目词典"] },
-  "speech-post-processing-model": { title: ["Cleanup model", "润色模型"] },
-  "speech-correction-word": { title: settingsDetailMessages["settings.voice.correctionCue"] },
-  "speech-silence-filtering": { title: settingsDetailMessages["settings.voice.silenceFiltering"] },
-  "remove-filler-words": { title: settingsDetailMessages["settings.voice.removeFillerWords"] },
-  "speech-post-processing": { title: settingsDetailMessages["settings.voice.cleanupWithProvider"] },
-  "speech-models": { title: ["Transcription models", "转录模型"] },
-  "speech-hardware": {
-    title: ["Transcription hardware and model unloading", "转录硬件和模型卸载"],
-  },
-  "microphone-test": { title: settingsDetailMessages["settings.microphoneTest.test"] },
-  "transcription-test": { title: ["Test model", "测试模型"] },
   "project-grouping": {
     title: ["Project grouping", "项目分组"],
     description: [

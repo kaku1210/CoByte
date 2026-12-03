@@ -31,10 +31,6 @@
       "types": "./src/workspaceBasenameLookup.ts",
       "default": "./src/workspaceBasenameLookup.ts"
     },
-    "./saved-views": {
-      "types": "./src/savedViews.ts",
-      "default": "./src/savedViews.ts"
-    },
     "./composerThreadItems": {
       "types": "./src/composerThreadItems.ts",
       "default": "./src/composerThreadItems.ts"
@@ -46,10 +42,6 @@
     "./contract-labels": {
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"
-    },
-    "./workflows": {
-      "types": "./src/workflows.ts",
-      "default": "./src/workflows.ts"
     },
     "./locales": {
       "types": "./src/locales.ts",
@@ -98,10 +90,6 @@
     "./secret-request": {
       "types": "./src/secretRequest.ts",
       "default": "./src/secretRequest.ts"
-    },
-    "./feedback-request": {
-      "types": "./src/feedbackRequest.ts",
-      "default": "./src/feedbackRequest.ts"
     },
     "./link-batch": {
       "types": "./src/linkBatch.ts",
@@ -194,10 +182,6 @@
     "./providerSubProviders": {
       "types": "./src/providerSubProviders.ts",
       "default": "./src/providerSubProviders.ts"
-    },
-    "./voice-input": {
-      "types": "./src/voice-input/index.ts",
-      "default": "./src/voice-input/index.ts"
     },
     "./cobyteToolSummary": {
       "types": "./src/cobyteToolSummary.ts",
@@ -358,14 +342,6 @@
     "./state/runtime": {
       "types": "./src/state/runtime.ts",
       "default": "./src/state/runtime.ts"
-    },
-    "./state/usage": {
-      "types": "./src/state/usage.ts",
-      "default": "./src/state/usage.ts"
-    },
-    "./state/usage-progress": {
-      "types": "./src/state/usageProgress.ts",
-      "default": "./src/state/usageProgress.ts"
     },
     "./state/server": {
       "types": "./src/state/server.ts",
@@ -653,14 +629,6 @@
     "@cobyte/contracts": "workspace:*",
     "@cobyte/provider-acp-registry": "workspace:*",
     "@cobyte/provider-core": "workspace:*",
-    "@cobyte/provider-cursor": "workspace:*",
-    "@cobyte/provider-fx": "workspace:*",
-    "@cobyte/provider-grok": "workspace:*",
-    "@cobyte/provider-kiro": "workspace:*",
-    "@cobyte/provider-muse": "workspace:*",
-    "@cobyte/provider-opencode": "workspace:*",
-    "@cobyte/provider-pi": "workspace:*",
-    "@cobyte/secret-provider-definitions": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/source-control-core": "workspace:*",
     "@cobyte/source-control-definitions": "workspace:*",

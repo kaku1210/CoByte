@@ -7,8 +7,6 @@ import { useCommitOnBlur } from "../hooks/useCommitOnBlur";
 import { AppRouteModal } from "./AppRouteModal";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 
-vi.mock("./chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
-
 function CommitOnBlurField({ onCommit }: { onCommit: (next: string) => void }) {
   return <input aria-label="Instructions" {...useCommitOnBlur("", onCommit)} />;
 }
@@ -99,7 +97,7 @@ describe("AppRouteModal", () => {
 
   it("stays open when a held Esc repeats after closing a nested menu", async () => {
     await using _screen = await render(
-      <AppRouteModal label="Usage">
+      <AppRouteModal label="Settings">
         <Menu>
           <MenuTrigger>All providers</MenuTrigger>
           <MenuPopup>
@@ -107,11 +105,11 @@ describe("AppRouteModal", () => {
           </MenuPopup>
         </Menu>
       </AppRouteModal>,
-      { router: "/usage" },
+      { router: "/settings/general" },
     );
-    const usage = page.getByRole("dialog", { name: "Usage" });
+    const settings = page.getByRole("dialog", { name: "Settings" });
     const trigger = page.getByRole("button", { name: "All providers" });
-    await expect.element(usage).toHaveFocus();
+    await expect.element(settings).toHaveFocus();
 
     (trigger.element() as HTMLElement).focus();
     await userEvent.keyboard("{Enter}");
@@ -120,7 +118,7 @@ describe("AppRouteModal", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
     await expect.element(trigger).toHaveFocus();
-    await expect.element(usage).toHaveAttribute("data-open");
+    await expect.element(settings).toHaveAttribute("data-open");
 
     await act(() =>
       trigger.element().dispatchEvent(
@@ -132,9 +130,9 @@ describe("AppRouteModal", () => {
         }),
       ),
     );
-    await expect.element(usage).toHaveAttribute("data-open");
+    await expect.element(settings).toHaveAttribute("data-open");
 
     await userEvent.keyboard("{Escape}");
-    await expect.element(usage).not.toBeInTheDocument();
+    await expect.element(settings).not.toBeInTheDocument();
   });
 });

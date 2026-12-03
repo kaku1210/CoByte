@@ -24,7 +24,7 @@ function formatDurationMs(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
-export function formatCurrencyAmount(entry: CurrencyAmount, locale: string): string {
+function formatCurrencyAmount(entry: CurrencyAmount, locale: string): string {
   try {
     return new Intl.NumberFormat(locale, {
       style: "currency",
@@ -37,7 +37,7 @@ export function formatCurrencyAmount(entry: CurrencyAmount, locale: string): str
   }
 }
 
-export function formatCurrencyList(
+function formatCurrencyList(
   entries: ReadonlyArray<CurrencyAmount>,
   locale: string,
   emptyLabel: string,

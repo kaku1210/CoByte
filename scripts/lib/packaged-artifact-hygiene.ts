@@ -465,8 +465,7 @@ export const assertCleanPackagedArtifacts = Effect.fn(
           lower.endsWith(".node") ||
           lower.endsWith(".dylib") ||
           lower.endsWith(".so") ||
-          lower.startsWith("resource-monitor/") ||
-          lower.startsWith("apple-speech/");
+          lower.startsWith("resource-monitor/");
         if (isMachOCandidate) {
           const fullPath = NodePath.join(input.resourcesDir, relPath);
           const prefix = await readFilePrefix(fullPath, 512);

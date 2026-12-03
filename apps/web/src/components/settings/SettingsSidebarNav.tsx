@@ -1,13 +1,5 @@
 import { useUiLanguage } from "../../i18n/useUiLanguage";
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentType,
-  type KeyboardEvent,
-} from "react";
+import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react"; // cobyte-idea-sync:prune-t3-legacy
 import {
   ArchiveIcon,
   FlaskConicalIcon,
@@ -23,15 +15,13 @@ import {
   MessagesSquareIcon,
   PanelsTopLeftIcon,
   KeyboardIcon,
-  KeyRoundIcon,
-  MicIcon,
   NetworkIcon,
   PaletteIcon,
   SearchIcon,
   ServerIcon,
   Settings2Icon,
   ShieldCheckIcon,
-  SmartphoneIcon,
+  // cobyte-idea-sync:prune-t3-legacy -- archived /settings/devices
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -44,7 +34,6 @@ import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import {
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarMenu,
   SidebarMenuButton,
@@ -61,10 +50,7 @@ import {
   type SettingsPath,
   type SettingsSearchItem,
 } from "./settingsSearch";
-import {
-  useAvailableSettingsSearchItems,
-  useHasSecretProvidersEnvironment,
-} from "./useAvailableSettingsSearchItems";
+import { useAvailableSettingsSearchItems } from "./useAvailableSettingsSearchItems"; // cobyte-idea-sync:prune-t3-legacy
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { PluginSettingsSidebarGroup } from "../plugin/PluginUiSlots"; // cobyte-seam-import:ui-slots-v01
@@ -81,25 +67,11 @@ const SnapShotIcon = createLucideIcon("snap-shot", [
   ["circle", { cx: "12", cy: "12", r: "1.5", key: "lens" }],
 ]);
 
-// cobyte-idea-sync:local-managed-auth
-const CoByteConnectSidebarSignIn = lazy(() =>
-  import("../managedAuth/CoByteConnectSidebarSignIn").then((module) => ({
-    default: module.CoByteConnectSidebarSignIn,
-  })),
-);
-const CoByteConnectSidebarAvatar = lazy(() =>
-  import("../managedAuth/CoByteConnectSidebarSignIn").then((module) => ({
-    default: module.CoByteConnectSidebarAvatar,
-  })),
-);
-// end-cobyte-idea-sync:local-managed-auth
-
 const SETTINGS_SECTION_ICONS: Readonly<
   Record<SettingsPath, ComponentType<{ className?: string }>>
 > = {
   "/settings/general": Settings2Icon,
   "/settings/diagnostics": WrenchIcon,
-  "/settings/voice": MicIcon,
   "/settings/appearance": PaletteIcon,
   "/settings/chat": MessageSquareTextIcon,
   "/settings/diffs": FileDiffIcon,
@@ -109,14 +81,13 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/providers": BotIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,
-  "/settings/devices": SmartphoneIcon,
+  // cobyte-idea-sync:prune-t3-legacy -- archived /settings/devices
   "/settings/scheduled-tasks": CalendarClockIcon,
   "/settings/source-control": GitBranchIcon,
   "/settings/worktrees": FolderTreeIcon,
   "/settings/connections": ServerIcon,
   "/settings/access": ShieldCheckIcon,
   "/settings/tunnel": NetworkIcon,
-  "/settings/secrets": KeyRoundIcon,
   "/settings/maintenance": WrenchIcon,
   "/settings/labs": FlaskConicalIcon,
   "/settings/about": InfoIcon,
@@ -154,7 +125,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [compactSearchOpen, setCompactSearchOpen] = useState(false);
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const searchableItems = useAvailableSettingsSearchItems();
-  const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
+  const navGroups = settingsNavGroups(); // cobyte-idea-sync:prune-t3-legacy
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
   const hasResults = results.length > 0;
@@ -445,14 +416,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </div>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="max-md:hidden">
-        <Suspense fallback={null}>
-          <CoByteConnectSidebarSignIn />
-        </Suspense>
-        <Suspense fallback={null}>
-          <CoByteConnectSidebarAvatar />
-        </Suspense>
-      </SidebarFooter>
     </nav>
   );
 }

@@ -31,7 +31,6 @@ import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { createThread, layer as runtime } from "./testkit/remoteSync.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { PluginControlPlane, makePluginControlPlane } from "./PluginControlPlane.ts";
 import * as GatewayHttp from "./RemoteGatewayHttp.ts";
 
@@ -71,7 +70,6 @@ const plane = Layer.effect(
   }),
 );
 const auth = Auth.layer.pipe(
-  Layer.provide(ManagedPolicy.layerTest()),
   Layer.provideMerge(SecretStore.layer),
   Layer.provide(ServerEnvironment.layerIdentity),
 );

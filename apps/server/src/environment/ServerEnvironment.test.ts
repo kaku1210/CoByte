@@ -14,13 +14,12 @@ import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as OtelEnvironment from "@cobyte/shared/otelEnvironment";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import {
-  PUBLISH_AGENT_ACTIVITY_SECRET,
-  RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-  RELAY_URL_SECRET,
-} from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
+
+const PUBLISH_AGENT_ACTIVITY_SECRET = "cloud-publish-agent-activity";
+const RELAY_ENVIRONMENT_CREDENTIAL_SECRET = "cloud-relay-environment-credential";
+const RELAY_URL_SECRET = "cloud-relay-url";
 
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
@@ -203,30 +202,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       );
       expect(descriptor.label).toBe("MacBook");
       expect(descriptor.platform.machine).toBe("laptop");
-    }),
-  );
-  it.effect.each([
-    { platform: "darwin", architecture: "arm64", supported: true },
-    { platform: "linux", architecture: "x64", supported: true },
-    { platform: "linux", architecture: "x64", libc: "musl", supported: false },
-    { platform: "win32", architecture: "arm64", supported: false },
-    { platform: "linux", architecture: "arm", supported: false },
-  ] as const)("advertises voice transcription on $platform-$architecture: $supported", (host) =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-server-environment-speech-test-",
-      });
-      const descriptor = yield* Effect.gen(function* () {
-        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-        return yield* serverEnvironment.getDescriptor;
-      }).pipe(
-        Effect.provide(layerServerEnvironment(baseDir)),
-        Effect.provideService(HostProcess.Platform, host.platform),
-        Effect.provideService(HostProcess.Architecture, host.architecture),
-        Effect.provideService(HostProcess.LinuxLibc, "libc" in host ? host.libc : "gnu"),
-      );
-      expect(descriptor.capabilities.voiceTranscription).toBe(host.supported);
     }),
   );
   it.effect.each([

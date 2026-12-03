@@ -4,7 +4,6 @@ import { ThreadRouteView } from "../components/ThreadRouteView";
 import { WorkspaceDockShell } from "../components/workspace/WorkspaceDockShell";
 import { ExternalTunnelAlertBanner } from "../components/ExternalTunnelAlertBanner";
 import { WindowsDefenderExclusionsPrompt } from "../components/WindowsDefenderExclusionsPrompt";
-import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -38,7 +37,6 @@ function ChatRouteLayout() {
         <Outlet />
       )}
       {modalOpen ? <Outlet /> : null}
-      <GlobalVoiceInputIndicator hidden={modalOpen} />
       <ExternalTunnelAlertBanner />
       <WindowsDefenderExclusionsPrompt />
     </>

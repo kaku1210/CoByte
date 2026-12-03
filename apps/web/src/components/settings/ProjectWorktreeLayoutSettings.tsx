@@ -1,4 +1,3 @@
-import { managedCapabilityDenial } from "@cobyte/client-runtime/contract-labels";
 import { squashAtomCommandFailure } from "@cobyte/client-runtime/state/runtime";
 import {
   AuthTerminalOperateScope,
@@ -11,7 +10,6 @@ import { useState } from "react";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/filesystem";
-import { useManagedPolicy } from "../../state/managedPolicy";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -58,11 +56,6 @@ function CheckoutWorktreeLayout({
     "connected";
   const access = useFilesystemReadAccess(environmentId);
   const canApprove = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
-  const policyDenial = managedCapabilityDenial(
-    useManagedPolicy(environmentId),
-    "worktreeLayoutCommands",
-    m,
-  );
   const query = useEnvironmentQuery(
     access.canReadFiles
       ? filesystemEnvironment.layoutCommands({ environmentId, input: { projectId: member.id } })
@@ -117,13 +110,11 @@ function CheckoutWorktreeLayout({
   return (
     <SettingsSection id="project-worktree-layout" title={gt("Worktree layout")}>
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-        {policyDenial ?? (
-          <T>
-            This project's <code>cobyte.json</code> sets up worktree threads with its own commands.
-            They run on this environment's machine with your permissions, and only as approved here:
-            a command whose text changes needs approval again.
-          </T>
-        )}
+        <T>
+          This project's <code>cobyte.json</code> sets up worktree threads with its own commands.
+          They run on this environment's machine with your permissions, and only as approved here: a
+          command whose text changes needs approval again.
+        </T>
         {showCheckout ? (
           <span className="mt-1 block truncate">
             {member.environmentLabel ?? gt("Environment")} · {member.workspaceRoot}
@@ -136,11 +127,7 @@ function CheckoutWorktreeLayout({
           title={
             <span className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 truncate">{m(COMMAND_TITLES[command.kind])}</span>
-              {policyDenial !== undefined ? (
-                <Badge size="sm" variant="outline">
-                  <T>Off</T>
-                </Badge>
-              ) : command.approved ? (
+              {command.approved ? (
                 <Badge size="sm" variant="success">
                   <T>Approved</T>
                 </Badge>
@@ -156,13 +143,7 @@ function CheckoutWorktreeLayout({
             <Button
               size="xs"
               variant={command.approved ? "ghost" : "outline"}
-              disabled={
-                !canApprove ||
-                !isConnected ||
-                savingKind !== null ||
-                query.isPending ||
-                (!command.approved && policyDenial !== undefined)
-              }
+              disabled={!canApprove || !isConnected || savingKind !== null || query.isPending}
               aria-label={
                 command.approved
                   ? gt("Revoke approval of the {kind} command", { kind: command.kind })

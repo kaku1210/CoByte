@@ -69,7 +69,6 @@ const makeProviderInstance = (options: {
     generateReviewGuide: () => Effect.die("unused"),
     generateSubtaskSummary: options.onSubtaskSummary,
     generateContinuationSummary: () => Effect.die("unused"),
-    generateTranscriptionPostProcessing: () => Effect.die("unused"),
     generatePromptSuggestion: options.onPromptSuggestion ?? (() => Effect.die("unused")),
   }),
 });

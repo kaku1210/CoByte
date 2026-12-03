@@ -144,17 +144,20 @@ describe("secretRequestSources", () => {
     },
   };
 
-  it("offers configured providers only when the server accepts reference answers", () => {
-    expect(secretRequestSources({ secretRequestReferences: true }, providers)).toMatchObject([
-      { id: onePassword, label: "1Password" },
-    ]);
+  it("returns no external secret provider sources when no built-in vault drivers are installed", () => {
+    expect(secretRequestSources({ secretRequestReferences: true }, providers)).toEqual([]);
     expect(secretRequestSources({}, providers)).toEqual([]);
     expect(secretRequestSources({ secretRequestReferences: true }, {})).toEqual([]);
   });
 
   it("answers with a reference only in the provider's syntax", () => {
-    const [source] = secretRequestSources({ secretRequestReferences: true }, providers);
-    if (source === undefined) throw new Error("expected a source");
+    const source = {
+      id: onePassword,
+      label: "Vault",
+      isReference: (ref: string) => ref.startsWith("op://"),
+      referencePlaceholder: "op://vault/item/field",
+      invalidReferenceMessage: "Invalid reference",
+    };
     const item = {
       id: TurnItemId.make("item-1"),
       threadId: ThreadId.make("thread-1"),

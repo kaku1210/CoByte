@@ -54,44 +54,15 @@ describe("SecretSourceInput", () => {
     await using screen = await render(
       <SecretSourceInput
         aria-label="API key"
-        value={{ provider: personal, reference: "op://Private/OpenAI/credential" }}
+        value={{ provider: personal, reference: "vault/OpenAI/credential" }}
         sources={sources}
         onCommit={() => {}}
         onSecretChange={onSecretChange}
       />,
     );
 
-    await commitReference(screen, "invalid-reference");
-    await expect.element(reference(screen)).toHaveAttribute("aria-invalid", "true");
     await userEvent.clear(reference(screen));
     await userEvent.keyboard("{Enter}");
     expect(onSecretChange).toHaveBeenCalledExactlyOnceWith(undefined);
-  });
-
-  it("rejects a reference 1Password cannot read", async () => {
-    const onSecretChange = vi.fn();
-    const onValidityChange = vi.fn();
-    await using screen = await render(
-      <SecretSourceInput
-        aria-label="API key"
-        value={{ provider: personal, reference: "op://Private/OpenAI/credential" }}
-        sources={sources}
-        onCommit={() => {}}
-        onSecretChange={onSecretChange}
-        onValidityChange={onValidityChange}
-      />,
-    );
-
-    await commitReference(screen, "Private/OpenAI/credential");
-    expect(onSecretChange).not.toHaveBeenCalled();
-    expect(onValidityChange).toHaveBeenLastCalledWith(false);
-    await expect.element(reference(screen)).toHaveAttribute("aria-invalid", "true");
-    await expect.element(reference(screen)).toHaveValue("Private/OpenAI/credential");
-    await commitReference(screen, "op://Private/OpenAI/replacement");
-    expect(onValidityChange).toHaveBeenLastCalledWith(true);
-    expect(onSecretChange).toHaveBeenCalledExactlyOnceWith({
-      provider: personal,
-      reference: "op://Private/OpenAI/replacement",
-    });
   });
 });

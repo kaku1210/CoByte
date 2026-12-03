@@ -68,10 +68,12 @@ export function NextPromptSuggestionSettings() {
         control={
           connectedEnvironments.length === 0 ? (
             <span className="text-sm text-muted-foreground">
-              {t("settings.voice.connectFirst")}
+              {t("settings.promptSuggestion.connectFirst")}
             </span>
           ) : !hasModelChoice ? (
-            <span className="text-sm text-muted-foreground">{t("settings.voice.noProviders")}</span>
+            <span className="text-sm text-muted-foreground">
+              {t("settings.promptSuggestion.noProviders")}
+            </span>
           ) : (
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
               <ProviderModelPicker

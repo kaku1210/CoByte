@@ -42,7 +42,26 @@ import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.t
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { mergeProviderInstanceEnvironment } from "@cobyte/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@cobyte/provider-core/server/pathExpansion";
-import { piHome, resolvePiSessionsDir } from "@cobyte/provider-pi/server/usage";
+function piHome(
+  environment: NodeJS.ProcessEnv,
+  hostHome: string,
+  platform: NodeJS.Platform,
+): string {
+  return (platform === "win32" ? environment.USERPROFILE : environment.HOME) || hostHome;
+}
+function resolvePiSessionsDir(
+  environment: NodeJS.ProcessEnv,
+  home: string,
+  path: Path.Path,
+): string {
+  const sessionDir = environment.PI_CODING_AGENT_SESSION_DIR?.trim();
+  if (sessionDir) return path.resolve(expandHomePath(sessionDir, home));
+  const agentDir = environment.PI_CODING_AGENT_DIR?.trim();
+  return path.resolve(
+    agentDir ? expandHomePath(agentDir, home) : path.join(home, ".pi", "agent"),
+    "sessions",
+  );
+}
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityHistory from "./AntigravityHistory.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";

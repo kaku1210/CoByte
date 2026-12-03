@@ -42,8 +42,6 @@ export type {
   SubtaskSummaryGenerationResult,
   ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
-  TranscriptionPostProcessingInput,
-  TranscriptionPostProcessingResult,
 } from "@cobyte/provider-core/server/textGeneration";
 
 export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
@@ -57,8 +55,7 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateSubtaskSummary"
-  | "generateContinuationSummary"
-  | "generateTranscriptionPostProcessing";
+  | "generateContinuationSummary";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -403,17 +400,6 @@ export const make = Effect.gen(function* () {
         return yield* installationGate.execute(selection.instanceId, runSinglePass(input));
       },
     ),
-    generateTranscriptionPostProcessing: Effect.fn(
-      "TextGeneration.generateTranscriptionPostProcessing",
-    )(function (input) {
-      return generate(
-        "generateTranscriptionPostProcessing",
-        input.modelSelection,
-        null,
-        (service, modelSelection) =>
-          service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
-      );
-    }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
       return generate(
         "generateThreadTitle",

@@ -334,8 +334,6 @@ const make = Effect.gen(function* () {
         cause,
       });
 
-  // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   /**
    * Whether the project's own code may run for this preparation. An agent has it run only from a
    * thread in Full access: the thread it asked from, or the one being prepared when it named
@@ -358,7 +356,6 @@ const make = Effect.gen(function* () {
     return TaskFolders.projectCommandsForAgent(
       input.linkOrigin,
       asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
-      maxRuntimeMode,
     );
   });
 

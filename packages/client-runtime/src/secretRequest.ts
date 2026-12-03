@@ -8,7 +8,6 @@ import {
   type ServerConfig,
   type ServerSettings,
 } from "@cobyte/contracts";
-import { builtInSecretProviderDefinitions } from "@cobyte/secret-provider-definitions/registry";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mFallback, msg } from "gt-i18n";
@@ -171,67 +170,13 @@ export interface SecretRequestSource {
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
 
-// Secret provider packages author this text in English; the same English, translatable here.
-const INVALID_REFERENCE_MESSAGES: ReadonlyMap<string, string> = new Map([
-  [
-    "Use a 1Password reference like op://vault/item/field.",
-    msg("Use a 1Password reference like {example}.", { example: "op://vault/item/field" }),
-  ],
-]);
-
-/** A secret provider's `invalidReferenceMessage` in the UI language when it is a known one. */
-export function invalidSecretReferenceText(
-  message: string,
-  resolve: MFunctionType = mFallback,
-): string {
-  const translated = INVALID_REFERENCE_MESSAGES.get(message);
-  return translated === undefined ? message : resolve(translated);
-}
-const decodeConfigByKind = new Map(
-  builtInSecretProviderDefinitions.definitions.map((definition) => [
-    definition.kind,
-    Schema.decodeUnknownOption(definition.configSchema),
-  ]),
-);
-
-/** Empty unless the server accepts reference answers; providers this build cannot read are left out. */
+/** External secret provider references are retired; requests always collect typed secrets directly. */
 export function secretRequestSources(
-  config: Pick<ServerConfig, "secretRequestReferences"> | null | undefined,
-  providers: ServerSettings["secretProviders"],
-  resolve: MFunctionType = mFallback,
+  _config: Pick<ServerConfig, "secretRequestReferences"> | null | undefined,
+  _providers: ServerSettings["secretProviders"],
+  _resolve: MFunctionType = mFallback,
 ): ReadonlyArray<SecretRequestSource> {
-  if (config?.secretRequestReferences !== true) return NO_SOURCES;
-  return configuredSecretSources(providers, resolve);
-}
-
-export function configuredSecretSources(
-  providers: ServerSettings["secretProviders"],
-  resolve: MFunctionType = mFallback,
-): ReadonlyArray<SecretRequestSource> {
-  return (Object.keys(providers) as Array<SecretProviderId>).flatMap((id) => {
-    const provider = providers[id];
-    const definition =
-      provider === undefined ? undefined : builtInSecretProviderDefinitions.find(provider.kind);
-    if (
-      provider === undefined ||
-      definition === undefined ||
-      decodeConfigByKind.get(definition.kind)?.(provider.config)._tag !== "Some"
-    ) {
-      return [];
-    }
-    return [
-      {
-        id,
-        label: provider.label,
-        isReference: definition.isReference,
-        referencePlaceholder: definition.referencePlaceholder,
-        invalidReferenceMessage: invalidSecretReferenceText(
-          definition.invalidReferenceMessage,
-          resolve,
-        ),
-      },
-    ];
-  });
+  return NO_SOURCES;
 }
 
 const decodeSecretReference = Schema.decodeUnknownOption(SecretReference);

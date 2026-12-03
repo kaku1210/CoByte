@@ -1,7 +1,6 @@
 import {
   AntigravitySettings,
   ClaudeSettings,
-  CloudSpeechCredentials,
   CodexSettings,
   EasDeviceHostConfig,
   type ProviderInstanceConfig,
@@ -14,12 +13,6 @@ import {
   secretSettingsFields,
 } from "@cobyte/contracts";
 import { acpRegistryClient } from "@cobyte/provider-acp-registry/client";
-import { cursorClient } from "@cobyte/provider-cursor/client";
-import { grokClient } from "@cobyte/provider-grok/client";
-import { kiroClient } from "@cobyte/provider-kiro/client";
-import { museClient } from "@cobyte/provider-muse/client";
-import { openCodeClient } from "@cobyte/provider-opencode/client";
-import { piClient } from "@cobyte/provider-pi/client";
 import {
   readSecretFieldValues,
   SOURCE_CONTROL_HOST_SECRET_FIELDS,
@@ -33,22 +26,13 @@ const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[
-    cursorClient,
-    grokClient,
-    kiroClient,
-    museClient,
-    openCodeClient,
-    piClient,
-    acpRegistryClient,
-  ].map(
+  ...[acpRegistryClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),
 ]);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
-const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -249,11 +233,6 @@ function mapSecretFieldGroups(
 
   return {
     ...settings,
-    cloudSpeechCredentials: mapFields(
-      settings.cloudSpeechCredentials,
-      voiceSecretFields,
-      (provider) => `voice-cloud-${provider}`,
-    ) as ServerSettings["cloudSpeechCredentials"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
