@@ -25,12 +25,6 @@ export async function runCliCommand() {
   } else if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
-  } else if (command === "__cursor-sdk-worker") {
-    // SEA runs the authenticated plugin worker using its embedded Node runtime.
-    const { pathToFileURL } = await import("node:url");
-    const worker = process.argv[3];
-    if (!worker) throw new Error("Missing Cursor plugin worker path.");
-    await import(pathToFileURL(worker).href);
   } else {
     enableCliCompileCache();
     // Windows desktop launches without stdin; attach before reading, except on fast paths using pipes.

@@ -22,8 +22,7 @@
     "start": "node dist/bin.mjs",
     "test": "vp test run",
     "record:codex-replay": "bun scripts/record-codex-app-server-replay-fixture.ts",
-    "record:claude-replay": "bun scripts/record-claude-agent-sdk-replay-fixture.ts",
-    "record:cursor-replay": "node --env-file-if-exists=../../.env --experimental-strip-types scripts/record-cursor-agent-sdk-replay-fixture.ts"
+    "record:claude-replay": "bun scripts/record-claude-agent-sdk-replay-fixture.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.321",
@@ -60,7 +59,6 @@
   "devDependencies": {
     "@cobyte/contracts": "workspace:*",
     "@cobyte/plugin-sdk": "workspace:*",
-    "@cobyte/provider-cursor": "workspace:*",
     "@cobyte/provider-testing": "workspace:*",
     "@cobyte/secret-provider-core": "workspace:*",
     "@cobyte/shared": "workspace:*",
@@ -68,7 +66,6 @@
     "@cobyte/surface-bridge": "workspace:*",
     "@cobyte/tailscale": "workspace:*",
     "@cobyte/web": "workspace:*",
-    "@cursor/sdk": "1.5.0",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "@types/proper-lockfile": "^4.1.4",

@@ -26,7 +26,6 @@ const workspaceFiles = [
   "packages/provider-testing/package.json",
   "packages/provider-acp/package.json",
   "packages/provider-acp-registry/package.json",
-  "packages/provider-cursor/package.json",
   "packages/secret-provider-core/package.json",
   "packages/source-control-core/package.json",
   "packages/source-control-definitions/package.json",

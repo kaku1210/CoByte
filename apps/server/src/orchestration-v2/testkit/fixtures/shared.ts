@@ -130,8 +130,6 @@ export const PROPOSED_PLAN_PROMPT =
   "Create a short implementation plan for adding deterministic replay fixtures. Do not ask questions. Present the final plan in a proposed plan block.";
 export const WEB_SEARCH_PROMPT =
   "Search the web for FIFA World Cup ticket pricing, then answer exactly: web search fixture complete";
-export const SKILL_INVOCATION_PROMPT = "$review README.md";
-export const SKILL_INVOCATION_CURSOR_MESSAGE = "/review README.md";
 
 export type OrchestratorFixtureInputStep =
   | {
@@ -289,11 +287,6 @@ export const CODEX_MODEL_SELECTION = {
 export const CLAUDE_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
   model: "claude-sonnet-4-6",
-} satisfies ModelSelection;
-
-export const CURSOR_MODEL_SELECTION = {
-  instanceId: ProviderInstanceId.make("cursor"),
-  model: "composer-2.5",
 } satisfies ModelSelection;
 
 export const ACP_REGISTRY_MODEL_SELECTION = {

@@ -633,7 +633,6 @@
     "@cobyte/contracts": "workspace:*",
     "@cobyte/provider-acp-registry": "workspace:*",
     "@cobyte/provider-core": "workspace:*",
-    "@cobyte/provider-cursor": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/source-control-core": "workspace:*",
     "@cobyte/source-control-definitions": "workspace:*",

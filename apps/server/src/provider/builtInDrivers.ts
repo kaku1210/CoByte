@@ -2,22 +2,18 @@ import { AcpRegistryDriver, type AcpRegistryDriverEnv } from "@cobyte/provider-a
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
-import type { CursorDriverEnv } from "@cobyte/provider-cursor/server";
 import type {
   AnyProviderDriver,
   ProviderUsageReaderEnv,
 } from "@cobyte/provider-core/server/driver";
 
-import type { CursorAgentSdkRunner } from "@cobyte/provider-cursor/server/CursorAgentSdk";
-import type { CursorSdk } from "@cobyte/provider-cursor/server/CursorSdk";
 import type { ProviderHost } from "@cobyte/provider-core/server/ProviderHost";
 
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
   | AntigravityDriverEnv
   | ClaudeDriverEnv
-  | CodexDriverEnv
-  | Exclude<CursorDriverEnv, CursorAgentSdkRunner | CursorSdk>;
+  | CodexDriverEnv;
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,

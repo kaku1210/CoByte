@@ -8,7 +8,6 @@ import {
 import { acpRegistryClient } from "@cobyte/provider-acp-registry/client";
 import { makeProviderClientRegistry, type ProviderIcon } from "@cobyte/provider-core/client";
 import { modelShortName } from "@cobyte/provider-core/modelShortName";
-import { cursorClient } from "@cobyte/provider-cursor/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
 export const openRouterIcon: ProviderIcon = {
@@ -36,7 +35,6 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["claude-acp"],
     settingsSchema: ClaudeSettings,
   },
-  cursorClient,
   {
     driverKind: ProviderDriverKind.make("antigravity"),
     label: "Antigravity",
