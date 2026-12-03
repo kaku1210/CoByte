@@ -341,8 +341,6 @@ function createTextGeneration(
         nextConcreteSteps: "Continue",
       }),
     generatePromptSuggestion: () => Effect.die("unused"),
-    generateTranscriptionPostProcessing: () =>
-      Effect.succeed({ transcription: "processed transcript" }),
     ...overrides,
   };
 
@@ -395,8 +393,6 @@ function createTextGeneration(
     generateSubtaskSummary: (input) => implementation.generateSubtaskSummary(input),
     generateContinuationSummary: (input) => implementation.generateContinuationSummary(input),
     generatePromptSuggestion: (input) => implementation.generatePromptSuggestion(input),
-    generateTranscriptionPostProcessing: (input) =>
-      implementation.generateTranscriptionPostProcessing(input),
   };
 }
 

@@ -26,13 +26,12 @@ import {
   type WebhookTriggerResult,
 } from "./ScheduledTaskService.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import { CLOUD_MINT_PUBLIC_KEY, RELAY_ISSUER_SECRET } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as RelayDeliveryProof from "./RelayDeliveryProof.ts";
 import { WEBHOOK_MAX_BODY_BYTES } from "./webhookRoute.ts";
 import * as WebhookRoute from "./webhookRoute.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as Workflows from "../workflows/Workflows.ts";
+
+const CLOUD_MINT_PUBLIC_KEY = "cloud-mint-ed25519-public-key";
+const RELAY_ISSUER_SECRET = "cloud-relay-issuer";
 
 class WebhookTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.webhooks) {}
 
@@ -72,20 +71,6 @@ const relayProof = Effect.fn("relayProof")(function* (claims: {
   }).pipe(Effect.provide(PlatformNodeCrypto.layerSignature));
 });
 
-const workflowDeliveries: Array<Parameters<Workflows.Workflows["Service"]["deliver"]>[0]> = [];
-const hooks = Layer.mock(Workflows.Workflows)({
-  deliver: (delivery) =>
-    Effect.sync(() => {
-      workflowDeliveries.push(delivery);
-      return delivery.token === "tok" ? Option.some({ runId: "run-1" }) : Option.none();
-    }).pipe(
-      Effect.filterOrFail(
-        () => delivery.token !== "busy",
-        () => new Workflows.WorkflowHookBusyError({ hook: "push" }),
-      ),
-    ),
-});
-
 const handlerFor = (
   trigger: (
     request: WebhookTriggerRequest,
@@ -95,9 +80,7 @@ const handlerFor = (
   HttpRouter.toWebHandler(
     HttpApiBuilder.layer(WebhookTestApi).pipe(
       Layer.provide(WebhookRoute.layer),
-      Layer.provide(RelayDeliveryProof.layer),
       Layer.provide(Layer.mock(ScheduledTaskService)({ triggerWebhook: trigger })),
-      Layer.provide([hooks, ManagedPolicy.layerTest()]),
       Layer.provide(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: (name) =>
@@ -131,33 +114,6 @@ const post = (
 ) => new Request(`http://env.local${path}`, { method: "POST", body, headers });
 
 describe("webhook route", () => {
-  it.live("a workflow's hook starts a run and never reaches the scheduled tasks", () =>
-    Effect.gen(function* () {
-      let tasks = 0;
-      const { handler, dispose } = handlerFor(() => {
-        tasks += 1;
-        return Effect.succeed({ _tag: "not_found" });
-      });
-      const send = (token: string) =>
-        Effect.promise(() =>
-          handler(post(`/api/hooks/wf-inbound.push/${token}?a=1`, "hello", { "X-Delivery": "d1" })),
-        );
-      const accepted = yield* send("tok");
-      expect(accepted.status).toBe(202);
-      expect(yield* Effect.promise(() => accepted.json())).toEqual({ runId: "run-1" });
-      expect((yield* send("wrong")).status).toBe(404);
-      const busy = yield* send("busy");
-      expect([busy.status, busy.headers.get("retry-after")]).toEqual([429, "60"]);
-      expect(yield* Effect.promise(() => busy.json())).toEqual({ error: "rate_limited" });
-      expect(tasks).toBe(0);
-      expect(workflowDeliveries[0]).toMatchObject({
-        hookId: "wf-inbound.push",
-        request: { method: "POST", query: "a=1", body: "hello", headers: { "x-delivery": "d1" } },
-      });
-      yield* Effect.promise(dispose);
-    }),
-  );
-
   it.live("trusts no relay headers on an environment after Connect retirement", () =>
     Effect.gen(function* () {
       const received: Array<WebhookTriggerRequest> = [];
@@ -217,7 +173,6 @@ describe("webhook route", () => {
       [{ _tag: "not_found" }, 404, "not_found"],
       [{ _tag: "rejected_signature" }, 401, "rejected_signature"],
       [{ _tag: "disabled" }, 409, "disabled"],
-      [{ _tag: "blocked_by_policy" }, 403, "blocked_by_policy"],
       [{ _tag: "rate_limited", outcome: "rate_limited" }, 429, "rate_limited"],
       [{ _tag: "rate_limited", outcome: "queue_full" }, 429, "queue_full"],
       [{ _tag: "expired" }, 410, "expired"],

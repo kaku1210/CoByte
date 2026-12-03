@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  PluginsInvokeResult,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
@@ -27,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -36,6 +38,7 @@ import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "./mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
+import { makePluginApprovalStore } from "./plugins/PluginApprovalStore.ts";
 import { makePluginControlPlane, PluginControlPlane } from "./plugins/PluginControlPlane.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
@@ -174,8 +177,13 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
               ],
             },
           },
-          cloudSpeechCredentials: {
-            openai: "sk-supersecretvalue1234567890",
+          textGenerators: {
+            [ProviderInstanceId.make("tg-secret")]: {
+              kind: "openaiCompatible",
+              baseUrl: "https://api.example.com/v1",
+              apiKey: "sk-supersecretvalue1234567890",
+              enabled: true,
+            },
           },
         });
 
@@ -301,7 +309,16 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           // 3. Plaintext secret in settings patch is rejected.
           const secretPatch = yield* callAs(mainScope, "cobyte_settings_control", {
             action: "patch_settings",
-            patch: { cloudSpeechCredentials: { openai: "sk-plaintextsecret999999999" } },
+            patch: {
+              textGenerators: {
+                "tg-plain": {
+                  kind: "openaiCompatible",
+                  baseUrl: "https://api.example.com/v1",
+                  apiKey: "sk-plaintextsecret999999999",
+                  enabled: true,
+                },
+              },
+            },
           });
           expect(secretPatch.isError).toBe(true);
 
@@ -1078,9 +1095,32 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           expect(exportedBundleData.suggestedFileName).toMatch(/^cobyte-config-.*\.json$/);
 
           const bundleFilePath = NodePath.join(env.rootDir, exportedBundleData.suggestedFileName);
+          const rawBundle = exportedBundleData.bundle as {
+            readonly settings?: {
+              readonly providers?: ReadonlyArray<Record<string, unknown>>;
+            };
+          };
+          // Include a provider without `displayName` and portable `clientSettings` to ensure approval
+          // diffPreview and RPC/MCP JSON codecs never fail with `Expected JSON value`.
+          const bundleWithUnnamedProvider = {
+            ...exportedBundleData.bundle,
+            clientSettings: { language: "zh", chatWidth: "comfortable" },
+            settings: {
+              ...rawBundle.settings,
+              providers: [
+                ...(rawBundle.settings?.providers ?? []),
+                {
+                  sourceInstanceId: "codex",
+                  driver: "codex",
+                  enabled: true,
+                  referencedBy: ["favorites"],
+                },
+              ],
+            },
+          };
           NodeFS.writeFileSync(
             bundleFilePath,
-            JSON.stringify(exportedBundleData.bundle, null, 2),
+            JSON.stringify(bundleWithUnnamedProvider, null, 2),
             "utf8",
           );
 
@@ -1113,7 +1153,13 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             action: "config_sync_apply_import",
             payload: {
               filePath: bundleFilePath,
-              sections: { settings: true, plugins: true, keybindings: false, themes: false },
+              sections: {
+                settings: true,
+                clientSettings: true,
+                plugins: true,
+                keybindings: false,
+                themes: false,
+              },
             },
           });
           expect(mainImportRes.isError).toBeFalsy();
@@ -1123,12 +1169,36 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           };
           expect(importApproval.status).toBe("approval_required");
           expect(importApproval.approval?.summary).toContain(exportedBundleData.suggestedFileName);
+
+          // Both MCP cobyte_config_read and WebSocket plugins.invoke JSON encoding must succeed
+          // while the config-sync approval is pending.
+          const configReadWhilePending = yield* callAs(readOnlyScope, "cobyte_config_read", {});
+          expect(configReadWhilePending.isError).toBeFalsy();
+          const encodeInvokeResultJson = Schema.encodeEffect(
+            Schema.toCodecJson(PluginsInvokeResult),
+          );
+          const cpStateWhilePending = yield* cp.getState();
+          yield* encodeInvokeResultJson({
+            revision: cpStateWhilePending.activeRevision,
+            auditId: "audit-pending-config-sync",
+            result: cpStateWhilePending,
+          });
+
           const resolvedImport = yield* cp.resolveApproval({
             requestId: importApproval.approval!.requestId,
             decision: "approve",
             actor: { kind: "host-client", actorId: "human-1" },
           });
           expect(resolvedImport.request.status).toBe("approved");
+          expect(
+            (resolvedImport.hostResult as { readonly clientSettingsPatch?: unknown })
+              ?.clientSettingsPatch,
+          ).toEqual({ language: "zh", chatWidth: "comfortable" });
+          yield* encodeInvokeResultJson({
+            revision: cpStateWhilePending.activeRevision,
+            auditId: "audit-resolved-config-sync",
+            result: resolvedImport,
+          });
 
           // 5c. Quick Local Update bridge status (read-only), approval-gated configure & direct main-session install (even when allowRemoteQuickUpdate is false).
           const bridgeStatusPath = NodePath.join(env.stateDir, "quick-local-update-status.json");
@@ -1305,6 +1375,115 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           expect(audit.state).toBe("verified");
           expect(audit.count).toBeGreaterThanOrEqual(10);
         }).pipe(Effect.provide(mcpServices));
+      }),
+  );
+
+  it.effect(
+    "normalizes sparse arrays and nested undefined for RPC JSON codec and rejects non-finite expectedMtimeMs",
+    () =>
+      Effect.gen(function* () {
+        const env = makeTempEnv();
+        const store = yield* makePluginApprovalStore({
+          stateDir: env.stateDir,
+          logsDir: env.logsDir,
+        });
+        const encodeInvokeResultJson = Schema.encodeEffect(Schema.toCodecJson(PluginsInvokeResult));
+
+        // Prove the RPC JSON codec itself catches unsanitized nested undefined and sparse holes.
+        const rawSparse: Array<unknown> = ["first"];
+        rawSparse[2] = "third";
+        const undefinedErr = yield* Effect.flip(
+          encodeInvokeResultJson({
+            revision: 1,
+            auditId: "audit-unsanitized-undefined",
+            result: { nested: { displayName: undefined } },
+          }),
+        );
+        expect(String(undefinedErr)).toMatch(/Expected JSON value/);
+        const sparseErr = yield* Effect.flip(
+          encodeInvokeResultJson({
+            revision: 1,
+            auditId: "audit-unsanitized-sparse",
+            result: { items: rawSparse },
+          }),
+        );
+        expect(String(sparseErr)).toMatch(/Expected JSON value/);
+
+        const request = yield* store.createApproval({
+          kind: "config-sync",
+          pluginId: "builtin.control-plane",
+          reasons: ["portable-config-sync:apply_import"],
+          summary: "Import config with sparse array and undefined metadata",
+          diffPreview: {
+            before: { items: rawSparse, score: Number.NaN },
+            after: {
+              sourceProviders: [{ sourceInstanceId: "codex", displayName: undefined }],
+              bounds: [Number.POSITIVE_INFINITY, undefined, "ok"],
+            },
+          },
+          requestedBy: {
+            kind: "main-thread",
+            threadId: "thread-codec-test",
+            providerInstanceId: undefined,
+          },
+          expectedMtimeMs: 12345,
+          mutation: {
+            kind: "config-sync",
+            action: "apply_import",
+            payload: { sparse: rawSparse, optional: undefined },
+          },
+        });
+
+        expect((request.diffPreview.before as { readonly items: unknown }).items).toEqual([
+          "first",
+          null,
+          "third",
+        ]);
+        expect((request.diffPreview.before as { readonly score: unknown }).score).toBeNull();
+        expect(
+          (
+            request.diffPreview.after as {
+              readonly sourceProviders: ReadonlyArray<Record<string, unknown>>;
+            }
+          ).sourceProviders,
+        ).toEqual([{ sourceInstanceId: "codex" }]);
+        expect("providerInstanceId" in request.requestedBy).toBe(false);
+
+        const pendingList = yield* store.listApprovals();
+        yield* encodeInvokeResultJson({
+          revision: 1,
+          auditId: "audit-sanitized-pending",
+          result: { approvals: pendingList },
+        });
+
+        const nanError = yield* Effect.flip(
+          store.createApproval({
+            kind: "config-sync",
+            pluginId: "builtin.control-plane",
+            reasons: ["portable-config-sync:apply_import"],
+            summary: "Invalid NaN mtime",
+            diffPreview: { before: {}, after: {} },
+            requestedBy: { kind: "main-thread", threadId: "thread-codec-test" },
+            expectedMtimeMs: Number.NaN,
+            mutation: { kind: "config-sync", action: "apply_import", payload: {} },
+          }),
+        );
+        expect(nanError.code).toBe("invalid_expected_mtime");
+
+        const infError = yield* Effect.flip(
+          store.createApproval({
+            kind: "config-sync",
+            pluginId: "builtin.control-plane",
+            reasons: ["portable-config-sync:apply_import"],
+            summary: "Invalid Infinity mtime",
+            diffPreview: { before: {}, after: {} },
+            requestedBy: { kind: "main-thread", threadId: "thread-codec-test" },
+            expectedMtimeMs: Number.POSITIVE_INFINITY,
+            mutation: { kind: "config-sync", action: "apply_import", payload: {} },
+          }),
+        );
+        expect(infError.code).toBe("invalid_expected_mtime");
+        expect(yield* store.getPendingCount()).toBe(1);
       }),
   );
 });

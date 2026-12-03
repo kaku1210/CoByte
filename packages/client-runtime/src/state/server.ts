@@ -19,12 +19,10 @@ import {
   type ServerLifecycleStreamReadyEvent,
   type ServerProviderWorkspaceSnapshot,
   ServerSelfUpdateError,
-  applyWorkflowRunsUpdate,
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateResult,
   shouldRecommendDatabaseCompaction,
   type UsageSummary,
-  type WorkflowRunsSnapshot,
   WS_METHODS,
 } from "@cobyte/contracts";
 import * as Cause from "effect/Cause";
@@ -57,7 +55,6 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
-import { workflowRunRefreshKey } from "../workflows.ts";
 import {
   currentSession,
   isRpcClientError,
@@ -1423,13 +1420,6 @@ export function createServerEnvironmentAtoms<R, E>(
       ]);
     }).pipe(Atom.withLabel(`environment-data:server:usage-scan-settings:${environmentId}`)),
   );
-  // Settings snapshots rebuild the filter object; only a changed filter should touch the Usage tab.
-  const usageModelFilterAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => get(settingsValueAtom(environmentId))?.usageModelFilter).pipe(
-      Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)),
-      Atom.withLabel(`environment-data:server:usage-model-filter:${environmentId}`),
-    ),
-  );
   const providersValueAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => get(configValueAtom(environmentId))?.providers ?? null).pipe(
       Atom.withLabel(`environment-data:server:providers:${environmentId}`),
@@ -1480,46 +1470,6 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
-  const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
-    label: "environment-data:server:workflows:live",
-    // Asks for what changed after the first list; a server older than that sends whole lists.
-    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>) =>
-      subscribe(WS_METHODS.workflowsSubscribe, { ...input, changes: true }).pipe(
-        Stream.mapAccum(
-          (): WorkflowRunsSnapshot | undefined => undefined,
-          (snapshot, update) => {
-            const next = applyWorkflowRunsUpdate(snapshot, update);
-            return [next, [next]] as const;
-          },
-        ),
-      ),
-  });
-  const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
-    const live = workflowsLive({ environmentId, input: {} });
-    return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
-  };
-  // Keyed by a JSON array of environment ids, like the compaction notice, to read them as one.
-  const workflowsLiveAcross = Atom.family((environmentIdsKey: string) => {
-    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
-      environmentId,
-      atom: workflowsLive({ environmentId, input: {} }),
-    }));
-    return Atom.make((get) =>
-      sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
-    ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
-  });
-  // One change of a run or file at a time per target, so a double click does not act twice.
-  const workflowRunConcurrency = {
-    mode: "singleFlight" as const,
-    key: ({ environmentId, input }: { environmentId: EnvironmentId; input: { runId: string } }) =>
-      JSON.stringify([environmentId, input.runId]),
-  };
-  const workflowDefinitionScheduler = createAtomCommandScheduler();
-  const workflowDefinitionConcurrency = {
-    mode: "serial" as const,
-    key: ({ environmentId, input }: { environmentId: EnvironmentId; input: { name: string } }) =>
-      JSON.stringify([environmentId, input.name]),
-  };
   const welcome = (target: {
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
@@ -1538,11 +1488,6 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRunStorageCleanup,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
-    prepareTriage: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:prepare-triage",
-      tag: WS_METHODS.serverPrepareTriage,
-      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
-    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {
@@ -1558,7 +1503,6 @@ export function createServerEnvironmentAtoms<R, E>(
     updateStateAtom,
     settingsValueAtom,
     hiddenThreadTagsAtom,
-    usageModelFilterAtom,
     providersValueAtom,
     providerAuthState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:auth-state",
@@ -1665,26 +1609,6 @@ export function createServerEnvironmentAtoms<R, E>(
     scheduledTaskWebhookDelivery: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
-    }),
-    workflowsLive,
-    workflowsLiveAcross,
-    workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:run",
-      tag: WS_METHODS.workflowsGet,
-      refreshTrigger: ({ environmentId, input }) => {
-        const snapshot = liveWorkflowSnapshot(environmentId);
-        return Atom.make((get) => workflowRunRefreshKey(snapshot(get), input.runId));
-      },
-      isFinal: (detail) => detail.run.endedAt !== null,
-    }),
-    // Read again whenever the server loads the files or finds them wrong, which `revision` says.
-    workflowDefinition: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:definition",
-      tag: WS_METHODS.workflowsGetDefinition,
-      refreshTrigger: ({ environmentId }) => {
-        const snapshot = liveWorkflowSnapshot(environmentId);
-        return Atom.make((get) => snapshot(get)?.definition?.revision);
-      },
     }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
@@ -2000,55 +1924,11 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
-    answerWorkflowQuestion: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:answer",
-      tag: WS_METHODS.workflowsAnswer,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId, input.name]),
-      },
-    }),
-    resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:resume",
-      tag: WS_METHODS.workflowsResume,
-      concurrency: workflowRunConcurrency,
-    }),
-    cancelWorkflowRun: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:cancel",
-      tag: WS_METHODS.workflowsCancel,
-      concurrency: workflowRunConcurrency,
-    }),
-    // Saves and deletes of one file go one after another: each carries its own text.
-    saveWorkflowDefinition: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:save-definition",
-      tag: WS_METHODS.workflowsSaveDefinition,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: workflowDefinitionConcurrency,
-    }),
-    deleteWorkflowDefinition: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:delete-definition",
-      tag: WS_METHODS.workflowsDeleteDefinition,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: workflowDefinitionConcurrency,
-    }),
-    createGuestShare: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:guest-share:create",
-      tag: WS_METHODS.guestShareCreate,
-    }),
     // Off the config lane: answering a card must not queue behind settings
     // edits. One answer per card at a time.
     answerSecretRequest: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:secrets:answer-request",
       tag: WS_METHODS.secretsAnswerRequest,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([environmentId, input.threadId, input.turnItemId]),
-      },
-    }),
-    answerFeedbackRequest: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:agent-feedback:answer-request",
-      tag: WS_METHODS.agentFeedbackAnswerRequest,
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) =>
@@ -2066,10 +1946,6 @@ export function createServerEnvironmentAtoms<R, E>(
     checkOtlpEndpoint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,
-    }),
-    checkSecretSource: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:check-secret-source",
-      tag: WS_METHODS.serverCheckSecretSource,
     }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",

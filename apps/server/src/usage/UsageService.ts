@@ -18,8 +18,6 @@ import {
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import * as Digest from "effect/crypto/Digest";
-import * as Hex from "effect/encoding/Hex";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -53,23 +51,8 @@ import {
   usageTimestampFilter,
   UsageAggregator,
 } from "./usageAggregation.ts";
-import {
-  DEFAULT_MODEL_PRICES,
-  DEFAULT_PRICE_REVISION,
-  withDefaultPrices,
-} from "./usageDefaultPrices.ts";
-import * as UsageEstimateStore from "./UsageEstimateStore.ts";
+import { DEFAULT_MODEL_PRICES, withDefaultPrices } from "./usageDefaultPrices.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import {
-  subscriptionEstimateSources,
-  type SubscriptionUsageSource,
-} from "./subscriptionEstimateSources.ts";
-import type { EstimateEvent } from "./usageEstimate.ts";
-import {
-  codexEstimateFormat,
-  hasCodexEstimateCapture,
-  takeCodexEstimateCapture,
-} from "./codexEstimateTranscript.ts";
 import {
   createOverrideRateTable,
   isUnlistedModel,
@@ -124,13 +107,7 @@ function indexUsageDrivers<R>(drivers: ReadonlyArray<AnyProviderDriver<unknown, 
       ? [
           {
             driver,
-            reader: {
-              ...driver.usage,
-              format:
-                driver.usage.provider === "codex"
-                  ? (codexEstimateFormat as TranscriptUsageFormat<unknown>)
-                  : driver.usage.format,
-            },
+            reader: driver.usage,
           },
         ]
       : [],
@@ -181,7 +158,6 @@ const RatesCacheFile = Schema.Struct({
 });
 const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesCacheFile));
 const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
-const encodePricingOverrides = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const ScanCacheJson = Schema.fromJsonString(Schema.Unknown);
 const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
@@ -255,7 +231,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
   getDrivers: Effect.Effect<ReadonlyArray<AnyProviderDriver<unknown, R>>>,
 ) {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const crypto = yield* Digest.Digest;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
@@ -288,7 +263,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
   const priceSnapshots = new Map<string, typeof PriceSnapshot.Type>(Object.entries(savedPrices));
   let pricesDirty = false;
   const hostname = yield* HostProcess.Hostname;
-  const estimateStore = yield* UsageEstimateStore.UsageEstimateStore;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const readerContext = yield* Effect.context<R>();
 
@@ -355,7 +329,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
   let ratesFetchedAtMs: number | null = null;
   let ratesLastFailedAtMs: number | null = null;
   let ratesStatus: UsagePricing["status"] = "unavailable";
-  let savedEstimatePricingKey: string | null = null;
   const ratesLock = yield* Semaphore.make(1);
 
   const pricing = (nowMs: number): UsagePricing => ({
@@ -720,23 +693,17 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
   ): Effect.fn.Return<{
     readonly records: readonly UsageRecord[];
     readonly malformedRecords: readonly number[];
-    readonly estimateEvents?: readonly EstimateEvent[];
-    readonly estimateInvalidRecords?: number;
     readonly failed?: true;
     readonly update?: { readonly entry: CachedFile; readonly replaces: CachedFile | undefined };
   }> {
     const cached = fileCache.get(filePath);
-    const capturedInDatabase =
-      provider !== "codex" ||
-      (cached !== undefined && hasCodexEstimateCapture(cached.position, estimateStore.databaseId));
     // Provider is part of the identity: if both providers were ever pointed
     // at one directory, a hit parsed by the other parser must not be reused.
     if (
       cached &&
       cached.size === size &&
       cached.mtimeMs === mtimeMs &&
-      cached.provider === provider &&
-      capturedInDatabase
+      cached.provider === provider
     ) {
       return {
         records:
@@ -750,10 +717,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     // Only a strictly grown file may resume. Same size with a new mtime, or
     // a shrunken file, means rewritten content; re-parse it whole.
     const resumeFrom =
-      cached !== undefined &&
-      cached.provider === provider &&
-      size > cached.size &&
-      capturedInDatabase
+      cached !== undefined && cached.provider === provider && size > cached.size
         ? cached.position
         : undefined;
 
@@ -820,17 +784,10 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
     const base = parsed.resumed && cached !== undefined ? cached.records : [];
     const records = dedupeWithinFile([...base, ...parsed.records]);
     const tailRecords = parsed.tailRecords;
-    const capture =
-      provider === "codex"
-        ? takeCodexEstimateCapture(parsed.position, estimateStore.databaseId)
-        : undefined;
 
     return {
       records: tailRecords.length === 0 ? records : [...records, ...tailRecords],
       malformedRecords: parsed.malformedRecords,
-      ...(capture === undefined
-        ? {}
-        : { estimateEvents: capture.events, estimateInvalidRecords: capture.invalidRecords }),
       update: {
         entry: {
           size,
@@ -839,7 +796,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           records,
           tailRecords,
           malformedRecords: parsed.malformedRecords,
-          position: capture?.position ?? parsed.position,
+          position: parsed.position,
         },
         replaces: cached,
       },
@@ -900,39 +857,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
         ),
       { concurrency: TRANSCRIPT_READ_CONCURRENCY },
     );
-    const estimateEvents = read.flatMap((file) => file.estimateEvents ?? []);
-    const estimateInvalidRecords = read.reduce(
-      (sum, file) => sum + (file.estimateInvalidRecords ?? 0),
-      0,
-    );
-    if (estimateInvalidRecords > 0) {
-      yield* Effect.logWarning("Some Codex records could not be used for quota estimates.", {
-        invalidRecords: estimateInvalidRecords,
-      });
-    }
-    if (estimateEvents.length > 0) {
-      // Commit before advancing any scan checkpoint; a crash or retry replays idempotently.
-      yield* estimateStore
-        .ingest({
-          source: {
-            id: encodeUsageRecordKey(["codex", hostId, dir, volumeId]),
-            deviceId: hostId,
-            accountId: null,
-            coverage: "selected_sessions",
-          },
-          events: estimateEvents,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new UsageReadError({
-                reason: "scanFailed",
-                detail: "Could not persist local usage estimate observations.",
-                cause,
-              }),
-          ),
-        );
-    }
     const parsedFiles = read.map(({ path, records, malformedRecords, update }) => {
       if (update === undefined) return { path, records, malformedRecords };
       // A scan of another window may have cached its own read of this file
@@ -1360,40 +1284,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
 
     const summaryPricing = pricing(startedAtMs);
     const summaryRates = rates;
-    const summaryRatesFetchedAtMs = ratesFetchedAtMs;
-    const includeSubscriptionEstimates = input.sessionScopes === undefined;
-    let estimatePricingId: string | null = null;
-    if (includeSubscriptionEstimates && summaryRates.size > 0) {
-      const overridesJson = yield* encodePricingOverrides(
-        Object.fromEntries([...priceOverrides].sort(([a], [b]) => a.localeCompare(b))),
-      ).pipe(Effect.orDie);
-      const estimatePricingKey = `${summaryRatesFetchedAtMs ?? "builtin"}:${DEFAULT_PRICE_REVISION}:${overridesJson}`;
-      const hash = yield* crypto.digest(
-        Digest.sha256,
-        new TextEncoder().encode(estimatePricingKey),
-      );
-      estimatePricingId = `model-rates:${Hex.encode(hash)}`;
-      if (savedEstimatePricingKey !== estimatePricingKey)
-        yield* estimateStore
-          .savePricing({
-            id: estimatePricingId,
-            description:
-              "API rates with dated official defaults, self-serve quota exemptions and explicit custom prices",
-            rates: Object.fromEntries(summaryRates),
-            overrides: Object.fromEntries(priceOverrides),
-          })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new UsageReadError({
-                  reason: "scanFailed",
-                  detail: "Could not persist usage estimate prices.",
-                  cause,
-                }),
-            ),
-          );
-      savedEstimatePricingKey = estimatePricingKey;
-    }
 
     const collectEnvironmentActuals =
       taskAccountingContext === undefined &&
@@ -1482,7 +1372,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       }
     }
     const crossFileSessions = sharedSessions(sharedSessionProviders, filesByDir.flat());
-    const subscriptionSources: SubscriptionUsageSource[] = [];
     const familyTranscriptRecords: UsageRecord[] = [];
 
     for (const [
@@ -1505,7 +1394,6 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       // Distinct per directory. Buckets carry per-cell session counts, but a
       // session spans days and models, so clients total this figure instead.
       const sessionIds = new Set<string>();
-      const estimateRecords: UsageRecord[] = [];
       let counted = false;
 
       for (const file of filesByDir[index] ?? []) {
@@ -1549,34 +1437,11 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
           ) {
             familyTranscriptRecords.push(usageRecord);
           }
-          if (includeSubscriptionEstimates) {
-            estimateRecords.push(usageRecord);
-          }
         }
       }
 
       const sourceMessage =
         message ?? (files === null ? "No transcript directory on this environment." : null);
-      if (includeSubscriptionEstimates) {
-        subscriptionSources.push({
-          provider,
-          dir,
-          volumeId,
-          ...(sourceHostId ? { hostId: sourceHostId } : {}),
-          instanceIds: scannedDirs[index]!.instanceIds,
-          records: estimateRecords,
-          missing:
-            files === null &&
-            estimateRecords.length === 0 &&
-            (status === undefined || status === "missing"),
-          incomplete:
-            files === null ||
-            malformedRecords > 0 ||
-            status === "partial" ||
-            status === "failed" ||
-            refreshing === true,
-        });
-      }
       sources.push({
         fingerprint: {
           hostId: sourceHostId ?? hostId,
@@ -1633,54 +1498,7 @@ export const make = Effect.fn("UsageService.make")(function* <R>(
       );
 
     const aggregated = aggregator.finish();
-    let subscriptionEstimates: UsageSummary["subscriptionEstimates"] = [];
-    if (includeSubscriptionEstimates) {
-      const subscriptionBatches = subscriptionEstimateSources(
-        providers,
-        subscriptionSources,
-        hostId,
-      );
-      for (const batch of subscriptionBatches) {
-        yield* estimateStore.ingest({ source: batch.source, events: batch.events }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new UsageReadError({
-                reason: "scanFailed",
-                detail: "Could not persist subscription usage observations.",
-                cause,
-              }),
-          ),
-        );
-      }
-      subscriptionEstimates = yield* estimateStore
-        .readSeries({
-          sources: [
-            ...scannedDirs
-              .filter((source) => source.provider === "codex")
-              .map((source) => ({
-                id: encodeUsageRecordKey(["codex", hostId, source.dir, source.volumeId]),
-                path: source.dir,
-              })),
-            ...subscriptionBatches.map((batch) => ({
-              id: batch.source.id,
-              path: batch.path,
-              blockers: batch.blockers,
-            })),
-          ],
-          pricingId: estimatePricingId,
-          nowMs: yield* Clock.currentTimeMillis,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new UsageReadError({
-                reason: "scanFailed",
-                detail: "Could not read local subscription estimates.",
-                cause,
-              }),
-          ),
-        );
-    }
+    const subscriptionEstimates: UsageSummary["subscriptionEstimates"] = [];
     const readAt = yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
 

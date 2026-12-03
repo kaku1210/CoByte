@@ -44,9 +44,21 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
-import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+import {
+  ASSET_ROUTE_PREFIX,
+  readMcpAppHtml,
+  resolveAsset,
+  type ResolvedAsset,
+} from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
+import {
+  isVideoAssetPath,
+  parseAssetPreviewVariant,
+  resolveImageThumbnailBytes,
+  resolveImageThumbnailFile,
+  resolveVideoPosterFile,
+} from "./assets/MediaPreviewCache.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
@@ -54,7 +66,7 @@ import {
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
+import { traceRelayRequest } from "./observability/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
   failEnvironmentScopeRequired,
@@ -180,6 +192,15 @@ function assetByteRange(header: string, size: bigint) {
   };
 }
 
+function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string | undefined): boolean {
+  if (ifNoneMatch === undefined || etag === undefined) return false;
+  const normalizedEtag = etag.replace(/^W\//i, "");
+  return ifNoneMatch.split(",").some((value) => {
+    const candidate = value.trim();
+    return candidate === "*" || candidate.replace(/^W\//i, "") === normalizedEtag;
+  });
+}
+
 export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
   asset: {
     readonly path: string;
@@ -192,6 +213,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
   rangeHeader?: string,
   ifRangeHeader?: string,
   method: "GET" | "HEAD" = "GET",
+  ifNoneMatchHeader?: string,
 ) {
   const headers = assetResponseHeaders(asset.path, asset);
   if (
@@ -275,6 +297,9 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     if (!isMedia) {
       headers["Last-Modified"] = mediaInfo.mtime.toUTCString();
       headers.ETag = `W/"${mediaInfo.size.toString(16)}-${mediaInfo.mtimeMs.toString(16)}"`;
+      if (status === 200 && matchesIfNoneMatch(ifNoneMatchHeader, headers.ETag)) {
+        return HttpServerResponse.empty({ status: 304, headers });
+      }
     }
     if (method === "HEAD" || size === 0n) {
       return HttpServerResponse.empty({ status, headers });
@@ -546,7 +571,46 @@ export const layerAssetRoute = HttpRouter.add(
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
+    const method = request.method === "HEAD" ? "HEAD" : "GET";
+    const ifNoneMatch = request.headers["if-none-match"];
+    const previewVariant = parseAssetPreviewVariant(url.value.searchParams);
     if (asset.kind === "bytes") {
+      if (previewVariant?.kind === "thumb") {
+        const thumb = yield* resolveImageThumbnailBytes({
+          bytes: asset.bytes,
+          mimeType: asset.mimeType,
+          width: previewVariant.width,
+        });
+        if (thumb !== null) {
+          const thumbHeaders = {
+            "Cache-Control": "private, max-age=86400",
+            ETag: thumb.etag,
+            "X-Content-Type-Options": "nosniff",
+          };
+          if (matchesIfNoneMatch(ifNoneMatch, thumb.etag)) {
+            return HttpServerResponse.empty({ status: 304, headers: thumbHeaders });
+          }
+          return method === "HEAD"
+            ? HttpServerResponse.empty({
+                status: 200,
+                headers: {
+                  ...thumbHeaders,
+                  "Content-Type": thumb.mimeType,
+                  "Content-Length": String(thumb.bytes.byteLength),
+                },
+              })
+            : HttpServerResponse.uint8Array(thumb.bytes, {
+                contentType: thumb.mimeType,
+                headers: thumbHeaders,
+              });
+        }
+      }
+      if (previewVariant?.kind === "poster") {
+        return HttpServerResponse.empty({
+          status: 404,
+          headers: { "cache-control": "private, max-age=60", "x-content-type-options": "nosniff" },
+        });
+      }
       return HttpServerResponse.uint8Array(asset.bytes, {
         contentType: asset.mimeType,
         headers: { "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" },
@@ -570,11 +634,92 @@ export const layerAssetRoute = HttpRouter.add(
         ),
       );
     }
+    const fileAsset: Extract<ResolvedAsset, { readonly kind: "file" }> = asset;
+    if (previewVariant !== null && !fileAsset.download) {
+      const config = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      const previewCacheDir = path.join(config.stateDir, "cache", "media-previews");
+      if (previewVariant.kind === "poster") {
+        if (!isVideoAssetPath(fileAsset.path, fileAsset.mimeType)) {
+          return HttpServerResponse.empty({
+            status: 404,
+            headers: {
+              "cache-control": "private, max-age=60",
+              "x-content-type-options": "nosniff",
+            },
+          });
+        }
+        const poster = yield* resolveVideoPosterFile({
+          cacheDir: previewCacheDir,
+          filePath: fileAsset.path,
+          ...(fileAsset.mimeType !== undefined ? { mimeType: fileAsset.mimeType } : {}),
+          width: previewVariant.width,
+        });
+        if (poster === null) {
+          return HttpServerResponse.empty({
+            status: 404,
+            headers: {
+              "cache-control": "private, max-age=60",
+              "x-content-type-options": "nosniff",
+            },
+          });
+        }
+        const posterHeaders = {
+          "Cache-Control": "private, max-age=86400",
+          "Content-Type": poster.mimeType,
+          ETag: poster.etag,
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (matchesIfNoneMatch(ifNoneMatch, poster.etag)) {
+          return HttpServerResponse.empty({ status: 304, headers: posterHeaders });
+        }
+        if (method === "HEAD") {
+          return HttpServerResponse.empty({ status: 200, headers: posterHeaders });
+        }
+        return yield* HttpServerResponse.file(poster.path, { headers: posterHeaders }).pipe(
+          Effect.orElseSucceed(() =>
+            HttpServerResponse.empty({
+              status: 404,
+              headers: {
+                "cache-control": "private, max-age=60",
+                "x-content-type-options": "nosniff",
+              },
+            }),
+          ),
+        );
+      }
+      const thumb = yield* resolveImageThumbnailFile({
+        cacheDir: previewCacheDir,
+        filePath: fileAsset.path,
+        ...(fileAsset.mimeType !== undefined ? { mimeType: fileAsset.mimeType } : {}),
+        width: previewVariant.width,
+      });
+      if (thumb !== null) {
+        const thumbHeaders = {
+          "Cache-Control": "private, max-age=86400",
+          "Content-Type": thumb.mimeType,
+          ETag: thumb.etag,
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (matchesIfNoneMatch(ifNoneMatch, thumb.etag)) {
+          return HttpServerResponse.empty({ status: 304, headers: thumbHeaders });
+        }
+        if (method === "HEAD") {
+          return HttpServerResponse.empty({ status: 200, headers: thumbHeaders });
+        }
+        return yield* HttpServerResponse.file(thumb.path, { headers: thumbHeaders }).pipe(
+          Effect.orElseSucceed(() =>
+            HttpServerResponse.text("Internal Server Error", { status: 500 }),
+          ),
+        );
+      }
+    }
     return yield* assetFileResponse(
       asset,
       request.method === "GET" ? request.headers.range : undefined,
       request.headers["if-range"],
-      request.method === "HEAD" ? "HEAD" : "GET",
+      method,
+      ifNoneMatch,
     ).pipe(
       Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
     );

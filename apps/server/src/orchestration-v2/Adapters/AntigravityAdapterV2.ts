@@ -33,6 +33,7 @@ import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
+  readAntigravityActiveCommands,
   readAntigravityChildrenAtWork,
   readAntigravityFinishedCommands,
   readAntigravityPendingReply,
@@ -269,7 +270,7 @@ export function makeAntigravityAcpAdapterFlavor(
     toolOutlivesPrompt: antigravityToolOutlivesPrompt,
     // agy 1.5.x sometimes stops forwarding updates/prompts once session/prompt settles or leaves
     // a silent background command open. Poll native state every 5s to wake the detached stream or
-    // reconcile terminal commands, and bound silent holds to 5 minutes.
+    // reconcile terminal commands, and keep long commands held while proven active in native DB.
     postSettleCommandHold: {
       timeout: "5 minutes",
       isCommand: antigravityCommandOutlivesPrompt,
@@ -279,11 +280,18 @@ export function makeAntigravityAcpAdapterFlavor(
             reconcileInterval: "5 seconds",
             wakeGrace: "2 seconds",
             maxWakes: 8,
+            maxTotalWakes: 64,
             wakePrompt: ANTIGRAVITY_POST_SETTLE_WAKE_PROMPT,
             watchSilentProgress: (sessionId) =>
               watchAntigravityPostSettleActivity(profileDirectory, sessionId),
             reconcileFinishedCommands: ({ sessionId, toolCallIds }) =>
               readAntigravityFinishedCommands({
+                profileDirectory,
+                sessionId,
+                toolCallIds,
+              }),
+            hasActiveNativeCommands: ({ sessionId, toolCallIds }) =>
+              readAntigravityActiveCommands({
                 profileDirectory,
                 sessionId,
                 toolCallIds,

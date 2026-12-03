@@ -1,5 +1,4 @@
 import type { CSSProperties } from "react";
-import { useState } from "react";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
@@ -96,7 +95,6 @@ export function AppearanceSettingsPanel() {
   const searchableSetting = useSearchableSetting();
   const {
     appearanceMode,
-    refreshTheme,
     resolvedTheme,
     setAppearanceMode,
     setTheme,
@@ -107,7 +105,6 @@ export function AppearanceSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
   const customThemes = useCustomThemes();
-  const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const environmentStageLabel = useEnvironmentStageLabel();
@@ -162,14 +159,11 @@ export function AppearanceSettingsPanel() {
             appearanceMode={appearanceMode}
             customThemes={customThemes}
             initialAppearance={resolvedTheme}
-            refreshTheme={refreshTheme}
-            isImportOpen={isImportThemeOpen}
             setAppearanceMode={setAppearanceMode}
             setTheme={setTheme}
             setThemeHalf={setThemeHalf}
             theme={theme}
             themeHalves={themeHalves}
-            onImportOpenChange={setIsImportThemeOpen}
           />
         </div>
       </SettingsSection>

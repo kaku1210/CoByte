@@ -1,31 +1,18 @@
 import {
   SecretReference,
   type EnvironmentId,
-  type SecretProviderConfig,
   type SecretProviderId,
   type SecretProviderKind,
 } from "@cobyte/contracts";
-import { builtInSecretProviderDefinitions } from "@cobyte/secret-provider-definitions/registry";
-import { invalidSecretReferenceText } from "@cobyte/client-runtime/secret-request";
-import { hasFeatureFlag } from "@cobyte/client-runtime/state/server";
-import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { useGT, useMessages } from "gt-react";
-import { AlertTriangleIcon, CheckIcon, KeyRoundIcon, RefreshCwIcon, TypeIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import { KeyRoundIcon, TypeIcon } from "lucide-react";
 import { useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { OnePasswordIcon } from "../Icons";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SecretInput } from "./SecretInput";
-import { classifySecretProvider } from "./SecretProviderDialog.logic";
 
 export interface SecretSource {
   readonly id: SecretProviderId;
@@ -37,17 +24,9 @@ const NO_SECRET_SOURCES: ReadonlyArray<SecretSource> = [];
 const STORED_VALUE = "__stored__";
 const decodeSecretReference = Schema.decodeUnknownOption(SecretReference);
 
-/** Secret providers a setting can point at; empty when the environment cannot read references. */
-export function useSecretSources(environmentId: EnvironmentId): ReadonlyArray<SecretSource> {
-  const providers = useEnvironmentSettings(environmentId, (settings) => settings.secretProviders);
-  const supported = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => hasFeatureFlag(config, "secretProviders") && config?.secretReferences === true,
-  );
-  if (!supported) return NO_SECRET_SOURCES;
-  return (Object.entries(providers) as Array<[SecretProviderId, SecretProviderConfig]>)
-    .filter(([, config]) => classifySecretProvider(config).kind !== "unsupported")
-    .map(([id, config]) => ({ id, kind: config.kind, label: config.label }));
+/** External secret providers are retired; settings store local secret values directly. */
+export function getSecretSources(_environmentId: EnvironmentId): ReadonlyArray<SecretSource> {
+  return NO_SECRET_SOURCES;
 }
 
 function SourceIcon(props: { readonly icon: ComponentType<{ readonly className?: string }> }) {
@@ -98,7 +77,7 @@ export function SecretSourceSelect(props: {
         title={title}
       >
         <SelectValue>
-          <SourceIcon icon={value === null ? TypeIcon : known ? OnePasswordIcon : KeyRoundIcon} />
+          <SourceIcon icon={value === null ? TypeIcon : KeyRoundIcon} />
         </SelectValue>
       </SelectTrigger>
       <SelectPopup align="start" alignItemWithTrigger={false}>
@@ -110,7 +89,7 @@ export function SecretSourceSelect(props: {
         </SelectItem>
         {sources.map((source) => (
           <SelectItem key={source.id} value={source.id}>
-            <SourceLabel icon={OnePasswordIcon} label={source.label} />
+            <SourceLabel icon={KeyRoundIcon} label={source.label} />
           </SelectItem>
         ))}
         {known ? null : (
@@ -123,96 +102,8 @@ export function SecretSourceSelect(props: {
   );
 }
 
-type SecretCheck =
-  | { readonly status: "checking" }
-  | { readonly status: "resolved" }
-  | { readonly status: "failed"; readonly detail: string };
-
-/** Asks the server to resolve the committed reference, so a typo shows here and not at provider start. */
-function SecretCheckButton(props: {
-  readonly environmentId: EnvironmentId;
-  readonly secret: SecretReference;
-  readonly label: string;
-  readonly disabled?: boolean | undefined;
-}) {
-  const gt = useGT();
-  const { environmentId, secret } = props;
-  const supported = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.environment.capabilities.secretSourceCheck === true,
-  );
-  const canCheck = useAtomValue(serverEnvironment.checkSecretSource.permissionAtom(environmentId));
-  const checkSecretSource = useAtomCommand(serverEnvironment.checkSecretSource);
-  const secretKey = `${secret.provider}\u0000${secret.reference}`;
-  const [check, setCheck] = useState<{
-    readonly secretKey: string;
-    readonly state: SecretCheck;
-  } | null>(null);
-  const state = check?.secretKey === secretKey ? check.state : undefined;
-
-  const run = async () => {
-    const pending = { secretKey, state: { status: "checking" } } as const;
-    setCheck(pending);
-    const response = await checkSecretSource({ environmentId, input: { source: secret } });
-    const next: SecretCheck =
-      response._tag !== "Success"
-        ? { status: "failed", detail: gt("Could not reach the server") }
-        : response.value._tag === "Resolved"
-          ? { status: "resolved" }
-          : { status: "failed", detail: response.value.detail };
-    setCheck((previous) => (previous === pending ? { secretKey, state: next } : previous));
-  };
-
-  if (!supported) return null;
-  const description = !canCheck
-    ? gt("You cannot check secrets on this environment")
-    : state === undefined
-      ? gt("Check that the secret resolves")
-      : state.status === "checking"
-        ? gt("Checking the secret")
-        : state.status === "resolved"
-          ? gt("Secret resolved")
-          : state.detail;
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span className="inline-flex">
-            <Button
-              type="button"
-              size="icon-micro"
-              variant="ghost-muted"
-              disabled={props.disabled === true || !canCheck || state?.status === "checking"}
-              onClick={() => void run()}
-              aria-label={
-                state?.status === "failed"
-                  ? gt("{label} failed: {detail}", { label: props.label, detail: state.detail })
-                  : state?.status === "resolved"
-                    ? gt("{label} resolved", { label: props.label })
-                    : props.label
-              }
-            >
-              {state?.status === "checking" ? (
-                <Spinner />
-              ) : state?.status === "resolved" ? (
-                <CheckIcon className="text-success-foreground" />
-              ) : state?.status === "failed" ? (
-                <AlertTriangleIcon className="text-destructive" />
-              ) : (
-                <RefreshCwIcon />
-              )}
-            </Button>
-          </span>
-        }
-      />
-      <TooltipPopup side="top">{description}</TooltipPopup>
-    </Tooltip>
-  );
-}
-
 type SecretSourceInputProps = Omit<ComponentProps<typeof SecretInput>, "value" | "children"> & {
   readonly value: string | SecretReference;
-  /** Offers a check of the committed reference on this environment. */
   readonly environmentId?: EnvironmentId | undefined;
   readonly sources: ReadonlyArray<SecretSource>;
   readonly onSecretChange: (secret: SecretReference | undefined) => void;
@@ -225,27 +116,23 @@ type SecretSourceInputProps = Omit<ComponentProps<typeof SecretInput>, "value" |
   }) => ReactNode;
 };
 
-/** A secret entered here, or read from a secret provider when one is configured. */
+/** A secret entered locally, while still allowing legacy secret references to be cleared or replaced. */
 export function SecretSourceInput({
   value,
-  environmentId,
+  environmentId: _environmentId,
   sources,
   onSecretChange,
   onValidityChange,
   children,
   ...rest
 }: SecretSourceInputProps) {
-  // A provider picked here applies once a reference for it is committed.
   const gt = useGT();
-  const messages = useMessages();
   const [pendingProvider, setPendingProvider] = useState<SecretProviderId | null>(null);
   const [rejectedReference, setRejectedReference] = useState<string | null>(null);
   const secret = typeof value === "string" ? undefined : value;
   const input = { ...rest, value: typeof value === "string" ? value : "" };
   const provider = pendingProvider ?? secret?.provider ?? null;
   const reference = secret !== undefined && secret.provider === provider ? secret.reference : "";
-  const providerSource = sources.find((source) => source.id === provider);
-  const definition = providerSource && builtInSecretProviderDefinitions.find(providerSource.kind);
   const label = input["aria-label"] ?? gt("Secret");
   const source =
     sources.length === 0 && provider === null ? null : (
@@ -287,10 +174,7 @@ export function SecretSourceInput({
                 return;
               }
               const decoded = decodeSecretReference({ provider, reference: next });
-              if (
-                Option.isNone(decoded) ||
-                definition?.isReference(decoded.value.reference) === false
-              ) {
+              if (Option.isNone(decoded)) {
                 setRejectedReference(next);
                 onValidityChange?.(false);
                 return;
@@ -301,29 +185,13 @@ export function SecretSourceInput({
               onSecretChange(decoded.value);
             }}
             autoComplete="off"
-            placeholder={definition?.referencePlaceholder}
             spellCheck={false}
             aria-label={gt("{label} reference", { label })}
             aria-invalid={rejectedReference !== null}
           />
-          {environmentId !== undefined &&
-          secret !== undefined &&
-          pendingProvider === null &&
-          rejectedReference === null ? (
-            <SecretCheckButton
-              environmentId={environmentId}
-              secret={secret}
-              label={gt("Check {label}", { label })}
-              disabled={input.disabled}
-            />
-          ) : null}
         </div>
         {rejectedReference !== null ? (
-          <p className="text-2xs text-destructive">
-            {definition
-              ? invalidSecretReferenceText(definition.invalidReferenceMessage, messages)
-              : gt("Enter a valid secret reference.")}
-          </p>
+          <p className="text-2xs text-destructive">{gt("Enter a valid secret reference.")}</p>
         ) : null}
       </div>
     );

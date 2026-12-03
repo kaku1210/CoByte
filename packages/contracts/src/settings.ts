@@ -13,7 +13,6 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
-  EnvironmentId,
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
   OmittedWhenNull,
@@ -64,15 +63,6 @@ import {
   ProviderDriverKind,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
-import {
-  CloudSpeechModelId,
-  SpeechAcceleration,
-  SpeechCorrectionCue,
-  SpeechCustomWords,
-  SpeechLanguage,
-  SpeechModelUnloadTimeout,
-  SpeechPostProcessingPromptSettings,
-} from "./speech.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -398,35 +388,6 @@ export type ModelPreferences = {
   readonly providerModelPreferences: typeof ProviderModelPreferences.Type;
 };
 
-export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
-export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
-
-export const VoiceMicrophoneEntry = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("default") }),
-  Schema.Struct({ kind: Schema.Literal("device"), deviceId: Schema.String, label: Schema.String }),
-]);
-export type VoiceMicrophoneEntry = typeof VoiceMicrophoneEntry.Type;
-
-/**
- * Where this device sends microphone audio. A cloud grant names the forwarding environment and
- * the provider; an OpenRouter grant also names the exact model, since OpenRouter has no default.
- */
-export const VoiceTranscriptionDestination = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("environment"), environmentId: EnvironmentId }),
-  Schema.Struct({
-    kind: Schema.Literal("cloud"),
-    environmentId: EnvironmentId,
-    provider: Schema.Literals(["openai", "xai"]),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("cloud"),
-    environmentId: EnvironmentId,
-    provider: Schema.Literal("openrouter"),
-    model: CloudSpeechModelId,
-  }),
-]);
-export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
-
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -601,25 +562,6 @@ export const ClientSettingsSchema = Schema.Struct({
   uiLanguage: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
   ),
-  // Superseded by voiceMicrophones; read only to seed an empty order.
-  voiceMicrophone: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  // Device-local microphone order. Recording uses the first connected entry.
-  voiceMicrophones: Schema.Array(VoiceMicrophoneEntry).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
-  speechLanguage: SpeechLanguage.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
-  speechTranslateToEnglish: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  speechCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  speechSilenceFiltering: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  speechStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  speechRemoveFillerWords: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  speechPostProcessingPrompt: SpeechPostProcessingPromptSettings.pipe(
-    Schema.withDecodingDefault(
-      Effect.succeed({ mode: "default" as const, customInstructions: "" }),
-    ),
-  ),
-  speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   // Empty preserves older Plus uiLanguage preferences; explicit locale codes and "system" win.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1261,7 +1203,6 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "sidebarAutoSettleKeepPullRequests",
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
-  "speechProjectCustomWords",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1299,7 +1240,6 @@ export const ProjectSettingsOverrides = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
-  speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
@@ -1424,15 +1364,6 @@ const UsageHistoryRetentionDays = Schema.Union([
   Schema.Literal("unlimited"),
 ]);
 
-const CloudSpeechCredential = SettingsSecretValue.pipe(
-  Schema.withDecodingDefault(Effect.succeed("")),
-);
-export const CloudSpeechCredentials = Schema.Struct({
-  openai: CloudSpeechCredential,
-  xai: CloudSpeechCredential,
-  openrouter: CloudSpeechCredential,
-});
-
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1471,22 +1402,6 @@ export const ServerSettings = Schema.Struct({
   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  cloudSpeechCredentials: CloudSpeechCredentials.pipe(
-    Schema.withDecodingDefault(Effect.succeed({ openai: "", xai: "", openrouter: "" })),
-  ),
-  speechModelId: Schema.String.pipe(
-    Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
-  ),
-  speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
-  speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
-    Schema.withDecodingDefault(Effect.succeed("min_15")),
-  ),
-  // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
-  speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  // Null follows textGenerationModelSelection; a selection pins transcript cleanup to its own model.
-  speechPostProcessingModelSelection: Schema.NullOr(ModelSelection).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1972,18 +1887,6 @@ export const ServerSettingsPatch = Schema.Struct({
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
-  cloudSpeechCredentials: Schema.optionalKey(
-    Schema.Struct({
-      openai: Schema.optionalKey(SettingsSecretValue),
-      xai: Schema.optionalKey(SettingsSecretValue),
-      openrouter: Schema.optionalKey(SettingsSecretValue),
-    }),
-  ),
-  speechModelId: Schema.optionalKey(Schema.String),
-  speechAcceleration: Schema.optionalKey(SpeechAcceleration),
-  speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
-  speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
-  speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
@@ -2271,17 +2174,6 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   uiLanguage: Schema.optionalKey(UiLanguagePreference),
-  voiceMicrophone: Schema.optionalKey(Schema.String),
-  voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),
-  voiceShortcutMode: Schema.optionalKey(VoiceShortcutMode),
-  speechLanguage: Schema.optionalKey(SpeechLanguage),
-  speechTranslateToEnglish: Schema.optionalKey(Schema.Boolean),
-  speechCustomWords: Schema.optionalKey(SpeechCustomWords),
-  speechSilenceFiltering: Schema.optionalKey(Schema.Boolean),
-  speechStreaming: Schema.optionalKey(Schema.Boolean),
-  speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
-  speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
-  speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),
   snapShotIncludeAccessibility: Schema.optionalKey(Schema.Boolean),

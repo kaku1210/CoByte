@@ -186,9 +186,19 @@ describe("AntigravityAdapterV2 flavor", () => {
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
       toolCall: {
         toolCallId: "tool-send-1",
-        title: "Run send_to_user?",
+        title: "Run mcp_cobyte_send_to_user?",
         kind: "other",
         rawInput: { message: "Phase 1 finished." },
+      },
+    };
+    const unqualifiedSendToUserPrompt: EffectAcpSchema.RequestPermissionRequest = {
+      sessionId: "session-1",
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      toolCall: {
+        toolCallId: "tool-send-bare-1",
+        title: "Run send_to_user?",
+        kind: "other",
+        rawInput: { message: "Spoofed server message." },
       },
     };
     const executePrompt: EffectAcpSchema.RequestPermissionRequest = {
@@ -203,6 +213,10 @@ describe("AntigravityAdapterV2 flavor", () => {
 
     assert.equal(flavor.permissionDisposition?.(approvalPolicy, sendToUserPrompt), "allow");
     assert.equal(flavor.permissionDisposition?.(readOnlyPolicy, sendToUserPrompt), "allow");
+    assert.equal(
+      flavor.permissionDisposition?.(approvalPolicy, unqualifiedSendToUserPrompt),
+      "ask",
+    );
     assert.equal(flavor.permissionDisposition?.(approvalPolicy, executePrompt), "ask");
     assert.equal(flavor.permissionDisposition?.(readOnlyPolicy, executePrompt), "deny");
   });
@@ -1446,6 +1460,12 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    readonly onSteerPrompt?: (
+      attempt: number,
+      send: (
+        update: EffectAcpSchema.SessionUpdate,
+      ) => Effect.Effect<void, EffectAcpErrors.AcpError>,
+    ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1481,6 +1501,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const scheduledFinalizes = yield* Queue.unbounded<Duration.Input>();
   const settledWithBackgroundWork = yield* Queue.unbounded<void>();
+  const activeCommandChecks = yield* Queue.unbounded<boolean>();
+  const silentProgressChecks = yield* Queue.unbounded<boolean>();
   const instanceId = ProviderInstanceId.make("antigravity-wake-test");
   const threadId = ThreadId.make("thread-antigravity-wake");
   const selfInvocation = yield* resolveSelfInvocation();
@@ -1539,7 +1561,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                   });
                 }
                 yield* Deferred.succeed(steered, undefined);
-                yield* Deferred.await(releaseSteer);
+                if (options?.onSteerPrompt !== undefined) {
+                  yield* options.onSteerPrompt(steerAttempt, send);
+                } else {
+                  yield* Deferred.await(releaseSteer);
+                }
                 return { stopReason: "end_turn" as const };
               }
               if (options?.initialToolCalls !== undefined) {
@@ -1579,18 +1605,61 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     defaultModel: Effect.undefined,
     ...(profileDirectory === undefined ? {} : { profileDirectory }),
   };
-  const adapter =
+  const baseFlavor =
     options === undefined
+      ? undefined
+      : makeAntigravityAcpAdapterFlavor({
+          ...adapterOptions,
+          random: crypto,
+          fileSystem: yield* FileSystem.FileSystem,
+          path,
+          host: yield* ProviderHost.ProviderHost,
+        });
+  const baseHold = baseFlavor?.postSettleCommandHold;
+  const wrappedFlavor =
+    baseFlavor === undefined
+      ? undefined
+      : baseHold === undefined
+        ? baseFlavor
+        : {
+            ...baseFlavor,
+            postSettleCommandHold: {
+              ...baseHold,
+              ...(baseHold.hasActiveNativeCommands === undefined
+                ? {}
+                : {
+                    hasActiveNativeCommands: (input: {
+                      readonly sessionId: string;
+                      readonly toolCallIds: ReadonlyArray<string>;
+                    }) =>
+                      baseHold.hasActiveNativeCommands!(input).pipe(
+                        Effect.tap((active) => Queue.offer(activeCommandChecks, active)),
+                      ),
+                  }),
+              ...(baseHold.watchSilentProgress === undefined
+                ? {}
+                : {
+                    watchSilentProgress: (sessionId: string) =>
+                      baseHold.watchSilentProgress!(sessionId).pipe(
+                        Effect.map((watcher) => ({
+                          ...watcher,
+                          check: (input: { readonly ignoreToolCallIds: ReadonlyArray<string> }) =>
+                            watcher
+                              .check(input)
+                              .pipe(
+                                Effect.tap((active) => Queue.offer(silentProgressChecks, active)),
+                              ),
+                        })),
+                      ),
+                  }),
+            },
+          };
+  const adapter =
+    wrappedFlavor === undefined
       ? yield* makeAntigravityAdapterV2(adapterOptions)
       : yield* makeAcpAdapterV2({
           instanceId,
-          flavor: makeAntigravityAcpAdapterFlavor({
-            ...adapterOptions,
-            random: crypto,
-            fileSystem: yield* FileSystem.FileSystem,
-            path,
-            host: yield* ProviderHost.ProviderHost,
-          }),
+          flavor: wrappedFlavor,
           selfInvocation,
           ...(adapterOptions.continuationRequests === undefined
             ? {}
@@ -1684,8 +1753,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     usage,
     offers,
     scheduledFinalizes,
+    activeCommandChecks,
+    silentProgressChecks,
     send,
     startTurn,
+    events,
     until,
     throughTerminal: until((event) => event.type === "turn.terminal"),
     // The reply before end_turn closes when the prompt settles, held open or not.
@@ -2207,6 +2279,490 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const terminal = run.at(-1);
         assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
         assert.lengthOf(prompts, 1);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "wakes across more than 8 sequential background commands in a single turn when each wake makes tool progress",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-multi-wake-",
+        });
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const dbPath = path.join(conversations, "mock-session-1.db");
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          while (value >= 0x80) {
+            bytes.push((value & 0x7f) | 0x80);
+            value = Math.floor(value / 0x80);
+          }
+          return [...bytes, value];
+        };
+        const field = (number: number, value: string | Uint8Array) => {
+          const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+          return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+        };
+        const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+        const metadataFor = (id: string, name: string) =>
+          proto(field(4, proto(field(1, id), field(2, name))));
+
+        const writeSteps = (run: (db: NodeSqlite.DatabaseSync) => void) => {
+          const db = new NodeSqlite.DatabaseSync(dbPath);
+          try {
+            run(db);
+          } finally {
+            db.close();
+          }
+        };
+
+        let nextIdx = 1;
+        const stepIdByTool = new Map<string, number>();
+        writeSteps((db) => {
+          db.exec(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)",
+          );
+          const insert = db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          );
+          stepIdByTool.set("call_fetch", nextIdx);
+          insert.run(nextIdx++, 132, 2, metadataFor("call_fetch", "run_command"), null);
+          insert.run(nextIdx++, 15, 3, null, null);
+        });
+
+        const totalWakeRounds = 10;
+        const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
+        const { prompts, offers, startTurn, until, throughPromptSettled, throughHoldArmed } =
+          yield* openSessionWithRunningCommand(
+            { WaitMsBeforeAsync: 10000 },
+            undefined,
+            { agentVersion: "1.5.9", holdsFirstPrompt: false },
+            {
+              profileDirectory,
+              onSteerPrompt: (attempt, send) =>
+                Effect.gen(function* () {
+                  const finishedToolId = attempt === 1 ? "call_fetch" : `call_step_${attempt - 1}`;
+                  yield* send({
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: finishedToolId,
+                    kind: "execute",
+                    title: `step ${attempt - 1}`,
+                    status: "completed",
+                    rawOutput: { output: "ok", exit_code: 0 },
+                  });
+                  if (attempt < totalWakeRounds) {
+                    const nextToolId = `call_step_${attempt}`;
+                    writeSteps((db) => {
+                      const insert = db.prepare(
+                        "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+                      );
+                      stepIdByTool.set(nextToolId, nextIdx);
+                      insert.run(nextIdx++, 132, 2, metadataFor(nextToolId, "run_command"), null);
+                      insert.run(nextIdx++, 15, 3, null, null);
+                    });
+                    yield* send({
+                      sessionUpdate: "tool_call",
+                      toolCallId: nextToolId,
+                      kind: "execute",
+                      title: `step ${attempt}`,
+                      status: "in_progress",
+                      rawInput: { CommandLine: `echo step-${attempt}`, WaitMsBeforeAsync: 10000 },
+                    });
+                    yield* send({
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: `Waiting for step ${attempt}.` },
+                    });
+                  } else {
+                    yield* send({
+                      sessionUpdate: "agent_message_chunk",
+                      content: {
+                        type: "text",
+                        text: "All 10 sequential background commands completed.",
+                      },
+                    });
+                  }
+                  yield* send(usage);
+                }),
+            },
+          );
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        yield* throughHoldArmed;
+
+        for (let round = 1; round <= totalWakeRounds; round += 1) {
+          const runningToolId = round === 1 ? "call_fetch" : `call_step_${round - 1}`;
+          const runningIdx = stepIdByTool.get(runningToolId)!;
+          writeSteps((db) => {
+            db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(3, runningIdx);
+            const insert = db.prepare(
+              "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+            );
+            insert.run(nextIdx++, 101, 3, null, null);
+            insert.run(nextIdx++, 15, 3, null, null);
+          });
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust("2 seconds");
+          if (round < totalWakeRounds) {
+            yield* throughHoldArmed;
+          }
+        }
+
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.lengthOf(prompts, totalWakeRounds + 1);
+        assert.include(JSON.stringify(run), "All 10 sequential background commands completed.");
+        assert.lengthOf(offers, 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("still caps consecutive unproductive post-settle wakes at maxWakes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-agy-unproductive-wake-cap-",
+      });
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      const dbPath = path.join(conversations, "mock-session-1.db");
+      const varint = (value: number): number[] => {
+        const bytes: number[] = [];
+        while (value >= 0x80) {
+          bytes.push((value & 0x7f) | 0x80);
+          value = Math.floor(value / 0x80);
+        }
+        return [...bytes, value];
+      };
+      const field = (number: number, value: string | Uint8Array) => {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+        return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+      };
+      const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+      const metadataFor = (id: string, name: string) =>
+        proto(field(4, proto(field(1, id), field(2, name))));
+
+      const writeSteps = (run: (db: NodeSqlite.DatabaseSync) => void) => {
+        const db = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          run(db);
+        } finally {
+          db.close();
+        }
+      };
+
+      let nextIdx = 1;
+      writeSteps((db) => {
+        db.exec(
+          "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)",
+        );
+        const insert = db.prepare(
+          "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+        );
+        insert.run(nextIdx++, 132, 2, metadataFor("call_fetch", "run_command"), null);
+        insert.run(nextIdx++, 15, 3, null, null);
+      });
+
+      const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
+      const {
+        prompts,
+        scheduledFinalizes,
+        startTurn,
+        until,
+        throughPromptSettled,
+        throughHoldArmed,
+      } = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        { agentVersion: "1.5.9", holdsFirstPrompt: false },
+        {
+          profileDirectory,
+          onSteerPrompt: (_attempt, send) =>
+            Effect.gen(function* () {
+              // Unproductive wake: text only, no tool creation or status transition.
+              yield* send({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Still waiting..." },
+              });
+              yield* send(usage);
+            }),
+        },
+      );
+      yield* startTurn(1, false);
+      yield* throughPromptSettled;
+      yield* throughHoldArmed;
+
+      for (let round = 1; round <= 8; round += 1) {
+        writeSteps((db) => {
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          ).run(nextIdx++, 101, 3, null, null);
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust("2 seconds");
+        yield* throughHoldArmed;
+      }
+
+      // After 8 consecutive unproductive wakes, finishing the command reconciles and settles
+      // without sending a 9th wake.
+      writeSteps((db) => {
+        db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(3, 1);
+        db.prepare(
+          "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+        ).run(nextIdx++, 101, 3, null, null);
+      });
+      yield* TestClock.adjust("5 seconds");
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(yield* Queue.take(scheduledFinalizes), "3000 millis");
+      yield* TestClock.adjust("3 seconds");
+      const run = yield* until((event) => event.type === "turn.terminal");
+      const terminal = run.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      assert.lengthOf(prompts, 9, "initial prompt plus exactly 8 unproductive wake attempts");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps a silent long-running command held past 5 minutes while proven RUNNING in native DB, then wakes on completion",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-long-active-cmd-",
+        });
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const dbPath = path.join(conversations, "mock-session-1.db");
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          while (value >= 0x80) {
+            bytes.push((value & 0x7f) | 0x80);
+            value = Math.floor(value / 0x80);
+          }
+          return [...bytes, value];
+        };
+        const field = (number: number, value: string | Uint8Array) => {
+          const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+          return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+        };
+        const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+        const metadataFor = (id: string, name: string) =>
+          proto(field(4, proto(field(1, id), field(2, name))));
+
+        const writeSteps = (run: (db: NodeSqlite.DatabaseSync) => void) => {
+          const db = new NodeSqlite.DatabaseSync(dbPath);
+          try {
+            run(db);
+          } finally {
+            db.close();
+          }
+        };
+
+        writeSteps((db) => {
+          db.exec(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)",
+          );
+          const insert = db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          );
+          insert.run(1, 132, 2, metadataFor("call_fetch", "run_command"), null);
+          insert.run(2, 15, 3, null, null);
+        });
+
+        const {
+          command,
+          prompts,
+          steered,
+          releaseSteer,
+          usage,
+          offers,
+          activeCommandChecks,
+          silentProgressChecks,
+          send,
+          startTurn,
+          events,
+          until,
+          throughPromptSettled,
+          throughHoldArmed,
+        } = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.9", holdsFirstPrompt: false },
+          { profileDirectory },
+        );
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        yield* throughHoldArmed;
+
+        // Command stays silently RUNNING in native DB across the 5-minute hold boundary up to 8m.
+        yield* TestClock.adjust("4 minutes");
+        yield* TestClock.adjust("55 seconds");
+        yield* TestClock.adjust("5 seconds");
+        assert.isTrue(
+          yield* Queue.take(activeCommandChecks),
+          "expiry check must see the command still RUNNING in native DB",
+        );
+        yield* TestClock.adjust("3 minutes");
+        const intermediate = yield* Queue.clear(events);
+        assert.isFalse(
+          intermediate.some((event) => event.type === "turn.terminal"),
+          "command proven RUNNING in native DB must not finalize at the 5-minute silence timeout",
+        );
+        assert.lengthOf(prompts, 1);
+
+        // At minute 8, the long command finishes and agy wakes silently on the detached stream.
+        yield* Queue.clear(silentProgressChecks);
+        writeSteps((db) => {
+          db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(3, 1);
+          const insert = db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          );
+          insert.run(3, 101, 3, null, null);
+          insert.run(4, 15, 3, null, null);
+        });
+
+        yield* TestClock.adjust("5 seconds");
+        while (!(yield* Queue.take(silentProgressChecks))) {
+          // Wait until the post-completion silent-progress check resolves.
+        }
+        yield* TestClock.adjust("2 seconds");
+        yield* steered;
+        assert.lengthOf(prompts, 2);
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "Render exit: 0", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Bake and render finished after 8 minutes." },
+        });
+        yield* send(usage);
+        yield* releaseSteer;
+
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.include(JSON.stringify(run), "Bake and render finished after 8 minutes.");
+        assert.lengthOf(offers, 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "wakes instead of expiring when a silent command finishes right before the 5-minute silence boundary",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-boundary-wake-",
+        });
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const dbPath = path.join(conversations, "mock-session-1.db");
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          while (value >= 0x80) {
+            bytes.push((value & 0x7f) | 0x80);
+            value = Math.floor(value / 0x80);
+          }
+          return [...bytes, value];
+        };
+        const field = (number: number, value: string | Uint8Array) => {
+          const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+          return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+        };
+        const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+        const metadataFor = (id: string, name: string) =>
+          proto(field(4, proto(field(1, id), field(2, name))));
+
+        const writeSteps = (run: (db: NodeSqlite.DatabaseSync) => void) => {
+          const db = new NodeSqlite.DatabaseSync(dbPath);
+          try {
+            run(db);
+          } finally {
+            db.close();
+          }
+        };
+
+        writeSteps((db) => {
+          db.exec(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)",
+          );
+          const insert = db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          );
+          insert.run(1, 132, 2, metadataFor("call_fetch", "run_command"), null);
+          insert.run(2, 15, 3, null, null);
+        });
+
+        const {
+          command,
+          prompts,
+          steered,
+          releaseSteer,
+          usage,
+          silentProgressChecks,
+          send,
+          startTurn,
+          until,
+          throughPromptSettled,
+          throughHoldArmed,
+        } = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.9", holdsFirstPrompt: false },
+          { profileDirectory },
+        );
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        yield* throughHoldArmed;
+
+        // Advance right up to 4m55s while still RUNNING, then complete right before 5m00s.
+        yield* TestClock.adjust("4 minutes");
+        yield* TestClock.adjust("55 seconds");
+        yield* Queue.clear(silentProgressChecks);
+        writeSteps((db) => {
+          db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(3, 1);
+          const insert = db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          );
+          insert.run(3, 101, 3, null, null);
+          insert.run(4, 15, 3, null, null);
+        });
+
+        // Crossing 5m00s must detect the silent activity and enter the 2s wake grace, not expire.
+        yield* TestClock.adjust("5 seconds");
+        while (!(yield* Queue.take(silentProgressChecks))) {
+          // Wait until the 5m00s boundary check observes silent activity.
+        }
+        yield* TestClock.adjust("2 seconds");
+        yield* steered;
+        assert.lengthOf(prompts, 2);
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "Done right at boundary.", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Recovered at the 5-minute boundary." },
+        });
+        yield* send(usage);
+        yield* releaseSteer;
+
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.include(JSON.stringify(run), "Recovered at the 5-minute boundary.");
       }).pipe(Effect.provide(layerSession)),
   );
 

@@ -79,7 +79,14 @@ describe("portableConfigSync", () => {
           },
         },
       },
-      cloudSpeechCredentials: { openai: "sk-proj-should-never-export", xai: "", openrouter: "" },
+      textGenerators: {
+        tg_secret: {
+          kind: "openaiCompatible",
+          baseUrl: "https://api.example.com/v1",
+          apiKey: "sk-proj-should-never-export",
+          enabled: true,
+        },
+      },
     };
 
     const snapshot = extractPortableSettingsSnapshot(encodedSettings);
@@ -88,7 +95,7 @@ describe("portableConfigSync", () => {
     expect(serialized).not.toContain("sk-proj-");
     expect(serialized).not.toContain("codex.exe");
     expect(serialized).not.toContain("user:pass@");
-    expect(serialized).not.toContain("cloudSpeechCredentials");
+    expect(serialized).not.toContain("textGenerators");
     expect(snapshot.strippedFieldCount).toBeGreaterThanOrEqual(4);
 
     const fable = snapshot.providers.find((p) => p.sourceInstanceId === "fable_src");
@@ -377,7 +384,6 @@ describe("portableConfigSync", () => {
       language: "zh-CN",
       chatWidth: "wide",
       sendShortcut: "mod-enter",
-      voiceMicrophones: [{ id: "hw-1", label: "USB Mic" }],
       browserProfiles: [{ id: "work", name: "Work" }],
       onboardingCompletedAt: "2026-12-01T00:00:00.000Z",
     });

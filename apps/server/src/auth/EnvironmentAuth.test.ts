@@ -21,7 +21,6 @@ import * as PairingGrantStore from "./PairingGrantStore.ts";
 
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const TEST_SERVER_PORT = 13_773;
 
@@ -40,7 +39,6 @@ const layerServerConfig = (overrides?: Partial<ServerConfig.ServerConfig["Servic
 
 const layerEnvironmentAuth = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) =>
   EnvironmentAuth.layer.pipe(
-    Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerEnvironment.layerIdentity),
@@ -927,12 +925,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             consume: (credential, input) =>
               pairingLinks.consume(credential, input).pipe(Effect.tap(() => afterSpend)),
           }),
-          Effect.provide(
-            Layer.merge(
-              ManagedPolicy.layerTest(),
-              ServerSecretStore.layer.pipe(Layer.provideMerge(layerServerConfig())),
-            ),
-          ),
+          Effect.provide(ServerSecretStore.layer.pipe(Layer.provideMerge(layerServerConfig()))),
         );
         const owner = yield* serverAuth.issueSession();
         const succeeded = { onFailure: () => false, onSuccess: () => true };

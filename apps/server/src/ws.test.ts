@@ -12,9 +12,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
-  type ManagedPolicySummary,
-  type WorkflowRun,
-  type WorkflowStep,
   AuthSessionId,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
@@ -83,7 +80,6 @@ import * as AcpRegistryRuntimeCoordinator from "@cobyte/provider-acp-registry/se
 import * as AcpRegistrySupport from "@cobyte/provider-acp-registry/server/AcpRegistrySupport";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
-import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -138,11 +134,7 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
-import * as Workflows from "./workflows/Workflows.ts";
-import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
-import * as FeedbackStore from "./feedback/FeedbackStore.ts";
-import * as GuestShareService from "./guest/GuestShareService.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -173,17 +165,14 @@ import * as FamilyCollaborationOverviewService from "./orchestration-v2/FamilyCo
 import * as SubtaskEscalationService from "./orchestration-v2/SubtaskEscalationService.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
-import * as TriageService from "./triage/TriageService.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
-import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@cobyte/shared/usageLimits";
 import * as FeatureFlags from "@cobyte/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
-import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
@@ -839,10 +828,8 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
-  Layer.mock(SecretCheck.SecretCheck)({}),
   Layer.mock(WorkspacePaths.WorkspacePaths)({}),
   Layer.mock(TraceDiagnostics.TraceDiagnostics)({}),
-  Layer.mock(TriageService.TriageService)({}),
   Layer.mock(TextGenerators.TextGenerators)({}),
   Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
   Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
@@ -851,7 +838,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AnalyticsService.AnalyticsService)({}),
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({ managedDirectory: "/unused" }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
@@ -898,12 +884,8 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
-  Workflows.layerDisabled,
-  Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
-  Layer.mock(FeedbackStore.FeedbackStore)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
-  Layer.mock(GuestShareService.GuestShareService)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),
   Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
   Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
@@ -941,9 +923,7 @@ const layerConfigSources = Layer.mergeAll(
   Keybindings.layer,
   AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   WorkspacePreviewRevisions.layer,
-  ServerSettings.layer.pipe(
-    Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
-  ),
+  ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer)),
 ).pipe(
   Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
   Layer.provideMerge(
@@ -984,7 +964,6 @@ it.live.each([
           markDisconnected: () => Effect.void,
           awaitInvalidation: () => Effect.never,
         }),
-        Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: process.cwd(),
         }),
@@ -1184,7 +1163,6 @@ it.effect.each([
               method: "browser-session-cookie",
               scopes: [],
             },
-            {},
             yield* ServerBrowser.ServerBrowser,
             () => Effect.void,
             { secretReferences: true },
@@ -1339,7 +1317,6 @@ it.effect("access changes made while the snapshot loads reach the client after i
             method: "browser-session-cookie",
             scopes: [],
           },
-          {},
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
           { secretReferences: true },
@@ -1557,7 +1534,6 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
             method: "browser-session-cookie",
             scopes: [],
           },
-          {},
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
           { secretReferences: true },
@@ -1919,7 +1895,6 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
             method: "browser-session-cookie",
             scopes: [],
           },
-          {},
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
           { secretReferences: true },
@@ -2000,7 +1975,6 @@ it.effect(
                 method: "browser-session-cookie",
                 scopes: [...scopes],
               },
-              {},
               browser,
               () => Effect.void,
               { secretReferences: true },
@@ -2091,7 +2065,6 @@ it.effect(
                 method: "browser-session-cookie",
                 scopes: [...scopes],
               },
-              {},
               browser,
               () => Effect.void,
               { secretReferences: true },
@@ -2177,7 +2150,6 @@ it.effect("a git action that fails partway still refreshes the repository status
             method: "browser-session-cookie",
             scopes: [AuthSourceControlWriteScope],
           },
-          {},
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
           { secretReferences: true },
@@ -2258,7 +2230,6 @@ it.effect("a publish whose push fails still refreshes the new remote", () =>
             method: "browser-session-cookie",
             scopes: [AuthSourceControlWriteScope],
           },
-          {},
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
           { secretReferences: true },
@@ -2850,7 +2821,6 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
             method: "browser-session-cookie",
             scopes: [],
           },
-          {},
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
           { secretReferences: true },
@@ -2914,104 +2884,6 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
   ),
 );
 
-const workflowTags = [
-  WS_METHODS.workflowsGet,
-  WS_METHODS.workflowsAnswer,
-  WS_METHODS.workflowsResume,
-  WS_METHODS.workflowsCancel,
-] as const;
-const workflowRpcs = WsRpcGroup.omit(
-  ...[...WsRpcGroup.requests.keys()].filter(
-    (
-      tag,
-    ): tag is Exclude<
-      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
-      (typeof workflowTags)[number]
-    > => !(workflowTags as ReadonlyArray<string>).includes(tag),
-  ),
-);
-const workflowRun: WorkflowRun = {
-  runId: "run-1",
-  workflow: "release",
-  version: 1,
-  title: "Release 1.2",
-  status: "paused",
-  detail: "build failed: exit 1",
-  result: null,
-  pauses: 1,
-  retired: false,
-  resumesAt: null,
-  parentRunId: null,
-  parentStep: null,
-  startedAt: "2026-11-01T00:00:00.000Z",
-  updatedAt: "2026-11-01T00:01:00.000Z",
-  endedAt: null,
-};
-const workflowStep: WorkflowStep = {
-  name: "build",
-  kind: "step",
-  status: "failed",
-  attempts: 2,
-  detail: "exit 1",
-  threadId: null,
-  environmentId: null,
-  result: null,
-  said: null,
-  startedAt: "2026-11-01T00:00:10.000Z",
-  endedAt: "2026-11-01T00:01:00.000Z",
-};
-
-/** A client for the workflow RPCs whose session holds `scopes`; `calls` records what reached the service. */
-const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
-  scopes: ReadonlyArray<AuthEnvironmentScope>,
-  calls: Array<unknown>,
-) {
-  const services = Layer.mergeAll(
-    layerUnusedConfigRpcServices,
-    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
-    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-    Layer.mock(EnvironmentAuth.EnvironmentAuth)({
-      // Another client's session beside this one: the answer names only the one that sent it.
-      listClientSessions: () =>
-        Effect.succeed([
-          { current: false, client: { label: "Desktop", deviceType: "desktop" } },
-          { current: true, client: { label: "Pixel 9", deviceType: "mobile" } },
-        ] as never),
-    }),
-    Layer.mock(Workflows.Workflows)({
-      get: (runId) =>
-        runId === workflowRun.runId
-          ? Effect.succeed({ run: workflowRun, steps: [workflowStep], references: [] })
-          : Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId })),
-      answer: (runId, name, value, answeredBy) =>
-        Effect.sync(() => calls.push({ answer: [runId, name], value, answeredBy })),
-      resume: (runId) => Effect.sync(() => calls.push({ resume: runId })),
-      cancel: (runId, reason) => Effect.sync(() => calls.push({ cancel: runId, reason })),
-    }),
-  );
-  return yield* RpcTest.makeClient(workflowRpcs).pipe(
-    Effect.provide(
-      layerWsRpc(
-        {
-          sessionId: AuthSessionId.make("workflow-test"),
-          subject: "workflow-test",
-          method: "browser-session-cookie",
-          scopes: [...scopes],
-        },
-        {},
-        yield* ServerBrowser.ServerBrowser,
-        () => Effect.void,
-        { secretReferences: true },
-      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
-    ),
-  );
-});
 const layerWorkflowRpcTest = Layer.mergeAll(
   Layer.fresh(layerConfigSources),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
@@ -3023,7 +2895,6 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
   calls: Array<string>,
   options: {
     readonly nativeSessions?: { readonly canList: boolean };
-    readonly managedPolicy?: ManagedPolicySummary;
   },
 ) {
   const scopes = [AuthOrchestrationReadScope, AuthProvidersManageScope];
@@ -3042,7 +2913,7 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
     Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
-    ServerSettings.layerTest({}, options.managedPolicy),
+    ServerSettings.layerTest(),
     Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
       prepare: ({ agentId }) =>
         Effect.sync(() => calls.push(`prepare:${agentId}`)).pipe(
@@ -3072,7 +2943,6 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
           method: "browser-session-cookie",
           scopes,
         },
-        {},
         yield* ServerBrowser.ServerBrowser,
         () => Effect.void,
         { secretReferences: true },
@@ -3100,110 +2970,4 @@ it.effect("listing ACP sessions reaches only an agent that advertises listing", 
     yield* probed[WS_METHODS.serverListAcpRegistrySessions](input);
     assert.deepEqual(calls, ["listSessions"]);
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
-);
-
-it.effect("preparing an ACP Registry agent follows the policy's allowed providers", () =>
-  Effect.gen(function* () {
-    const calls: Array<string> = [];
-    const policy = (...allowedDrivers: ReadonlyArray<string>): ManagedPolicySummary => ({
-      organization: "Example Corp",
-      lockedSettings: [],
-      limits: {
-        providers: {
-          allowedDrivers: [
-            ProviderDriverKind.make("codex"),
-            ...allowedDrivers.map((driver) => ProviderDriverKind.make(driver)),
-          ],
-          lockedInstanceFields: {},
-        },
-      },
-    });
-
-    const excluded = yield* makeAcpRegistryClient(calls, { managedPolicy: policy() });
-    const refused = yield* excluded[WS_METHODS.serverPrepareAcpRegistryAgent]({
-      agentId: "example-agent",
-    }).pipe(Effect.flip);
-    assert.strictEqual(
-      refused._tag === "AcpRegistryOperationError" ? refused.message : refused._tag,
-      "Example Corp's policy does not allow the ACP Registry provider.",
-    );
-    assert.deepEqual(calls, []);
-
-    const included = yield* makeAcpRegistryClient(calls, {
-      managedPolicy: policy("acpRegistry"),
-    });
-    yield* included[WS_METHODS.serverPrepareAcpRegistryAgent]({ agentId: "example-agent" });
-    const unmanaged = yield* makeAcpRegistryClient(calls, {});
-    yield* unmanaged[WS_METHODS.serverPrepareAcpRegistryAgent]({ agentId: "example-agent" });
-    assert.deepEqual(calls, ["prepare:example-agent", "prepare:example-agent"]);
-  }).pipe(Effect.provide(layerWorkflowRpcTest)),
-);
-
-it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to the service", () =>
-  Effect.gen(function* () {
-    const calls: Array<unknown> = [];
-    const client = yield* makeWorkflowClient(
-      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
-      calls,
-    );
-
-    assert.deepEqual(yield* client[WS_METHODS.workflowsGet]({ runId: "run-1" }), {
-      run: workflowRun,
-      steps: [workflowStep],
-      references: [],
-    });
-    const missing = yield* client[WS_METHODS.workflowsGet]({ runId: "gone" }).pipe(Effect.flip);
-    assert.deepEqual(
-      [missing._tag, missing.message],
-      ["WorkflowRequestError", "Workflow run gone was not found."],
-    );
-
-    yield* client[WS_METHODS.workflowsAnswer]({
-      runId: "run-1",
-      name: "approve",
-      choice: "yes",
-      reason: "Looks good",
-    });
-    yield* client[WS_METHODS.workflowsAnswer]({ runId: "run-1", name: "approve", choice: "no" });
-    yield* client[WS_METHODS.workflowsResume]({ runId: "run-1" });
-    yield* client[WS_METHODS.workflowsCancel]({ runId: "run-1" });
-    yield* client[WS_METHODS.workflowsCancel]({ runId: "run-1", reason: "Wrong branch" });
-
-    assert.deepEqual(calls, [
-      {
-        answer: ["run-1", "approve"],
-        value: { choice: "yes", reason: "Looks good" },
-        answeredBy: { label: "Pixel 9", sessionId: "workflow-test" },
-      },
-      {
-        answer: ["run-1", "approve"],
-        value: { choice: "no" },
-        answeredBy: { label: "Pixel 9", sessionId: "workflow-test" },
-      },
-      { resume: "run-1" },
-      { cancel: "run-1", reason: undefined },
-      { cancel: "run-1", reason: "Wrong branch" },
-    ]);
-  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
-);
-
-it.effect("a session that can only read sees a workflow run but cannot steer it", () =>
-  Effect.gen(function* () {
-    const calls: Array<unknown> = [];
-    const client = yield* makeWorkflowClient([AuthOrchestrationReadScope], calls);
-
-    assert.equal((yield* client[WS_METHODS.workflowsGet]({ runId: "run-1" })).run.runId, "run-1");
-    const refused = yield* Effect.all([
-      client[WS_METHODS.workflowsAnswer]({ runId: "run-1", name: "approve", choice: "yes" }).pipe(
-        Effect.flip,
-      ),
-      client[WS_METHODS.workflowsResume]({ runId: "run-1" }).pipe(Effect.flip),
-      client[WS_METHODS.workflowsCancel]({ runId: "run-1" }).pipe(Effect.flip),
-    ]);
-    assert.deepEqual(
-      refused.map((error) => error._tag),
-      Array.from({ length: 3 }, () => "EnvironmentAuthorizationError"),
-    );
-    assert.deepEqual(calls, []);
-  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

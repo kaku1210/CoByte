@@ -8,10 +8,6 @@
       "types": "./src/desktopShutdown.ts",
       "import": "./src/desktopShutdown.ts"
     },
-    "./usageEstimates": {
-      "types": "./src/usageEstimates.ts",
-      "import": "./src/usageEstimates.ts"
-    },
     "./uiLanguage": {
       "types": "./src/uiLanguage.ts",
       "import": "./src/uiLanguage.ts"
@@ -348,10 +344,6 @@
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"
     },
-    "./triagePrompt": {
-      "types": "./src/triagePrompt.ts",
-      "import": "./src/triagePrompt.ts"
-    },
     "./pullRequestComposerTrigger": {
       "types": "./src/pullRequestComposerTrigger.ts",
       "import": "./src/pullRequestComposerTrigger.ts"
@@ -435,10 +427,6 @@
     "./AgentScope": {
       "types": "./src/AgentScope.ts",
       "import": "./src/AgentScope.ts"
-    },
-    "./managedPolicyFile": {
-      "types": "./src/managedPolicyFile.ts",
-      "import": "./src/managedPolicyFile.ts"
     },
     "./FeatureFlags": {
       "types": "./src/FeatureFlags.ts",
@@ -676,10 +664,6 @@
       "types": "./src/cloneUrl.ts",
       "import": "./src/cloneUrl.ts"
     },
-    "./speech": {
-      "types": "./src/speech.ts",
-      "import": "./src/speech.ts"
-    },
     "./i18n/messages": {
       "types": "./src/i18n/messages.ts",
       "default": "./src/i18n/messages.ts"
@@ -699,14 +683,6 @@
     "./usageLimitsCopy": {
       "types": "./src/usageLimitsCopy.ts",
       "import": "./src/usageLimitsCopy.ts"
-    },
-    "./usageFormatCopy": {
-      "types": "./src/usageFormatCopy.ts",
-      "import": "./src/usageFormatCopy.ts"
-    },
-    "./speechCopy": {
-      "types": "./src/speechCopy.ts",
-      "import": "./src/speechCopy.ts"
     },
     "./threadLinksCopy": {
       "types": "./src/threadLinksCopy.ts",
@@ -766,7 +742,6 @@
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "effect": "catalog:",
-    "ffi-rs": "1.3.2",
     "get-east-asian-width": "^1.6.0",
     "gt-i18n": "1.0.40",
     "hast-util-sanitize": "^5.0.2",

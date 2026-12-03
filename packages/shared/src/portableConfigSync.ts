@@ -207,7 +207,6 @@ const PORTABLE_SCALAR_SETTINGS_KEYS = [
   "nextPromptSuggestionModelSelection",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
-  "speechPostProcessingModelSelection",
   "nextPromptSuggestionsEnabled",
   "promptSuggestionsEnabled",
   "reviewGuidesEnabled",
@@ -247,10 +246,6 @@ const PORTABLE_SCALAR_SETTINGS_KEYS = [
   "continueThreadsAfterServerUpdate",
   "enableProviderUpdateChecks",
   "usageHistoryRetentionDays",
-  "speechModelId",
-  "speechAcceleration",
-  "speechModelUnloadTimeout",
-  "speechProjectCustomWords",
 ] as const;
 
 const PORTABLE_CLIENT_SETTINGS_KEYS = [
@@ -310,15 +305,6 @@ const PORTABLE_CLIENT_SETTINGS_KEYS = [
   "browserLinkTarget",
   "browserSearchEngine",
   "browserAutoShowFloatingPreview",
-  "voiceShortcutMode",
-  "speechLanguage",
-  "speechTranslateToEnglish",
-  "speechCustomWords",
-  "speechSilenceFiltering",
-  "speechStreaming",
-  "speechRemoveFillerWords",
-  "speechPostProcessingPrompt",
-  "speechCorrectionWord",
   "snapShotEnabled",
   "snapShotIncludeAccessibility",
   "snapShotShortcut",
@@ -477,7 +463,6 @@ function collectProviderReferences(
     "nextPromptSuggestionModelSelection",
     "sourceControlWriterModelSelection",
     "reviewGuideModelSelection",
-    "speechPostProcessingModelSelection",
   ] as const;
   for (const key of singleSelections) {
     const sel = settings[key] as { readonly instanceId?: unknown } | null | undefined;
@@ -1143,8 +1128,7 @@ export function materializeImportedSettings(input: {
       key === "fallbackModelSelection" ||
       key === "nextPromptSuggestionModelSelection" ||
       key === "sourceControlWriterModelSelection" ||
-      key === "reviewGuideModelSelection" ||
-      key === "speechPostProcessingModelSelection"
+      key === "reviewGuideModelSelection"
     ) {
       const rewritten = rewriteModelSelection(raw, instanceIdMap);
       if (rewritten !== undefined) {

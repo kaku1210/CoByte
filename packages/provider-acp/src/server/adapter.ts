@@ -753,6 +753,10 @@ export interface AcpAdapterV2Flavor {
         readonly status: "completed" | "failed";
       }>
     >;
+    readonly hasActiveNativeCommands?: (input: {
+      readonly sessionId: string;
+      readonly toolCallIds: ReadonlyArray<string>;
+    }) => Effect.Effect<boolean>;
     readonly watchSilentProgress?: (sessionId: string) => Effect.Effect<{
       readonly check: (input: {
         readonly ignoreToolCallIds: ReadonlyArray<string>;
@@ -762,6 +766,7 @@ export interface AcpAdapterV2Flavor {
     readonly wakePrompt?: string;
     readonly wakeGrace?: Duration.Input;
     readonly maxWakes?: number;
+    readonly maxTotalWakes?: number;
   };
   readonly isProviderWakeNotification?: (
     notification: EffectAcpSchema.SessionNotification,
@@ -1884,12 +1889,15 @@ interface ActiveAcpTurn {
   backgroundFinalizeGeneration: number;
   postSettleHoldGeneration: number;
   postSettleWakeAttempts: number;
+  postSettleTotalWakeAttempts: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
   /** The agent's own id for this turn's prompt, from `forkFromTurn.nativeTurnId`. */
   nativePromptId: string | undefined;
   /** Clock millis of the prompt's last progress, for `promptInactivityTimeout`. */
   lastProgressAt: number;
+  /** Clock millis of the last local command-log tail chunk; extends hold expiry without acknowledging ACP. */
+  lastCommandOutputAt: number;
   inactivityWatchdog: Fiber.Fiber<void> | undefined;
   /** Optional native active-wait probe (e.g. active `schedule` timer) to pause inactivity timeout. */
   checkNativeActiveWait: (() => Effect.Effect<boolean>) | undefined;
@@ -2040,7 +2048,7 @@ function acpPostSettleMonitorPromptShouldSuppress(
   return mutation?.status === "running";
 }
 
-export function acpCompletedTurnShouldTerminalizeTool(
+function acpCompletedTurnShouldTerminalizeTool(
   tool: AcpToolCallState & { readonly backgroundCommandTaskId?: string },
   flavor: Pick<AcpAdapterV2Flavor, "extractBackgroundTaskId" | "extractSubagentUpdate">,
 ): boolean {
@@ -5467,14 +5475,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 sessionId: context.nativeThreadId,
                 toolCallId: toolCall.toolCallId,
                 stop,
-                onChunk: (chunk) =>
-                  emitProviderEvent({
+                onChunk: Effect.fnUntraced(function* (chunk) {
+                  context.lastCommandOutputAt = yield* Clock.currentTimeMillis;
+                  yield* emitProviderEvent({
                     type: "command_output.delta",
                     driver,
                     threadId: context.input.threadId,
                     itemId: turnItemId,
                     chunk,
-                  }),
+                  });
+                }),
               })
               .pipe(Effect.ignoreCause, Effect.forkIn(sessionScope));
             commandOutputTails.set(nativeItemId, { fiber: tailFiber, stop });
@@ -6863,7 +6873,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const parsed = parseSessionUpdateEvent(notification);
               for (const event of parsed.events) {
                 if (event._tag === "ToolCallUpdated") {
+                  const previousTool = context.tools.get(event.toolCall.toolCallId);
+                  const previousStatus =
+                    previousTool === undefined ? undefined : toolStatus(previousTool.status);
                   yield* emitTool(context, event.toolCall, undefined, event.rawPayload);
+                  const updatedTool = context.tools.get(event.toolCall.toolCallId);
+                  const updatedStatus =
+                    updatedTool === undefined ? undefined : toolStatus(updatedTool.status);
+                  if (
+                    previousTool === undefined ||
+                    (updatedStatus !== undefined && updatedStatus !== previousStatus)
+                  ) {
+                    context.postSettleWakeAttempts = 0;
+                  }
                 } else if (event._tag === "PlanUpdated") {
                   yield* emitPlan(context, event.payload, update.sessionUpdate !== "plan");
                 } else if (event._tag === "NoticeReceived") {
@@ -9441,8 +9463,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               : Math.max(1_000, Duration.toMillis(hold.reconcileInterval ?? "20 seconds"));
             const wakeGraceMillis = Math.max(0, Duration.toMillis(hold.wakeGrace ?? "2 seconds"));
             const maxWakes = Math.max(1, hold.maxWakes ?? 8);
+            const maxTotalWakes = Math.max(
+              maxWakes,
+              hold.maxTotalWakes ?? Math.max(maxWakes * 8, 64),
+            );
             const isRunningCommand = (tool: AcpToolCallState) =>
               toolStatus(tool.status) === "running" && hold.isCommand(tool);
+            const canSendPostSettleWake = () =>
+              context.promptSettled &&
+              hold.wakePrompt !== undefined &&
+              steersWithPrompt &&
+              context.postSettleWakeAttempts < maxWakes &&
+              context.postSettleTotalWakeAttempts < maxTotalWakes;
             const hasInFlightWirePrompt = () =>
               !context.promptSettled ||
               [...context.openPrompts.values()].some((entry) => entry.settled === null);
@@ -9475,16 +9507,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     Effect.orElseSucceed(() => undefined),
                   );
             if (!holdStillCurrent()) return;
-            let quietSince = yield* Clock.currentTimeMillis;
-            let lastReconcileAt = quietSince;
+            let acpQuietSince = yield* Clock.currentTimeMillis;
+            let holdQuietSince = acpQuietSince;
+            let lastReconcileAt = acpQuietSince;
             let baselineProgressAt = context.lastProgressAt;
             let stalledSince: number | undefined;
             // Armed even without a command yet: a pending reply or timer can still need waking.
             yield* Effect.gen(function* () {
               while (holdStillCurrent()) {
-                quietSince = Math.max(quietSince, context.lastProgressAt);
+                acpQuietSince = Math.max(acpQuietSince, context.lastProgressAt);
+                holdQuietSince = Math.max(
+                  holdQuietSince,
+                  acpQuietSince,
+                  context.lastCommandOutputAt,
+                );
                 const now = yield* Clock.currentTimeMillis;
-                const remaining = quietSince + timeoutMillis - now;
+                const remaining = holdQuietSince + timeoutMillis - now;
                 if (remaining > 0) {
                   if (reconcileIntervalMillis !== undefined) {
                     if (context.lastProgressAt > baselineProgressAt) {
@@ -9510,7 +9548,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     const nextCheckAt =
                       stalledSince !== undefined
                         ? stalledSince + wakeGraceMillis
-                        : Math.max(quietSince, lastReconcileAt) + reconcileIntervalMillis;
+                        : Math.max(acpQuietSince, lastReconcileAt) + reconcileIntervalMillis;
                     const untilCheck = nextCheckAt - now;
                     if (untilCheck > 0) {
                       yield* Effect.sleep(Duration.millis(Math.min(remaining, untilCheck)));
@@ -9572,15 +9610,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       continue;
                     }
                     stalledSince = undefined;
-                    if (
-                      context.promptSettled &&
-                      hasSilentActivity &&
-                      hold.wakePrompt !== undefined &&
-                      steersWithPrompt &&
-                      context.postSettleWakeAttempts < maxWakes
-                    ) {
-                      const wakePrompt = hold.wakePrompt;
+                    if (hasSilentActivity && canSendPostSettleWake()) {
+                      const wakePrompt = hold.wakePrompt!;
                       const wakeAttempt = context.postSettleWakeAttempts + 1;
+                      const totalWakeAttempt = context.postSettleTotalWakeAttempts + 1;
                       const woken = yield* steerWithPrompt(
                         {
                           threadId: context.input.threadId,
@@ -9601,6 +9634,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             threadId: context.input.threadId,
                             sessionId: context.nativeThreadId,
                             attempt: wakeAttempt,
+                            totalAttempt: totalWakeAttempt,
                           }),
                         ),
                         Effect.as(true),
@@ -9610,12 +9644,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             threadId: context.input.threadId,
                             sessionId: context.nativeThreadId,
                             attempt: wakeAttempt,
+                            totalAttempt: totalWakeAttempt,
                             cause: Cause.pretty(cause),
                           }).pipe(Effect.as(false)),
                         ),
                       );
                       if (woken) return;
                       if (!holdStillCurrent()) return;
+                      continue;
                     }
                     if (finished.length > 0 && holdStillCurrent()) {
                       yield* runtimeCallbackPermit.withPermit(
@@ -9644,6 +9680,50 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   continue;
                 }
                 if (yield* canExpireSilentCommandHold) {
+                  // Re-check native DB before finalizing at the silence boundary so a command
+                  // finishing right before timeout wakes instead of settling, and a proven-active
+                  // long-running command keeps waiting.
+                  if (silentWatcher !== undefined && canSendPostSettleWake()) {
+                    const hasSilentActivity = yield* silentWatcher
+                      .check({ ignoreToolCallIds: [...context.tools.keys()] })
+                      .pipe(
+                        Effect.timeoutOption(PROMPT_OUTCOME_CHECK_TIMEOUT),
+                        Effect.map((result) => Option.getOrElse(result, () => false)),
+                        Effect.orElseSucceed(() => false),
+                      );
+                    if (!holdStillCurrent()) return;
+                    if (hasSilentActivity) {
+                      const wakeCheckAt = yield* Clock.currentTimeMillis;
+                      holdQuietSince = wakeCheckAt;
+                      lastReconcileAt = wakeCheckAt;
+                      stalledSince = wakeCheckAt;
+                      continue;
+                    }
+                  }
+                  if (hold.hasActiveNativeCommands !== undefined) {
+                    const runningToolIds = [...context.tools.values()]
+                      .filter(isRunningCommand)
+                      .map((tool) => tool.toolCallId);
+                    if (runningToolIds.length > 0) {
+                      const nativeActive = yield* hold
+                        .hasActiveNativeCommands({
+                          sessionId: context.nativeThreadId,
+                          toolCallIds: runningToolIds,
+                        })
+                        .pipe(
+                          Effect.timeoutOption(PROMPT_OUTCOME_CHECK_TIMEOUT),
+                          Effect.map((result) => Option.getOrElse(result, () => false)),
+                          Effect.orElseSucceed(() => false),
+                        );
+                      if (!holdStillCurrent()) return;
+                      if (nativeActive) {
+                        const extendedAt = yield* Clock.currentTimeMillis;
+                        holdQuietSince = extendedAt;
+                        lastReconcileAt = extendedAt;
+                        continue;
+                      }
+                    }
+                  }
                   if (hasInFlightWirePrompt()) {
                     const outcome = yield* runtimeTransitionPermit.withPermit(
                       Effect.gen(function* () {
@@ -9698,7 +9778,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                 }
                 // Something else still holds the turn; count silence again once it clears.
-                quietSince = yield* Clock.currentTimeMillis;
+                holdQuietSince = yield* Clock.currentTimeMillis;
               }
             }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
           },
@@ -10710,9 +10790,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               backgroundFinalizeGeneration: 0,
               postSettleHoldGeneration: 0,
               postSettleWakeAttempts: 0,
+              postSettleTotalWakeAttempts: 0,
               replyOpen: false,
               nativePromptId: undefined,
               lastProgressAt: 0,
+              lastCommandOutputAt: 0,
               inactivityWatchdog: undefined,
               checkNativeActiveWait: undefined,
             };
@@ -11062,8 +11144,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.postSettleHoldGeneration += 1;
                   if (steerOptions?.isPostSettleWake === true) {
                     context.postSettleWakeAttempts += 1;
+                    context.postSettleTotalWakeAttempts += 1;
                   } else {
                     context.postSettleWakeAttempts = 0;
+                    context.postSettleTotalWakeAttempts = 0;
                   }
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   context.lastProgressAt = context.promptSentAt;

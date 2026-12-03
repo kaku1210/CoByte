@@ -4,7 +4,6 @@ import {
   MoonIcon,
   PaintbrushIcon,
   PenLineIcon,
-  PlusIcon,
   SunIcon,
   Trash2Icon,
   UploadIcon,
@@ -40,7 +39,6 @@ import {
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
-import { ThemeImportDialog } from "./ThemeImportDialog";
 import { useSearchableSetting } from "./settingsSearch";
 import { useThemeEditorStore } from "./themeEditorStore";
 import {
@@ -562,9 +560,6 @@ export function ThemeLibrary({
   setAppearanceMode,
   customThemes,
   initialAppearance,
-  refreshTheme,
-  isImportOpen,
-  onImportOpenChange,
   themeHalves,
   setThemeHalf,
 }: {
@@ -574,9 +569,6 @@ export function ThemeLibrary({
   setAppearanceMode: (mode: ThemeMode) => boolean;
   customThemes: ReadonlyArray<ThemeDefinition>;
   initialAppearance: ThemeAppearance;
-  refreshTheme: () => void;
-  isImportOpen: boolean;
-  onImportOpenChange: (open: boolean) => void;
   themeHalves: ThemeHalves | null;
   setThemeHalf: (appearance: ThemeAppearance, themeId: string | null) => boolean;
 }) {
@@ -918,62 +910,9 @@ export function ThemeLibrary({
             <PaintbrushIcon />
             <T>Create theme</T>
           </Button>
-          <Button size="xs" variant="outline" onClick={() => onImportOpenChange(true)}>
-            <PlusIcon />
-            <T>Add theme</T>
-          </Button>
         </div>
       </div>
       {renderPairGrid()}
-      <ThemeImportDialog
-        onImportedMany={(importedThemes, { updated }) => {
-          if (updated) refreshTheme();
-          const title = updated
-            ? gt("{count, plural, =1 {{label} updated} other {{count} themes updated}}", {
-                count: importedThemes.length,
-                label: importedThemes[0]!.label,
-              })
-            : gt("{count, plural, =1 {{label} added} other {{count} themes added}}", {
-                count: importedThemes.length,
-                label: importedThemes[0]!.label,
-              });
-          toastManager.add(
-            stackedThreadToast({
-              type: "success",
-              title,
-              description: importedThemes.map((imported) => imported.label).join(", "),
-            }),
-          );
-        }}
-        onImported={(importedTheme) => {
-          const modes = getThemeModes(importedTheme);
-          if (modes.length === 1) {
-            assignHalf(modes[0]!, importedTheme.id);
-            toastManager.add(
-              stackedThreadToast({
-                type: "success",
-                title: gt("{label} added", { label: importedTheme.label }),
-                description:
-                  modes[0] === "light"
-                    ? gt("It’s now your light theme.")
-                    : gt("It’s now your dark theme."),
-              }),
-            );
-            return true;
-          }
-          if (!persistTheme(importedTheme.id)) return false;
-          toastManager.add(
-            stackedThreadToast({
-              type: "success",
-              title: `${importedTheme.label} added`,
-              description: gt("It’s now active."),
-            }),
-          );
-          return true;
-        }}
-        onOpenChange={onImportOpenChange}
-        open={isImportOpen}
-      />
       <AlertDialog open={isThemeRemovalOpen} onOpenChange={setIsThemeRemovalOpen}>
         <AlertDialogPopup>
           <AlertDialogHeader>

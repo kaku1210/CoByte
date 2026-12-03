@@ -109,16 +109,6 @@ export type ReviewGuideGenerationResult = Omit<
   "headSha" | "generatedAt" | "modelSelection"
 >;
 
-export interface TranscriptionPostProcessingInput {
-  cwd: string;
-  prompt: string;
-  modelSelection: ModelSelection;
-}
-
-export interface TranscriptionPostProcessingResult {
-  transcription: string;
-}
-
 /** A one-shot text prompt prepared from a bounded conversation excerpt. */
 export interface PromptSuggestionGenerationInput {
   readonly cwd: string;
@@ -190,10 +180,6 @@ export interface ProviderTextGeneration {
   readonly generatePromptSuggestion: (
     input: PromptSuggestionGenerationInput,
   ) => Effect.Effect<ThreadPromptSuggestionResult, TextGenerationError>;
-
-  readonly generateTranscriptionPostProcessing: (
-    input: TranscriptionPostProcessingInput,
-  ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;
 
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,

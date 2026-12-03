@@ -39,6 +39,7 @@ const testState = vi.hoisted(() => {
   return {
     runCommand: vi.fn(),
     readThread: vi.fn(),
+    persistClientSettingsPatch: vi.fn(),
     environments: [] as Array<unknown>,
     getNowMs: () => nowMs,
     setNowMs: (next: number) => {
@@ -79,6 +80,11 @@ vi.mock(import("../../state/threads"), async (original) => ({
   useEnvironmentThread: testState.readThread,
 }));
 
+vi.mock("../../hooks/useSettings", () => ({
+  persistClientSettingsPatch: (patch: Record<string, unknown>) =>
+    testState.persistClientSettingsPatch(patch),
+}));
+
 vi.mock("~/hooks/useNowSecond", () => ({
   useNowSecond: () =>
     useSyncExternalStore(testState.subscribeNow, testState.getNowMs, testState.getNowMs),
@@ -90,6 +96,7 @@ function pluginSlotStoreScope(): Disposable {
   resetPluginSlotStoreForTest();
   testState.runCommand.mockReset();
   testState.readThread.mockReset().mockReturnValue({ data: Option.none() });
+  testState.persistClientSettingsPatch.mockReset();
   testState.setNowMs(1_700_000_000_000);
   if (testPrimaryEnvironmentIdAtom.atom) {
     appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
@@ -98,6 +105,7 @@ function pluginSlotStoreScope(): Disposable {
     [Symbol.dispose]() {
       resetPluginSlotStoreForTest();
       testState.runCommand.mockReset();
+      testState.persistClientSettingsPatch.mockReset();
       testState.setNowMs(1_700_000_000_000);
       if (testPrimaryEnvironmentIdAtom.atom) {
         appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
@@ -955,6 +963,15 @@ describe("CoByteControlCenterModal", () => {
         environmentId: localEnv,
         label: "Work Laptop",
         connection: { phase: "connected" },
+        entry: {
+          target: {
+            _tag: "PrimaryConnectionTarget",
+            environmentId: localEnv,
+            label: "Work Laptop",
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+          },
+        },
         descriptor: {
           environmentId: localEnv,
           label: "Work Laptop",
@@ -967,6 +984,14 @@ describe("CoByteControlCenterModal", () => {
         environmentId: remoteEnv,
         label: "Home PC",
         connection: { phase: "connected" },
+        entry: {
+          target: {
+            _tag: "BearerConnectionTarget",
+            environmentId: remoteEnv,
+            label: "Home PC",
+            connectionId: "conn-remote-home",
+          },
+        },
         descriptor: {
           environmentId: remoteEnv,
           label: "Home PC",
@@ -1034,7 +1059,24 @@ describe("CoByteControlCenterModal", () => {
             environmentId,
             requestId: String(input.payload?.requestId ?? ""),
           });
-          return Promise.resolve(AsyncResult.success({ revision: 5, result: { ok: true } }));
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 5,
+              result: {
+                request: {
+                  requestId: "req-remote-shell-1",
+                  kind: "config-sync",
+                  status: "approved",
+                },
+                hostResult: {
+                  clientSettingsPatch: {
+                    language: "zh",
+                    chatWidth: "comfortable",
+                  },
+                },
+              },
+            }),
+          );
         }
         return Promise.resolve(AsyncResult.success({ revision: 1, result: {} }));
       },
@@ -1066,8 +1108,277 @@ describe("CoByteControlCenterModal", () => {
       await expect
         .poll(() => resolvedCalls)
         .toEqual([{ environmentId: remoteEnv, requestId: "req-remote-shell-1" }]);
+      expect(testState.persistClientSettingsPatch).not.toHaveBeenCalled();
     } finally {
       testState.environments = [];
+    }
+  });
+
+  it("persists clientSettingsPatch only for approved config-sync requests on local primary or local desktop secondary targets", async () => {
+    const sharedPatch = {
+      language: "zh",
+      chatWidth: "comfortable",
+    };
+
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly envId: EnvironmentId;
+      readonly primaryEnvId: EnvironmentId;
+      readonly approvalKind: string;
+      readonly environments: ReadonlyArray<Record<string, unknown>>;
+      readonly expectPersisted: boolean;
+    }> = [
+      {
+        name: "local primary connection",
+        envId: EnvironmentId.make("env-local-primary"),
+        primaryEnvId: EnvironmentId.make("env-local-primary"),
+        approvalKind: "config-sync",
+        environments: [
+          {
+            environmentId: EnvironmentId.make("env-local-primary"),
+            label: "Work Laptop",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "PrimaryConnectionTarget",
+                environmentId: EnvironmentId.make("env-local-primary"),
+                label: "Work Laptop",
+                httpBaseUrl: "http://127.0.0.1:3773",
+                wsBaseUrl: "ws://127.0.0.1:3773",
+              },
+            },
+          },
+        ],
+        expectPersisted: true,
+      },
+      {
+        name: "local desktop secondary connection",
+        envId: EnvironmentId.make("env-local-secondary"),
+        primaryEnvId: EnvironmentId.make("env-local-primary-host"),
+        approvalKind: "config-sync",
+        environments: [
+          {
+            environmentId: EnvironmentId.make("env-local-primary-host"),
+            label: "Work Laptop",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "PrimaryConnectionTarget",
+                environmentId: EnvironmentId.make("env-local-primary-host"),
+                label: "Work Laptop",
+                httpBaseUrl: "http://127.0.0.1:3773",
+                wsBaseUrl: "ws://127.0.0.1:3773",
+              },
+            },
+          },
+          {
+            environmentId: EnvironmentId.make("env-local-secondary"),
+            label: "WSL Ubuntu",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "BearerConnectionTarget",
+                environmentId: EnvironmentId.make("env-local-secondary"),
+                label: "WSL Ubuntu",
+                connectionId: "local:wsl-ubuntu",
+              },
+            },
+          },
+        ],
+        expectPersisted: true,
+      },
+      {
+        name: "remote secondary connection",
+        envId: EnvironmentId.make("env-remote-secondary"),
+        primaryEnvId: EnvironmentId.make("env-local-primary-host-2"),
+        approvalKind: "config-sync",
+        environments: [
+          {
+            environmentId: EnvironmentId.make("env-local-primary-host-2"),
+            label: "Work Laptop",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "PrimaryConnectionTarget",
+                environmentId: EnvironmentId.make("env-local-primary-host-2"),
+                label: "Work Laptop",
+                httpBaseUrl: "http://127.0.0.1:3773",
+                wsBaseUrl: "ws://127.0.0.1:3773",
+              },
+            },
+          },
+          {
+            environmentId: EnvironmentId.make("env-remote-secondary"),
+            label: "Remote Home PC",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "BearerConnectionTarget",
+                environmentId: EnvironmentId.make("env-remote-secondary"),
+                label: "Remote Home PC",
+                connectionId: "conn-remote-home",
+              },
+            },
+          },
+        ],
+        expectPersisted: false,
+      },
+      {
+        name: "remote web primary connection",
+        envId: EnvironmentId.make("env-remote-web-primary"),
+        primaryEnvId: EnvironmentId.make("env-remote-web-primary"),
+        approvalKind: "config-sync",
+        environments: [
+          {
+            environmentId: EnvironmentId.make("env-remote-web-primary"),
+            label: "Remote VPS Web",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "PrimaryConnectionTarget",
+                environmentId: EnvironmentId.make("env-remote-web-primary"),
+                label: "Remote VPS Web",
+                httpBaseUrl: "https://remote.cobyte.test",
+                wsBaseUrl: "wss://remote.cobyte.test",
+              },
+            },
+          },
+        ],
+        expectPersisted: false,
+      },
+      {
+        name: "non-config-sync approval on local primary connection",
+        envId: EnvironmentId.make("env-local-non-sync"),
+        primaryEnvId: EnvironmentId.make("env-local-non-sync"),
+        approvalKind: "system-action",
+        environments: [
+          {
+            environmentId: EnvironmentId.make("env-local-non-sync"),
+            label: "Work Laptop",
+            connection: { phase: "connected" },
+            entry: {
+              target: {
+                _tag: "PrimaryConnectionTarget",
+                environmentId: EnvironmentId.make("env-local-non-sync"),
+                label: "Work Laptop",
+                httpBaseUrl: "http://127.0.0.1:3773",
+                wsBaseUrl: "ws://127.0.0.1:3773",
+              },
+            },
+          },
+        ],
+        expectPersisted: false,
+      },
+    ];
+
+    for (const testCase of cases) {
+      using _scope = pluginSlotStoreScope();
+      appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, testCase.primaryEnvId);
+      testState.environments = [...testCase.environments];
+
+      let resolved = false;
+      const summary = `Approval case: ${testCase.name}`;
+      const requestId = `req-${testCase.envId}`;
+      testState.runCommand.mockImplementation(
+        ({
+          environmentId,
+          input,
+        }: {
+          readonly environmentId: EnvironmentId;
+          readonly input: {
+            readonly pluginId?: string;
+            readonly method?: string;
+            readonly payload?: Record<string, unknown>;
+          };
+        }) => {
+          if (input.pluginId === "builtin.control-plane" && input.method === "getState") {
+            const hasPending = !resolved && environmentId === testCase.envId;
+            return Promise.resolve(
+              AsyncResult.success({
+                revision: resolved ? 2 : 1,
+                result: {
+                  activeRevision: resolved ? 2 : 1,
+                  plugins: [],
+                  approvals: hasPending
+                    ? [
+                        {
+                          requestId,
+                          kind: testCase.approvalKind,
+                          pluginId: "builtin.control-plane",
+                          riskLevel: "high",
+                          reasons: ["portable-config-sync:apply_import"],
+                          summary,
+                          diffPreview: {
+                            before: { source: "file" },
+                            after: {
+                              sections: { settings: true, clientSettings: true },
+                              sourceProviders: [{ sourceInstanceId: "codex", driver: "codex" }],
+                            },
+                          },
+                          status: "pending",
+                          createdAt: "2026-12-03T07:00:00.000Z",
+                          expiresAt: new Date(testState.getNowMs() + 300_000).toISOString(),
+                        },
+                      ]
+                    : [],
+                },
+              }),
+            );
+          }
+          if (input.pluginId === "builtin.control-plane" && input.method === "resolveApproval") {
+            resolved = true;
+            return Promise.resolve(
+              AsyncResult.success({
+                revision: 2,
+                result: {
+                  request: {
+                    requestId,
+                    kind: testCase.approvalKind,
+                    status: "approved",
+                  },
+                  hostResult: {
+                    clientSettingsPatch: sharedPatch,
+                  },
+                },
+              }),
+            );
+          }
+          return Promise.resolve(AsyncResult.success({ revision: 1, result: {} }));
+        },
+      );
+
+      try {
+        await using _screen = await render(
+          <AppAtomRegistryProvider>
+            <CoByteControlCenterModal host="chat" />
+          </AppAtomRegistryProvider>,
+        );
+
+        await act(() => {
+          if (testCase.envId !== testCase.primaryEnvId) {
+            handleControlPlaneStreamPayload(
+              { kind: "approval-created", requestId, pendingApprovals: 1 },
+              testCase.envId,
+            );
+          }
+          openCoByteModal("plugins", "chat");
+        });
+
+        const modal = page.getByRole("dialog", { name: MODAL_NAME });
+        await expect.element(modal.getByText(summary)).toBeVisible();
+
+        await userEvent.click(modal.getByRole("button", { name: "Approve & Apply" }));
+        await expect.poll(() => resolved).toBe(true);
+        if (testCase.expectPersisted) {
+          await expect
+            .poll(() => testState.persistClientSettingsPatch.mock.calls)
+            .toEqual([[sharedPatch]]);
+        } else {
+          expect(testState.persistClientSettingsPatch).not.toHaveBeenCalled();
+        }
+      } finally {
+        testState.environments = [];
+      }
     }
   });
 });

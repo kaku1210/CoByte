@@ -1,7 +1,5 @@
 import type { ModelRate, RateTable, TokenRates } from "./usagePricing.ts";
 
-/** Bump when a sourced rule changes; persisted estimates keep the previous rule snapshot. */
-export const DEFAULT_PRICE_REVISION = "2026-11-11.1";
 const GOOGLE_PRICES = "https://ai.google.dev/gemini-api/docs/pricing";
 const DEVIN_PRICES = "https://docs.devin.ai/desktop/models";
 const DECEMBER = Date.parse("2026-12-01T08:00:00Z");

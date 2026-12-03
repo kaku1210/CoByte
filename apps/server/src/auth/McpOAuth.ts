@@ -16,11 +16,11 @@ import {
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
   parseMcpApprovalCode,
-  type RuntimeMode,
 } from "@cobyte/contracts";
 import { DEFAULT_HOSTED_APP_URL } from "@cobyte/shared/connectAuth";
 import { encodeOAuthScope } from "@cobyte/shared/oauthScope";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -30,9 +30,9 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import { HttpServerRequest } from "effect/http";
 
-import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -228,10 +228,6 @@ export class McpOAuth extends Context.Service<
       readonly decision: ApprovalDecision;
     }) => Effect.Effect<string, EnvironmentAuth.ServerAuthMcpApprovalCodeError | McpOAuthPageError>;
     readonly deny: (authorization: AuthorizationRequest) => string;
-    /** A managed policy's runtime-mode ceiling, shown on the approval page. */
-    readonly runtimeModeCeiling:
-      | { readonly organization: string; readonly maxRuntimeMode: RuntimeMode }
-      | undefined;
     readonly exchangeCode: (input: {
       readonly request: HttpServerRequest.HttpServerRequest;
       readonly urls: McpOAuthUrls;
@@ -595,13 +591,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const managedPolicy = serverSettings.managedPolicy;
-  const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
   return McpOAuth.of({
-    runtimeModeCeiling:
-      managedPolicy === undefined || maxRuntimeMode === undefined
-        ? undefined
-        : { organization: managedPolicy.organization, maxRuntimeMode },
     register,
     validateAuthorization,
     approvingSession,
@@ -612,6 +602,38 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(McpOAuth, make);
+
+const hostedAppUrlConfig = Config.NonEmptyString("COBYTE_HOSTED_APP_URL").pipe(
+  Config.withDefault(DEFAULT_HOSTED_APP_URL),
+  Config.map((value) => value.trim()),
+  Config.mapEffect((value) => {
+    try {
+      const url = new URL(value);
+      const isLoopbackHttp =
+        url.protocol === "http:" &&
+        (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
+      if (
+        (url.protocol !== "https:" && !isLoopbackHttp) ||
+        url.pathname !== "/" ||
+        url.search !== "" ||
+        url.hash !== ""
+      ) {
+        throw new Error("invalid hosted app origin");
+      }
+      return Effect.succeed(url.origin);
+    } catch {
+      return Effect.fail(
+        new Config.ConfigError(
+          new Schema.SchemaError(
+            new SchemaIssue.InvalidValue({
+              message: "Hosted app URL must be an absolute HTTPS origin (or HTTP loopback origin).",
+            }),
+          ),
+        ),
+      );
+    }
+  }),
+);
 
 export const layerMcpClientAuthenticator = Layer.effect(
   McpHttpServer.McpClientAuthenticator,

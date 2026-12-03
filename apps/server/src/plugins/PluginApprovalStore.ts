@@ -110,7 +110,12 @@ export interface ControlPlaneApprovalRequest {
 export class ApprovalStoreError extends Schema.TaggedError<ApprovalStoreError>()(
   "ApprovalStoreError",
   {
-    code: Schema.Literals(["approval_not_found", "approval_expired", "approval_already_resolved"]),
+    code: Schema.Literals([
+      "approval_not_found",
+      "approval_expired",
+      "approval_already_resolved",
+      "invalid_expected_mtime",
+    ]),
     requestId: Schema.String,
     message: Schema.String,
   },
@@ -158,7 +163,7 @@ export interface PluginApprovalStoreService {
     readonly expectedMtimeMs: number;
     readonly mutation: ApprovalMutation;
     readonly ttlMs?: number | undefined;
-  }) => Effect.Effect<ControlPlaneApprovalRequest>;
+  }) => Effect.Effect<ControlPlaneApprovalRequest, ApprovalStoreError>;
   readonly expireDue: () => Effect.Effect<{
     readonly expiredIds: ReadonlyArray<string>;
     readonly pendingCount: number;
@@ -181,6 +186,33 @@ export interface PluginApprovalStoreService {
 
 function isoFromMs(ms: number): string {
   return DateTime.formatIso(DateTime.makeUnsafe(ms));
+}
+
+// Effect RPC and MCP `Schema.Unknown` JSON codecs reject `undefined` object properties and non-finite numbers.
+function sanitizeApprovalJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value !== "object") return String(value);
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  if (Array.isArray(value)) {
+    // Visit every index explicitly so sparse array holes normalize to `null` for JSON codecs.
+    const normalized: Array<unknown> = new Array(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      normalized[index] = index in value ? sanitizeApprovalJsonValue(value[index], seen) : null;
+    }
+    seen.delete(value);
+    return normalized;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined) continue;
+    out[key] = sanitizeApprovalJsonValue(entry, seen);
+  }
+  seen.delete(value);
+  return out;
 }
 
 function readPersistedApprovals(filePath: string): PersistedApprovalsDocument {
@@ -324,10 +356,24 @@ export const makePluginApprovalStore = Effect.fn("PluginApprovalStore.make")(fun
   const createApproval: PluginApprovalStoreService["createApproval"] = Effect.fn(
     "PluginApprovalStore.createApproval",
   )(function* (args) {
+    if (typeof args.expectedMtimeMs !== "number" || !Number.isFinite(args.expectedMtimeMs)) {
+      return yield* new ApprovalStoreError({
+        code: "invalid_expected_mtime",
+        requestId: "",
+        message: "Approval expectedMtimeMs must be a finite number.",
+      });
+    }
     yield* expireDue();
     const nowMs = yield* Clock.currentTimeMillis;
     const ttlMs = args.ttlMs ?? defaultTtlMs;
     const expiresAtMs = nowMs + ttlMs;
+    const normalizedRequestedBy: ControlPlaneApprovalRequest["requestedBy"] = {
+      kind: args.requestedBy.kind,
+      threadId: args.requestedBy.threadId,
+      ...(args.requestedBy.providerInstanceId !== undefined
+        ? { providerInstanceId: args.requestedBy.providerInstanceId }
+        : {}),
+    };
     const request: ControlPlaneApprovalRequest = {
       requestId: NodeCrypto.randomUUID(),
       kind: args.kind,
@@ -335,10 +381,13 @@ export const makePluginApprovalStore = Effect.fn("PluginApprovalStore.make")(fun
       riskLevel: "high",
       reasons: [...args.reasons],
       summary: args.summary,
-      diffPreview: args.diffPreview,
-      requestedBy: args.requestedBy,
+      diffPreview: {
+        before: sanitizeApprovalJsonValue(args.diffPreview.before),
+        after: sanitizeApprovalJsonValue(args.diffPreview.after),
+      },
+      requestedBy: normalizedRequestedBy,
       expectedMtimeMs: args.expectedMtimeMs,
-      mutation: args.mutation,
+      mutation: sanitizeApprovalJsonValue(args.mutation) as ApprovalMutation,
       status: "pending",
       createdAt: isoFromMs(nowMs),
       createdAtMs: nowMs,

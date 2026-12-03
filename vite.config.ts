@@ -5,6 +5,7 @@ import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 
 const TEST_EXCLUDE = [
+  "archive/**",
   "**/.repos/**",
   "**/.cobyte/**",
   "**/node_modules/**",
@@ -173,6 +174,7 @@ export default defineConfig({
   },
   fmt: {
     ignorePatterns: [
+      "archive/**",
       ".repos/**",
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
@@ -208,6 +210,8 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: [
+      "archive",
+      "archive/**",
       ".repos",
       ".repos/**",
       "infra/task-cache/vendor/**",

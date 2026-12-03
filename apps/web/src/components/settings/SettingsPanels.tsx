@@ -28,10 +28,6 @@ import {
   ScreenReaderAnnouncements,
   ToolCallVisibility,
 } from "@cobyte/contracts/settings";
-import {
-  managedUpdatesDenial,
-  managedUpdatesMessage,
-} from "@cobyte/client-runtime/contract-labels";
 import { desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@cobyte/shared/model";
 import { resolvePastedPath } from "@cobyte/shared/path";
@@ -76,10 +72,8 @@ import { CoordinatorRoleTemplatesSettings } from "./CoordinatorRoleTemplatesSett
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { NextPromptSuggestionSettings } from "./NextPromptSuggestionSettings";
-import { SnoozePresetsRow } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useDesktopUpdateCenter } from "../../state/desktopUpdateCenter";
-import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
   getTextGenerationModelOptionsByInstance,
   resolveAppModelSelectionState,
@@ -198,15 +192,6 @@ function AboutVersionSection() {
 
   const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
   const selectedUpdateChannel = updateState?.channel ?? "latest";
-  // The desktop updates this machine, whose policy the primary environment reports.
-  const primaryPolicy = usePrimaryManagedPolicy();
-  const updatesDenial = hasDesktopBridge
-    ? managedUpdatesDenial(primaryPolicy, messages)
-    : undefined;
-  const nightlyDeniedBy =
-    hasDesktopBridge && primaryPolicy?.limits?.updates?.allowNightly === false
-      ? primaryPolicy.organization
-      : undefined;
   const selectedHostedAppChannel = hasDesktopBridge ? null : HOSTED_APP_CHANNEL;
   // A switch that failed part way leaves this app or a server on the other track.
   // With its updater off, a switch cannot move this app, so it is not counted.
@@ -306,9 +291,7 @@ function AboutVersionSection() {
               type: "error",
               title: gt("Could not check for updates"),
               description:
-                updatesDenial ??
-                result.state.message ??
-                gt("Automatic updates are not available in this build."),
+                result.state.message ?? gt("Automatic updates are not available in this build."),
             }),
           );
         }
@@ -346,7 +329,7 @@ function AboutVersionSection() {
   const description =
     action === "download" || action === "install"
       ? gt("Update available.")
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
+      : (getDesktopUpdateDisabledReason(updateState, messages) ??
         gt("Current version of the application."));
 
   return (
@@ -355,7 +338,6 @@ function AboutVersionSection() {
         id={setting("app-version").id}
         title={<AboutVersionTitle />}
         description={description}
-        managed={updatesDenial}
         control={
           !updateCenter?.supported ? (
             <Tooltip>
@@ -380,18 +362,7 @@ function AboutVersionSection() {
         <SettingsRow
           {...setting("update-track")}
           description={
-            nightlyDeniedBy !== undefined ? (
-              selectedUpdateChannel === "nightly" ? (
-                gt(
-                  "{policy} Nightly builds are not available; switch to Stable to keep getting updates.",
-                  { policy: managedUpdatesMessage(nightlyDeniedBy, messages) },
-                )
-              ) : (
-                gt("{policy} Nightly builds are not available.", {
-                  policy: managedUpdatesMessage(nightlyDeniedBy, messages),
-                })
-              )
-            ) : unswitchedMachines > 0 ? (
+            unswitchedMachines > 0 ? (
               <>
                 {gt(
                   "{count, plural, one {{count} machine still runs {track}.} other {{count} machines still run {track}.}}",
@@ -419,7 +390,6 @@ function AboutVersionSection() {
               )
             )
           }
-          managed={updatesDenial}
           control={
             <Select
               value={selectedUpdateChannel}
@@ -441,11 +411,7 @@ function AboutVersionSection() {
                 <SelectItem hideIndicator value="latest">
                   <T>Stable</T>
                 </SelectItem>
-                <SelectItem
-                  hideIndicator
-                  value="nightly"
-                  disabled={nightlyDeniedBy !== undefined && selectedUpdateChannel !== "nightly"}
-                >
+                <SelectItem hideIndicator value="nightly">
                   <T>Nightly</T>
                 </SelectItem>
               </SelectPopup>
@@ -574,9 +540,6 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt("Snooze until limits reset")]
-      : []),
-    ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
-      ? [gt("Snooze options")]
       : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? [gt("Word wrap")] : []),
     ...(settings.persistComposerContextStrip !==
@@ -2158,12 +2121,6 @@ export function ThreadsSettingsPanel() {
 
       {!isProjectScope ? <CoordinatorRoleTemplatesSettings /> : null}
 
-      {!isProjectScope ? (
-        <SettingsSection id="snooze" title={gt("Snooze")}>
-          <SnoozePresetsRow />
-        </SettingsSection>
-      ) : null}
-
       <SettingsSection id="usage-limits" title={gt("Usage limits")}>
         <SettingsRow
           serverScoped
@@ -2627,36 +2584,11 @@ export function MaintenanceSettingsPanel() {
 export function AboutSettingsPanel() {
   const setting = useSearchableSetting();
   const gt = useGT();
-  const messages = useMessages();
-  const primaryPolicy = usePrimaryManagedPolicy();
   // The Welcome page sets up this computer, so it needs one.
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
       <SettingsSection id="about" title={gt("App")}>
-        {primaryPolicy ? (
-          <SettingsRow
-            title={gt("Organization")}
-            description={gt(
-              "This environment is managed by {organization}. Some settings and features follow its policy.",
-              { organization: primaryPolicy.organization },
-            )}
-            control={
-              primaryPolicy.supportUrl ? (
-                <Button
-                  render={
-                    <a href={primaryPolicy.supportUrl} target="_blank" rel="noreferrer noopener" />
-                  }
-                  size="sm"
-                  variant="outline"
-                >
-                  <T>Get help</T>
-                </Button>
-              ) : null
-            }
-          />
-        ) : null}
         {isElectron || HOSTED_APP_CHANNEL ? (
           <AboutVersionSection />
         ) : (
@@ -2686,11 +2618,7 @@ export function AboutSettingsPanel() {
       <SettingsSection id="legal" title={gt("Legal")}>
         <SettingsRow
           {...setting("privacy-policy")}
-          description={
-            telemetryOff === undefined
-              ? gt("How we handle your data, including the anonymous usage data CoByte collects.")
-              : gt("How we handle your data. {telemetryOff}", { telemetryOff })
-          }
+          description={gt("How we handle your data.")}
           control={
             <Button
               render={<a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer noopener" />}

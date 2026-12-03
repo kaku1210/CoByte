@@ -209,6 +209,7 @@ export const layer = Layer.effectDiscard(
             (run) =>
               run.id !== sourceRun.id &&
               run.ordinal > sourceRun.ordinal &&
+              run.status !== "queued" &&
               run.status !== "cancelled" &&
               run.status !== "rolled_back",
           );
@@ -246,11 +247,6 @@ export const layer = Layer.effectDiscard(
                     sourceRunId: midTurn.sourceRunId,
                     projectId: error.projectId,
                     instanceId: error.instanceId,
-                  }),
-                OrchestratorRuntimeModeAboveCeilingError: () =>
-                  Effect.logInfo("orchestration-v2.midturn-compaction.above-ceiling", {
-                    threadId: request.threadId,
-                    sourceRunId: midTurn.sourceRunId,
                   }),
               }),
             );

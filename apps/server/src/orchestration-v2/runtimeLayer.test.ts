@@ -2,7 +2,9 @@ import { PullRequestProviderError } from "@cobyte/source-control-core/server/Pul
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@cobyte/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@cobyte/shared/orchestrationV2Timeline";
+import * as IdAllocator from "@cobyte/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@cobyte/provider-core/server/McpProviderSessions";
+import * as ProviderContinuationRequests from "@cobyte/provider-core/server/ProviderContinuationRequests";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -80,6 +82,8 @@ import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import { midTurnCompactionMessageId } from "./ExternalCompaction.ts";
+import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
@@ -98,7 +102,6 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
 import * as ThreadProjectMove from "../project/ThreadProjectMove.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PreviewManager from "../preview/Manager.ts";
@@ -391,7 +394,6 @@ const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionRep
 const layerScheduledTasksTest = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      ManagedPolicy.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       // The orchestrator depends on this layer, so read the shell from its projection.
       Layer.unwrap(
@@ -7845,6 +7847,399 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const raced = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(raced.runs, 3);
         assert.isFalse(raced.messages.some((message) => message.id === "restart-stale-race"));
+      }),
+  );
+
+  it.effect(
+    "admits mid-turn compaction continuations through ProviderContinuationService and rejects stale races",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("runtime-layer-midturn-compaction-continuation");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-create"),
+          threadId,
+          projectId: ProjectId.make("midturn-project"),
+          title: "Mid-turn compaction",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: "/tmp/runtime-layer-midturn",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-user-message"),
+          threadId,
+          messageId: MessageId.make("midturn-user-message"),
+          text: "Long running turn",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make("midturn-interrupt"),
+          threadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make("midturn-interrupt-event"),
+              type: "run.updated",
+              threadId,
+              runId: original.id,
+              occurredAt: now,
+              payload: { ...original, status: "interrupted", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+
+        const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
+        const detail =
+          "The prior turn paused automatically due to CoByte's mid-turn compaction guard (tool_calls: completed 30 tool calls (56,700 tokens)) and was compacted into a fresh session. Continue from the handoff summary.";
+        const midTurnCompaction = {
+          sourceRunId: original.id,
+          continuationCount: 1,
+          trigger: "tool_calls" as const,
+          usedTokens: 56_700,
+          completedToolCalls: 30,
+        };
+        const continuationMessageId = midTurnCompactionMessageId(original.id);
+
+        const continuationWorkerLayer = ProviderContinuationService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              Layer.succeed(ThreadManagementService.ThreadManagementService, threadManagement),
+            ),
+          ),
+          Layer.provideMerge(ProviderContinuationRequests.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({
+            threadId,
+            providerThreadId: original.providerThreadId!,
+            driver,
+            detail,
+            delivery: "message_text",
+            messageId: continuationMessageId,
+            notification: {
+              source: { kind: "system" },
+              outcome: "updated",
+              summary: "Paused turn for mid-turn external compaction",
+              detail,
+            },
+            midTurnCompaction,
+          });
+          yield* eventSink.stream({ threadId, afterSequence, eventType: "run.created" }).pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "run.created" &&
+                stored.event.payload.midTurnCompactionContinuation?.sourceRunId === original.id,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+        }).pipe(Effect.provide(continuationWorkerLayer), Effect.scoped);
+
+        const admitted = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(admitted.runs, 2);
+        const continuationRun = admitted.runs[1]!;
+        assert.deepEqual(continuationRun.midTurnCompactionContinuation, midTurnCompaction);
+        assert.notEqual(continuationRun.status, "queued");
+        const continuationItems = admitted.turnItems.filter(
+          (item) => item.runId === continuationRun.id,
+        );
+        assert.isFalse(continuationItems.some((item) => item.type === "user_message"));
+        assert.deepInclude(
+          continuationItems.flatMap((item) =>
+            item.type === "notification" ? [[item.summary, item.detail]] : [],
+          ),
+          ["Paused turn for mid-turn external compaction", detail],
+        );
+
+        // Stale continuation arriving after the continuation run already exists becomes a clean no-op.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make("midturn-stale-race"),
+          threadId,
+          messageId: MessageId.make("midturn-stale-race"),
+          text: detail,
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: "Paused turn for mid-turn external compaction",
+            detail,
+          },
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          midTurnCompactionContinuation: midTurnCompaction,
+        });
+        const raced = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(raced.runs, 2);
+        assert.isFalse(raced.messages.some((message) => message.id === "midturn-stale-race"));
+      }),
+  );
+
+  it.effect(
+    "preserves delegatedTaskId, avoids queued overtake, and ignores mid-turn continuation after manual stop",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        // 1. Mid-turn continuation preserves delegatedTaskId and runs ahead of queued follow-ups.
+        const childThreadId = ThreadId.make("runtime-layer-midturn-delegated-queued");
+        const delegatedTaskId = NodeId.make("node:midturn-delegated-task");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-child-create"),
+          threadId: childThreadId,
+          projectId: ProjectId.make("midturn-project"),
+          title: "Mid-turn delegated child",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: "/tmp/runtime-layer-midturn-child",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-child-user-message"),
+          threadId: childThreadId,
+          messageId: MessageId.make("midturn-child-user-message"),
+          text: "Delegated task work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-child-queued-message"),
+          threadId: childThreadId,
+          messageId: MessageId.make("midturn-child-queued-message"),
+          text: "Queued follow-up",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const seeded = yield* orchestrator.getThreadProjection(childThreadId);
+        const sourceRun = seeded.runs[0]!;
+        const queuedRun = seeded.runs[1]!;
+        assert.equal(queuedRun.status, "queued");
+        const now = yield* DateTime.now;
+        // Hold the queued follow-up so the terminal worker cannot start it before mid-turn resume.
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make("midturn-child-interrupt"),
+          threadId: childThreadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make("midturn-child-hold-queued-event"),
+              type: "run.updated",
+              threadId: childThreadId,
+              runId: queuedRun.id,
+              occurredAt: now,
+              payload: { ...queuedRun, queueHeld: true },
+            },
+            {
+              id: EventId.make("midturn-child-interrupt-event"),
+              type: "run.updated",
+              threadId: childThreadId,
+              runId: sourceRun.id,
+              occurredAt: now,
+              payload: {
+                ...sourceRun,
+                delegatedTaskId,
+                status: "interrupted",
+                completedAt: now,
+              },
+            },
+          ],
+          effects: [],
+        });
+
+        const afterSequence = yield* orchestrator.getThreadEventSequence(childThreadId);
+        const continuationWorkerLayer = ProviderContinuationService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              Layer.succeed(ThreadManagementService.ThreadManagementService, threadManagement),
+            ),
+          ),
+          Layer.provideMerge(ProviderContinuationRequests.layer),
+        );
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({
+            threadId: childThreadId,
+            providerThreadId: sourceRun.providerThreadId!,
+            driver,
+            detail: "Resume after mid-turn compaction.",
+            delivery: "message_text",
+            messageId: midTurnCompactionMessageId(sourceRun.id),
+            midTurnCompaction: {
+              sourceRunId: sourceRun.id,
+              continuationCount: 1,
+              trigger: "context_tokens",
+              usedTokens: 85_000,
+              completedToolCalls: 14,
+            },
+          });
+          yield* eventSink
+            .stream({ threadId: childThreadId, afterSequence, eventType: "run.created" })
+            .pipe(
+              Stream.filter(
+                (stored) =>
+                  stored.event.type === "run.created" &&
+                  stored.event.payload.midTurnCompactionContinuation?.sourceRunId === sourceRun.id,
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+            );
+        }).pipe(Effect.provide(continuationWorkerLayer), Effect.scoped);
+
+        const afterContinuation = yield* orchestrator.getThreadProjection(childThreadId);
+        assert.lengthOf(afterContinuation.runs, 3);
+        assert.equal(
+          afterContinuation.runs.find((run) => run.id === queuedRun.id)?.status,
+          "queued",
+        );
+        const resumedRun = afterContinuation.runs[2]!;
+        assert.equal(resumedRun.delegatedTaskId, delegatedTaskId);
+        assert.equal(resumedRun.midTurnCompactionContinuation?.sourceRunId, sourceRun.id);
+        assert.notEqual(resumedRun.status, "queued");
+
+        // 2. Manual user stop blocks mid-turn continuation atomically under the orchestrator lock.
+        const stoppedThreadId = ThreadId.make("runtime-layer-midturn-manual-stop");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-stop-create"),
+          threadId: stoppedThreadId,
+          projectId: ProjectId.make("midturn-project"),
+          title: "Mid-turn manual stop",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: "/tmp/runtime-layer-midturn-stop",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("midturn-stop-user-message"),
+          threadId: stoppedThreadId,
+          messageId: MessageId.make("midturn-stop-user-message"),
+          text: "Stopped turn",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const stoppedRun = (yield* orchestrator.getThreadProjection(stoppedThreadId)).runs[0]!;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make("midturn-manual-stop-commit"),
+          threadId: stoppedThreadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make("midturn-manual-stop-item"),
+              type: "turn-item.updated",
+              threadId: stoppedThreadId,
+              runId: stoppedRun.id,
+              nodeId: stoppedRun.rootNodeId!,
+              providerInstanceId: stoppedRun.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("midturn-manual-stop-item"),
+                type: "run_interrupt_request",
+                threadId: stoppedThreadId,
+                runId: stoppedRun.id,
+                nodeId: stoppedRun.rootNodeId!,
+                providerThreadId: stoppedRun.providerThreadId!,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: "Interrupt requested",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                message: "Stopped by user",
+              },
+            },
+            {
+              id: EventId.make("midturn-manual-stop-run"),
+              type: "run.updated",
+              threadId: stoppedThreadId,
+              runId: stoppedRun.id,
+              occurredAt: now,
+              payload: { ...stoppedRun, status: "interrupted", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make(`command:midturn-compaction:${stoppedRun.id}`),
+          threadId: stoppedThreadId,
+          messageId: midTurnCompactionMessageId(stoppedRun.id),
+          text: "Resume after mid-turn compaction.",
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: "Paused turn for mid-turn external compaction",
+            detail: "Resume after mid-turn compaction.",
+          },
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          midTurnCompactionContinuation: {
+            sourceRunId: stoppedRun.id,
+            continuationCount: 1,
+            trigger: "tool_calls",
+            usedTokens: 50_000,
+            completedToolCalls: 30,
+          },
+        });
+        const afterStop = yield* orchestrator.getThreadProjection(stoppedThreadId);
+        assert.lengthOf(afterStop.runs, 1);
+        assert.isFalse(
+          afterStop.messages.some(
+            (message) => message.id === midTurnCompactionMessageId(stoppedRun.id),
+          ),
+        );
       }),
   );
 

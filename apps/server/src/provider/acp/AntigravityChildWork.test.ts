@@ -3,6 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { symlinksSupported } from "@cobyte/shared/testing/symlinks";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,6 +13,7 @@ import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
+  readAntigravityActiveCommands,
   readAntigravityChildrenAtWork,
   readAntigravityChildWork,
   readAntigravityFinishedCommands,
@@ -909,6 +911,126 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             toolCallIds: candidateIds,
           }),
         ).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "readAntigravityActiveCommands detects pending/running non-daemon commands and fails closed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-active-" });
+        const conversations = path.join(profile, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const dbPath = path.join(conversations, `${ROOT}.db`);
+
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          while (value >= 0x80) {
+            bytes.push((value & 0x7f) | 0x80);
+            value = Math.floor(value / 0x80);
+          }
+          return [...bytes, value];
+        };
+        const field = (number: number, value: string | Uint8Array) => {
+          const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+          return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+        };
+        const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+        const toolCall = (id: string, name?: string, argsJson?: string) =>
+          proto(
+            field(1, id),
+            ...(name === undefined ? [] : [field(2, name)]),
+            ...(argsJson === undefined ? [] : [field(3, argsJson)]),
+          );
+        const metadataFor = (id: string, name?: string, argsJson?: string) =>
+          proto(field(4, toolCall(id, name, argsJson)));
+        const payloadFor = (id: string, name?: string, argsJson?: string) =>
+          proto(field(5, proto(field(4, toolCall(id, name, argsJson)))));
+
+        // Missing DB, empty toolCallIds, and invalid session id fail closed.
+        expect(
+          yield* readAntigravityActiveCommands({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallIds: ["call_running"],
+          }),
+        ).toBe(false);
+        expect(
+          yield* readAntigravityActiveCommands({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallIds: [],
+          }),
+        ).toBe(false);
+        expect(
+          yield* readAntigravityActiveCommands({
+            profileDirectory: profile,
+            sessionId: "../escape",
+            toolCallIds: ["call_running"],
+          }),
+        ).toBe(false);
+
+        const db = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          db.exec(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)",
+          );
+          const insert = db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)",
+          );
+          insert.run(1, 21, 1, metadataFor("call_pending"), null);
+          insert.run(2, 132, 2, null, payloadFor("call_running", "run_command"));
+          insert.run(
+            3,
+            132,
+            2,
+            metadataFor("call_daemon", "run_command", JSON.stringify({ IsDaemon: true })),
+            null,
+          );
+          insert.run(4, 132, 2, metadataFor("call_schedule", "schedule"), null);
+          insert.run(5, 132, 3, metadataFor("call_done", "run_command"), null);
+        } finally {
+          db.close();
+        }
+
+        expect(
+          yield* readAntigravityActiveCommands({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallIds: ["call_pending"],
+          }),
+        ).toBe(true);
+        expect(
+          yield* readAntigravityActiveCommands({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallIds: ["call_running"],
+          }),
+        ).toBe(true);
+        expect(
+          yield* readAntigravityActiveCommands({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallIds: ["call_daemon", "call_schedule", "call_done", "call_unknown"],
+          }),
+        ).toBe(false);
+
+        // Symlinked DB fails closed.
+        if (symlinksSupported) {
+          const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-active-outside-" });
+          const externalDb = path.join(outside, `${ROOT}.db`);
+          yield* fs.rename(dbPath, externalDb);
+          yield* fs.symlink(externalDb, dbPath);
+          expect(
+            yield* readAntigravityActiveCommands({
+              profileDirectory: profile,
+              sessionId: ROOT,
+              toolCallIds: ["call_running"],
+            }),
+          ).toBe(false);
+        }
       }),
   );
 });

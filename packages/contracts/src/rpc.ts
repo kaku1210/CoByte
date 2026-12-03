@@ -53,8 +53,6 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { TextGenerationError } from "./git.ts";
-import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
-import { SecretReference } from "./secretReference.ts";
 import {
   ExternalTunnelActionInput,
   ExternalTunnelBundleExportInput,
@@ -272,11 +270,6 @@ import {
   IssueUpdateInput,
   ThreadIssueKey,
 } from "./issue.ts";
-import {
-  GuestShareCreateError,
-  GuestShareCreateInput,
-  GuestShareCreateResult,
-} from "./guestShare.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -425,9 +418,7 @@ import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
   OtlpEndpointCheckInput,
-  ServerPrepareTriageError,
-  ServerPrepareTriageInput,
-  ServerPrepareTriageResult,
+  // cobyte-idea-sync:prune-t3-legacy -- retired server.prepareTriage
   OtlpEndpointCheckResult,
   ServerConfig,
   ServerProviderUpdateError,
@@ -476,22 +467,7 @@ import {
   ListTextGeneratorModelsResult,
   TextGeneratorError,
 } from "./settings.ts";
-import {
-  WorkflowAnswerInput,
-  WorkflowRequestError,
-  WorkflowDefinitionChangeResult,
-  WorkflowDefinitionDeleteInput,
-  WorkflowDefinitionFiles,
-  WorkflowDefinitionGetInput,
-  WorkflowDefinitionSaveInput,
-  WorkflowRunCancelInput,
-  WorkflowRunDetail,
-  WorkflowRunGetInput,
-  WorkflowRunResumeInput,
-  WorkflowCounts,
-  WorkflowRunsUpdate,
-  WorkflowRunsSubscribeInput,
-} from "./workflow.ts";
+// cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
 import {
   ScheduledTaskDeleteInput,
   ScheduledTaskDeleteResult,
@@ -510,7 +486,7 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
-import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
+// cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest
 import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
@@ -679,7 +655,6 @@ export const WS_METHODS = {
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
-  serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -699,7 +674,7 @@ export const WS_METHODS = {
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
-  serverPrepareTriage: "server.prepareTriage",
+  // cobyte-idea-sync:prune-t3-legacy -- retired server.prepareTriage
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -712,15 +687,7 @@ export const WS_METHODS = {
   serverExternalTunnelExportBundle: "server.externalTunnel.exportBundle",
   serverExternalTunnelImportBundle: "server.externalTunnel.importBundle",
 
-  workflowsSubscribe: "workflows.subscribe",
-  workflowsCounts: "workflows.counts",
-  workflowsGet: "workflows.get",
-  workflowsAnswer: "workflows.answer",
-  workflowsResume: "workflows.resume",
-  workflowsCancel: "workflows.cancel",
-  workflowsGetDefinition: "workflows.getDefinition",
-  workflowsSaveDefinition: "workflows.saveDefinition",
-  workflowsDeleteDefinition: "workflows.deleteDefinition",
+  // cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -729,8 +696,7 @@ export const WS_METHODS = {
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
-  agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
-  guestShareCreate: "guestShare.create",
+  // cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest & guestShareCreate
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -1130,12 +1096,6 @@ const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourc
   error: EnvironmentAuthorizationError,
 });
 
-const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource, {
-  payload: Schema.Struct({ source: SecretReference }),
-  success: SecretSourceCheckResult,
-  error: EnvironmentAuthorizationError,
-});
-
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
   payload: AcpRegistrySearchInput,
   success: AcpRegistrySearchResult,
@@ -1259,11 +1219,7 @@ const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGen
   error: Schema.Union([TextGeneratorError, EnvironmentAuthorizationError]),
 });
 
-const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
-  payload: ServerPrepareTriageInput,
-  success: ServerPrepareTriageResult,
-  error: Schema.Union([ServerPrepareTriageError, EnvironmentAuthorizationError]),
-});
+// cobyte-idea-sync:prune-t3-legacy -- retired server.prepareTriage
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
@@ -2520,58 +2476,7 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
-const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
-  payload: WorkflowRunsSubscribeInput,
-  success: WorkflowRunsUpdate,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-const WsWorkflowsCountsRpc = Rpc.make(WS_METHODS.workflowsCounts, {
-  payload: WorkflowRunsSubscribeInput,
-  success: WorkflowCounts,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
-  payload: WorkflowRunGetInput,
-  success: WorkflowRunDetail,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
-  payload: WorkflowAnswerInput,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsResumeRpc = Rpc.make(WS_METHODS.workflowsResume, {
-  payload: WorkflowRunResumeInput,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsCancelRpc = Rpc.make(WS_METHODS.workflowsCancel, {
-  payload: WorkflowRunCancelInput,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsGetDefinitionRpc = Rpc.make(WS_METHODS.workflowsGetDefinition, {
-  payload: WorkflowDefinitionGetInput,
-  success: WorkflowDefinitionFiles,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsWorkflowsSaveDefinitionRpc = Rpc.make(WS_METHODS.workflowsSaveDefinition, {
-  payload: WorkflowDefinitionSaveInput,
-  success: WorkflowDefinitionChangeResult,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefinition, {
-  payload: WorkflowDefinitionDeleteInput,
-  success: WorkflowDefinitionChangeResult,
-  error: EnvironmentAuthorizationError,
-});
+// cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
 
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
@@ -2613,21 +2518,12 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
-const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
-  payload: GuestShareCreateInput,
-  success: GuestShareCreateResult,
-  error: Schema.Union([GuestShareCreateError, EnvironmentAuthorizationError]),
-});
-
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
-const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerRequest, {
-  payload: AgentFeedbackAnswerInput,
-  error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
-});
+// cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest
 
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
@@ -2774,7 +2670,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersListRpc,
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
-  WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
@@ -2817,7 +2712,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksPairClientRpc,
   WsPeerLinksPairLinkRpc,
   WsServerDiscoverSourceControlRpc,
-  WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,
@@ -2837,19 +2731,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
-  WsServerPrepareTriageRpc,
+  // cobyte-idea-sync:prune-t3-legacy -- retired server.prepareTriage
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
-  WsWorkflowsSubscribeRpc,
-  WsWorkflowsCountsRpc,
-  WsWorkflowsGetRpc,
-  WsWorkflowsAnswerRpc,
-  WsWorkflowsResumeRpc,
-  WsWorkflowsCancelRpc,
-  WsWorkflowsGetDefinitionRpc,
-  WsWorkflowsSaveDefinitionRpc,
-  WsWorkflowsDeleteDefinitionRpc,
+  // cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
@@ -2857,7 +2743,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksRunNowRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
   WsSecretsAnswerRequestRpc,
-  WsAgentFeedbackAnswerRequestRpc,
+  // cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,

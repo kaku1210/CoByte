@@ -14,6 +14,14 @@ import {
 } from "react";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
+import { useCachedRemoteMediaUrl } from "../../assets/localMediaCache";
+import {
+  buildAssetPosterUrl,
+  buildAssetThumbnailUrl,
+  buildStableAssetCacheKey,
+  isCoByteAssetUrl,
+  isLoopbackOriginUrl,
+} from "../../assets/mediaPreviewUrl";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -187,6 +195,8 @@ const CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME = cn(
  */
 export function ChatMarkdownImage(props: {
   readonly src: string | null;
+  /** Full-resolution URL opened in the lightbox when `src` is a lighter preview thumbnail. */
+  readonly fullSrc?: string | null | undefined;
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
   readonly alt: string;
@@ -213,7 +223,7 @@ export function ChatMarkdownImage(props: {
     if (!image) return;
     if (image.complete && image.naturalWidth > 0) setLoadedSrc(image.currentSrc || image.src);
     markdownImageItems.set(image, {
-      src,
+      src: props.fullSrc ?? src,
       name: props.alt.trim() || "image",
       actionsSource: props.actionsSource,
       ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
@@ -310,6 +320,8 @@ export function ChatMarkdownImage(props: {
 
 export function ChatMarkdownVideo(props: {
   readonly src: string | null;
+  readonly posterSrc?: string | null | undefined;
+  readonly posterCacheKey?: string | null | undefined;
   readonly alt: string;
   readonly copyMarkdown: string | undefined;
   readonly originalUrl?: string | undefined;
@@ -324,6 +336,8 @@ export function ChatMarkdownVideo(props: {
     <MediaVideoPlayer
       key={props.mediaIdentity ?? props.copyMarkdown ?? props.src}
       src={props.src}
+      posterSrc={props.posterSrc}
+      posterCacheKey={props.posterCacheKey}
       sourceFailed={props.sourceFailed}
       unavailableDetail={props.unavailableDetail}
       label={props.alt}
@@ -469,10 +483,44 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     downloadable: fallbackSrc === undefined,
   });
 
+  const fileRevision = assetUrl._tag === "Success" ? assetUrl.fileRevision : undefined;
+  const posterSrc = props.kind === "video" ? buildAssetPosterUrl(src) : null;
+  const posterCacheKey =
+    props.kind === "video"
+      ? buildStableAssetCacheKey({
+          environmentId: props.environmentId,
+          resource,
+          variant: "poster",
+          fileRevision,
+        })
+      : null;
+  const previewThumbUrl =
+    props.kind !== "video" && src !== null ? buildAssetThumbnailUrl(src, 960) : src;
+  const thumbCacheKey =
+    props.kind !== "video"
+      ? buildStableAssetCacheKey({
+          environmentId: props.environmentId,
+          resource,
+          variant: "thumb-960",
+          fileRevision,
+        })
+      : null;
+  const isRemoteThumb =
+    previewThumbUrl !== null &&
+    isCoByteAssetUrl(previewThumbUrl) &&
+    !isLoopbackOriginUrl(previewThumbUrl);
+  const cachedThumb = useCachedRemoteMediaUrl({
+    enabled: props.kind !== "video" && isRemoteThumb && thumbCacheKey !== null,
+    cacheKey: thumbCacheKey,
+    remoteUrl: previewThumbUrl,
+  });
+
   if (props.kind === "video") {
     return (
       <ChatMarkdownVideo
         src={src}
+        posterSrc={posterSrc}
+        posterCacheKey={posterCacheKey}
         sourceFailed={unavailable}
         unavailableDetail={unavailableDetail}
         alt={props.alt}
@@ -490,7 +538,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   return (
     <ChatMarkdownImage
       key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
-      src={src}
+      src={cachedThumb.url}
+      fullSrc={src}
       sourceFailed={unavailable}
       unavailableDetail={unavailableDetail}
       alt={props.alt}

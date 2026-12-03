@@ -4,7 +4,6 @@ import { EDITORS, REMOTE_CAPABLE_EDITOR_IDS } from "@cobyte/contracts";
 import { resolveEditorCommand } from "@cobyte/shared/editor";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import { makePathDirectoryListings, PathDirectoryListings } from "@cobyte/shared/shell";
-import { ManagedPolicyFileError } from "@cobyte/shared/managedPolicyFile";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
@@ -29,7 +28,6 @@ import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopShellEnvironment from "../../shell/DesktopShellEnvironment.ts";
-import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
@@ -266,11 +264,7 @@ describe("toLocalBackendPath", () => {
 
 describe("installRelayTelemetryEnabled", () => {
   // The renderer reads this over sync IPC, so the answer must not wait on the filesystem.
-  const relayTelemetryEnabled = (
-    env: NodeJS.ProcessEnv,
-    policy?: Parameters<typeof DesktopManagedPolicy.layerTest>[0],
-    loginShellEnv: NodeJS.ProcessEnv = {},
-  ) =>
+  const relayTelemetryEnabled = (env: NodeJS.ProcessEnv, loginShellEnv: NodeJS.ProcessEnv = {}) =>
     Effect.gen(function* () {
       const listeners = new Map<string, DesktopIpc.DesktopIpcSyncListener>();
       const ipcMain: DesktopIpc.DesktopIpcMain = {
@@ -294,9 +288,7 @@ describe("installRelayTelemetryEnabled", () => {
           discoveryFinished: Effect.sync(() => discoveryFinished),
           updates: Stream.empty,
         }),
-        Effect.provide(
-          Layer.mergeAll(DesktopIpc.layerTest(ipcMain), DesktopManagedPolicy.layerTest(policy)),
-        ),
+        Effect.provide(DesktopIpc.layerTest(ipcMain)),
       );
       const beforeDiscovery = ask();
       // The login shell's values land in the process env after startup has installed handlers.
@@ -316,15 +308,11 @@ describe("installRelayTelemetryEnabled", () => {
         afterDiscovery: false,
       });
       assert.deepEqual(
-        yield* relayTelemetryEnabled({ COBYTE_TELEMETRY_ENABLED: "true" }, undefined, {
-          COBYTE_TELEMETRY_ENABLED: "true",
-        }),
-        { beforeDiscovery: false, afterDiscovery: false },
-      );
-      assert.deepEqual(
         yield* relayTelemetryEnabled(
           { COBYTE_TELEMETRY_ENABLED: "true" },
-          new ManagedPolicyFileError({ path: "/test", reason: "bad JSON" }),
+          {
+            COBYTE_TELEMETRY_ENABLED: "true",
+          },
         ),
         { beforeDiscovery: false, afterDiscovery: false },
       );

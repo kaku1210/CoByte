@@ -71,7 +71,6 @@ function makeFakeInstance(input: {
       generateThreadTitle: () => Effect.die("unused"),
       generateReviewGuide: () => Effect.die("unused"),
       generateSubtaskSummary: () => Effect.die("unused"),
-      generateTranscriptionPostProcessing: () => Effect.die("unused"),
       generatePromptSuggestion: () => Effect.die("unused"),
       generateContinuationSummary: (req) =>
         Effect.sync(() => {

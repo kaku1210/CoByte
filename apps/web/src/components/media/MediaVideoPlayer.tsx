@@ -4,6 +4,8 @@ import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { useState, type CSSProperties } from "react";
 
+import { useCachedRemoteMediaUrl } from "../../assets/localMediaCache";
+import { isLoopbackOriginUrl } from "../../assets/mediaPreviewUrl";
 import { observeIntersection } from "../../lib/observeIntersection";
 import { cn } from "../../lib/utils";
 import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
@@ -13,6 +15,8 @@ import { MediaActions, type MediaActionSource } from "./MediaActions";
 
 interface MediaVideoPlayerProps {
   readonly src: string | null;
+  readonly posterSrc?: string | null | undefined;
+  readonly posterCacheKey?: string | null | undefined;
   readonly label: string;
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
@@ -32,6 +36,8 @@ interface MediaVideoPlayerProps {
 
 export function MediaVideoPlayer({
   src: latestSrc,
+  posterSrc,
+  posterCacheKey,
   label,
   sourceFailed = false,
   unavailableDetail,
@@ -55,6 +61,7 @@ export function MediaVideoPlayer({
   } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
@@ -62,6 +69,24 @@ export function MediaVideoPlayer({
   const sourceRevision = playbackSource === null ? revision : playbackSource.revision;
   const failed = src !== null ? failedSrc === src : sourceFailed;
   const preloaded = preloadedSrc === src || typeof IntersectionObserver === "undefined";
+  const hasServerPosterCandidate = posterSrc !== undefined && posterSrc !== null;
+  const isRemotePoster = hasServerPosterCandidate && !isLoopbackOriginUrl(posterSrc);
+  const cachedPoster = useCachedRemoteMediaUrl({
+    enabled: isRemotePoster && Boolean(posterCacheKey),
+    cacheKey: posterCacheKey ?? null,
+    remoteUrl: posterSrc ?? null,
+    failClosed: true,
+  });
+  const resolvedPosterSrc = cachedPoster.failed ? null : cachedPoster.url;
+  const activePosterSrc =
+    resolvedPosterSrc !== null && failedPosterSrc !== resolvedPosterSrc ? resolvedPosterSrc : null;
+  const posterPendingOrActive =
+    hasServerPosterCandidate &&
+    !cachedPoster.failed &&
+    (activePosterSrc !== null || resolvedPosterSrc === null);
+  // Timeline thumbnails with onOpen avoid downloading raw video bytes until the user clicks play.
+  const usePosterOnlyCard =
+    onOpen !== undefined && (hasServerPosterCandidate || Boolean(posterCacheKey));
 
   // Re-signing must not reload a loaded source. Changed files load once playback pauses.
   if (
@@ -99,7 +124,16 @@ export function MediaVideoPlayer({
 
   // On the wrapper, not the video: re-running the video's ref callback would pause playback.
   const observePreload = (player: HTMLSpanElement) => {
-    if (src === null || failed || preload === "metadata" || preloaded) return;
+    if (
+      src === null ||
+      failed ||
+      preload === "metadata" ||
+      preloaded ||
+      usePosterOnlyCard ||
+      posterPendingOrActive
+    ) {
+      return;
+    }
     return observeIntersection(
       player,
       (entry) => {
@@ -159,18 +193,53 @@ export function MediaVideoPlayer({
             <OpenMediaLink originalUrl={originalUrl} src={latestSrc ?? src} fileName={label} />
           </span>
         </span>
+      ) : usePosterOnlyCard && !failed ? (
+        activePosterSrc !== null ? (
+          <img
+            src={activePosterSrc}
+            alt={label || gt("Video preview")}
+            aria-hidden
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            onError={() => setFailedPosterSrc(activePosterSrc)}
+            className={cn(
+              "pointer-events-none aspect-video max-h-full w-full bg-black object-contain",
+              videoClassName,
+            )}
+            style={style}
+          />
+        ) : (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none block aspect-video max-h-full w-full bg-black",
+              videoClassName,
+            )}
+            style={style}
+          />
+        )
       ) : src !== null && !failed ? (
         <video
           key={loadAttempt}
           ref={attachVideo}
           src={src}
+          poster={activePosterSrc ?? undefined}
           aria-label={label || gt("Video preview")}
           aria-hidden={onOpen ? true : undefined}
           autoPlay={onOpen ? false : autoPlay}
           controls={!onOpen}
           muted={onOpen ? true : undefined}
           playsInline
-          preload={preload === "metadata" || preloaded ? "metadata" : "none"}
+          preload={
+            preload === "metadata"
+              ? "metadata"
+              : posterPendingOrActive
+                ? "none"
+                : preloaded
+                  ? "metadata"
+                  : "none"
+          }
           className={cn(
             "aspect-video max-h-full w-full bg-black object-contain",
             onOpen && "pointer-events-none",
@@ -178,7 +247,7 @@ export function MediaVideoPlayer({
           )}
           style={style}
           onLoadedMetadata={(event) => {
-            prepareVideoFirstFrame(event.currentTarget);
+            if (!activePosterSrc) prepareVideoFirstFrame(event.currentTarget);
             if (sourceRevision !== null) setPlaybackSource({ src, revision: sourceRevision });
           }}
           onPlay={() => {

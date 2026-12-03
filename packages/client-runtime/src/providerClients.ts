@@ -8,13 +8,6 @@ import {
 import { acpRegistryClient } from "@cobyte/provider-acp-registry/client";
 import { makeProviderClientRegistry, type ProviderIcon } from "@cobyte/provider-core/client";
 import { modelShortName } from "@cobyte/provider-core/modelShortName";
-import { cursorClient } from "@cobyte/provider-cursor/client";
-import { fxClient } from "@cobyte/provider-fx/client";
-import { grokClient } from "@cobyte/provider-grok/client";
-import { kiroClient } from "@cobyte/provider-kiro/client";
-import { museClient } from "@cobyte/provider-muse/client";
-import { openCodeClient } from "@cobyte/provider-opencode/client";
-import { piClient } from "@cobyte/provider-pi/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
 export const openRouterIcon: ProviderIcon = {
@@ -42,10 +35,6 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["claude-acp"],
     settingsSchema: ClaudeSettings,
   },
-  cursorClient,
-  grokClient,
-  fxClient,
-  openCodeClient,
   {
     driverKind: ProviderDriverKind.make("antigravity"),
     label: "Antigravity",
@@ -53,9 +42,6 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["antigravity-acp"],
     settingsSchema: AntigravitySettings,
   },
-  kiroClient,
-  museClient,
-  piClient,
   acpRegistryClient,
 ]);
 

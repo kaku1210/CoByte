@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  allowsPreviewTunnel,
   type EnvironmentId,
   type PreviewRuntime,
   type PreviewSessionSnapshot,
@@ -26,7 +25,7 @@ const desktopLoadsLoopbackAtom = Atom.family((environmentId: EnvironmentId) =>
     const target = get(environmentCatalog.catalogValueAtom).entries.get(environmentId)?.target;
     if (!tunnelsEnvironmentLoopback(target)) return true;
     const config = get(environmentServerConfigsAtom).get(environmentId);
-    return config !== undefined && allowsPreviewTunnel(config);
+    return config !== undefined && config.settings.enablePreviewTunnel;
   }).pipe(Atom.withLabel(`preview:desktop-loads-loopback:${environmentId}`)),
 );
 

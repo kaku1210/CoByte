@@ -115,7 +115,6 @@ const HIGH_RISK_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "providerInstances",
   "providers",
   "secretProviders",
-  "cloudSpeechCredentials",
   "sourceControlHosts",
   "offeredSourceControlProviders",
   "usageLimitSources",
@@ -130,7 +129,6 @@ const HIGH_RISK_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "nextPromptSuggestionModelSelection",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
-  "speechPostProcessingModelSelection",
   "defaultRuntimeMode",
   "requireConnectDeviceApproval",
   "enableAgentBrowserAccess",
@@ -202,10 +200,6 @@ const LOW_RISK_SETTINGS_SAFE_KEYS: ReadonlySet<string> = new Set([
   "coordinatorModelProfiles",
   "coordinatorReviewDefaults",
   "usageBillingPlans",
-  "speechModelId",
-  "speechAcceleration",
-  "speechModelUnloadTimeout",
-  "speechProjectCustomWords",
   "favorites",
   "setModelFavorites",
   "setModelsHidden",
@@ -576,7 +570,9 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         return {
           kind: "main-thread" as const,
           threadId: actor.threadId,
-          providerInstanceId: actor.providerInstanceId,
+          ...(actor.providerInstanceId !== undefined
+            ? { providerInstanceId: actor.providerInstanceId }
+            : {}),
         };
       }
       if (actor.kind === "host-client") {
@@ -2042,7 +2038,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               sourceProviders: inspected.sourceProviders.map((p) => ({
                 sourceInstanceId: p.sourceInstanceId,
                 driver: p.driver,
-                displayName: p.displayName,
+                ...(p.displayName !== undefined ? { displayName: p.displayName } : {}),
               })),
             };
           } else {

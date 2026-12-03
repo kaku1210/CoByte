@@ -575,7 +575,7 @@ describe("PortableConfigSyncService", () => {
             language: "zh-CN",
             chatWidth: "wide",
             sendShortcut: "mod-enter",
-            voiceMicrophones: [{ id: "device-local-mic", label: "Mic" }],
+            onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
           },
         });
         expect(exported.secretAuditPassed).toBe(true);
@@ -587,7 +587,7 @@ describe("PortableConfigSyncService", () => {
         });
         const bundleText = JSON.stringify(exported.bundle, null, 2);
         expect(bundleText).not.toContain("sk-ant-");
-        expect(bundleText).not.toContain("device-local-mic");
+        expect(bundleText).not.toContain("onboardingCompletedAt");
 
         const bundleFilePath = NodePath.join(exportDir, exported.suggestedFileName);
         NodeFS.writeFileSync(bundleFilePath, bundleText, "utf8");

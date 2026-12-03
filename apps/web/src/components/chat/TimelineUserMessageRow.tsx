@@ -45,6 +45,14 @@ import {
 import { Button, InlineButton } from "../ui/button";
 import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+import { useCachedRemoteMediaUrl } from "../../assets/localMediaCache";
+import {
+  buildAssetPosterUrl,
+  buildAssetThumbnailUrl,
+  buildStableAssetCacheKey,
+  isCoByteAssetUrl,
+  isLoopbackOriginUrl,
+} from "../../assets/mediaPreviewUrl";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import {
@@ -56,7 +64,6 @@ import {
   SNAP_SHOT_ATTACHMENT_FRAME_CLASS,
   SnapShotAttachmentDetails,
 } from "./SnapShotAttachmentDetails";
-import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -230,9 +237,17 @@ function UserVideoAttachment({
     );
   }
 
+  const posterSrc = buildAssetPosterUrl(src);
+  const posterCacheKey = buildStableAssetCacheKey({
+    environmentId,
+    resource,
+    variant: "poster",
+  });
   const player = (
     <MediaVideoPlayer
       src={src}
+      posterSrc={posterSrc}
+      posterCacheKey={posterCacheKey}
       sourceFailed={
         file.previewUrl === undefined && resource !== null && assetUrl._tag === "Failure"
       }
@@ -457,6 +472,50 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
   );
 }
 
+function TimelineAttachmentImage({
+  environmentId,
+  attachmentId,
+  src,
+  width,
+  name,
+  mimeType,
+  alt,
+  className,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly attachmentId: string;
+  readonly src: string;
+  readonly width: 480 | 960;
+  readonly name: string;
+  readonly mimeType?: string | undefined;
+  readonly alt: string;
+  readonly className?: string | undefined;
+}) {
+  const thumbUrl = buildAssetThumbnailUrl(src, width);
+  const isRemote = isCoByteAssetUrl(thumbUrl) && !isLoopbackOriginUrl(thumbUrl);
+  const cacheKey = buildStableAssetCacheKey({
+    environmentId,
+    resource: { _tag: "attachment", attachmentId },
+    variant: width === 480 ? "thumb-480" : "thumb-960",
+  });
+  const cached = useCachedRemoteMediaUrl({
+    enabled: isRemote && cacheKey !== null,
+    cacheKey,
+    remoteUrl: thumbUrl,
+  });
+  return (
+    <AttachmentImage
+      name={name}
+      mimeType={mimeType}
+      src={cached.url ?? undefined}
+      alt={alt}
+      decoding="async"
+      loading="lazy"
+      className={className}
+    />
+  );
+}
+
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
@@ -532,18 +591,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   // Images or videos sent without words show as media, not as a bubble around them.
   const mediaOnly =
     !folded &&
-    userMessage.attribution !== "guest" &&
     resolvedContext.text.trim() === "" &&
     userAudio.length === 0 &&
     unchippedFiles.length === 0 &&
     unknownAttachments.length === 0 &&
     regularImages.length + userVideos.length > 0;
   // Media sent with words sits above the bubble as its own shape, like a chat app.
-  const mediaAboveText =
-    !folded &&
-    userMessage.attribution !== "guest" &&
-    !mediaOnly &&
-    regularImages.length + userVideos.length > 0;
+  const mediaAboveText = !folded && !mediaOnly && regularImages.length + userVideos.length > 0;
   const standaloneMedia = mediaOnly || mediaAboveText;
   // A lone image keeps its own shape; a 4:3 crop hides most of a wide screenshot.
   const loneImage = standaloneMedia && userVideos.length === 0 && regularImages.length === 1;
@@ -561,7 +615,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   // Files sent without words show as cards, not as a bubble around a name chip.
   const fileCardsOnly =
     !folded &&
-    userMessage.attribution !== "guest" &&
     otherUserFiles.length > 0 &&
     regularImages.length + userVideos.length + userAudio.length + unknownAttachments.length === 0 &&
     replaceComposerContextReferences(resolvedContext.text, (reference) =>
@@ -575,7 +628,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     ).trim() === "";
   const audioOnly =
     !folded &&
-    userMessage.attribution !== "guest" &&
     userAudio.length > 0 &&
     regularImages.length + userVideos.length + otherUserFiles.length + unknownAttachments.length ===
       0 &&
@@ -791,13 +843,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 }}
               >
                 {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                <AttachmentImage
+                <TimelineAttachmentImage
+                  environmentId={ctx.activeThreadEnvironmentId}
+                  attachmentId={image.id}
+                  width={loneImage ? 960 : 480}
                   name={image.name}
                   mimeType={image.mimeType}
                   src={image.previewUrl}
                   alt={image.name}
-                  decoding="async"
-                  loading="lazy"
                   className={cn(
                     "block transform-gpu",
                     standaloneMedia && image.source?.kind === "snap-shot"
@@ -913,12 +966,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <T>Sent by CoByte</T>
         </p>
       ) : null}
-      {/* The row's heading already names the guest for screen readers. */}
-      {userMessage.guestName !== undefined ? (
-        <div aria-hidden>
-          <GuestMessageName name={userMessage.guestName} />
-        </div>
-      ) : null}
       {(row.message.inputIntent === "steer" ||
         row.message.inputIntent === "promoted_queued_to_steer") &&
       !row.continuesSteer ? (
@@ -942,9 +989,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           (mediaAboveText || row.groupedWithPrevious) && "rounded-tr-md",
           row.groupedWithNext && "rounded-br-md",
           BUBBLE_CHIP_CLASS_NAME,
-          userMessage.attribution === "guest"
-            ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+          !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}
@@ -953,11 +998,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         {/* Outside the fold so a collapsed message still has a heading to navigate to. */}
         {mediaAboveText ? null : (
           <MessageAuthorHeading>
-            {folded
-              ? senderLabel
-              : userMessage.guestName === undefined
-                ? gt("You", { $context: "author of the user's own message" })
-                : gt("{name} (guest)", { name: userMessage.guestName })}
+            {folded ? senderLabel : gt("You", { $context: "author of the user's own message" })}
           </MessageAuthorHeading>
         )}
         {folded ? (

@@ -30,8 +30,6 @@ import {
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
 
-export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
-
 export const SinglePassReviewFindingOutput = Schema.Struct({
   severity: Schema.Literals(["blocking", "major", "minor", "info"]),
   affected_criterion: Schema.String,
@@ -61,7 +59,7 @@ export const SinglePassReviewOutput = Schema.Struct({
   inspected_dependencies: Schema.Array(SinglePassReviewInspectedDependencyOutput),
 });
 
-export const encodeSinglePassReviewOutput = Schema.encodeEffect(
+const encodeSinglePassReviewOutput = Schema.encodeEffect(
   Schema.fromJsonString(SinglePassReviewOutput),
 );
 
@@ -86,7 +84,7 @@ export interface Request<S extends Schema.Top> {
 
 const INVESTIGATION_TIMEOUT_MS = 15 * 60_000;
 
-export const investigationUnsupported = (operation: Operation, provider: string) =>
+const investigationUnsupported = (operation: Operation, provider: string) =>
   new TextGenerationError({
     operation,
     detail: `${provider} cannot investigate a checkout read-only. Choose another review guide model, or source control writer model when none is set.`,
@@ -121,7 +119,7 @@ export const decodeJsonReply = <S extends Schema.Top>(
   );
 };
 
-export const generatedThreadTitle = (raw: string) => {
+const generatedThreadTitle = (raw: string) => {
   const title = sanitizeThreadTitle(raw);
   // Some models echo the output schema's key instead of a title.
   return title.toLowerCase() === "title"
@@ -146,7 +144,7 @@ const normalizeSummaryList = (items: ReadonlyArray<string>): ReadonlyArray<strin
   return normalized;
 };
 
-export const generatedSubtaskSummary = (
+const generatedSubtaskSummary = (
   raw: SubtaskSummaryGenerationResult,
 ): Effect.Effect<SubtaskSummaryGenerationResult, TextGenerationError> => {
   const goal = raw.goal.trim();
@@ -177,7 +175,7 @@ export const generatedSubtaskSummary = (
   });
 };
 
-export const generatedContinuationSummary = (
+const generatedContinuationSummary = (
   raw: ContinuationSummaryGenerationResult,
 ): Effect.Effect<ContinuationSummaryGenerationResult, TextGenerationError> => {
   const goalAndHardConstraints = raw.goalAndHardConstraints.trim();
@@ -311,17 +309,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     };
   });
 
-  const generateTranscriptionPostProcessing: ProviderTextGeneration["generateTranscriptionPostProcessing"] =
-    Effect.fn(`${name}.generateTranscriptionPostProcessing`)(function* (input) {
-      return yield* run({
-        operation: "generateTranscriptionPostProcessing",
-        cwd: input.cwd,
-        prompt: input.prompt,
-        outputSchema: TranscriptionPostProcessingOutput,
-        modelSelection: input.modelSelection,
-      });
-    });
-
   const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
     `${name}.generatePromptSuggestion`,
   )(function (input) {
@@ -420,7 +407,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateReviewGuide,
     generateSubtaskSummary,
     generateContinuationSummary,
-    generateTranscriptionPostProcessing,
     generatePromptSuggestion,
     generateSinglePassReview,
   } satisfies ProviderTextGeneration;
