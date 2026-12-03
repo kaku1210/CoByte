@@ -23,7 +23,9 @@ import type { PluginControlPlaneService } from "./PluginControlPlane.ts";
 import {
   applyPortableConfigSyncImport,
   configurePortableConfigSync,
+  exportPortableConfigBundle,
   getPortableConfigSyncStatus,
+  inspectPortableConfigBundle,
   previewPortableConfigExport,
   pullInspectPortableConfigSync,
   pushPortableConfigSync,
@@ -513,6 +515,183 @@ describe("PortableConfigSyncService", () => {
         if (Exit.isFailure(importExit)) {
           expect(String(importExit.cause)).toMatch(/zero-secret gate/i);
         }
+      }),
+  );
+
+  it.effect(
+    "exports, inspects, and imports a single-file JSON bundle with provider mapping and client UI preferences",
+    () =>
+      Effect.gen(function* () {
+        const machineADir = mkTempDir("cobyte-bundle-a-");
+        const machineBDir = mkTempDir("cobyte-bundle-b-");
+        const exportDir = mkTempDir("cobyte-bundle-file-");
+
+        const hostA = createFakeHost({
+          stateDir: machineADir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            defaultRuntimeMode: "auto-accept-edits",
+            defaultModelSelection: {
+              instanceId: ProviderInstanceId.make("fableAI"),
+              model: "fable-5.2",
+            },
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                displayName: "Claude Official",
+                enabled: true,
+              },
+              [ProviderInstanceId.make("fableAI")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                displayName: "FableAI Proxy",
+                enabled: true,
+                environment: [
+                  {
+                    name: "ANTHROPIC_API_KEY",
+                    value: "sk-ant-should-never-appear-1234567890",
+                    sensitive: true,
+                  },
+                ],
+                config: {
+                  baseUrl: "https://fable.example.com",
+                  apiKey: "sk-ant-should-never-appear-1234567890",
+                },
+              },
+            },
+          },
+          plugins: [
+            {
+              id: "builtin.token-optimizer",
+              enabled: true,
+              trust: "builtin",
+              version: "0.1.0",
+              config: { steadyStateTargetPct: 92 },
+            },
+          ],
+        });
+
+        const exported = yield* exportPortableConfigBundle(hostA.deps, {
+          clientSettings: {
+            language: "zh-CN",
+            chatWidth: "wide",
+            sendShortcut: "mod-enter",
+            voiceMicrophones: [{ id: "device-local-mic", label: "Mic" }],
+          },
+        });
+        expect(exported.secretAuditPassed).toBe(true);
+        expect(exported.suggestedFileName).toMatch(/^cobyte-config-.*\.json$/);
+        expect(exported.bundle.clientSettings).toEqual({
+          language: "zh-CN",
+          chatWidth: "wide",
+          sendShortcut: "mod-enter",
+        });
+        const bundleText = JSON.stringify(exported.bundle, null, 2);
+        expect(bundleText).not.toContain("sk-ant-");
+        expect(bundleText).not.toContain("device-local-mic");
+
+        const bundleFilePath = NodePath.join(exportDir, exported.suggestedFileName);
+        NodeFS.writeFileSync(bundleFilePath, bundleText, "utf8");
+
+        const hostB = createFakeHost({
+          stateDir: machineBDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [ProviderInstanceId.make("claudeAgent")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                displayName: "My Local Claude",
+                enabled: true,
+              },
+            },
+          },
+          plugins: [
+            {
+              id: "builtin.token-optimizer",
+              enabled: false,
+              trust: "builtin",
+              version: "0.1.0",
+              config: { steadyStateTargetPct: 80 },
+            },
+          ],
+        });
+
+        const inspectedFromFile = yield* inspectPortableConfigBundle(hostB.deps, {
+          filePath: bundleFilePath,
+        });
+        expect(inspectedFromFile.source).toBe("file");
+        expect(inspectedFromFile.secretAuditPassed).toBe(true);
+        expect(inspectedFromFile.sections.clientSettings).toBe(true);
+        expect(inspectedFromFile.clientSettingsKeyCount).toBe(3);
+
+        const bySource = new Map(
+          inspectedFromFile.suggestedMappings.map((m) => [m.sourceInstanceId, m]),
+        );
+        expect(bySource.get("claudeAgent")?.defaultDecision.mode).toBe("map_existing");
+        // Custom same-driver provider defaults to creating a separate unconfigured stub.
+        expect(bySource.get("fableAI")?.defaultDecision.mode).toBe("create_stub");
+
+        const applied = yield* applyPortableConfigSyncImport(hostB.deps, {
+          filePath: bundleFilePath,
+          sections: {
+            settings: true,
+            clientSettings: true,
+            plugins: true,
+            keybindings: false,
+            themes: false,
+          },
+          providerMappings: {
+            claudeAgent: { mode: "map_existing", targetInstanceId: "claudeAgent" },
+            codex: { mode: "skip" },
+            fableAI: {
+              mode: "create_stub",
+              targetInstanceId: "fable_empty_stub",
+              displayName: "FableAI (Fill API Key)",
+            },
+          },
+        });
+
+        expect(applied.source).toBe("file");
+        expect(applied.appliedSections).toEqual(["settings", "plugins", "clientSettings"]);
+        expect(applied.clientSettingsPatch).toEqual({
+          language: "zh-CN",
+          chatWidth: "wide",
+          sendShortcut: "mod-enter",
+        });
+        expect(applied.createdStubs).toHaveLength(1);
+        expect(applied.createdStubs[0]?.targetInstanceId).toBe("fable_empty_stub");
+
+        const settingsB = hostB.getSettings();
+        expect(settingsB.defaultRuntimeMode).toBe("auto-accept-edits");
+        expect(settingsB.defaultModelSelection).toEqual({
+          instanceId: "fable_empty_stub",
+          model: "fable-5.2",
+        });
+        const stub = settingsB.providerInstances[ProviderInstanceId.make("fable_empty_stub")];
+        expect(stub?.enabled).toBe(false);
+        expect(stub?.displayName).toBe("FableAI (Fill API Key)");
+        expect(stub?.config).toEqual({ baseUrl: "https://fable.example.com" });
+
+        // Tampered JSON file with plaintext secret is rejected cleanly.
+        const poisonedPath = NodePath.join(exportDir, "poisoned.json");
+        NodeFS.writeFileSync(
+          poisonedPath,
+          JSON.stringify({
+            ...exported.bundle,
+            clientSettings: {
+              language: "zh-CN",
+              leakedToken: "ghp_123456789012345678901234567890123456",
+            },
+          }),
+          "utf8",
+        );
+        const poisonedInspect = yield* inspectPortableConfigBundle(hostB.deps, {
+          filePath: poisonedPath,
+        });
+        expect(poisonedInspect.secretAuditPassed).toBe(false);
+        const poisonedApply = yield* Effect.exit(
+          applyPortableConfigSyncImport(hostB.deps, { filePath: poisonedPath }),
+        );
+        expect(Exit.isFailure(poisonedApply)).toBe(true);
       }),
   );
 });

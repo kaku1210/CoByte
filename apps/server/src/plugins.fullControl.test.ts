@@ -1060,6 +1060,76 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           });
           expect(terminalOps).toEqual(["open:term-1", "write:term-1:echo hi\n", "close:term-1"]);
 
+          // 5b. Conversational single-file JSON config export, inspect, and approval-gated import.
+          const exportBundleRes = yield* callAs(readOnlyScope, "cobyte_plugin_action", {
+            action: "config_sync_export_bundle",
+          });
+          expect(exportBundleRes.isError).toBeFalsy();
+          const exportedBundleData = (
+            exportBundleRes.structuredContent as {
+              readonly data: {
+                readonly bundle: Record<string, unknown>;
+                readonly suggestedFileName: string;
+                readonly secretAuditPassed: boolean;
+              };
+            }
+          ).data;
+          expect(exportedBundleData.secretAuditPassed).toBe(true);
+          expect(exportedBundleData.suggestedFileName).toMatch(/^cobyte-config-.*\.json$/);
+
+          const bundleFilePath = NodePath.join(env.rootDir, exportedBundleData.suggestedFileName);
+          NodeFS.writeFileSync(
+            bundleFilePath,
+            JSON.stringify(exportedBundleData.bundle, null, 2),
+            "utf8",
+          );
+
+          const inspectBundleRes = yield* callAs(readOnlyScope, "cobyte_plugin_action", {
+            action: "config_sync_inspect_bundle",
+            payload: { filePath: bundleFilePath },
+          });
+          expect(inspectBundleRes.isError).toBeFalsy();
+          const inspectedData = (
+            inspectBundleRes.structuredContent as {
+              readonly data: {
+                readonly source: string;
+                readonly secretAuditPassed: boolean;
+                readonly suggestedMappings: ReadonlyArray<unknown>;
+              };
+            }
+          ).data;
+          expect(inspectedData.source).toBe("file");
+          expect(inspectedData.secretAuditPassed).toBe(true);
+
+          // Subagent cannot invoke config_sync_apply_import.
+          const subImportRes = yield* callAs(subagentScope, "cobyte_plugin_action", {
+            action: "config_sync_apply_import",
+            payload: { filePath: bundleFilePath },
+          });
+          expect(subImportRes.isError).toBe(true);
+
+          // Main thread queues an approval card and applies cleanly after human approval.
+          const mainImportRes = yield* callAs(mainScope, "cobyte_plugin_action", {
+            action: "config_sync_apply_import",
+            payload: {
+              filePath: bundleFilePath,
+              sections: { settings: true, plugins: true, keybindings: false, themes: false },
+            },
+          });
+          expect(mainImportRes.isError).toBeFalsy();
+          const importApproval = mainImportRes.structuredContent as {
+            readonly status: string;
+            readonly approval?: { readonly requestId: string; readonly summary: string };
+          };
+          expect(importApproval.status).toBe("approval_required");
+          expect(importApproval.approval?.summary).toContain(exportedBundleData.suggestedFileName);
+          const resolvedImport = yield* cp.resolveApproval({
+            requestId: importApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "human-1" },
+          });
+          expect(resolvedImport.request.status).toBe("approved");
+
           // 6. Audit chain remains intact across all operations.
           const audit = cp.approvals.verifyAuditChain();
           expect(audit.state).toBe("verified");

@@ -231,7 +231,7 @@ const CoByteSettingsControlTool = Tool.make("cobyte_settings_control", {
 const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
   ...shared,
   description:
-    "Execute CoByte plugin and portable Git config sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (approval required), invoke, or scaffold_local_plugin.",
+    "Execute CoByte plugin and portable config import/export/sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_export_bundle (single-file JSON export), config_sync_inspect_bundle (inspect single-file JSON with suggested local provider mappings for conversational import), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (apply from filePath/bundle/bundleJson or Git repo with provider mappings; approval required), invoke, or scaffold_local_plugin.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "egress_proof",
@@ -243,6 +243,8 @@ const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
       "config_sync_status",
       "config_sync_configure",
       "config_sync_preview_export",
+      "config_sync_export_bundle",
+      "config_sync_inspect_bundle",
       "config_sync_push",
       "config_sync_pull_inspect",
       "config_sync_apply_import",

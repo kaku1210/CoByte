@@ -7,11 +7,14 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  PORTABLE_CONFIG_BUNDLE_FORMAT,
   buildSuggestedProviderMappings,
+  extractPortableClientSettings,
   extractPortablePluginsSnapshot,
   extractPortableSettingsSnapshot,
   materializeImportedSettings,
   mergePortablePluginConfig,
+  parsePortableConfigBundle,
 } from "./portableConfigSync.ts";
 
 describe("portableConfigSync", () => {
@@ -340,5 +343,104 @@ describe("portableConfigSync", () => {
       appSecretRef: "secret:local_feishu_secret",
       nested: { keep: true, tokenRef: "secret:local_token" },
     });
+  });
+
+  it("avoids collapsing a custom same-driver provider into an exact-matched built-in provider by default", () => {
+    const snapshot = extractPortableSettingsSnapshot({
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        claudeAgent: { driver: "claudeAgent", displayName: "Claude", enabled: true },
+        fableAI: { driver: "claudeAgent", displayName: "FableAI", enabled: true },
+      },
+    });
+
+    const suggestions = buildSuggestedProviderMappings(snapshot.providers, [
+      { instanceId: "claudeAgent", driver: "claudeAgent", displayName: "Claude", enabled: true },
+    ]);
+    const bySource = new Map(suggestions.map((s) => [s.sourceInstanceId, s]));
+
+    expect(bySource.get("claudeAgent")?.defaultDecision).toEqual({
+      mode: "map_existing",
+      targetInstanceId: "claudeAgent",
+      updateExternalCompaction: false,
+    });
+    expect(bySource.get("fableAI")?.defaultDecision).toEqual({
+      mode: "create_stub",
+      targetInstanceId: "fableAI",
+      displayName: "FableAI",
+    });
+    expect(bySource.get("fableAI")?.matchingLocalInstanceIds).toEqual(["claudeAgent"]);
+  });
+
+  it("extracts allowlisted client settings and parses single-file JSON bundles", () => {
+    const extracted = extractPortableClientSettings({
+      language: "zh-CN",
+      chatWidth: "wide",
+      sendShortcut: "mod-enter",
+      voiceMicrophones: [{ id: "hw-1", label: "USB Mic" }],
+      browserProfiles: [{ id: "work", name: "Work" }],
+      onboardingCompletedAt: "2026-12-01T00:00:00.000Z",
+    });
+    expect(extracted.clientSettings).toEqual({
+      language: "zh-CN",
+      chatWidth: "wide",
+      sendShortcut: "mod-enter",
+    });
+
+    const settings = extractPortableSettingsSnapshot({
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultRuntimeMode: "auto-accept-edits",
+      providerInstances: {
+        fableAI: { driver: "claudeAgent", displayName: "FableAI", enabled: true },
+      },
+    });
+    expect(settings.portableSettings.defaultRuntimeMode).toBe("auto-accept-edits");
+
+    const parsed = parsePortableConfigBundle(
+      JSON.stringify({
+        format: PORTABLE_CONFIG_BUNDLE_FORMAT,
+        schemaVersion: 1,
+        manifest: {
+          schemaVersion: 1,
+          exportedAt: "2026-12-03T05:00:00.000Z",
+          sourceHost: "workstation-a",
+          sections: {
+            settings: true,
+            clientSettings: true,
+            plugins: false,
+            keybindings: false,
+            themes: false,
+          },
+          summary: {
+            providersCount: 1,
+            coordinatorTemplatesCount: 0,
+            coordinatorProfilesCount: 0,
+            clientSettingsCount: 3,
+            pluginsCount: 0,
+            keybindingsCount: 0,
+            themesCount: 0,
+            strippedFieldCount: 0,
+          },
+          secretAuditPassed: true,
+        },
+        settings,
+        clientSettings: extracted.clientSettings,
+        plugins: null,
+        keybindings: [],
+        themes: [
+          { fileName: "../escape.json", content: {} },
+          { fileName: "nord.json", content: { name: "Nord" } },
+        ],
+      }),
+    );
+
+    expect(parsed.manifest.sourceHost).toBe("workstation-a");
+    expect(parsed.manifest.sections.clientSettings).toBe(true);
+    expect(parsed.manifest.summary.clientSettingsCount).toBe(3);
+    expect(parsed.themes).toEqual([{ fileName: "nord.json", content: { name: "Nord" } }]);
+
+    expect(() => parsePortableConfigBundle({ format: "unknown", schemaVersion: 1 })).toThrow(
+      /Unsupported portable config bundle format/,
+    );
   });
 });

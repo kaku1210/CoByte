@@ -117,6 +117,8 @@ export const invokeBuiltinPluginMethod = Effect.fn(
       input.method === "configSyncStatus" ||
       input.method === "configSyncConfigure" ||
       input.method === "configSyncPreviewExport" ||
+      input.method === "configSyncExportBundle" ||
+      input.method === "configSyncInspectBundle" ||
       input.method === "configSyncPush" ||
       input.method === "configSyncPullInspect" ||
       input.method === "configSyncApplyImport"
@@ -152,6 +154,24 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           mapSyncError,
         );
       }
+      if (input.method === "configSyncExportBundle") {
+        const clientSettings =
+          body.clientSettings &&
+          typeof body.clientSettings === "object" &&
+          !Array.isArray(body.clientSettings)
+            ? (body.clientSettings as Readonly<Record<string, unknown>>)
+            : undefined;
+        return yield* PortableConfigSyncService.exportPortableConfigBundle(syncDeps, {
+          clientSettings,
+        }).pipe(mapSyncError);
+      }
+      if (input.method === "configSyncInspectBundle") {
+        return yield* PortableConfigSyncService.inspectPortableConfigBundle(syncDeps, {
+          bundle: body.bundle,
+          bundleJson: typeof body.bundleJson === "string" ? body.bundleJson : undefined,
+          filePath: typeof body.filePath === "string" ? body.filePath : undefined,
+        }).pipe(mapSyncError);
+      }
       if (input.method === "configSyncPush") {
         return yield* PortableConfigSyncService.pushPortableConfigSync(syncDeps, {
           commitMessage: typeof body.commitMessage === "string" ? body.commitMessage : undefined,
@@ -168,6 +188,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
         body.sections && typeof body.sections === "object" && !Array.isArray(body.sections)
           ? (body.sections as {
               readonly settings?: boolean | undefined;
+              readonly clientSettings?: boolean | undefined;
               readonly plugins?: boolean | undefined;
               readonly keybindings?: boolean | undefined;
               readonly themes?: boolean | undefined;
@@ -180,6 +201,9 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           ? (body.providerMappings as Readonly<Record<string, ProviderMappingDecision>>)
           : undefined;
       return yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+        bundle: body.bundle,
+        bundleJson: typeof body.bundleJson === "string" ? body.bundleJson : undefined,
+        filePath: typeof body.filePath === "string" ? body.filePath : undefined,
         sections,
         providerMappings,
         actor: input.hostActorId ?? "host-session",

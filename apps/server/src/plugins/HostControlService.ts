@@ -512,6 +512,8 @@ export interface HostControlServiceShape {
       | "config_sync_status"
       | "config_sync_configure"
       | "config_sync_preview_export"
+      | "config_sync_export_bundle"
+      | "config_sync_inspect_bundle"
       | "config_sync_push"
       | "config_sync_pull_inspect"
       | "config_sync_apply_import";
@@ -731,6 +733,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           !Array.isArray(mutation.payload.sections)
             ? (mutation.payload.sections as {
                 readonly settings?: boolean | undefined;
+                readonly clientSettings?: boolean | undefined;
                 readonly plugins?: boolean | undefined;
                 readonly keybindings?: boolean | undefined;
                 readonly themes?: boolean | undefined;
@@ -745,6 +748,13 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               >)
             : undefined;
         return yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+          bundle: mutation.payload.bundle,
+          bundleJson:
+            typeof mutation.payload.bundleJson === "string"
+              ? mutation.payload.bundleJson
+              : undefined,
+          filePath:
+            typeof mutation.payload.filePath === "string" ? mutation.payload.filePath : undefined,
           sections,
           providerMappings,
           actor: actorId,
@@ -1110,6 +1120,18 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               description: "Dry-run zero-secret portable settings and plugins export summary.",
             },
             {
+              action: "config_sync_export_bundle",
+              risk: "read-only",
+              description:
+                "Export a self-contained, zero-secret single-file JSON config bundle (providers, coordinator templates, plugins, keybindings, themes).",
+            },
+            {
+              action: "config_sync_inspect_bundle",
+              risk: "read-only",
+              description:
+                "Inspect a single-file portable JSON config bundle (from filePath or inline JSON) and return suggested local provider mappings for conversational import.",
+            },
+            {
               action: "config_sync_pull_inspect",
               risk: "read-only",
               description:
@@ -1130,7 +1152,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               action: "config_sync_apply_import",
               risk: "high-risk",
               description:
-                "Apply pulled portable config with explicit provider mappings (main-session + human approval required).",
+                "Apply a single-file JSON bundle (filePath/bundle/bundleJson) or pulled Git config snapshot with explicit provider mappings (main-session + human approval required).",
             },
           ],
         },
@@ -1810,6 +1832,8 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       input.action === "config_sync_status" ||
       input.action === "config_sync_configure" ||
       input.action === "config_sync_preview_export" ||
+      input.action === "config_sync_export_bundle" ||
+      input.action === "config_sync_inspect_bundle" ||
       input.action === "config_sync_push" ||
       input.action === "config_sync_pull_inspect" ||
       input.action === "config_sync_apply_import"
@@ -1828,6 +1852,26 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       }
       if (input.action === "config_sync_preview_export") {
         const data = yield* PortableConfigSyncService.previewPortableConfigExport(syncDeps);
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
+      }
+      if (input.action === "config_sync_export_bundle") {
+        const clientSettings =
+          payload.clientSettings &&
+          typeof payload.clientSettings === "object" &&
+          !Array.isArray(payload.clientSettings)
+            ? (payload.clientSettings as Readonly<Record<string, unknown>>)
+            : undefined;
+        const data = yield* PortableConfigSyncService.exportPortableConfigBundle(syncDeps, {
+          clientSettings,
+        });
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
+      }
+      if (input.action === "config_sync_inspect_bundle") {
+        const data = yield* PortableConfigSyncService.inspectPortableConfigBundle(syncDeps, {
+          bundle: payload.bundle,
+          bundleJson: typeof payload.bundleJson === "string" ? payload.bundleJson : undefined,
+          filePath: typeof payload.filePath === "string" ? payload.filePath : undefined,
+        });
         return { status: "ok", applied: false, data } satisfies HostControlOutcome;
       }
       if (input.action === "config_sync_pull_inspect") {
@@ -1861,6 +1905,11 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         });
       }
 
+      const hasSingleFileSource =
+        (typeof payload.filePath === "string" && payload.filePath.trim().length > 0) ||
+        (typeof payload.bundleJson === "string" && payload.bundleJson.trim().length > 0) ||
+        (payload.bundle !== undefined && payload.bundle !== null);
+
       if (input.actor.kind !== "host-client") {
         const reasons = [`portable-config-sync:${syncAction}`];
         const requestedBy = yield* assertMainSessionForHighRisk(
@@ -1870,22 +1919,65 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           reasons,
         );
         if (requestedBy) {
-          const currentStatus =
-            yield* PortableConfigSyncService.getPortableConfigSyncStatus(syncDeps);
+          let approvalSummary: string;
+          let diffBefore: Record<string, unknown>;
+          let diffAfter: Record<string, unknown>;
+
+          if (syncAction === "apply_import" && hasSingleFileSource) {
+            const inspected = yield* PortableConfigSyncService.inspectPortableConfigBundle(
+              syncDeps,
+              {
+                bundle: payload.bundle,
+                bundleJson: typeof payload.bundleJson === "string" ? payload.bundleJson : undefined,
+                filePath: typeof payload.filePath === "string" ? payload.filePath : undefined,
+              },
+            );
+            if (!inspected.secretAuditPassed) {
+              return yield* new ControlPlaneError({
+                code: "invalid_config",
+                message: `Import rejected by zero-secret gate: ${inspected.secretViolation ?? "secret detected"}`,
+              });
+            }
+            const sourceLabel =
+              inspected.filePath ?? `JSON bundle from ${inspected.manifest.sourceHost}`;
+            approvalSummary = `Import portable CoByte JSON config (${sourceLabel}) with provider mappings`;
+            diffBefore = {
+              source: inspected.source,
+              ...(inspected.filePath ? { filePath: inspected.filePath } : {}),
+              sourceHost: inspected.manifest.sourceHost,
+              exportedAt: inspected.manifest.exportedAt,
+            };
+            diffAfter = {
+              sections: payload.sections ?? inspected.sections,
+              providerMappings: payload.providerMappings ?? {},
+              sourceProviders: inspected.sourceProviders.map((p) => ({
+                sourceInstanceId: p.sourceInstanceId,
+                driver: p.driver,
+                displayName: p.displayName,
+              })),
+            };
+          } else {
+            const currentStatus =
+              yield* PortableConfigSyncService.getPortableConfigSyncStatus(syncDeps);
+            approvalSummary =
+              syncAction === "push"
+                ? `Export and commit portable CoByte config to ${currentStatus.config.repoDir}${payload.pushRemote === true ? " (and push to remote)" : ""}`
+                : `Import portable CoByte config from ${currentStatus.config.repoDir} with provider mappings`;
+            diffBefore = {
+              repoDir: currentStatus.config.repoDir,
+              branch: currentStatus.config.branch,
+            };
+            diffAfter = { ...payload };
+          }
+
           const req = yield* controlPlane.createHostApproval({
             kind: "config-sync",
             targetId: CONTROL_PLANE_PLUGIN_ID,
             reasons,
-            summary:
-              syncAction === "push"
-                ? `Export and commit portable CoByte config to ${currentStatus.config.repoDir}${payload.pushRemote === true ? " (and push to remote)" : ""}`
-                : `Import portable CoByte config from ${currentStatus.config.repoDir} with provider mappings`,
+            summary: approvalSummary,
             diffPreview: {
-              before: {
-                repoDir: currentStatus.config.repoDir,
-                branch: currentStatus.config.branch,
-              },
-              after: payload,
+              before: diffBefore,
+              after: diffAfter,
             },
             requestedBy,
             mutation: {
@@ -1898,7 +1990,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
             status: "approval_required",
             applied: false,
             approval: req,
-            message: `Portable Git config sync (${syncAction}) requires human approval in Control Center (requestId: ${req.requestId}).`,
+            message: `Portable config sync (${syncAction}) requires human approval in Control Center (requestId: ${req.requestId}).`,
           } satisfies HostControlOutcome;
         }
       }
@@ -1917,6 +2009,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         payload.sections && typeof payload.sections === "object" && !Array.isArray(payload.sections)
           ? (payload.sections as {
               readonly settings?: boolean | undefined;
+              readonly clientSettings?: boolean | undefined;
               readonly plugins?: boolean | undefined;
               readonly keybindings?: boolean | undefined;
               readonly themes?: boolean | undefined;
@@ -1929,6 +2022,9 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           ? (payload.providerMappings as Readonly<Record<string, ProviderMappingDecision>>)
           : undefined;
       const data = yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+        bundle: payload.bundle,
+        bundleJson: typeof payload.bundleJson === "string" ? payload.bundleJson : undefined,
+        filePath: typeof payload.filePath === "string" ? payload.filePath : undefined,
         sections,
         providerMappings,
         actor: actorToLabel(input.actor),
