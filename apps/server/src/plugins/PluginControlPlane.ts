@@ -399,9 +399,13 @@ const CONTROL_PLANE_METHODS: ReadonlyArray<{
   { method: "configSyncStatus", minScopes: [AuthOrchestrationReadScope] },
   { method: "configSyncConfigure", minScopes: [AuthOrchestrationOperateScope] },
   { method: "configSyncPreviewExport", minScopes: [AuthOrchestrationReadScope] },
+  { method: "configSyncExportBundle", minScopes: [AuthOrchestrationReadScope] },
+  { method: "configSyncInspectBundle", minScopes: [AuthOrchestrationReadScope] },
   { method: "configSyncPush", minScopes: [AuthOrchestrationOperateScope] },
   { method: "configSyncPullInspect", minScopes: [AuthOrchestrationReadScope] },
   { method: "configSyncApplyImport", minScopes: [AuthOrchestrationOperateScope] },
+  { method: "quickLocalUpdateStatus", minScopes: [AuthOrchestrationReadScope] },
+  { method: "quickLocalUpdateTrigger", minScopes: [AuthOrchestrationOperateScope] },
 ];
 
 function notifySyncListeners(
