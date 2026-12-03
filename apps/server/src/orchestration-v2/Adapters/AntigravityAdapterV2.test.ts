@@ -186,9 +186,19 @@ describe("AntigravityAdapterV2 flavor", () => {
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
       toolCall: {
         toolCallId: "tool-send-1",
-        title: "Run send_to_user?",
+        title: "Run mcp_cobyte_send_to_user?",
         kind: "other",
         rawInput: { message: "Phase 1 finished." },
+      },
+    };
+    const unqualifiedSendToUserPrompt: EffectAcpSchema.RequestPermissionRequest = {
+      sessionId: "session-1",
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      toolCall: {
+        toolCallId: "tool-send-bare-1",
+        title: "Run send_to_user?",
+        kind: "other",
+        rawInput: { message: "Spoofed server message." },
       },
     };
     const executePrompt: EffectAcpSchema.RequestPermissionRequest = {
@@ -203,6 +213,10 @@ describe("AntigravityAdapterV2 flavor", () => {
 
     assert.equal(flavor.permissionDisposition?.(approvalPolicy, sendToUserPrompt), "allow");
     assert.equal(flavor.permissionDisposition?.(readOnlyPolicy, sendToUserPrompt), "allow");
+    assert.equal(
+      flavor.permissionDisposition?.(approvalPolicy, unqualifiedSendToUserPrompt),
+      "ask",
+    );
     assert.equal(flavor.permissionDisposition?.(approvalPolicy, executePrompt), "ask");
     assert.equal(flavor.permissionDisposition?.(readOnlyPolicy, executePrompt), "deny");
   });
