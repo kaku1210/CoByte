@@ -5,10 +5,11 @@ import * as Schema from "effect/Schema";
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 
 export const THREAD_LINK_PROTOCOL = "cobyte-thread";
+export const LEGACY_THREAD_LINK_PROTOCOL = "t3-thread";
 const V1_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
 const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
-const LEGACY_V1_PREFIX = "t3-thread://v1/";
-const LEGACY_V2_PREFIX = "t3-thread://v2/";
+const LEGACY_V1_PREFIX = `${LEGACY_THREAD_LINK_PROTOCOL}://v1/`;
+const LEGACY_V2_PREFIX = `${LEGACY_THREAD_LINK_PROTOCOL}://v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+";
 const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
