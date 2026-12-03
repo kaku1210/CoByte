@@ -1891,8 +1891,6 @@
   "3a0bf3d17f31584e": "Ny tråd i {project}",
   "4b4b64cc95acb8da": "Ny tråd i...",
   "3f581e98c86df72a": "Ny tråd utan projekt",
-  "e510d9a7b684fbfe": "Triagera ett ärende",
-  "3e99bd8ee4b59cb4": "En agent undersöker ett problem i CoByte och hjälper till att skapa ett ärende",
   "44e13c9deb30e03c": "Sök i aktuell tråd",
   "2a5cc71a171eca12": "Sök på sidan i webbläsaren",
   "f496ce44f0581269": "Kopiera promptlänk",
@@ -3028,12 +3026,6 @@
   "52163ddccc1eb594": "Inställningen sparades i vissa miljöer",
   "fee07035b4a2a1c3": "Sparat på {environments}.",
   "2a1ecf7863e204aa": "Öppna i sidopanelen",
-  "8a7ee5752bb91550": "Kunde inte kopiera. Skriv {command} i stället.",
-  "7dfdfa116c6a9d86": "Kunde inte starta felsökningen",
-  "25fe0f5f3ef3bb02": "{description} Kör {command} i en terminal på den datorn i stället.",
-  "24f45bef6ba37fca": "CoByte kunde inte öppna en ny tråd.",
-  "eb9ecb0cb72121a0": "Den här datorn kan inte starta trådar utan ett projekt.",
-  "32e2dbf6abe8c748": "Startar felsökning…",
   "2d1c111e1b4ae0b0": "Ta bort tråden ”{title}”?",
   "c568ab8dad798ec5": "Det här rensar konversationshistoriken för den här tråden permanent.",
   "ce5c66ae967fd7c8": "Trådåtgärder är inte tillgängliga",
@@ -4862,23 +4854,6 @@
   "ed3b9ada396031c5": "Normal",
   "75cdbffdefbbae3a": "Ultrasnabbt läge på",
   "79c3a186139f8c86": "Snabbläge på",
-  "a772b49a38a3db40": "Vad gick fel?",
-  "b29e1856c4aab31f": "Den här datorn",
-  "1ca2dc061e3c1af3": "Agenten läser CoBytes loggar och källkod här och frågar innan den tillämpar en åtgärd eller publicerar något.",
-  "e7588632064e0364": "Kopierat",
-  "996f7752fa033da6": [
-    "eller kör",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "k": "_gt_value_2",
-        "v": "v"
-      }
-    }
-  ],
-  "275a97b4af3c6482": "Kopiera kommando, för en terminal",
   "ad65d733fa96f01a": "Redigerar {label}",
   "329ae56f86cc3cef": "Söker på webben efter {label}",
   "c63f0fdfb05dc589": "Söker efter {label}",
@@ -6121,6 +6096,7 @@
   "b0612c3421672867": "Obs: Undvik att köra DeskCourier --qq-official och CoByte QQ Official samtidigt med samma AppID, eftersom Tencents single-shard Gateway kopplar ned duplicerade sessioner.",
   "cde675009b43f9cb": "Ingen lokal konfiguration hittades automatiskt. Välj din DeskCourier- eller .local-mapp eller klistra in sökvägen till qq-official.credentials.json och kör sedan upptäckten igen.",
   "eb1ab3fb3282e770": "Webhook-URL:",
+  "e7588632064e0364": "Kopierat",
   "ffd3cdd328e21c9d": "Kopiera",
   "efee8630fd0a6778": "App ID",
   "49191215c502a109": "Transportläge",
@@ -6287,6 +6263,8 @@
   "c4916452ce7137e9": "Det gick inte att avinstallera tillägget.",
   "b6bfaa040840abbe": "Starta om CoByte-servern eller skrivbordsappen för att slutföra väntande tilläggsändringar.",
   "8ab33bffc9556876": "Kunde inte köra tvåstegs-EgressProof.",
+  "4d1326fad2b65d90": "Lokal",
+  "5e8b5f680d43ceb4": "Fjärr",
   "ae3c1da18cc97a2f": "Dölj förhandsvisning av sandlåda",
   "ebd0407ab88124b0": "Testa sandlåderam",
   "f09cb75fefee90f6": "Självtest av CoByte-sandlåda",
@@ -6307,7 +6285,7 @@
   "5a27775c5739f616": "Tillägg och Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Botar & kanaler",
-  "30d9479cc9d2090e": "Git-synk",
+  "32bbc1d236b5689c": "Konfigsynk",
   "cceeafb201bb183e": "Importera till CoByte",
   "61f73c3690a50df6": [
     "Aktiv revision: ",
@@ -6488,9 +6466,198 @@
   "dea3a2118378111b": "Stäng aviseringen",
   "c68169a7195f710d": "CoByte",
   "7e5cbc9d17621df1": "Tillägg och skydd",
+  "8ccd5684baaea088": "Importera och exportera konfig",
   "adde67815887c451": "Importera data till CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "CoByte-import",
+  "ef5ea61e4975f951": "Mål för {provider}",
+  "8020bd6636684dbc": "Mappa till {target} ({driver})",
+  "6244328a541e7b8f": "Skapa ny okonfigurerad leverantörsstub",
+  "3523525f5ba7d1c3": "Hoppa över den här leverantören",
+  "c0987c27d4c4517c": "Nytt lokalt leverantörs-ID för {provider}",
+  "e02c8377b2c12e5c": "Visningsnamn för {provider}",
+  "04e0ee6c41f46fa3": "Klistra in eller välj en giltig CoByte-konfigurationsfil i JSON-format.",
+  "198c6171867a2d03": "Klistra in portabel konfigurations-JSON",
+  "13e63b2c5b10a351": "Import blockerad av noll-hemlighetsspärren",
+  "076a81cfa725c902": [
+    "Ögonblicksbild från ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Noll hemligheter verifierat",
+  "d6a9f979bb1d13fc": "Inställningar & koordinator",
+  "b991ed72563af8c9": [
+    "Klientgränssnitt (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Kortkommandon (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Teman (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Leverantörsmappning",
+  "d7ae02ebb1baf458": "Mappa varje exporterad leverantör till en befintlig lokal instans eller skapa en inaktiverad stub för att ställa in inloggning / API-nyckel lokalt efter import.",
+  "ba629fe05dd5ebbe": "Nytt lokalt leverantörs-ID",
+  "ee21fef822c4f18b": "Visningsnamn",
+  "fc8cedd184f1cc1b": "Tillämpa import",
+  "42f545687a4827cb": "Portabel konfiguration importerad",
+  "af111bbdc7b2dd3b": [
+    "Avsnitt: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Mappade: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Skapade stubbar: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Överhoppade: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Uppdaterade plugins: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Kortkommandon: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Teman: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Nya leverantörsstubbar kräver lokal inloggning eller API-nyckel",
+  "2f15ecbca27af017": "Öppna leverantörsinställningar",
+  "9f25610c8d529b66": "JSON-export och -import i en fil",
+  "08275ce79acc4637": "Exportera eller importera en enskild hemlighetsfri JSON-fil med leverantörer, koordinator-mallar, tillägg, kortkommandon, teman och gränssnittsinställningar.",
+  "e529e77699016850": "Exportera JSON",
+  "c8eeae5cbbeb841e": "Importera JSON-fil",
+  "b1906c681e8cdc33": "Klistra in JSON",
+  "30d9479cc9d2090e": "Git-synk",
+  "374a121557638544": "Du kan också släppa en CoByte-konfigurationsfil i JSON i chatten och be AI:n granska och importera den med dina leverantörsmappningar.",
+  "f765a009d10b24c2": [
+    "Exporterade ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (hemlighetskontroll godkänd)"
+  ],
+  "c46ee9cdb2a33cfc": [
+    "Leverantörer: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Mallar:",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profiler:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Tillägg:",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Kortkommandon:",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Klient-UI:",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Borttagna fält:",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "76cf3819de32fdaa": "Granska JSON",
+  "73e7fe664b1e8045": [
+    "Inläst fil: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "e956772fd960fb0e": "Initierad",
   "4668d11aa0d2bd03": "Lokal arkivsökväg",
   "c412c433fd973a5f": "Git-fjärr-URL",
@@ -6498,12 +6665,6 @@
   "ed1b54f9f9a6331f": "Exportera & committa",
   "0424c0ac78792981": "Commit-meddelande",
   "3a63d8d89f929c7a": "Valfritt commit-meddelande",
-  "ef5ea61e4975f951": "Mål för {provider}",
-  "8020bd6636684dbc": "Mappa till {target} ({driver})",
-  "6244328a541e7b8f": "Skapa ny okonfigurerad leverantörsstub",
-  "3523525f5ba7d1c3": "Hoppa över den här leverantören",
-  "c0987c27d4c4517c": "Nytt lokalt leverantörs-ID för {provider}",
-  "e02c8377b2c12e5c": "Visningsnamn för {provider}",
   "5568492e47b57061": "Portabel Git-konfigurationssynk",
   "42ffd99c716339fa": "Synkronisera koordinator-mallar, modellprofiler, komprimeringsregler, plugins, kortkommandon och teman via Git utan hemligheter i klartext.",
   "ea1caee999904d0b": "Synk-arkiv",
@@ -6613,102 +6774,6 @@
   "0226a0ed28d98745": "Hämta & importera med leverantörsmappning",
   "55b23864504cce47": "Hämta från fjärrarkiv först",
   "5768f25edd699d6a": "Hämta & granska",
-  "13e63b2c5b10a351": "Import blockerad av noll-hemlighetsspärren",
-  "076a81cfa725c902": [
-    "Ögonblicksbild från ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "ec97be95ffa5ac81": "Noll hemligheter verifierat",
-  "d6a9f979bb1d13fc": "Inställningar & koordinator",
-  "0e29237fd418298c": [
-    "Plugins (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "e6cba31f125c4485": [
-    "Kortkommandon (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "4c169b727ee0b93b": [
-    "Teman (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "fa300f0fbb0d0468": "Leverantörsmappning",
-  "d7ae02ebb1baf458": "Mappa varje exporterad leverantör till en befintlig lokal instans eller skapa en inaktiverad stub för att ställa in inloggning / API-nyckel lokalt efter import.",
-  "ba629fe05dd5ebbe": "Nytt lokalt leverantörs-ID",
-  "ee21fef822c4f18b": "Visningsnamn",
-  "fc8cedd184f1cc1b": "Tillämpa import",
-  "42f545687a4827cb": "Portabel konfiguration importerad",
-  "af111bbdc7b2dd3b": [
-    "Avsnitt: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · Mappade: ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " · Skapade stubbar: ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " · Överhoppade: ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " · Uppdaterade plugins: ",
-    {
-      "i": 5,
-      "k": "_gt_value_5",
-      "v": "v"
-    },
-    " · Kortkommandon: ",
-    {
-      "i": 6,
-      "k": "_gt_value_6",
-      "v": "v"
-    },
-    " · Teman: ",
-    {
-      "i": 7,
-      "k": "_gt_value_7",
-      "v": "v"
-    }
-  ],
-  "40bbf18ef034b075": "Nya leverantörsstubbar kräver lokal inloggning eller API-nyckel",
-  "2f15ecbca27af017": "Öppna leverantörsinställningar",
   "23f5959bd4881607": "LAN direkt",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -7040,6 +7105,7 @@
   "9505688fee3e75b0": "Den länkade prompten är redo",
   "134c84b21621b3ff": "Den här tråden har redan ett utkast. Ersätta det med den länkade prompten?",
   "705e3a11003b3154": "Ersätt utkast",
+  "24f45bef6ba37fca": "CoByte kunde inte öppna en ny tråd.",
   "32fc7d210cbbc615": "Länken bad om {provider}, som inte är konfigurerad här, så din standardmodell används.",
   "9b92881caca4c843": "Länken bad om {model}, som {provider} inte erbjuder här, så dess standardmodell används.",
   "b66409815aa2dce2": "Ingen av dina datorer kan starta en tråd utan projekt just nu.",
@@ -8959,7 +9025,6 @@
     " min. Agenter som körs stoppas vid omstarten."
   ],
   "c56b618d212bf018": "Starta om och återta",
-  "14914b47296ba6b7": "Flera värdar matchar det här SSH-målet. Välj miljön för att redigera dess värdar.",
   "46b5cfb18a8ce12c": "Urklipps-API:t är inte tillgängligt vid kopiering av spårnings-ID:t.",
   "3c3bf5c85bacf2ab": "Kunde inte kopiera spårnings-ID:t till urklipp.",
   "1533ba0027a59b0d": "Underprocess",
@@ -9074,8 +9139,6 @@
   "90bdd3b254b5264a": "Spann",
   "6b3e8bc1f3ded083": "Meddelande",
   "e638ba944fde98c2": "Spårning",
-  "e3ec7b94218b8fe7": "Expo-simulatorer",
-  "608db1513cc8c165": "Upp till {sessions, plural, one {{sessions} session} other {{sessions} sessioner}} samtidigt, var och en stoppas efter {maxMinutes} min eller {idleMinutes} inaktiva min",
   "1d6c983879a0dfa5": "Anslut till den här miljön för att ändra dess ikon.",
   "cd60131716f88bfa": "Din session i den här miljön kan inte ändra dess inställningar.",
   "fff2176c30964955": "identifierad",
@@ -9562,7 +9625,6 @@
   "d52b3d6bf9f2a013": "Blandat",
   "13e86eb5d8287a71": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång med Claude eller Codex. Tab använder det. Varje förslag är en extra cachad begäran i ditt abonnemang. Kräver Codex 0.165+. Claude-trådar uppdateras vid omstart.",
   "d4b2a2ec812aafb0": "Föreslå nästa prompt",
-  "298c7150a7621c80": "Simlock-enhetsvärdar",
   "67937aa49179285e": "På en Mac klonas nya worktrees från en utcheckning som cachas i T3-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
   "f9904f78d3003f58": "Snabb utcheckning av worktree",
   "9c2f647882522302": "De valda datorerna använder olika lägen för återkoppling från agenter.",
@@ -9576,24 +9638,6 @@
       "c": "Anslutningar"
     },
     ". När det är av startar inget nytt via en länk; pågående uppgifter slutförs."
-  ],
-  "5e9cd19feb1c5ba9": [
-    "Låt enhetspanelen hyra simulatorer och emulatorer från din egen",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Simlock"
-    },
-    "-",
-    "pool, tillagd under",
-    " ",
-    {
-      "t": "Link",
-      "i": 2,
-      "c": "Enheter"
-    },
-    ". En alfaversion som kan ändras eller sluta fungera. CoByte installerar aldrig Simlock."
   ],
   "3836976622328d61": "Vad agenter här får göra där",
   "b20c269e7ad96f42": "En agent får aldrig mer åtkomst där än sitt eget läge här. Utan full åtkomst kan den bara ändra trådar som den här länken startade, inte den datorns egna trådar, projekt eller inställningar.",
@@ -10909,6 +10953,7 @@
   "9f294af5bddaafa9": "Återställ språk till standard",
   "093effae2951a4e7": "Återställ tidsformat till standard",
   "c7b0bcb64f48db85": "Format för tidsstämplar",
+  "1f618d5018f97b81": "Konfigurationsimport och -export",
   "21846d2fd70b4f80": "{modifierLabel} + Enter för promptar på flera rader",
   "761ac81a418bd87d": "Alltid {modifierLabel} + Enter",
   "3a6fb236cd3f521b": "Visa formaterad Markdown medan du skriver.",
@@ -11294,8 +11339,6 @@
   "bc0b409d89ce086e": "beta arbetsflöde workflow beständiga körningar automatisering steg schema webhook mapp",
   "4b2669dcdb7d3776": "arbetsflöde historik lagring ta bort gamla överhoppade körningar webhook workflow history retention skipped runs",
   "4a21cf825a2045b0": "beta tabb autokomplettering förutsäg nästa meddelande claude codex spöktext",
-  "fea2dc36585c4a20": "Simlock-enhetsvärdar (alfa)",
-  "9d834d178130180e": "beta alpha simlock callstack simulator emulator ios android pool lån gateway",
   "bcb520297a9ae143": "beta snabb worktree utcheckning klon apfs copy-on-write cache macos hastighet",
   "5c3711f9ed600d2a": "Transkribera med",
   "4c83ac419da342bd": "skicka mikrofonljud diktering mål tal röst stt transkribering miljö dator samtycke integritet moln OpenAI Grok OpenRouter",
@@ -11397,14 +11440,6 @@
   "f2b07faba1229ce7": "Intervall för hälsokontroll",
   "5c9dc9970db79fe2": "uppdatera tillgänglighet versioner autentiseringsstatus modeller bakgrundskontroller sekunder av",
   "056ba6a180d114b5": "tillåt inaktivera aktivera öppna styr förhandsvisning verktyg sessioner projekt åsidosätt",
-  "e5624bd8af85b53d": "Enhetskällor",
-  "345075be6cacc171": "enhetsvärdar ssh fjärr mac mini identitet nyckel anslutning eas expo moln simlock pool gateway lokala simulatorer",
-  "a6b742430b05d6cc": "Agenter kan använda enheter",
-  "1d5d7418a83575c2": "tillåt simulator emulator ios android styr verktyg sessioner",
-  "60f0825756e404dc": "Använd enheter",
-  "907782e153a139a3": "enhetshubb simulator emulator ios android installera starta version",
-  "f2c1e25766b87a49": "Lokala simulatorer",
-  "ad89031709b521b8": "simulatorstöd xcode android studio sdk avd körmiljö",
   "98a0d9d96a4b98f1": "Webbläsarprofiler",
   "769f162aadf1c6b4": "Standardprofil för webbläsaren",
   "9ad596e5c79fbd05": "förhandsvisning storlek bredd höjd enhet skrivbord mobil rotera",
@@ -11471,10 +11506,6 @@
   "fed2d32de2b0c566": "Rensa sökningen i inställningar",
   "833639e235c97484": "Sökresultat i inställningar",
   "be82bbfef472ab44": "Inga inställningar hittades",
-  "2ed592dc3ae2e382": "Ge värden en etikett.",
-  "19d903b8896fe379": "Ange gatewayens ursprung, till exempel https://gateway.example.ts.net:4700.",
-  "6d5780d28245d946": "Håll gränserna inom de visade intervallen.",
-  "08dca6b15e367d9d": "{count, plural, one {Upp till {count} enhet samtidigt, var och en släpps efter {minutes} min} other {Upp till {count} enheter samtidigt, var och en släpps efter {minutes} min}}",
   "d6152c288ef31ce7": "Kontrollerar ögonblicksbilder…",
   "03ba037132fb5daa": "Stöds inte på den här plattformen.",
   "1029a97ff56a15ed": "Slå på detta för att konfigurera ögonblicksbilder.",
@@ -12442,6 +12473,21 @@
   "404f92786aa9a22f": "Kodblock, diffar, förhandsvisningar av filer och terminalen.",
   "5897f301f96f8abe": "Typografi",
   "eb72dbf46620a039": "Teckensnittsfamilj för {title}",
+  "0747eb02b1d3177f": "Fjärrstyrd snabb lokal uppdatering",
+  "179824b4aec6d496": "Kontrollera och starta obevakad snabb lokal uppdatering på anslutna Windows-datorer som tillåter fjärruppdatering.",
+  "7c29dbfc9ad21b79": "Auto-install på",
+  "6000065dab7815ee": "Kontrollera status",
+  "fd2aa84d8250289d": "Uppdatera och starta om",
+  "33b24a4e81eb673b": [
+    "Redo paket: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Fjärrutlösning är inaktiverad på denna dator.",
+  "163070bd02bfc81c": "Skrivbordsklientens brygga är offline eller kör en äldre version.",
   "723f1d6ed0fb2e43": "Uppdateringsspåret ändrades inte.",
   "21c031f098816505": "Appen hittade {found}, som är äldre än {version}. Försök igen om några minuter.",
   "2cab93b017be4113": "Appen hittade ingen version av {version} att installera.",
@@ -12471,7 +12517,6 @@
   "4cf6a373a7535324": "{name} · Inaktiverad",
   "c792e744936dbe1b": "Lägg till HTTP-källa",
   "4032a03ee5301037": "Den sparade anslutningen och dess autentiseringsuppgifter tas bort från den här miljön.",
-  "b3659c3917b3c6b0": "Den här anslutningen kan inte testa enhetsvärdar.",
   "89ef4eae0e856d40": "Kunde inte spara projektåtgärder",
   "0e4cd25642a2df00": "Ingen tillgänglig dator, eller en annan åtgärdsändring håller på att sparas.",
   "3eca4140f377b50b": "Åtgärderna sparades inte",
@@ -13706,110 +13751,5 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
-  "32bbc1d236b5689c": "Konfigsynk",
-  "8ccd5684baaea088": "Importera och exportera konfig",
-  "04e0ee6c41f46fa3": "Klistra in eller välj en giltig CoByte-konfigurationsfil i JSON-format.",
-  "198c6171867a2d03": "Klistra in portabel konfigurations-JSON",
-  "b991ed72563af8c9": [
-    "Klientgränssnitt (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "9f25610c8d529b66": "JSON-export och -import i en fil",
-  "08275ce79acc4637": "Exportera eller importera en enskild hemlighetsfri JSON-fil med leverantörer, koordinator-mallar, tillägg, kortkommandon, teman och gränssnittsinställningar.",
-  "e529e77699016850": "Exportera JSON",
-  "c8eeae5cbbeb841e": "Importera JSON-fil",
-  "b1906c681e8cdc33": "Klistra in JSON",
-  "374a121557638544": "Du kan också släppa en CoByte-konfigurationsfil i JSON i chatten och be AI:n granska och importera den med dina leverantörsmappningar.",
-  "f765a009d10b24c2": [
-    "Exporterade ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (hemlighetskontroll godkänd)"
-  ],
-  "c46ee9cdb2a33cfc": [
-    "Leverantörer: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · Mallar:",
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " · Profiler:",
-    " ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " · Tillägg:",
-    " ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " · Kortkommandon:",
-    " ",
-    {
-      "i": 5,
-      "k": "_gt_value_5",
-      "v": "v"
-    },
-    " · Klient-UI:",
-    " ",
-    {
-      "i": 6,
-      "k": "_gt_value_6",
-      "v": "v"
-    },
-    " · Borttagna fält:",
-    " ",
-    {
-      "i": 7,
-      "k": "_gt_value_7",
-      "v": "v"
-    }
-  ],
-  "76cf3819de32fdaa": "Granska JSON",
-  "73e7fe664b1e8045": [
-    "Inläst fil: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "1f618d5018f97b81": "Konfigurationsimport och -export",
-  "0747eb02b1d3177f": "Fjärrstyrd snabb lokal uppdatering",
-  "179824b4aec6d496": "Kontrollera och starta obevakad snabb lokal uppdatering på anslutna Windows-datorer som tillåter fjärruppdatering.",
-  "7c29dbfc9ad21b79": "Auto-install på",
-  "6000065dab7815ee": "Kontrollera status",
-  "fd2aa84d8250289d": "Uppdatera och starta om",
-  "33b24a4e81eb673b": [
-    "Redo paket: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "582df9b157f7bcb2": "Fjärrutlösning är inaktiverad på denna dator.",
-  "163070bd02bfc81c": "Skrivbordsklientens brygga är offline eller kör en äldre version.",
-  "4d1326fad2b65d90": "Lokal",
-  "5e8b5f680d43ceb4": "Fjärr"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
 }

@@ -61,12 +61,6 @@ describe("RPC authorization scopes", () => {
     );
   });
 
-  it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {
-    expect(requiredScopeForRpcMethod(WS_METHODS.serverPrepareTriage)).toBe(
-      AuthOrchestrationOperateScope,
-    );
-  });
-
   it("requires operate scope to request a model-generated prompt suggestion", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.threadPromptSuggestion)).toBe(
       AuthOrchestrationOperateScope,

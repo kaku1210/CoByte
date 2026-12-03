@@ -1891,8 +1891,6 @@
   "3a0bf3d17f31584e": "Nouveau fil dans {project}",
   "4b4b64cc95acb8da": "Nouveau fil dans...",
   "3f581e98c86df72a": "Nouveau fil sans projet",
-  "e510d9a7b684fbfe": "Trier un ticket",
-  "3e99bd8ee4b59cb4": "Un agent examine un problème de CoByte et vous aide à ouvrir un ticket",
   "44e13c9deb30e03c": "Rechercher dans le fil actuel",
   "2a5cc71a171eca12": "Rechercher dans la page du navigateur",
   "f496ce44f0581269": "Copier le lien du prompt",
@@ -3028,12 +3026,6 @@
   "52163ddccc1eb594": "Paramètre enregistré sur certains environnements",
   "fee07035b4a2a1c3": "Enregistré sur {environments}.",
   "2a1ecf7863e204aa": "Ouvrir dans le panneau latéral",
-  "8a7ee5752bb91550": "Copie impossible. Saisissez plutôt {command}.",
-  "7dfdfa116c6a9d86": "Impossible de lancer le tri",
-  "25fe0f5f3ef3bb02": "{description} Exécutez plutôt {command} dans un terminal sur cette machine.",
-  "24f45bef6ba37fca": "CoByte n’a pas pu ouvrir de nouveau fil.",
-  "eb9ecb0cb72121a0": "Cette machine ne peut pas démarrer de fils sans projet.",
-  "32e2dbf6abe8c748": "Lancement du tri…",
   "2d1c111e1b4ae0b0": "Supprimer le fil « {title} » ?",
   "c568ab8dad798ec5": "Cela efface définitivement l’historique de conversation de ce fil.",
   "ce5c66ae967fd7c8": "Actions sur le fil indisponibles",
@@ -4862,23 +4854,6 @@
   "ed3b9ada396031c5": "Normale",
   "75cdbffdefbbae3a": "Mode Ultrafast activé",
   "79c3a186139f8c86": "Mode Fast activé",
-  "a772b49a38a3db40": "Qu’est-ce qui n’a pas marché ?",
-  "b29e1856c4aab31f": "Cette machine",
-  "1ca2dc061e3c1af3": "L’agent lit ici les journaux et le code source de CoByte, et demande avant d’appliquer un correctif ou de publier quoi que ce soit.",
-  "e7588632064e0364": "Copié",
-  "996f7752fa033da6": [
-    "ou exécutez",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "k": "_gt_value_2",
-        "v": "v"
-      }
-    }
-  ],
-  "275a97b4af3c6482": "Copier la commande, pour un terminal",
   "ad65d733fa96f01a": "Modification de {label}",
   "329ae56f86cc3cef": "Recherche web de {label}",
   "c63f0fdfb05dc589": "Recherche de {label}",
@@ -6120,6 +6095,7 @@
   "b0612c3421672867": "Remarque : évitez d'exécuter DeskCourier --qq-official et CoByte QQ Official simultanément avec le même AppID, car la passerelle à partition unique de Tencent déconnecte les sessions en double.",
   "cde675009b43f9cb": "Aucune configuration locale n'a été détectée automatiquement. Sélectionnez votre dossier DeskCourier ou .local, ou collez le chemin vers qq-official.credentials.json, puis relancez la détection locale.",
   "eb1ab3fb3282e770": "URL du webhook :",
+  "e7588632064e0364": "Copié",
   "ffd3cdd328e21c9d": "Copier",
   "efee8630fd0a6778": "App ID",
   "49191215c502a109": "Mode de transport",
@@ -6286,6 +6262,8 @@
   "c4916452ce7137e9": "Échec de la désinstallation du plugin.",
   "b6bfaa040840abbe": "Redémarrez le serveur ou l'application CoByte pour appliquer les changements en attente.",
   "8ab33bffc9556876": "Échec de l’exécution du contrôle EgressProof en deux segments.",
+  "4d1326fad2b65d90": "Local",
+  "5e8b5f680d43ceb4": "Distant",
   "ae3c1da18cc97a2f": "Masquer l’aperçu sandbox",
   "ebd0407ab88124b0": "Tester le cadre sandbox",
   "f09cb75fefee90f6": "Autovérification sandbox CoByte",
@@ -6306,7 +6284,7 @@
   "5a27775c5739f616": "Plugins et Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots & Canaux",
-  "30d9479cc9d2090e": "Synchro Git",
+  "32bbc1d236b5689c": "Synchro config",
   "cceeafb201bb183e": "Importer dans CoByte",
   "61f73c3690a50df6": [
     "Révision active : ",
@@ -6487,9 +6465,198 @@
   "dea3a2118378111b": "Ignorer la notification",
   "c68169a7195f710d": "CoByte",
   "7e5cbc9d17621df1": "Plugins et protection",
+  "8ccd5684baaea088": "Import / Export de config",
   "adde67815887c451": "Importer les données vers CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "Importation CoByte",
+  "ef5ea61e4975f951": "Cible pour {provider}",
+  "8020bd6636684dbc": "Associer à {target} ({driver})",
+  "6244328a541e7b8f": "Créer un nouveau fournisseur stub non configuré",
+  "3523525f5ba7d1c3": "Ignorer ce fournisseur",
+  "c0987c27d4c4517c": "Nouvel ID local de fournisseur pour {provider}",
+  "e02c8377b2c12e5c": "Nom d'affichage pour {provider}",
+  "04e0ee6c41f46fa3": "Collez ou sélectionnez un fichier JSON de configuration CoByte valide.",
+  "198c6171867a2d03": "Coller le JSON de configuration portable",
+  "13e63b2c5b10a351": "Import bloqué par le contrôle zéro secret",
+  "076a81cfa725c902": [
+    "Instantané de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Zéro secret vérifié",
+  "d6a9f979bb1d13fc": "Paramètres et coordinateur",
+  "b991ed72563af8c9": [
+    "Interface client (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Raccourcis (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Thèmes (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Correspondance des fournisseurs",
+  "d7ae02ebb1baf458": "Associez chaque fournisseur exporté à une instance locale existante ou créez un stub désactivé à configurer localement après l'import.",
+  "ba629fe05dd5ebbe": "Nouvel ID local de fournisseur",
+  "ee21fef822c4f18b": "Nom affiché",
+  "fc8cedd184f1cc1b": "Appliquer l'import",
+  "42f545687a4827cb": "Configuration portable importée",
+  "af111bbdc7b2dd3b": [
+    "Sections : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Associés : ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Stubs créés : ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Ignorés : ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins mis à jour : ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Raccourcis : ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Thèmes : ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Les nouveaux stubs nécessitent une connexion ou une clé API locale",
+  "2f15ecbca27af017": "Ouvrir les paramètres des fournisseurs",
+  "9f25610c8d529b66": "Export et import JSON en fichier unique",
+  "08275ce79acc4637": "Exportez ou importez un seul fichier JSON sans secrets contenant fournisseurs, modèles de coordinateur, plugins, raccourcis, thèmes et préférences d'interface.",
+  "e529e77699016850": "Exporter JSON",
+  "c8eeae5cbbeb841e": "Importer un fichier JSON",
+  "b1906c681e8cdc33": "Coller JSON",
+  "30d9479cc9d2090e": "Synchro Git",
+  "374a121557638544": "Vous pouvez aussi déposer un fichier JSON de configuration CoByte dans le chat et demander à l'IA de l'inspecter et de l'importer avec vos correspondances de fournisseurs.",
+  "f765a009d10b24c2": [
+    "Exporté ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (audit sans secret réussi)"
+  ],
+  "c46ee9cdb2a33cfc": [
+    "Fournisseurs : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Modèles :",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profils :",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins :",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Raccourcis :",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Interface :",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Champs retirés :",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "76cf3819de32fdaa": "Inspecter JSON",
+  "73e7fe664b1e8045": [
+    "Fichier chargé : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "e956772fd960fb0e": "Initialisé",
   "4668d11aa0d2bd03": "Chemin du dépôt local",
   "c412c433fd973a5f": "URL distante Git",
@@ -6497,12 +6664,6 @@
   "ed1b54f9f9a6331f": "Exporter et commiter",
   "0424c0ac78792981": "Message de commit",
   "3a63d8d89f929c7a": "Message de commit facultatif",
-  "ef5ea61e4975f951": "Cible pour {provider}",
-  "8020bd6636684dbc": "Associer à {target} ({driver})",
-  "6244328a541e7b8f": "Créer un nouveau fournisseur stub non configuré",
-  "3523525f5ba7d1c3": "Ignorer ce fournisseur",
-  "c0987c27d4c4517c": "Nouvel ID local de fournisseur pour {provider}",
-  "e02c8377b2c12e5c": "Nom d'affichage pour {provider}",
   "5568492e47b57061": "Synchronisation Git de configuration portable",
   "42ffd99c716339fa": "Synchronisez les modèles de coordinateur, profils de modèles, règles de compactage, plugins, raccourcis et thèmes via Git sans secret en clair.",
   "ea1caee999904d0b": "Dépôt de synchronisation",
@@ -6610,102 +6771,6 @@
   "0226a0ed28d98745": "Tirer et importer avec correspondance des fournisseurs",
   "55b23864504cce47": "Tirer d'abord depuis le dépôt distant",
   "5768f25edd699d6a": "Tirer et inspecter",
-  "13e63b2c5b10a351": "Import bloqué par le contrôle zéro secret",
-  "076a81cfa725c902": [
-    "Instantané de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "ec97be95ffa5ac81": "Zéro secret vérifié",
-  "d6a9f979bb1d13fc": "Paramètres et coordinateur",
-  "0e29237fd418298c": [
-    "Plugins (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "e6cba31f125c4485": [
-    "Raccourcis (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "4c169b727ee0b93b": [
-    "Thèmes (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "fa300f0fbb0d0468": "Correspondance des fournisseurs",
-  "d7ae02ebb1baf458": "Associez chaque fournisseur exporté à une instance locale existante ou créez un stub désactivé à configurer localement après l'import.",
-  "ba629fe05dd5ebbe": "Nouvel ID local de fournisseur",
-  "ee21fef822c4f18b": "Nom affiché",
-  "fc8cedd184f1cc1b": "Appliquer l'import",
-  "42f545687a4827cb": "Configuration portable importée",
-  "af111bbdc7b2dd3b": [
-    "Sections : ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · Associés : ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " · Stubs créés : ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " · Ignorés : ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " · Plugins mis à jour : ",
-    {
-      "i": 5,
-      "k": "_gt_value_5",
-      "v": "v"
-    },
-    " · Raccourcis : ",
-    {
-      "i": 6,
-      "k": "_gt_value_6",
-      "v": "v"
-    },
-    " · Thèmes : ",
-    {
-      "i": 7,
-      "k": "_gt_value_7",
-      "v": "v"
-    }
-  ],
-  "40bbf18ef034b075": "Les nouveaux stubs nécessitent une connexion ou une clé API locale",
-  "2f15ecbca27af017": "Ouvrir les paramètres des fournisseurs",
   "23f5959bd4881607": "LAN direct",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -7037,6 +7102,7 @@
   "9505688fee3e75b0": "Prompt lié prêt",
   "134c84b21621b3ff": "Ce fil a déjà un brouillon. Le remplacer par le prompt lié ?",
   "705e3a11003b3154": "Remplacer le brouillon",
+  "24f45bef6ba37fca": "CoByte n’a pas pu ouvrir de nouveau fil.",
   "32fc7d210cbbc615": "Le lien demandait {provider}, qui n’est pas configuré ici ; votre modèle par défaut est donc utilisé.",
   "9b92881caca4c843": "Le lien demandait {model}, que {provider} ne propose pas ici ; son modèle par défaut est donc utilisé.",
   "b66409815aa2dce2": "Aucune de vos machines ne peut démarrer de fil sans projet pour le moment.",
@@ -8952,7 +9018,6 @@
     " min. Les agents en cours s’arrêtent au redémarrage."
   ],
   "c56b618d212bf018": "Redémarrer et récupérer",
-  "14914b47296ba6b7": "Plusieurs hôtes correspondent à cette destination SSH. Sélectionnez l’environnement pour modifier ses hôtes.",
   "46b5cfb18a8ce12c": "L’API Presse-papiers n’est pas disponible pour copier l’ID de trace.",
   "3c3bf5c85bacf2ab": "Impossible de copier l’ID de trace dans le presse-papiers.",
   "1533ba0027a59b0d": "Sous-processus",
@@ -9065,8 +9130,6 @@
   "90bdd3b254b5264a": "Span",
   "6b3e8bc1f3ded083": "Message",
   "e638ba944fde98c2": "Trace",
-  "e3ec7b94218b8fe7": "Expo Simulators",
-  "608db1513cc8c165": "Jusqu’à {sessions, plural, one {{sessions} session} other {{sessions} sessions}} à la fois, chacune arrêtée après {maxMinutes} min ou {idleMinutes} min d’inactivité",
   "1d6c983879a0dfa5": "Connectez-vous à cet environnement pour changer son icône.",
   "cd60131716f88bfa": "Votre session sur cet environnement ne peut pas modifier ses paramètres.",
   "fff2176c30964955": "détecté",
@@ -9553,7 +9616,6 @@
   "d52b3d6bf9f2a013": "Mixte",
   "13e86eb5d8287a71": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour Claude ou Codex. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Nécessite Codex 0.165+. Les fils Claude se mettent à jour au redémarrage.",
   "d4b2a2ec812aafb0": "Suggérer le prochain prompt",
-  "298c7150a7621c80": "Hôtes d’appareils Simlock",
   "67937aa49179285e": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
   "f9904f78d3003f58": "Checkout rapide des worktrees",
   "9c2f647882522302": "Les machines sélectionnées utilisent des modes de retour des agents différents.",
@@ -9567,25 +9629,6 @@
       "c": "Connexions"
     },
     ". Tant qu’elle est désactivée, rien de nouveau ne démarre via une association ; les tâches en cours se terminent."
-  ],
-  "5e9cd19feb1c5ba9": [
-    "Permet au panneau Appareils de louer des simulateurs et des émulateurs depuis votre propre pool",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Simlock"
-    },
-    ",",
-    " ",
-    "ajouté dans",
-    " ",
-    {
-      "t": "Link",
-      "i": 2,
-      "c": "Appareils"
-    },
-    ". Une version alpha susceptible de changer ou de casser. CoByte n’installe jamais Simlock."
   ],
   "3836976622328d61": "Ce que les agents d’ici peuvent faire là-bas",
   "b20c269e7ad96f42": "Un agent n’a jamais plus d’accès là-bas que son propre mode ici. Sans accès complet, il ne peut modifier que les fils lancés par cette association, pas les fils, projets ou paramètres propres à cette machine.",
@@ -10899,6 +10942,7 @@
   "9f294af5bddaafa9": "Réinitialiser la langue à la valeur par défaut",
   "093effae2951a4e7": "Réinitialiser le format de l’heure à la valeur par défaut",
   "c7b0bcb64f48db85": "Format de l’horodatage",
+  "1f618d5018f97b81": "Import et export de configuration",
   "21846d2fd70b4f80": "{modifierLabel} + Enter pour les prompts multilignes",
   "761ac81a418bd87d": "{modifierLabel} + Enter toujours",
   "3a6fb236cd3f521b": "Affiche le Markdown mis en forme pendant la saisie.",
@@ -11284,8 +11328,6 @@
   "bc0b409d89ce086e": "bêta workflow exécutions durables automatisation étapes planification webhook dossier",
   "4b2669dcdb7d3776": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",
   "4a21cf825a2045b0": "bêta tab autocomplétion prédire prochain message claude codex texte fantôme",
-  "fea2dc36585c4a20": "Hôtes d’appareils Simlock (alpha)",
-  "9d834d178130180e": "bêta alpha simlock callstack simulateur émulateur ios android pool bail passerelle",
   "bcb520297a9ae143": "bêta rapide worktree extraction clone apfs copie sur écriture cache macos vitesse",
   "5c3711f9ed600d2a": "Transcrire avec",
   "4c83ac419da342bd": "envoyer microphone audio dictée destination parole voix stt transcription environnement machine consentement confidentialité cloud OpenAI Grok OpenRouter",
@@ -11387,14 +11429,6 @@
   "f2b07faba1229ce7": "Intervalle de vérification de l’état",
   "5c9dc9970db79fe2": "actualiser disponibilité versions état d’authentification modèles sondes en arrière-plan secondes désactivé",
   "056ba6a180d114b5": "autoriser désactiver activer ouvrir piloter aperçu outils sessions remplacement par projet",
-  "e5624bd8af85b53d": "Sources d’appareils",
-  "345075be6cacc171": "appareil hôtes ssh distant mac mini identité clé connexion eas expo cloud simlock pool passerelle simulateurs locaux",
-  "a6b742430b05d6cc": "Les agents peuvent utiliser les appareils",
-  "1d5d7418a83575c2": "autoriser simulateur émulateur ios android piloter outils sessions",
-  "60f0825756e404dc": "Utiliser les appareils",
-  "907782e153a139a3": "hub d’appareils simulateur émulateur ios android installer démarrer version",
-  "f2c1e25766b87a49": "Simulateurs locaux",
-  "ad89031709b521b8": "prise en charge simulateur xcode android studio sdk avd runtime",
   "98a0d9d96a4b98f1": "Profils du navigateur",
   "769f162aadf1c6b4": "Profil de navigateur par défaut",
   "9ad596e5c79fbd05": "aperçu taille largeur hauteur appareil bureau mobile pivoter",
@@ -11461,10 +11495,6 @@
   "fed2d32de2b0c566": "Effacer la recherche dans les paramètres",
   "833639e235c97484": "Résultats de la recherche dans les paramètres",
   "be82bbfef472ab44": "Aucun paramètre trouvé",
-  "2ed592dc3ae2e382": "Donnez un libellé à l’hôte.",
-  "19d903b8896fe379": "Saisissez l’origine de la passerelle, comme https://gateway.example.ts.net:4700.",
-  "6d5780d28245d946": "Gardez les limites dans les plages indiquées.",
-  "08dca6b15e367d9d": "{count, plural, one {Jusqu’à {count} appareil à la fois, libéré après {minutes} min} other {Jusqu’à {count} appareils à la fois, chacun libéré après {minutes} min}}",
   "d6152c288ef31ce7": "Vérification des captures…",
   "03ba037132fb5daa": "Non pris en charge sur cette plateforme.",
   "1029a97ff56a15ed": "Activez cette option pour configurer les captures.",
@@ -12432,6 +12462,21 @@
   "404f92786aa9a22f": "Blocs de code, diffs, aperçus de fichiers et terminal.",
   "5897f301f96f8abe": "Typographie",
   "eb72dbf46620a039": "Famille {title}",
+  "0747eb02b1d3177f": "Mise à jour locale rapide à distance",
+  "179824b4aec6d496": "Vérifiez et déclenchez une mise à jour locale rapide sans surveillance sur les machines Windows distantes autorisées.",
+  "7c29dbfc9ad21b79": "Install. auto active",
+  "6000065dab7815ee": "Vérifier l'état",
+  "fd2aa84d8250289d": "Mettre à jour et redémarrer",
+  "33b24a4e81eb673b": [
+    "Paquet prêt : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Déclenchement à distance désactivé sur cette machine.",
+  "163070bd02bfc81c": "Le pont du client bureau est hors ligne ou dans une version plus ancienne.",
   "723f1d6ed0fb2e43": "Le canal de mise à jour n’a pas changé.",
   "21c031f098816505": "Cette app a trouvé {found}, plus ancien que {version}. Réessayez dans quelques minutes.",
   "2cab93b017be4113": "Cette app n’a trouvé aucun build de {version} à installer.",
@@ -12461,7 +12506,6 @@
   "4cf6a373a7535324": "{name} · Désactivé",
   "c792e744936dbe1b": "Ajouter une source HTTP",
   "4032a03ee5301037": "La connexion enregistrée et ses identifiants sont supprimés de cet environnement.",
-  "b3659c3917b3c6b0": "Cette connexion ne peut pas tester les hôtes d’appareils.",
   "89ef4eae0e856d40": "Échec de l’enregistrement des actions du projet",
   "0e4cd25642a2df00": "Aucune machine disponible, ou une autre modification d’action est en cours d’enregistrement.",
   "3eca4140f377b50b": "Actions non enregistrées",
@@ -13697,110 +13741,5 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
-  "32bbc1d236b5689c": "Synchro config",
-  "8ccd5684baaea088": "Import / Export de config",
-  "04e0ee6c41f46fa3": "Collez ou sélectionnez un fichier JSON de configuration CoByte valide.",
-  "198c6171867a2d03": "Coller le JSON de configuration portable",
-  "b991ed72563af8c9": [
-    "Interface client (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "9f25610c8d529b66": "Export et import JSON en fichier unique",
-  "08275ce79acc4637": "Exportez ou importez un seul fichier JSON sans secrets contenant fournisseurs, modèles de coordinateur, plugins, raccourcis, thèmes et préférences d'interface.",
-  "e529e77699016850": "Exporter JSON",
-  "c8eeae5cbbeb841e": "Importer un fichier JSON",
-  "b1906c681e8cdc33": "Coller JSON",
-  "374a121557638544": "Vous pouvez aussi déposer un fichier JSON de configuration CoByte dans le chat et demander à l'IA de l'inspecter et de l'importer avec vos correspondances de fournisseurs.",
-  "f765a009d10b24c2": [
-    "Exporté ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (audit sans secret réussi)"
-  ],
-  "c46ee9cdb2a33cfc": [
-    "Fournisseurs : ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · Modèles :",
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " · Profils :",
-    " ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " · Plugins :",
-    " ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " · Raccourcis :",
-    " ",
-    {
-      "i": 5,
-      "k": "_gt_value_5",
-      "v": "v"
-    },
-    " · Interface :",
-    " ",
-    {
-      "i": 6,
-      "k": "_gt_value_6",
-      "v": "v"
-    },
-    " · Champs retirés :",
-    " ",
-    {
-      "i": 7,
-      "k": "_gt_value_7",
-      "v": "v"
-    }
-  ],
-  "76cf3819de32fdaa": "Inspecter JSON",
-  "73e7fe664b1e8045": [
-    "Fichier chargé : ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "1f618d5018f97b81": "Import et export de configuration",
-  "0747eb02b1d3177f": "Mise à jour locale rapide à distance",
-  "179824b4aec6d496": "Vérifiez et déclenchez une mise à jour locale rapide sans surveillance sur les machines Windows distantes autorisées.",
-  "7c29dbfc9ad21b79": "Install. auto active",
-  "6000065dab7815ee": "Vérifier l'état",
-  "fd2aa84d8250289d": "Mettre à jour et redémarrer",
-  "33b24a4e81eb673b": [
-    "Paquet prêt : ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "582df9b157f7bcb2": "Déclenchement à distance désactivé sur cette machine.",
-  "163070bd02bfc81c": "Le pont du client bureau est hors ligne ou dans une version plus ancienne.",
-  "4d1326fad2b65d90": "Local",
-  "5e8b5f680d43ceb4": "Distant"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
 }

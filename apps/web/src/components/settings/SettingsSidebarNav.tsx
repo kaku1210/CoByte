@@ -31,7 +31,7 @@ import {
   ServerIcon,
   Settings2Icon,
   ShieldCheckIcon,
-  SmartphoneIcon,
+  // cobyte-idea-sync:prune-t3-legacy -- archived /settings/devices
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -109,7 +109,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/providers": BotIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,
-  "/settings/devices": SmartphoneIcon,
+  // cobyte-idea-sync:prune-t3-legacy -- archived /settings/devices
   "/settings/scheduled-tasks": CalendarClockIcon,
   "/settings/source-control": GitBranchIcon,
   "/settings/worktrees": FolderTreeIcon,

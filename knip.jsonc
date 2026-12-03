@@ -152,9 +152,6 @@
         "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
         // Transitional exports retained after Wave 1 pruning until Wave 3 & Mobile Phase 1 cleanup.
         "src/components/preview/previewMiniPlayerLayout.ts": ["exports"],
-        "src/components/settings/deviceHostsSettings.logic.ts": ["exports"],
-        "src/components/settings/easDeviceHostsSettings.logic.ts": ["exports"],
-        "src/components/settings/simlockDeviceHostsSettings.logic.ts": ["exports"],
         "src/state/device.ts": ["exports"],
       },
     },

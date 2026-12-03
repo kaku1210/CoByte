@@ -1493,7 +1493,3 @@ export function BrowserSettingsPanel() {
     </SettingsPageContainer>
   );
 }
-
-export function DevicesSettingsPanel() {
-  return <SettingsPageContainer>{null}</SettingsPageContainer>;
-}

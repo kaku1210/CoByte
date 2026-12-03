@@ -1890,8 +1890,6 @@
   "3a0bf3d17f31584e": "Neuer Thread in {project}",
   "4b4b64cc95acb8da": "Neuer Thread in...",
   "3f581e98c86df72a": "Neuer Thread ohne Projekt",
-  "e510d9a7b684fbfe": "Ein Issue einordnen",
-  "3e99bd8ee4b59cb4": "Ein Agent untersucht ein Problem mit CoByte und hilft beim Erstellen eines Issues",
   "44e13c9deb30e03c": "Im aktuellen Thread suchen",
   "2a5cc71a171eca12": "Auf der Seite im Browser suchen",
   "f496ce44f0581269": "Prompt-Link kopieren",
@@ -3029,12 +3027,6 @@
   "52163ddccc1eb594": "Einstellung in einigen Umgebungen gespeichert",
   "fee07035b4a2a1c3": "Gespeichert auf {environments}.",
   "2a1ecf7863e204aa": "In Seitenleiste öffnen",
-  "8a7ee5752bb91550": "Kopieren fehlgeschlagen. Gib stattdessen {command} ein.",
-  "7dfdfa116c6a9d86": "Einordnung konnte nicht gestartet werden",
-  "25fe0f5f3ef3bb02": "{description} Führe stattdessen {command} in einem Terminal auf diesem Rechner aus.",
-  "24f45bef6ba37fca": "CoByte konnte keinen neuen Thread öffnen.",
-  "eb9ecb0cb72121a0": "Dieser Rechner kann keine Threads ohne Projekt starten.",
-  "32e2dbf6abe8c748": "Einordnung wird gestartet…",
   "2d1c111e1b4ae0b0": "Thread „{title}“ löschen?",
   "c568ab8dad798ec5": "Dadurch wird der Gesprächsverlauf dieses Threads dauerhaft gelöscht.",
   "ce5c66ae967fd7c8": "Thread-Aktionen nicht verfügbar",
@@ -4864,23 +4856,6 @@
   "ed3b9ada396031c5": "Normal",
   "75cdbffdefbbae3a": "Ultrafast-Modus an",
   "79c3a186139f8c86": "Fast-Modus an",
-  "a772b49a38a3db40": "Was ist schiefgelaufen?",
-  "b29e1856c4aab31f": "Dieser Rechner",
-  "1ca2dc061e3c1af3": "Der Agent liest hier die Logs und den Quellcode von CoByte und fragt nach, bevor er eine Korrektur anwendet oder etwas veröffentlicht.",
-  "e7588632064e0364": "Kopiert",
-  "996f7752fa033da6": [
-    "oder führe aus:",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "k": "_gt_value_2",
-        "v": "v"
-      }
-    }
-  ],
-  "275a97b4af3c6482": "Befehl für ein Terminal kopieren",
   "ad65d733fa96f01a": "Bearbeitet {label}",
   "329ae56f86cc3cef": "Sucht im Web nach {label}",
   "c63f0fdfb05dc589": "Sucht nach {label}",
@@ -6120,6 +6095,7 @@
   "b0612c3421672867": "Hinweis: Vermeiden Sie es, DeskCourier --qq-official und CoByte QQ Official gleichzeitig mit derselben AppID auszuführen, da das Single-Shard-Gateway von Tencent doppelte Sitzungen trennt.",
   "cde675009b43f9cb": "Es wurde keine lokale Konfiguration automatisch erkannt. Wählen Sie Ihren DeskCourier- oder .local-Ordner aus oder fügen Sie den Pfad zu qq-official.credentials.json ein und führen Sie die Erkennung erneut aus.",
   "eb1ab3fb3282e770": "Webhook-URL:",
+  "e7588632064e0364": "Kopiert",
   "ffd3cdd328e21c9d": "Kopieren",
   "efee8630fd0a6778": "App ID",
   "49191215c502a109": "Transportmodus",
@@ -6286,6 +6262,8 @@
   "c4916452ce7137e9": "Deinstallation des Plugins fehlgeschlagen.",
   "b6bfaa040840abbe": "Starten Sie den CoByte-Server oder die Desktop-App neu, um ausstehende Plugin-Änderungen anzuwenden.",
   "8ab33bffc9556876": "Zweistufiger EgressProof konnte nicht ausgeführt werden.",
+  "4d1326fad2b65d90": "Lokal",
+  "5e8b5f680d43ceb4": "Remote",
   "ae3c1da18cc97a2f": "Sandbox-Vorschau ausblenden",
   "ebd0407ab88124b0": "Sandbox-Frame testen",
   "f09cb75fefee90f6": "CoByte-Sandbox-Selbsttest",
@@ -6306,7 +6284,7 @@
   "5a27775c5739f616": "Plugins & Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots & Kanäle",
-  "30d9479cc9d2090e": "Git-Sync",
+  "32bbc1d236b5689c": "Konfigurationssync",
   "cceeafb201bb183e": "In CoByte importieren",
   "61f73c3690a50df6": [
     "Aktive Revision: ",
@@ -6487,9 +6465,198 @@
   "dea3a2118378111b": "Benachrichtigung schließen",
   "c68169a7195f710d": "CoByte",
   "7e5cbc9d17621df1": "Plugins & Schutz",
+  "8ccd5684baaea088": "Konfiguration importieren & exportieren",
   "adde67815887c451": "Daten in CoByte importieren",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "CoByte-Import",
+  "ef5ea61e4975f951": "Ziel für {provider}",
+  "8020bd6636684dbc": "Auf {target} ({driver}) abbilden",
+  "6244328a541e7b8f": "Neuen unkonfigurierten Provider-Platzhalter erstellen",
+  "3523525f5ba7d1c3": "Diesen Provider überspringen",
+  "c0987c27d4c4517c": "Neue lokale Provider-ID für {provider}",
+  "e02c8377b2c12e5c": "Anzeigename für {provider}",
+  "04e0ee6c41f46fa3": "Fügen Sie eine gültige CoByte-Konfigurations-JSON-Datei ein oder wählen Sie sie aus.",
+  "198c6171867a2d03": "Portable Konfigurations-JSON einfügen",
+  "13e63b2c5b10a351": "Import durch Zero-Secret-Gate blockiert",
+  "076a81cfa725c902": [
+    "Snapshot von ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Zero-Secret verifiziert",
+  "d6a9f979bb1d13fc": "Einstellungen & Koordinator",
+  "b991ed72563af8c9": [
+    "Client-Oberfläche (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Tastenkürzel (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Themes (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Provider-Zuordnung",
+  "d7ae02ebb1baf458": "Ordne jeden exportierten Provider einer lokalen Instanz zu oder erstelle einen deaktivierten Platzhalter zur lokalen Anmeldung bzw. API-Schlüssel-Einrichtung.",
+  "ba629fe05dd5ebbe": "Neue lokale Provider-ID",
+  "ee21fef822c4f18b": "Anzeigename",
+  "fc8cedd184f1cc1b": "Import anwenden",
+  "42f545687a4827cb": "Portable Konfiguration importiert",
+  "af111bbdc7b2dd3b": [
+    "Bereiche: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Zugeordnet: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Platzhalter: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Übersprungen: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Kürzel: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Themes: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Neue Provider-Platzhalter erfordern lokale Anmeldung oder API-Schlüssel",
+  "2f15ecbca27af017": "Provider-Einstellungen öffnen",
+  "9f25610c8d529b66": "Einzeldatei-JSON-Export & -Import",
+  "08275ce79acc4637": "Exportieren oder importieren Sie eine einzelne geheimnisfreie JSON-Datei mit Anbietern, Koordinatorvorlagen, Plugins, Tastenkombinationen, Themes und Oberflächeneinstellungen.",
+  "e529e77699016850": "JSON exportieren",
+  "c8eeae5cbbeb841e": "JSON-Datei importieren",
+  "b1906c681e8cdc33": "JSON einfügen",
+  "30d9479cc9d2090e": "Git-Sync",
+  "374a121557638544": "Sie können eine CoByte-Konfigurations-JSON-Datei auch direkt in den Chat ziehen und die KI bitten, sie mit Ihren Anbieterzuordnungen zu prüfen und zu importieren.",
+  "f765a009d10b24c2": [
+    "Exportiert: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (Geheimnisprüfung bestanden)"
+  ],
+  "c46ee9cdb2a33cfc": [
+    "Anbieter: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Vorlagen:",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profile:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins:",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Tastenkombinationen:",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Client-UI:",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Entfernte Felder:",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "76cf3819de32fdaa": "JSON prüfen",
+  "73e7fe664b1e8045": [
+    "Geladene Datei: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "e956772fd960fb0e": "Initialisiert",
   "4668d11aa0d2bd03": "Lokaler Repository-Pfad",
   "c412c433fd973a5f": "Git-Remote-URL",
@@ -6497,12 +6664,6 @@
   "ed1b54f9f9a6331f": "Exportieren & Committen",
   "0424c0ac78792981": "Commit-Nachricht",
   "3a63d8d89f929c7a": "Optionale Commit-Nachricht",
-  "ef5ea61e4975f951": "Ziel für {provider}",
-  "8020bd6636684dbc": "Auf {target} ({driver}) abbilden",
-  "6244328a541e7b8f": "Neuen unkonfigurierten Provider-Platzhalter erstellen",
-  "3523525f5ba7d1c3": "Diesen Provider überspringen",
-  "c0987c27d4c4517c": "Neue lokale Provider-ID für {provider}",
-  "e02c8377b2c12e5c": "Anzeigename für {provider}",
   "5568492e47b57061": "Portabler Git-Konfigurations-Sync",
   "42ffd99c716339fa": "Synchronisiere Koordinator-Vorlagen, Modellprofile, Komprimierungsregeln, Plugins, Tastenkürzel und Themes per Git ohne Klartext-Geheimnisse.",
   "ea1caee999904d0b": "Sync-Repository",
@@ -6610,102 +6771,6 @@
   "0226a0ed28d98745": "Pullen & Importieren mit Provider-Zuordnung",
   "55b23864504cce47": "Zuerst von Remote pullen",
   "5768f25edd699d6a": "Pullen & Prüfen",
-  "13e63b2c5b10a351": "Import durch Zero-Secret-Gate blockiert",
-  "076a81cfa725c902": [
-    "Snapshot von ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "ec97be95ffa5ac81": "Zero-Secret verifiziert",
-  "d6a9f979bb1d13fc": "Einstellungen & Koordinator",
-  "0e29237fd418298c": [
-    "Plugins (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "e6cba31f125c4485": [
-    "Tastenkürzel (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "4c169b727ee0b93b": [
-    "Themes (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "fa300f0fbb0d0468": "Provider-Zuordnung",
-  "d7ae02ebb1baf458": "Ordne jeden exportierten Provider einer lokalen Instanz zu oder erstelle einen deaktivierten Platzhalter zur lokalen Anmeldung bzw. API-Schlüssel-Einrichtung.",
-  "ba629fe05dd5ebbe": "Neue lokale Provider-ID",
-  "ee21fef822c4f18b": "Anzeigename",
-  "fc8cedd184f1cc1b": "Import anwenden",
-  "42f545687a4827cb": "Portable Konfiguration importiert",
-  "af111bbdc7b2dd3b": [
-    "Bereiche: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · Zugeordnet: ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " · Platzhalter: ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " · Übersprungen: ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " · Plugins: ",
-    {
-      "i": 5,
-      "k": "_gt_value_5",
-      "v": "v"
-    },
-    " · Kürzel: ",
-    {
-      "i": 6,
-      "k": "_gt_value_6",
-      "v": "v"
-    },
-    " · Themes: ",
-    {
-      "i": 7,
-      "k": "_gt_value_7",
-      "v": "v"
-    }
-  ],
-  "40bbf18ef034b075": "Neue Provider-Platzhalter erfordern lokale Anmeldung oder API-Schlüssel",
-  "2f15ecbca27af017": "Provider-Einstellungen öffnen",
   "23f5959bd4881607": "LAN direkt",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -7038,6 +7103,7 @@
   "9505688fee3e75b0": "Verlinkter Prompt bereit",
   "134c84b21621b3ff": "Dieser Thread hat bereits einen Entwurf. Durch den verlinkten Prompt ersetzen?",
   "705e3a11003b3154": "Entwurf ersetzen",
+  "24f45bef6ba37fca": "CoByte konnte keinen neuen Thread öffnen.",
   "32fc7d210cbbc615": "Der Link verlangte {provider}, das hier nicht eingerichtet ist, daher wird dein Standardmodell verwendet.",
   "9b92881caca4c843": "Der Link verlangte {model}, das {provider} hier nicht anbietet, daher wird dessen Standardmodell verwendet.",
   "b66409815aa2dce2": "Keiner deiner Rechner kann gerade einen Thread ohne Projekt starten.",
@@ -8954,7 +9020,6 @@
     " Min. offline. Laufende Agenten werden beim Neustart beendet."
   ],
   "c56b618d212bf018": "Neu starten und zurückgewinnen",
-  "14914b47296ba6b7": "Mehrere Hosts passen zu diesem SSH-Ziel. Wähle die Umgebung, um ihre Hosts zu bearbeiten.",
   "46b5cfb18a8ce12c": "Die Zwischenablage-API ist beim Kopieren der Trace-ID nicht verfügbar.",
   "3c3bf5c85bacf2ab": "Die Trace-ID konnte nicht in die Zwischenablage kopiert werden.",
   "1533ba0027a59b0d": "Unterprozess",
@@ -9069,8 +9134,6 @@
   "90bdd3b254b5264a": "Span",
   "6b3e8bc1f3ded083": "Nachricht",
   "e638ba944fde98c2": "Trace",
-  "e3ec7b94218b8fe7": "Expo-Simulatoren",
-  "608db1513cc8c165": "Bis zu {sessions, plural, one {{sessions} Sitzung} other {{sessions} Sitzungen}} gleichzeitig, jeweils beendet nach {maxMinutes} Min. oder {idleMinutes} Min. Leerlauf",
   "1d6c983879a0dfa5": "Verbinde dich mit dieser Umgebung, um ihr Symbol zu ändern.",
   "cd60131716f88bfa": "Deine Sitzung in dieser Umgebung kann ihre Einstellungen nicht ändern.",
   "fff2176c30964955": "erkannt",
@@ -9557,7 +9620,6 @@
   "d52b3d6bf9f2a013": "Gemischt",
   "13e86eb5d8287a71": "Nach einer Claude- oder Codex-Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen. Tab übernimmt sie. Jede ist eine zusätzliche gecachte Anfrage in deinem Tarif. Erfordert Codex 0.165+. Claude-Threads werden nach einem Neustart aktualisiert.",
   "d4b2a2ec812aafb0": "Nächsten Prompt vorschlagen",
-  "298c7150a7621c80": "Simlock-Geräte-Hosts",
   "67937aa49179285e": "Auf einem Mac neue Worktrees aus einem im T3-Home-Ordner zwischengespeicherten Checkout klonen, statt jede Datei zu schreiben. Verwendet den normalen Git-Checkout, wenn das nicht geht. Beim Ausschalten wird der Cache gelöscht.",
   "f9904f78d3003f58": "Schneller Worktree-Checkout",
   "9c2f647882522302": "Die ausgewählten Rechner verwenden unterschiedliche Modi für Agenten-Feedback.",
@@ -9571,24 +9633,6 @@
       "c": "Verbindungen"
     },
     ". Solange es aus ist, startet nichts Neues über eine Verknüpfung; laufende Aufgaben werden beendet."
-  ],
-  "5e9cd19feb1c5ba9": [
-    "Lass den Gerätebereich Simulatoren und Emulatoren aus deinem eigenen",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Simlock"
-    },
-    "-",
-    "Pool leihen, hinzugefügt unter",
-    " ",
-    {
-      "t": "Link",
-      "i": 2,
-      "c": "Geräte"
-    },
-    ". Eine Alpha-Version, die sich ändern oder kaputtgehen kann. CoByte installiert Simlock nie."
   ],
   "3836976622328d61": "Was Agenten von hier dort tun dürfen",
   "b20c269e7ad96f42": "Ein Agent bekommt dort nie mehr Zugriff als sein eigener Modus hier. Unterhalb von Vollzugriff kann er nur Threads ändern, die diese Verknüpfung gestartet hat, nicht die eigenen Threads, Projekte oder Einstellungen dieses Rechners.",
@@ -10903,6 +10947,7 @@
   "9f294af5bddaafa9": "Sprache auf Standard zurücksetzen",
   "093effae2951a4e7": "Uhrzeitformat auf Standard zurücksetzen",
   "c7b0bcb64f48db85": "Zeitstempelformat",
+  "1f618d5018f97b81": "Konfiguration importieren & exportieren",
   "21846d2fd70b4f80": "{modifierLabel} + Enter für mehrzeilige Prompts",
   "761ac81a418bd87d": "Immer {modifierLabel} + Enter",
   "3a6fb236cd3f521b": "Formatiertes Markdown beim Tippen anzeigen.",
@@ -11288,8 +11333,6 @@
   "bc0b409d89ce086e": "beta workflow dauerhafte läufe automatisierung schritte zeitplan webhook ordner",
   "4b2669dcdb7d3776": "workflow verlauf aufbewahrung löschen alte übersprungene läufe webhook history retention skipped runs",
   "4a21cf825a2045b0": "beta tab autovervollständigung nächste nachricht vorhersagen claude codex ghost text",
-  "fea2dc36585c4a20": "Simlock-Geräte-Hosts (Alpha)",
-  "9d834d178130180e": "beta alpha simlock callstack simulator emulator ios android pool lease gateway",
   "bcb520297a9ae143": "beta schneller worktree checkout klonen apfs copy-on-write cache macos geschwindigkeit",
   "5c3711f9ed600d2a": "Transkribieren mit",
   "4c83ac419da342bd": "mikrofon audio senden diktat ziel sprache spracheingabe stt transkription umgebung rechner einwilligung datenschutz cloud OpenAI Grok OpenRouter",
@@ -11391,14 +11434,6 @@
   "f2b07faba1229ce7": "Intervall der Zustandsprüfung",
   "5c9dc9970db79fe2": "aktualisieren verfügbarkeit versionen anmeldestatus modelle hintergrund prüfungen sekunden aus",
   "056ba6a180d114b5": "erlauben deaktivieren aktivieren öffnen steuern vorschau tools sitzungen projekt überschreiben",
-  "e5624bd8af85b53d": "Gerätequellen",
-  "345075be6cacc171": "gerät hosts ssh remote mac mini identität schlüssel verbindung eas expo cloud simlock pool gateway lokale simulatoren",
-  "a6b742430b05d6cc": "Agenten können Geräte nutzen",
-  "1d5d7418a83575c2": "erlauben simulator emulator ios android steuern tools sitzungen",
-  "60f0825756e404dc": "Geräte nutzen",
-  "907782e153a139a3": "geräte-hub simulator emulator ios android installieren starten version",
-  "f2c1e25766b87a49": "Lokale Simulatoren",
-  "ad89031709b521b8": "simulator unterstützung xcode android studio sdk avd laufzeit",
   "98a0d9d96a4b98f1": "Browser-Profile",
   "769f162aadf1c6b4": "Standard-Browserprofil",
   "9ad596e5c79fbd05": "vorschau größe breite höhe gerät desktop mobil drehen",
@@ -11465,10 +11500,6 @@
   "fed2d32de2b0c566": "Einstellungssuche leeren",
   "833639e235c97484": "Suchergebnisse in den Einstellungen",
   "be82bbfef472ab44": "Keine Einstellungen gefunden",
-  "2ed592dc3ae2e382": "Gib dem Host eine Bezeichnung.",
-  "19d903b8896fe379": "Gib den Origin des Gateways ein, etwa https://gateway.example.ts.net:4700.",
-  "6d5780d28245d946": "Halte die Limits innerhalb der angezeigten Bereiche.",
-  "08dca6b15e367d9d": "{count, plural, one {Bis zu {count} Gerät gleichzeitig, jeweils freigegeben nach {minutes} Min.} other {Bis zu {count} Geräte gleichzeitig, jeweils freigegeben nach {minutes} Min.}}",
   "d6152c288ef31ce7": "Snapshots werden geprüft…",
   "03ba037132fb5daa": "Auf dieser Plattform nicht unterstützt.",
   "1029a97ff56a15ed": "Schalte das ein, um Snapshots einzurichten.",
@@ -12435,6 +12466,21 @@
   "404f92786aa9a22f": "Codeblöcke, Diffs, Dateivorschauen und das Terminal.",
   "5897f301f96f8abe": "Typografie",
   "eb72dbf46620a039": "Schriftfamilie für {title}",
+  "0747eb02b1d3177f": "Lokales Schnellupdate (Remote)",
+  "179824b4aec6d496": "Prüft und startet unbeaufsichtigte lokale Schnellupdates auf verbundenen Windows-Remote-Rechnern mit aktivierter Freigabe.",
+  "7c29dbfc9ad21b79": "Auto-Install aktiv",
+  "6000065dab7815ee": "Status prüfen",
+  "fd2aa84d8250289d": "Aktualisieren & neu starten",
+  "33b24a4e81eb673b": [
+    "Bereites Paket: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Remote-Auslösung auf diesem Gerät deaktiviert.",
+  "163070bd02bfc81c": "Desktop-Client-Bridge ist offline oder nutzt eine ältere Version.",
   "723f1d6ed0fb2e43": "Der Update-Kanal hat sich nicht geändert.",
   "21c031f098816505": "Diese App hat {found} gefunden, das älter als {version} ist. Versuch es in ein paar Minuten erneut.",
   "2cab93b017be4113": "Diese App hat keinen Build von {version} zum Installieren gefunden.",
@@ -12465,7 +12511,6 @@
   "4cf6a373a7535324": "{name} · Deaktiviert",
   "c792e744936dbe1b": "HTTP-Quelle hinzufügen",
   "4032a03ee5301037": "Die gespeicherte Verbindung und ihre Zugangsdaten werden aus dieser Umgebung entfernt.",
-  "b3659c3917b3c6b0": "Diese Verbindung kann keine Geräte-Hosts testen.",
   "89ef4eae0e856d40": "Projektaktionen konnten nicht gespeichert werden",
   "0e4cd25642a2df00": "Kein Rechner verfügbar, oder eine andere Aktionsänderung wird gerade gespeichert.",
   "3eca4140f377b50b": "Aktionen nicht gespeichert",
@@ -13700,110 +13745,5 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
-  "32bbc1d236b5689c": "Konfigurationssync",
-  "8ccd5684baaea088": "Konfiguration importieren & exportieren",
-  "04e0ee6c41f46fa3": "Fügen Sie eine gültige CoByte-Konfigurations-JSON-Datei ein oder wählen Sie sie aus.",
-  "198c6171867a2d03": "Portable Konfigurations-JSON einfügen",
-  "b991ed72563af8c9": [
-    "Client-Oberfläche (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
-  "9f25610c8d529b66": "Einzeldatei-JSON-Export & -Import",
-  "08275ce79acc4637": "Exportieren oder importieren Sie eine einzelne geheimnisfreie JSON-Datei mit Anbietern, Koordinatorvorlagen, Plugins, Tastenkombinationen, Themes und Oberflächeneinstellungen.",
-  "e529e77699016850": "JSON exportieren",
-  "c8eeae5cbbeb841e": "JSON-Datei importieren",
-  "b1906c681e8cdc33": "JSON einfügen",
-  "374a121557638544": "Sie können eine CoByte-Konfigurations-JSON-Datei auch direkt in den Chat ziehen und die KI bitten, sie mit Ihren Anbieterzuordnungen zu prüfen und zu importieren.",
-  "f765a009d10b24c2": [
-    "Exportiert: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (Geheimnisprüfung bestanden)"
-  ],
-  "c46ee9cdb2a33cfc": [
-    "Anbieter: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " · Vorlagen:",
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " · Profile:",
-    " ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " · Plugins:",
-    " ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " · Tastenkombinationen:",
-    " ",
-    {
-      "i": 5,
-      "k": "_gt_value_5",
-      "v": "v"
-    },
-    " · Client-UI:",
-    " ",
-    {
-      "i": 6,
-      "k": "_gt_value_6",
-      "v": "v"
-    },
-    " · Entfernte Felder:",
-    " ",
-    {
-      "i": 7,
-      "k": "_gt_value_7",
-      "v": "v"
-    }
-  ],
-  "76cf3819de32fdaa": "JSON prüfen",
-  "73e7fe664b1e8045": [
-    "Geladene Datei: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "1f618d5018f97b81": "Konfiguration importieren & exportieren",
-  "0747eb02b1d3177f": "Lokales Schnellupdate (Remote)",
-  "179824b4aec6d496": "Prüft und startet unbeaufsichtigte lokale Schnellupdates auf verbundenen Windows-Remote-Rechnern mit aktivierter Freigabe.",
-  "7c29dbfc9ad21b79": "Auto-Install aktiv",
-  "6000065dab7815ee": "Status prüfen",
-  "fd2aa84d8250289d": "Aktualisieren & neu starten",
-  "33b24a4e81eb673b": [
-    "Bereites Paket: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "582df9b157f7bcb2": "Remote-Auslösung auf diesem Gerät deaktiviert.",
-  "163070bd02bfc81c": "Desktop-Client-Bridge ist offline oder nutzt eine ältere Version.",
-  "4d1326fad2b65d90": "Lokal",
-  "5e8b5f680d43ceb4": "Remote"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
 }

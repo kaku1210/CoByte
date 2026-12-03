@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   type BootErrorEnvironment,
   buildErrorReport,
-  resolveTriageCommand,
+  resolveDoctorCommand,
   updateActionFor,
 } from "./bootError";
 
@@ -18,45 +18,47 @@ const notOnPath = (launcherPath: string | null): DesktopCliCommandState => ({
   launcherPath,
 });
 
-describe("resolveTriageCommand", () => {
-  it("prefers t3 on PATH, then the desktop launcher", async () => {
-    const onPath = { ...notOnPath("/home/me/.cobyte/bin/t3"), onPath: true };
-    await expect(resolveTriageCommand(desktopWith(async () => onPath))).resolves.toBe("t3 triage");
+describe("resolveDoctorCommand", () => {
+  it("prefers cobyte on PATH, then the desktop launcher", async () => {
+    const onPath = { ...notOnPath("/home/me/.cobyte/bin/cobyte"), onPath: true };
+    await expect(resolveDoctorCommand(desktopWith(async () => onPath))).resolves.toBe(
+      "cobyte doctor",
+    );
     await expect(
-      resolveTriageCommand(desktopWith(async () => notOnPath("/home/me/.cobyte/bin/t3"))),
-    ).resolves.toBe("/home/me/.cobyte/bin/t3 triage");
+      resolveDoctorCommand(desktopWith(async () => notOnPath("/home/me/.cobyte/bin/cobyte"))),
+    ).resolves.toBe("/home/me/.cobyte/bin/cobyte doctor");
   });
 
   it("quotes launcher paths for the shell that runs them", async () => {
     await expect(
-      resolveTriageCommand(desktopWith(async () => notOnPath("/Users/O'Neil/.cobyte/bin/t3"))),
-    ).resolves.toBe(`'/Users/O'"'"'Neil/.cobyte/bin/t3' triage`);
+      resolveDoctorCommand(desktopWith(async () => notOnPath("/Users/O'Neil/.cobyte/bin/cobyte"))),
+    ).resolves.toBe(`'/Users/O'"'"'Neil/.cobyte/bin/cobyte' doctor`);
     await expect(
-      resolveTriageCommand(
-        desktopWith(async () => notOnPath("C:\\Users\\Me\\.cobyte\\bin\\t3.cmd")),
+      resolveDoctorCommand(
+        desktopWith(async () => notOnPath("C:\\Users\\Me\\.cobyte\\bin\\cobyte.cmd")),
       ),
-    ).resolves.toBe("C:\\Users\\Me\\.cobyte\\bin\\t3.cmd triage");
+    ).resolves.toBe("C:\\Users\\Me\\.cobyte\\bin\\cobyte.cmd doctor");
     await expect(
-      resolveTriageCommand(
-        desktopWith(async () => notOnPath("C:\\Users\\Jo O'Neil\\.cobyte\\bin\\t3.cmd")),
+      resolveDoctorCommand(
+        desktopWith(async () => notOnPath("C:\\Users\\Jo O'Neil\\.cobyte\\bin\\cobyte.cmd")),
       ),
-    ).resolves.toBe("& 'C:\\Users\\Jo O''Neil\\.cobyte\\bin\\t3.cmd' triage");
+    ).resolves.toBe("& 'C:\\Users\\Jo O''Neil\\.cobyte\\bin\\cobyte.cmd' doctor");
   });
 
   it("falls back to npx without a usable desktop launcher", async () => {
     using _warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(resolveTriageCommand(undefined)).resolves.toBe("npx cobyte triage");
-    await expect(resolveTriageCommand({} as DesktopBridge)).resolves.toBe("npx cobyte triage");
-    await expect(resolveTriageCommand(desktopWith(async () => notOnPath(null)))).resolves.toBe(
-      "npx cobyte triage",
+    await expect(resolveDoctorCommand(undefined)).resolves.toBe("npx cobyte doctor");
+    await expect(resolveDoctorCommand({} as DesktopBridge)).resolves.toBe("npx cobyte doctor");
+    await expect(resolveDoctorCommand(desktopWith(async () => notOnPath(null)))).resolves.toBe(
+      "npx cobyte doctor",
     );
     const staleWindowsPathEntry = { ...notOnPath(null), supported: true, onPath: true };
     await expect(
-      resolveTriageCommand(desktopWith(async () => staleWindowsPathEntry)),
-    ).resolves.toBe("npx cobyte triage");
+      resolveDoctorCommand(desktopWith(async () => staleWindowsPathEntry)),
+    ).resolves.toBe("npx cobyte doctor");
     await expect(
-      resolveTriageCommand(desktopWith(() => Promise.reject(new Error("ipc closed")))),
-    ).resolves.toBe("npx cobyte triage");
+      resolveDoctorCommand(desktopWith(() => Promise.reject(new Error("ipc closed")))),
+    ).resolves.toBe("npx cobyte doctor");
   });
 });
 

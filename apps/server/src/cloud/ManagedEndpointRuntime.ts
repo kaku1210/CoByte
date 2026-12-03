@@ -14,9 +14,6 @@ export interface ConnectorFacts {
   readonly protocol: string | null;
 }
 
-// Historical connector logs remain available to the local triage command.
-export const RELAY_CLIENT_LOG_FILE = "relay-client.ndjson";
-
 export class CloudManagedEndpointRuntime extends Context.Service<
   CloudManagedEndpointRuntime,
   {
