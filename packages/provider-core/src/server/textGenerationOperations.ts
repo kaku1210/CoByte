@@ -30,8 +30,6 @@ import {
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
 
-export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
-
 export const SinglePassReviewFindingOutput = Schema.Struct({
   severity: Schema.Literals(["blocking", "major", "minor", "info"]),
   affected_criterion: Schema.String,
@@ -311,17 +309,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     };
   });
 
-  const generateTranscriptionPostProcessing: ProviderTextGeneration["generateTranscriptionPostProcessing"] =
-    Effect.fn(`${name}.generateTranscriptionPostProcessing`)(function* (input) {
-      return yield* run({
-        operation: "generateTranscriptionPostProcessing",
-        cwd: input.cwd,
-        prompt: input.prompt,
-        outputSchema: TranscriptionPostProcessingOutput,
-        modelSelection: input.modelSelection,
-      });
-    });
-
   const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
     `${name}.generatePromptSuggestion`,
   )(function (input) {
@@ -420,7 +407,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateReviewGuide,
     generateSubtaskSummary,
     generateContinuationSummary,
-    generateTranscriptionPostProcessing,
     generatePromptSuggestion,
     generateSinglePassReview,
   } satisfies ProviderTextGeneration;

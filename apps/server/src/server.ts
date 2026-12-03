@@ -50,11 +50,6 @@ import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as SpawnWorker from "./process/SpawnWorker.ts";
 import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
 import * as PullRequestHttp from "./pullRequest/http.ts";
-import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
-import * as SpeechService from "./speech/SpeechService.ts";
-import * as CloudSpeech from "./speech/CloudSpeech.ts";
-import { speechHttpApiLayer } from "./speech/http.ts";
-import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -222,7 +217,6 @@ import * as PluginControlPlane from "./plugins/PluginControlPlane.ts"; // cobyte
 import * as RemoteGatewayHttp from "./plugins/RemoteGatewayHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginClientAssetsHttp from "./plugins/PluginClientAssetsHttp.ts"; // cobyte-seam-import:kernel-mount
 import * as PluginWebhookHttp from "./plugins/PluginWebhookHttp.ts"; // cobyte-seam-import:kernel-mount
-import * as LocalSpeechPluginBridge from "./plugins/LocalSpeechPluginBridge.ts"; // cobyte-seam-import:kernel-mount
 import * as ScmPluginBridge from "./plugins/ScmPluginBridge.ts"; // cobyte-seam-import:kernel-mount
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
@@ -790,7 +784,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
-      Layer.provide(speechHttpApiLayer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
@@ -812,7 +805,6 @@ const layerMakeRoutes = Layer.mergeAll(
     PluginClientAssetsHttp.routeLayer,
     ScmPluginBridge.layer,
     // end-cobyte-seam:kernel-mount
-    speechStreamRouteLayer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
@@ -849,14 +841,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
-  Layer.provide(
-    SpeechService.layer.pipe(
-      Layer.provide(LocalSpeechPluginBridge.layer), // cobyte-seam-import:kernel-mount
-      Layer.provide(layerServerSettings),
-      Layer.provide(SpeechModelStore.layer),
-    ),
-  ),
-  Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   Layer.provide(layerServerSettings),
   Layer.provide(ExternalTunnelService.layer.pipe(Layer.provide(layerServerSettings))),
   Layer.provide(PreviewAutomationBroker.layer),

@@ -1039,7 +1039,6 @@ describe("providerMaintenanceRunner", () => {
           generateSubtaskSummary: () => Effect.die("unused"),
           generateContinuationSummary: () => Effect.die("unused"),
           generatePromptSuggestion: () => Effect.die("unused"),
-          generateTranscriptionPostProcessing: () => Effect.die("unused"),
           generateThreadTitle: () =>
             Effect.sync(() => {
               log.push("text generation spawned provider");

@@ -26,7 +26,6 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateSubtaskSummary",
   "generateContinuationSummary",
   "generateReviewGuide",
-  "generateTranscriptionPostProcessing",
   "generatePromptSuggestion",
   "generateSinglePassReview",
 ]);

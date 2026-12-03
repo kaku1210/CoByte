@@ -2863,8 +2863,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           "CoByte lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
           "CoByte lets commands run by terminals and coding agents control other apps.",
-        NSSpeechRecognitionUsageDescription:
-          "CoByte transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [

@@ -664,10 +664,6 @@
       "types": "./src/cloneUrl.ts",
       "import": "./src/cloneUrl.ts"
     },
-    "./speech": {
-      "types": "./src/speech.ts",
-      "import": "./src/speech.ts"
-    },
     "./i18n/messages": {
       "types": "./src/i18n/messages.ts",
       "default": "./src/i18n/messages.ts"
@@ -687,10 +683,6 @@
     "./usageLimitsCopy": {
       "types": "./src/usageLimitsCopy.ts",
       "import": "./src/usageLimitsCopy.ts"
-    },
-    "./speechCopy": {
-      "types": "./src/speechCopy.ts",
-      "import": "./src/speechCopy.ts"
     },
     "./threadLinksCopy": {
       "types": "./src/threadLinksCopy.ts",
