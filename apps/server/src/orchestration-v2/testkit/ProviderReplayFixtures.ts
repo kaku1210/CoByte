@@ -31,7 +31,6 @@ const DRIVERS_WITH_REPLAY_FIXTURE_FILES = new Set([
   "claudeAgent",
   "codex",
   "cursor",
-  "opencode",
 ]);
 for (const fixture of ORCHESTRATOR_REPLAY_FIXTURES) {
   for (const provider of fixture.providers) {

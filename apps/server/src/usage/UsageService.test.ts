@@ -1,6 +1,5 @@
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import { CursorDriver } from "@cobyte/provider-cursor/server";
-import { OpenCodeDriver } from "@cobyte/provider-opencode/server";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 // @effect-diagnostics nodeBuiltinImport:off - the suite seeds and grows real
 // transcript trees on disk, outside the service's Effect FileSystem.
@@ -62,7 +61,6 @@ import { makeScanCacheWriter, SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
 
 vi.mock("node:fs/promises", { spy: true });
 
-const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeUnknownJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJsonString = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -129,7 +127,7 @@ const WINDOW: UsageSummaryInput = {
 
 const makeTestUsageService = UsageService.make<
   BuiltInUsageReadersEnv | CursorUsageAccounts.CursorUsageAccounts
->(Effect.succeed([...BUILT_IN_USAGE_DRIVERS, OpenCodeDriver, CursorDriver]));
+>(Effect.succeed([...BUILT_IN_USAGE_DRIVERS, CursorDriver]));
 
 const setup = Effect.gen(function* () {
   const home = yield* Effect.promise(() =>
@@ -239,7 +237,6 @@ const layerService = (input: {
     Layer.provideMerge(
       Layer.succeed(HostProcess.Environment, {
         HOME: input.home,
-        OPENCODE_DATA_DIR: NodePath.join(input.home, "opencode"),
         ANTIGRAVITY_DATA_DIR: NodePath.join(input.home, "antigravity"),
         XDG_CONFIG_HOME: NodePath.join(input.home, "config"),
         APPDATA: NodePath.join(input.home, "config"),
@@ -1644,198 +1641,13 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect(
-    "includes OpenCode history but does not substitute desktop usage for an unavailable Cursor account",
-    () =>
-      Effect.gen(function* () {
-        const { settings, home } = yield* setup;
-        const root = NodePath.join(home, "opencode");
-        const message = yield* encodeUnknownJson({
-          id: "msg_1",
-          sessionID: "session-1",
-          role: "assistant",
-          modelID: "example-model",
-          time: { created: Date.parse("2026-08-01T10:00:00Z") },
-          tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 20, write: 3 } },
-        });
-        const bubble = yield* encodeUnknownJson({
-          type: 2,
-          createdAt: "2026-08-01T10:00:00Z",
-          modelInfo: { modelName: "example-model" },
-          tokenCount: { inputTokens: 100, outputTokens: 20 },
-        });
-        yield* Effect.promise(async () => {
-          const directory = NodePath.join(root, "storage", "message", "session-1");
-          await NodeFSP.mkdir(directory, { recursive: true });
-          await NodeFSP.writeFile(NodePath.join(directory, "msg_1.json"), message);
-          const desktop = NodePath.join(home, "config", "Cursor", "User", "globalStorage");
-          await NodeFSP.mkdir(desktop, { recursive: true });
-          const db = new NodeSqlite.DatabaseSync(NodePath.join(desktop, "state.vscdb"));
-          try {
-            db.exec("CREATE TABLE cursorDiskKV (key TEXT, value TEXT)");
-            db.prepare("INSERT INTO cursorDiskKV VALUES (?, ?)").run(
-              "bubbleId:session:assistant",
-              bubble,
-            );
-          } finally {
-            db.close();
-          }
-        });
-        const service = yield* makeTestUsageService.pipe(
-          Effect.provideContext(
-            yield* Layer.build(layerService({ prefix: "usage-service-opencode", home, settings })),
-          ),
-        );
-        const summary = yield* service.readSummary(WINDOW);
-        assert.strictEqual(summary.buckets[0]?.provider, "opencode");
-        assert.isFalse(summary.buckets.some((bucket) => bucket.provider === "cursor"));
-        assert.isFalse(summary.sources.some((source) => source.fingerprint.provider === "cursor"));
-        assert.strictEqual(
-          summary.buckets[0]?.sourcePath,
-          yield* Effect.promise(() => NodeFSP.realpath(root)),
-        );
-        assert.strictEqual(summary.buckets[0]?.totals.outputTokens, 7);
-        assert.strictEqual(
-          summary.sources.find((source) => source.fingerprint.provider === "opencode")
-            ?.distinctSessions,
-          1,
-        );
-      }),
-  );
-
-  it.effect("counts unpriced tokens from the unpriced records of a mixed model", () =>
+  it.effect("counts aliased Antigravity directories once", () =>
     Effect.gen(function* () {
       const { settings, home } = yield* setup;
-      const message = (id: string, cost: number, input: number, output: number, minute: number) =>
-        encodeUnknownJson({
-          id,
-          sessionID: "session-1",
-          role: "assistant",
-          modelID: "acme-coder-1",
-          providerID: "acme",
-          time: { created: Date.parse(`2026-08-01T10:0${minute}:00Z`) },
-          cost,
-          tokens: { input, output, reasoning: 0, cache: { read: 0, write: 0 } },
-        });
-      const priced = yield* message("msg_priced", 1, 60, 40, 0);
-      const unpriced = yield* message("msg_unpriced", 0, 9_000, 900, 1);
-      yield* Effect.promise(async () => {
-        const directory = NodePath.join(home, "opencode", "storage", "message", "session-1");
-        await NodeFSP.mkdir(directory, { recursive: true });
-        await NodeFSP.writeFile(NodePath.join(directory, "msg_priced.json"), priced);
-        await NodeFSP.writeFile(NodePath.join(directory, "msg_unpriced.json"), unpriced);
-      });
-      const service = yield* makeTestUsageService.pipe(
-        Effect.provideContext(
-          yield* Layer.build(
-            layerService({ prefix: "usage-service-unpriced-tokens", home, settings }),
-          ),
-        ),
-      );
-      const summary = yield* service.readSummary(WINDOW);
-      const model = mergeUsage(
-        [{ environmentId: EnvironmentId.make("local"), label: "local", summary }],
-        summary.contractVersion,
-      ).models.find((entry) => entry.model === "acme-coder-1");
-
-      assert.strictEqual(model?.costUsd, 1);
-      assert.strictEqual(model?.totalTokens, 10_000);
-      assert.strictEqual(model?.unpricedTokens, 9_900);
-    }),
-  );
-
-  it.effect("includes host and merged OpenCode instance histories once across list aliases", () =>
-    Effect.gen(function* () {
-      const { settings, home } = yield* setup;
-      const hostRoot = NodePath.join(home, "opencode");
-      const instanceRoot = NodePath.join(home, "opencode-work");
-      const alias = NodePath.join(home, "opencode-alias");
-      const dataHome = NodePath.join(home, "data");
-      const xdgRoot = NodePath.join(dataHome, "opencode");
-      const histories = [
-        { root: hostRoot, id: "host", output: 5 },
-        { root: instanceRoot, id: "work", output: 7 },
-        { root: xdgRoot, id: "xdg", output: 11 },
-      ];
-      yield* Effect.promise(async () => {
-        for (const { root, id, output } of histories) {
-          const directory = NodePath.join(root, "storage", "message", "session-1");
-          await NodeFSP.mkdir(directory, { recursive: true });
-          await NodeFSP.writeFile(
-            NodePath.join(directory, `${id}.json`),
-            encodeUnknownJsonString({
-              role: "assistant",
-              modelID: "example-model",
-              time: { created: Date.parse("2026-08-01T10:00:00Z") },
-              tokens: { input: 10, output },
-            }),
-          );
-        }
-        await NodeFSP.symlink(instanceRoot, alias, "junction");
-      });
-      const service = yield* makeTestUsageService.pipe(
-        Effect.provideContext(
-          yield* Layer.build(
-            layerService({
-              prefix: "usage-service-opencode-instances",
-              home,
-              environment: { XDG_DATA_HOME: dataHome },
-              settings: {
-                ...settings,
-                providerInstances: {
-                  ...settings.providerInstances,
-                  [ProviderInstanceId.make("opencode-work")]: {
-                    driver: ProviderDriverKind.make("opencode"),
-                    environment: [
-                      {
-                        name: "OPENCODE_DATA_DIR",
-                        value: ` ${instanceRoot}, ${alias} `,
-                        sensitive: false,
-                      },
-                    ],
-                  },
-                  [ProviderInstanceId.make("opencode-xdg")]: {
-                    driver: ProviderDriverKind.make("opencode"),
-                    environment: [{ name: "OPENCODE_DATA_DIR", value: "", sensitive: false }],
-                  },
-                },
-              },
-            }),
-          ),
-        ),
-      );
-      const summary = yield* service.readSummary(WINDOW);
-      const sources = summary.sources.filter(
-        (source) => source.fingerprint.provider === "opencode",
-      );
-      const expectedRoots = yield* Effect.promise(() =>
-        Promise.all(histories.map(({ root }) => NodeFSP.realpath(root))),
-      );
-      assert.deepStrictEqual(
-        sources.map((source) => source.fingerprint.resolvedHomePath).sort(),
-        expectedRoots.sort(),
-      );
-      assert.deepStrictEqual(
-        summary.buckets
-          .filter((bucket) => bucket.provider === "opencode")
-          .map((bucket) => bucket.totals.outputTokens)
-          .sort((a, b) => a - b),
-        [5, 7, 11],
-      );
-    }),
-  );
-
-  it.effect("counts aliased OpenCode and Antigravity directories once", () =>
-    Effect.gen(function* () {
-      const { settings, home } = yield* setup;
-      const opencode = NodePath.join(home, "opencode-store");
-      const opencodeAlias = NodePath.join(home, "opencode-alias");
       const conversations = NodePath.join(home, "antigravity-conversations");
       const antigravityA = NodePath.join(home, "antigravity-a");
       const antigravityB = NodePath.join(home, "antigravity-b");
       yield* Effect.promise(async () => {
-        await NodeFSP.mkdir(opencode);
-        await NodeFSP.symlink(opencode, opencodeAlias, "junction");
         await NodeFSP.mkdir(conversations);
         await NodeFSP.mkdir(antigravityA);
         await NodeFSP.mkdir(antigravityB);
@@ -1858,7 +1670,6 @@ describe("UsageService", () => {
               home,
               settings,
               environment: {
-                OPENCODE_DATA_DIR: `${opencode},${opencodeAlias}`,
                 ANTIGRAVITY_DATA_DIR: `${antigravityA},${antigravityB}`,
               },
             }),
@@ -1866,18 +1677,13 @@ describe("UsageService", () => {
         ),
       );
       const summary = yield* service.readSummary(WINDOW);
-      const sourcesFor = (provider: "opencode" | "antigravity") =>
+      const sourcesFor = (provider: "antigravity") =>
         summary.sources.filter(
           (source) =>
             source.fingerprint.provider === provider &&
             !source.fingerprint.resolvedHomePath.endsWith("antigravity-acp"),
         );
-      assert.strictEqual(sourcesFor("opencode").length, 1);
       assert.strictEqual(sourcesFor("antigravity").length, 1);
-      assert.strictEqual(
-        sourcesFor("opencode")[0]?.fingerprint.resolvedHomePath,
-        yield* Effect.promise(() => NodeFSP.realpath(opencode)),
-      );
       assert.strictEqual(
         sourcesFor("antigravity")[0]?.fingerprint.resolvedHomePath,
         yield* Effect.promise(() => NodeFSP.realpath(conversations)),

@@ -3,7 +3,6 @@ import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/Antigrav
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import type { CursorDriverEnv } from "@cobyte/provider-cursor/server";
-import type { OpenCodeDriver, OpenCodeDriverEnv } from "@cobyte/provider-opencode/server";
 import type {
   AnyProviderDriver,
   ProviderUsageReaderEnv,
@@ -11,7 +10,6 @@ import type {
 
 import type { CursorAgentSdkRunner } from "@cobyte/provider-cursor/server/CursorAgentSdk";
 import type { CursorSdk } from "@cobyte/provider-cursor/server/CursorSdk";
-import type { OpenCodeRuntime } from "@cobyte/provider-opencode/server/OpenCodeRuntime";
 import type { ProviderHost } from "@cobyte/provider-core/server/ProviderHost";
 
 export type BuiltInDriversEnv =
@@ -19,8 +17,7 @@ export type BuiltInDriversEnv =
   | AntigravityDriverEnv
   | ClaudeDriverEnv
   | CodexDriverEnv
-  | Exclude<CursorDriverEnv, CursorAgentSdkRunner | CursorSdk>
-  | Exclude<OpenCodeDriverEnv, OpenCodeRuntime>;
+  | Exclude<CursorDriverEnv, CursorAgentSdkRunner | CursorSdk>;
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
@@ -33,7 +30,6 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof AcpRegistryDriver>
   | ProviderUsageReaderEnv<typeof ClaudeDriver>
   | ProviderUsageReaderEnv<typeof CodexDriver>
-  | ProviderUsageReaderEnv<typeof OpenCodeDriver>
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
   | ProviderHost;
 

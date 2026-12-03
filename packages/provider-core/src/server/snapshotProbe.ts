@@ -15,7 +15,6 @@ import type {
 import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { readCustomModelEntries } from "@cobyte/shared/model";
@@ -115,12 +114,6 @@ export interface ServerProviderPresentation {
 }
 
 export type ServerProviderDraft = Omit<ServerProvider, "instanceId" | "driver">;
-
-export function nonEmptyTrimmed(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
 
 export function isCommandMissingCause(error: unknown): boolean {
   if (isProviderCommandNotFoundError(error)) return true;
@@ -338,9 +331,3 @@ export function buildServerProvider(input: {
     ...(versionAdvisory ? { versionAdvisory } : {}),
   };
 }
-
-export const collectStreamAsString = <E>(
-  stream: Stream.Stream<Uint8Array, E>,
-  options?: { readonly maxBytes?: number | undefined },
-): Effect.Effect<string, E> =>
-  collectUint8StreamText({ stream, ...options }).pipe(Effect.map((collected) => collected.text));
