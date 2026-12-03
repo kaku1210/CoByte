@@ -8,10 +8,6 @@
       "types": "./src/desktopShutdown.ts",
       "import": "./src/desktopShutdown.ts"
     },
-    "./usageEstimates": {
-      "types": "./src/usageEstimates.ts",
-      "import": "./src/usageEstimates.ts"
-    },
     "./uiLanguage": {
       "types": "./src/uiLanguage.ts",
       "import": "./src/uiLanguage.ts"
@@ -695,10 +691,6 @@
     "./usageLimitsCopy": {
       "types": "./src/usageLimitsCopy.ts",
       "import": "./src/usageLimitsCopy.ts"
-    },
-    "./usageFormatCopy": {
-      "types": "./src/usageFormatCopy.ts",
-      "import": "./src/usageFormatCopy.ts"
     },
     "./speechCopy": {
       "types": "./src/speechCopy.ts",

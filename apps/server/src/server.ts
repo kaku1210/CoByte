@@ -38,7 +38,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
-import * as UsageEstimateStore from "./usage/UsageEstimateStore.ts";
+// cobyte-idea-sync:prune-t3-legacy
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
@@ -335,14 +335,7 @@ const layerBackground = BackgroundPolicy.layer.pipe(
 
 const layerUsage = UsageService.layer.pipe(
   Layer.provide(ProjectionStoreV2.layer),
-  Layer.provide(
-    Layer.unwrap(
-      Effect.gen(function* () {
-        const config = yield* ServerConfig.ServerConfig;
-        return UsageEstimateStore.layerLocal(config.stateDir);
-      }),
-    ),
-  ),
+  // cobyte-idea-sync:prune-t3-legacy
   Layer.provide(
     // cobyte-idea-sync:official-provider-plugins
     Layer.merge(AntigravityUsage.layer, CodexUsageHistory.layer).pipe(
