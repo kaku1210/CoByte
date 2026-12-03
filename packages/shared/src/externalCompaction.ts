@@ -1,6 +1,15 @@
 import {
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+  MAX_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  MAX_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+  MAX_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+  MIN_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  MIN_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+  MIN_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   type CoordinatorRoleTemplateId,
   type ModelSelection,
   type ProviderExternalCompactionSettings,
@@ -99,19 +108,64 @@ export type ExternalCompactionSettingsSlice = Pick<
   "providerInstances" | "coordinatorRoleTemplates" | "defaultCoordinatorRoleTemplateId"
 >;
 
-export interface ResolvedExternalCompactionPolicy extends ProviderExternalCompactionSettings {
+export interface NormalizedProviderExternalCompactionSettings extends ProviderExternalCompactionSettings {
+  readonly midTurnBreakContextTokens: number | null;
+  readonly midTurnMaxToolCalls: number | null;
+  readonly midTurnMaxAutoContinuations: number;
+}
+
+export interface ResolvedExternalCompactionPolicy extends NormalizedProviderExternalCompactionSettings {
   readonly triggerSource: "provider_instance" | "coordinator_template";
   readonly providerTriggerContextTokens: number;
   readonly templateTriggerOverrideTokens: number | null;
 }
 
+function clampInteger(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+function normalizeMidTurnBreakTokens(value: number | null | undefined): number | null {
+  if (value === null) return null;
+  if (value === undefined) return DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS;
+  return clampInteger(
+    value,
+    MIN_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+    MAX_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  );
+}
+
+function normalizeMidTurnMaxToolCalls(value: number | null | undefined): number | null {
+  if (value === null) return null;
+  if (value === undefined) return DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS;
+  return clampInteger(
+    value,
+    MIN_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+    MAX_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+  );
+}
+
+function normalizeMidTurnMaxAutoContinuations(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS;
+  return clampInteger(
+    value,
+    MIN_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+    MAX_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+  );
+}
+
 /** Reads a provider instance's normalized external compaction settings with defaults. */
 export function readProviderExternalCompactionSettings(
   instance: Pick<ProviderInstanceConfig, "externalCompaction"> | undefined,
-): ProviderExternalCompactionSettings {
+): NormalizedProviderExternalCompactionSettings {
   const configured = instance?.externalCompaction;
   if (configured === undefined) {
-    return DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS;
+    return {
+      ...DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS,
+      midTurnBreakContextTokens: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+      midTurnMaxToolCalls: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+      midTurnMaxAutoContinuations: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+    };
   }
   return {
     enabled: configured.enabled,
@@ -119,7 +173,37 @@ export function readProviderExternalCompactionSettings(
     rawToolOutputRecentTurns: configured.rawToolOutputRecentTurns,
     modelSelection: configured.modelSelection,
     summaryMaxTokens: configured.summaryMaxTokens,
+    midTurnBreakContextTokens: normalizeMidTurnBreakTokens(configured.midTurnBreakContextTokens),
+    midTurnMaxToolCalls: normalizeMidTurnMaxToolCalls(configured.midTurnMaxToolCalls),
+    midTurnMaxAutoContinuations: normalizeMidTurnMaxAutoContinuations(
+      configured.midTurnMaxAutoContinuations,
+    ),
   };
+}
+
+function resolveEffectiveMidTurnBreakContextTokens(input: {
+  readonly rawConfiguredMidTurnBreak: number | null | undefined;
+  readonly effectiveTriggerContextTokens: number;
+  readonly templateOverrideActive: boolean;
+}): number | null {
+  if (input.rawConfiguredMidTurnBreak === null) {
+    return null;
+  }
+  if (input.rawConfiguredMidTurnBreak !== undefined) {
+    return clampInteger(
+      Math.max(input.rawConfiguredMidTurnBreak, input.effectiveTriggerContextTokens),
+      MIN_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+      MAX_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+    );
+  }
+  const baseline = input.templateOverrideActive
+    ? Math.round(input.effectiveTriggerContextTokens * 1.25)
+    : DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS;
+  return clampInteger(
+    Math.max(baseline, input.effectiveTriggerContextTokens),
+    MIN_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+    MAX_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  );
 }
 
 /**
@@ -139,6 +223,7 @@ export function resolveExternalCompactionPolicy(input: {
   const instance = Object.hasOwn(input.settings.providerInstances, input.instanceId)
     ? input.settings.providerInstances[input.instanceId]
     : undefined;
+  const rawConfiguredMidTurnBreak = instance?.externalCompaction?.midTurnBreakContextTokens;
   const base = readProviderExternalCompactionSettings(instance);
   const templateId =
     input.templateId ??
@@ -153,6 +238,11 @@ export function resolveExternalCompactionPolicy(input: {
     return {
       ...base,
       triggerContextTokens: templateOverride,
+      midTurnBreakContextTokens: resolveEffectiveMidTurnBreakContextTokens({
+        rawConfiguredMidTurnBreak,
+        effectiveTriggerContextTokens: templateOverride,
+        templateOverrideActive: true,
+      }),
       triggerSource: "coordinator_template",
       providerTriggerContextTokens: base.triggerContextTokens,
       templateTriggerOverrideTokens: templateOverride,
@@ -161,6 +251,11 @@ export function resolveExternalCompactionPolicy(input: {
 
   return {
     ...base,
+    midTurnBreakContextTokens: resolveEffectiveMidTurnBreakContextTokens({
+      rawConfiguredMidTurnBreak,
+      effectiveTriggerContextTokens: base.triggerContextTokens,
+      templateOverrideActive: false,
+    }),
     triggerSource: "provider_instance",
     providerTriggerContextTokens: base.triggerContextTokens,
     templateTriggerOverrideTokens: null,

@@ -13476,5 +13476,17 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "95709908b98881e7": "Kontextpaus mitt i tur",
+  "c67bbfd45cb4c45d": "Pausa en lång enskild tur och komprimera till en ny session när livekontexten når detta antal tokens (10 000–1 000 000; standard {defaultTokens}). Lämna tomt för att inaktivera.",
+  "e029216a1978263f": "Återställ kontextpaus mitt i tur till standard",
+  "779aa71c498a4d88": "Kontextpaus mitt i tur i tokens",
+  "38acc79861aa8e91": "Inaktivera kontextpaus mitt i tur",
+  "6d8f96cc13b814c5": "Ange ett heltal mellan 10 000 och 1 000 000, eller lämna tomt för att inaktivera.",
+  "168e7b95c4e325f0": "Max verktygsanrop per tur",
+  "a1673bd77e1a5183": "Pausa en tur för extern komprimering efter så här många slutförda verktygsanrop (1–500; standard {defaultToolCalls}). Lämna tomt för att inaktivera.",
+  "21a9e532bd90396a": "Återställ max verktygsanrop per tur till standard",
+  "3ce1ca8fbd6cb219": "Inaktivera gräns för verktygsanrop per tur",
+  "0296f86f9dc1a833": "anrop",
+  "03cdbd0695389a77": "Ange ett heltal mellan 1 och 500, eller lämna tomt för att inaktivera."
 }

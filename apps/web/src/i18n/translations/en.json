@@ -13479,5 +13479,17 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "95709908b98881e7": "Mid-turn context break",
+  "c67bbfd45cb4c45d": "Pause a long single turn and compact into a fresh session once live context reaches this token count (10,000–1,000,000; default {defaultTokens}). Leave blank to disable.",
+  "e029216a1978263f": "Reset mid-turn context break to default",
+  "779aa71c498a4d88": "Mid-turn context break in tokens",
+  "38acc79861aa8e91": "Disable mid-turn context break",
+  "6d8f96cc13b814c5": "Enter a whole number between 10,000 and 1,000,000, or leave blank to disable.",
+  "168e7b95c4e325f0": "Mid-turn max tool calls",
+  "a1673bd77e1a5183": "Pause a single turn for external compaction after this many completed tool calls (1–500; default {defaultToolCalls}). Leave blank to disable.",
+  "21a9e532bd90396a": "Reset mid-turn max tool calls to default",
+  "3ce1ca8fbd6cb219": "Disable mid-turn tool-call limit",
+  "0296f86f9dc1a833": "calls",
+  "03cdbd0695389a77": "Enter a whole number between 1 and 500, or leave blank to disable."
 }

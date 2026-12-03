@@ -26,6 +26,7 @@ import {
   resolveCoordinatorReviewTarget,
   resolveCoordinatorRoleTemplate,
   resolveCoordinatorRoleTemplates,
+  type CoordinatorResolutionSettingsSlice,
 } from "./coordinator.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 
@@ -906,13 +907,153 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
     expect(codeRules).toContain("<=1500 chars");
     expect(codeRules).toContain("<=80 lines");
     expect(codeRules).toContain("parallel");
-    expect(new TextEncoder().encode(codeRules).length).toBeLessThan(650);
+    expect(codeRules).toContain("No L0 ops loops");
+    expect(codeRules).toContain("git merges");
+    expect(codeRules).toContain("CI polling");
+    expect(new TextEncoder().encode(codeRules).length).toBeLessThan(900);
 
     const generalRules = buildPayAsYouGoAntiFragmentationRules("general").join("\n");
     expect(generalRules).toContain("1 L2 recon subtask");
     expect(generalRules).toContain("<=1500 chars");
     expect(generalRules).toContain("<=80 lines");
+    expect(generalRules).toContain("No L0 ops loops");
     expect(generalRules).not.toContain("test ");
     expect(generalRules).not.toContain("worktree");
+  });
+
+  it("guards omit-target delegation from inheriting a pay-as-you-go parent model when a subscription execute profile is available", () => {
+    const fableId = ProviderInstanceId.make("claudeAgent_fable");
+    const subEcoId = ProviderInstanceId.make("antigravity_sub");
+    const subStdId = ProviderInstanceId.make("codex_sub");
+    const reviewOnlyId = ProviderInstanceId.make("review_sub");
+    const fableProvider = makeProvider(fableId, [
+      makeModel("claude-fable-5-2", { name: "Claude Fable 5.2" }),
+    ]);
+    const subEcoProvider = makeProvider(subEcoId, [
+      makeModel("gemini-eco", { name: "Gemini Eco" }),
+    ]);
+    const subStdProvider = makeProvider(subStdId, [makeModel("gpt-std", { name: "GPT Std" })]);
+    const reviewOnlyProvider = makeProvider(reviewOnlyId, [
+      makeModel("review-eco", { name: "Review Eco" }),
+    ]);
+
+    const baseSettings: CoordinatorResolutionSettingsSlice = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorModelProfiles: {
+        "claudeAgent_fable:claude-fable-5-2": {
+          providerInstanceId: fableId,
+          model: "claude-fable-5-2",
+          tierClass: "premium",
+          allowedRoles: ["plan", "execute"],
+          reviewOnly: false,
+          billingMode: "pay_as_you_go",
+        },
+        "codex_sub:gpt-std": {
+          providerInstanceId: subStdId,
+          model: "gpt-std",
+          tierClass: "standard",
+          allowedRoles: ["execute"],
+          reviewOnly: false,
+          billingMode: "subscription",
+        },
+        "antigravity_sub:gemini-eco": {
+          providerInstanceId: subEcoId,
+          model: "gemini-eco",
+          tierClass: "economy",
+          allowedRoles: ["execute"],
+          reviewOnly: false,
+          billingMode: "subscription",
+        },
+        "review_sub:review-eco": {
+          providerInstanceId: reviewOnlyId,
+          model: "review-eco",
+          tierClass: "economy",
+          allowedRoles: ["execute", "review"],
+          reviewOnly: true,
+          billingMode: "subscription",
+        },
+      },
+    };
+    const defaultMode: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      strategy: "auto",
+    };
+
+    // Prefers economy subscription execute profile over standard, ignoring reviewOnly.
+    const guardedEco = resolveCoordinatorDelegationTarget({
+      coordinatorMode: defaultMode,
+      settings: baseSettings,
+      providers: [fableProvider, subStdProvider, subEcoProvider, reviewOnlyProvider],
+      projectId: null,
+      rootModelSelection: { instanceId: fableId, model: "claude-fable-5-2" },
+      callerTier: "L0",
+      orchestrationCapableInstanceIds: new Set([fableId, subEcoId, subStdId, reviewOnlyId]),
+    });
+    expect(guardedEco).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      targetTier: "L1",
+      modelSelection: { instanceId: subEcoId, model: "gemini-eco" },
+      expectedTarget: { instanceId: subEcoId, model: "gemini-eco" },
+      expectedSource: "follow_current",
+      fallbackUsed: true,
+    });
+    if (guardedEco.ok && guardedEco.mode === "coordinator_resolved") {
+      expect(guardedEco.fallbackReason).toContain("pay-as-you-go");
+      expect(guardedEco.resolvedConfig.tiers.L1.source).toBe("fallback_available");
+      expect(guardedEco.resolvedConfig.tiers.L1.fallbackUsed).toBe(true);
+    }
+
+    // Falls back to standard subscription execute profile when economy provider is not orchestration-capable.
+    const guardedStd = resolveCoordinatorDelegationTarget({
+      coordinatorMode: defaultMode,
+      settings: baseSettings,
+      providers: [fableProvider, subStdProvider, subEcoProvider, reviewOnlyProvider],
+      projectId: null,
+      rootModelSelection: { instanceId: fableId, model: "claude-fable-5-2" },
+      callerTier: "L0",
+      orchestrationCapableInstanceIds: new Set([fableId, subStdId, reviewOnlyId]),
+    });
+    expect(guardedStd).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      modelSelection: { instanceId: subStdId, model: "gpt-std" },
+      fallbackUsed: true,
+    });
+
+    // When no eligible subscription execute profile is available, inherits root model safely.
+    const noFallback = resolveCoordinatorDelegationTarget({
+      coordinatorMode: defaultMode,
+      settings: baseSettings,
+      providers: [fableProvider, reviewOnlyProvider],
+      projectId: null,
+      rootModelSelection: { instanceId: fableId, model: "claude-fable-5-2" },
+      callerTier: "L0",
+      orchestrationCapableInstanceIds: new Set([fableId, reviewOnlyId]),
+    });
+    expect(noFallback).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      modelSelection: { instanceId: fableId, model: "claude-fable-5-2" },
+      fallbackUsed: false,
+    });
+
+    // Subscription parents do not trigger the pay_as_you_go guard.
+    const subscriptionParent = resolveCoordinatorDelegationTarget({
+      coordinatorMode: defaultMode,
+      settings: baseSettings,
+      providers: [fableProvider, subStdProvider, subEcoProvider],
+      projectId: null,
+      rootModelSelection: { instanceId: subStdId, model: "gpt-std" },
+      callerTier: "L0",
+      orchestrationCapableInstanceIds: new Set([fableId, subEcoId, subStdId]),
+    });
+    expect(subscriptionParent).toMatchObject({
+      ok: true,
+      mode: "coordinator_resolved",
+      modelSelection: { instanceId: subStdId, model: "gpt-std" },
+      fallbackUsed: false,
+    });
   });
 });

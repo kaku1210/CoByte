@@ -197,6 +197,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
     Layer.mergeAll(
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
+      ProviderContinuationRequests.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
       IdAllocator.layer,

@@ -69,6 +69,34 @@ describe("ProviderExternalCompactionSettings contract", () => {
     expect(() => decodeCompaction({ rawToolOutputRecentTurns: 21 })).toThrow();
     expect(() => decodeCompaction({ summaryMaxTokens: 1_999 })).toThrow();
     expect(() => decodeCompaction({ summaryMaxTokens: 120_001 })).toThrow();
+    expect(() => decodeCompaction({ midTurnBreakContextTokens: 9_999 })).toThrow();
+    expect(() => decodeCompaction({ midTurnBreakContextTokens: 1_000_001 })).toThrow();
+    expect(() => decodeCompaction({ midTurnMaxToolCalls: 0 })).toThrow();
+    expect(() => decodeCompaction({ midTurnMaxToolCalls: 501 })).toThrow();
+    expect(() => decodeCompaction({ midTurnMaxAutoContinuations: -1 })).toThrow();
+    expect(() => decodeCompaction({ midTurnMaxAutoContinuations: 6 })).toThrow();
+  });
+
+  it("supports backward-compatible optional mid-turn break settings including null to disable", () => {
+    const withMidTurn = decodeCompaction({
+      enabled: true,
+      midTurnBreakContextTokens: 110_000,
+      midTurnMaxToolCalls: 25,
+      midTurnMaxAutoContinuations: 3,
+    });
+    expect(withMidTurn.midTurnBreakContextTokens).toBe(110_000);
+    expect(withMidTurn.midTurnMaxToolCalls).toBe(25);
+    expect(withMidTurn.midTurnMaxAutoContinuations).toBe(3);
+
+    const disabledMidTurn = decodeCompaction({
+      enabled: true,
+      midTurnBreakContextTokens: null,
+      midTurnMaxToolCalls: null,
+      midTurnMaxAutoContinuations: 0,
+    });
+    expect(disabledMidTurn.midTurnBreakContextTokens).toBeNull();
+    expect(disabledMidTurn.midTurnMaxToolCalls).toBeNull();
+    expect(disabledMidTurn.midTurnMaxAutoContinuations).toBe(0);
   });
 
   it("supports optional externalCompactionTriggerTokens override on CoordinatorRoleTemplateConfig", () => {
