@@ -3707,6 +3707,7 @@
   "815ffddea40766e1": "Deine Nachricht hat sich geändert und wurde daher nicht gesendet.",
   "16aa57835b1ee840": "Eine Genehmigung wird bereits beantwortet, daher wurde deine Nachricht nicht gesendet.",
   "cdfced17f0576311": "Eine weitere Genehmigung ist eingegangen, daher wurde deine Nachricht nicht gesendet.",
+  "000646e27e304b8b": "Nebenchat öffnen",
   "89426e9b039148d7": "Spracheingabe fehlgeschlagen",
   "2220a0fbb5b6fa47": "Modell wird heruntergeladen {percent} %",
   "5c05b24be2880672": "Aufnahme",
@@ -4564,7 +4565,6 @@
   "5e7eb0f2952de1b2": "Ersetzt",
   "59bcb9db3f0f59ea": "Inaktiv",
   "94124ad2133e3aed": "Unbekannt",
-  "000646e27e304b8b": "Nebenchat öffnen",
   "56567586cbe00c86": "Kontextübergabe in diesem Chat öffnen",
   "405e76cdd602bbcf": "Subagent öffnen",
   "520c15dbd507b804": "Übergeordneten Agenten in diesem Chat öffnen",
@@ -6306,6 +6306,7 @@
   "5a27775c5739f616": "Plugins & Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots & Kanäle",
+  "30d9479cc9d2090e": "Git-Sync",
   "cceeafb201bb183e": "In CoByte importieren",
   "61f73c3690a50df6": [
     "Aktive Revision: ",
@@ -6489,6 +6490,222 @@
   "adde67815887c451": "Daten in CoByte importieren",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "CoByte-Import",
+  "e956772fd960fb0e": "Initialisiert",
+  "4668d11aa0d2bd03": "Lokaler Repository-Pfad",
+  "c412c433fd973a5f": "Git-Remote-URL",
+  "81a94cf65021640e": "Exportieren & Pushen",
+  "ed1b54f9f9a6331f": "Exportieren & Committen",
+  "0424c0ac78792981": "Commit-Nachricht",
+  "3a63d8d89f929c7a": "Optionale Commit-Nachricht",
+  "ef5ea61e4975f951": "Ziel für {provider}",
+  "8020bd6636684dbc": "Auf {target} ({driver}) abbilden",
+  "6244328a541e7b8f": "Neuen unkonfigurierten Provider-Platzhalter erstellen",
+  "3523525f5ba7d1c3": "Diesen Provider überspringen",
+  "c0987c27d4c4517c": "Neue lokale Provider-ID für {provider}",
+  "e02c8377b2c12e5c": "Anzeigename für {provider}",
+  "5568492e47b57061": "Portabler Git-Konfigurations-Sync",
+  "42ffd99c716339fa": "Synchronisiere Koordinator-Vorlagen, Modellprofile, Komprimierungsregeln, Plugins, Tastenkürzel und Themes per Git ohne Klartext-Geheimnisse.",
+  "ea1caee999904d0b": "Sync-Repository",
+  "9b426c39c93edcfc": "Nicht initialisiert",
+  "e75e176a4bddded0": "Lokaler Repository-Pfad",
+  "8442520a76b08b92": "Git-Remote-URL (optional, nur SSH oder Credential Helper)",
+  "730b5e8ba3e7d707": [
+    "Letzter Commit: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "889a36cbd9cc2af8": "Anmeldedaten, API-Schlüssel, OAuth-Tokens und Laufzeitdatenbanken werden niemals exportiert.",
+  "23868ac8bc79112c": "Repository speichern",
+  "1b8a35052b763f23": "Exportieren & Pushen",
+  "3af19a33e2799dec": "Export-Vorschau",
+  "f85d1621b79ce9d3": "An Remote pushen",
+  "3e4f38a8832a6f3b": "Zero-Secret-Prüfung bestanden",
+  "9cb29d5a392f013e": [
+    "Provider: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Vorlagen: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profile: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Kürzel: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Themes: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Entfernte Felder: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "7d3028191e00bf6a": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " Datei(en) auf Branch ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") exportiert und gepusht."
+  ],
+  "7d863107ad216db6": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " Datei(en) auf Branch ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") exportiert und lokal gespeichert."
+  ],
+  "0226a0ed28d98745": "Pullen & Importieren mit Provider-Zuordnung",
+  "55b23864504cce47": "Zuerst von Remote pullen",
+  "5768f25edd699d6a": "Pullen & Prüfen",
+  "13e63b2c5b10a351": "Import durch Zero-Secret-Gate blockiert",
+  "076a81cfa725c902": [
+    "Snapshot von ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Zero-Secret verifiziert",
+  "d6a9f979bb1d13fc": "Einstellungen & Koordinator",
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Tastenkürzel (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Themes (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Provider-Zuordnung",
+  "d7ae02ebb1baf458": "Ordne jeden exportierten Provider einer lokalen Instanz zu oder erstelle einen deaktivierten Platzhalter zur lokalen Anmeldung bzw. API-Schlüssel-Einrichtung.",
+  "ba629fe05dd5ebbe": "Neue lokale Provider-ID",
+  "ee21fef822c4f18b": "Anzeigename",
+  "fc8cedd184f1cc1b": "Import anwenden",
+  "42f545687a4827cb": "Portable Konfiguration importiert",
+  "af111bbdc7b2dd3b": [
+    "Bereiche: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Zugeordnet: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Platzhalter: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Übersprungen: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Kürzel: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Themes: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Neue Provider-Platzhalter erfordern lokale Anmeldung oder API-Schlüssel",
+  "2f15ecbca27af017": "Provider-Einstellungen öffnen",
   "23f5959bd4881607": "LAN direkt",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -8691,7 +8908,6 @@
   "d4703b165d6e7c97": "Benutzerdefiniert…",
   "a3ff891f04a7a07f": "Auswahlmöglichkeiten",
   "0eef76cf8ecee457": "Auswahl hinzufügen",
-  "ee21fef822c4f18b": "Anzeigename",
   "7ea2b2ddea55aa92": "Im Eingabefeld angezeigte Optionen",
   "b1137657751dd7f0": "Kopieren von…",
   "5bcce79726ce6ad8": "Keine benutzerdefinierten Optionen. Das Eingabefeld verwendet die Standardoptionen des Anbieters.",
@@ -9792,6 +10008,19 @@
   "5090c39fdb0b2bce": "Budget für Fortsetzungszusammenfassung auf Standard zurücksetzen",
   "4e6f278d5585bc4d": "Budget für Fortsetzungszusammenfassung in Tokens",
   "86e30e80deefb764": "Geben Sie eine ganze Zahl zwischen 2.000 und 120.000 ein.",
+  "95709908b98881e7": "Kontext-Unterbrechung im Zug",
+  "c67bbfd45cb4c45d": "Einen langen einzelnen Zug pausieren und in eine neue Sitzung komprimieren, sobald der Live-Kontext diese Token-Anzahl erreicht (10.000–1.000.000; Standard {defaultTokens}). Zum Deaktivieren leer lassen.",
+  "e029216a1978263f": "Kontext-Unterbrechung im Zug auf Standard zurücksetzen",
+  "779aa71c498a4d88": "Kontext-Unterbrechung im Zug in Tokens",
+  "38acc79861aa8e91": "Kontext-Unterbrechung im Zug deaktivieren",
+  "0b236f40b2a852aa": "Deaktiviert",
+  "6d8f96cc13b814c5": "Geben Sie eine ganze Zahl zwischen 10.000 und 1.000.000 ein oder lassen Sie das Feld zum Deaktivieren leer.",
+  "168e7b95c4e325f0": "Max. Tool-Aufrufe im Zug",
+  "a1673bd77e1a5183": "Einen einzelnen Zug nach so vielen abgeschlossenen Tool-Aufrufen für die externe Komprimierung pausieren (1–500; Standard {defaultToolCalls}). Zum Deaktivieren leer lassen.",
+  "21a9e532bd90396a": "Max. Tool-Aufrufe im Zug auf Standard zurücksetzen",
+  "3ce1ca8fbd6cb219": "Tool-Aufruf-Limit im Zug deaktivieren",
+  "0296f86f9dc1a833": "Aufrufe",
+  "03cdbd0695389a77": "Geben Sie eine ganze Zahl zwischen 1 und 500 ein oder lassen Sie das Feld zum Deaktivieren leer.",
   "c749e91a6fec5cf9": "{field} leeren",
   "95e568730bdde867": "Variablen",
   "134c2eb478dce8d9": "API-Schlüssel, Basis-URLs und andere CLI-Einstellungen pro Instanz.",
@@ -10119,7 +10348,6 @@
   "e07fa9933c316dab": "Akku",
   "cd03f1a6d9d79875": "Netzteil",
   "7918a964c1578170": "Stromsparmodus",
-  "0b236f40b2a852aa": "Deaktiviert",
   "6318d52001c1021f": "Leerlauf",
   "a8b0545544a81b2d": "Aktiv",
   "51a1d52c0e4eb89a": "Sitzung",
@@ -13472,17 +13700,5 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
-  "95709908b98881e7": "Kontext-Unterbrechung im Zug",
-  "c67bbfd45cb4c45d": "Einen langen einzelnen Zug pausieren und in eine neue Sitzung komprimieren, sobald der Live-Kontext diese Token-Anzahl erreicht (10.000–1.000.000; Standard {defaultTokens}). Zum Deaktivieren leer lassen.",
-  "e029216a1978263f": "Kontext-Unterbrechung im Zug auf Standard zurücksetzen",
-  "779aa71c498a4d88": "Kontext-Unterbrechung im Zug in Tokens",
-  "38acc79861aa8e91": "Kontext-Unterbrechung im Zug deaktivieren",
-  "6d8f96cc13b814c5": "Geben Sie eine ganze Zahl zwischen 10.000 und 1.000.000 ein oder lassen Sie das Feld zum Deaktivieren leer.",
-  "168e7b95c4e325f0": "Max. Tool-Aufrufe im Zug",
-  "a1673bd77e1a5183": "Einen einzelnen Zug nach so vielen abgeschlossenen Tool-Aufrufen für die externe Komprimierung pausieren (1–500; Standard {defaultToolCalls}). Zum Deaktivieren leer lassen.",
-  "21a9e532bd90396a": "Max. Tool-Aufrufe im Zug auf Standard zurücksetzen",
-  "3ce1ca8fbd6cb219": "Tool-Aufruf-Limit im Zug deaktivieren",
-  "0296f86f9dc1a833": "Aufrufe",
-  "03cdbd0695389a77": "Geben Sie eine ganze Zahl zwischen 1 und 500 ein oder lassen Sie das Feld zum Deaktivieren leer."
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
 }

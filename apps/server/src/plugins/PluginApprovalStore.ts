@@ -23,6 +23,7 @@ export type ApprovalKind =
   | "host-settings-patch"
   | "provider-mutation"
   | "legacy-import"
+  | "config-sync"
   | "system-action";
 
 export type HostSystemActionKind =
@@ -50,6 +51,11 @@ export type HostApprovalMutation =
       readonly categories: ReadonlyArray<string>;
       readonly overwrite: boolean;
       readonly deferLockedStateDb: boolean;
+    }
+  | {
+      readonly kind: "config-sync";
+      readonly action: "push" | "apply_import";
+      readonly payload: Readonly<Record<string, unknown>>;
     }
   | {
       readonly kind: "system-action";

@@ -104,7 +104,7 @@ export interface UiControlCommand {
     | "close_dock_panel"
     | "navigate"
     | "notify";
-  readonly tab?: "plugins" | "xray" | "bots" | "import" | undefined;
+  readonly tab?: "plugins" | "xray" | "bots" | "sync" | "import" | undefined;
   readonly pluginId?: string | undefined;
   readonly node?: unknown;
   readonly path?: string | undefined;
@@ -396,6 +396,12 @@ const CONTROL_PLANE_METHODS: ReadonlyArray<{
   { method: "resolveApproval", minScopes: [AuthOrchestrationOperateScope] },
   { method: "revertBundled", minScopes: [AuthOrchestrationOperateScope] },
   { method: "uninstallPlugin", minScopes: [AuthOrchestrationOperateScope] },
+  { method: "configSyncStatus", minScopes: [AuthOrchestrationReadScope] },
+  { method: "configSyncConfigure", minScopes: [AuthOrchestrationOperateScope] },
+  { method: "configSyncPreviewExport", minScopes: [AuthOrchestrationReadScope] },
+  { method: "configSyncPush", minScopes: [AuthOrchestrationOperateScope] },
+  { method: "configSyncPullInspect", minScopes: [AuthOrchestrationReadScope] },
+  { method: "configSyncApplyImport", minScopes: [AuthOrchestrationOperateScope] },
 ];
 
 function notifySyncListeners(

@@ -3706,6 +3706,7 @@
   "815ffddea40766e1": "Ditt meddelande ändrades, så det skickades inte.",
   "16aa57835b1ee840": "Ett godkännande håller redan på att besvaras, så ditt meddelande skickades inte.",
   "cdfced17f0576311": "Ett annat godkännande kom in, så ditt meddelande skickades inte.",
+  "000646e27e304b8b": "Öppna sidochatt",
   "89426e9b039148d7": "Röstinmatningen misslyckades",
   "2220a0fbb5b6fa47": "Laddar ned modell {percent} %",
   "5c05b24be2880672": "Spelar in",
@@ -4562,7 +4563,6 @@
   "5e7eb0f2952de1b2": "Ersatt",
   "59bcb9db3f0f59ea": "Inaktiv",
   "94124ad2133e3aed": "Okänd",
-  "000646e27e304b8b": "Öppna sidochatt",
   "56567586cbe00c86": "Öppna kontextöverföringen i den här chatten",
   "405e76cdd602bbcf": "Öppna subagent",
   "520c15dbd507b804": "Öppna den överordnade agenten i den här chatten",
@@ -6307,6 +6307,7 @@
   "5a27775c5739f616": "Tillägg och Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Botar & kanaler",
+  "30d9479cc9d2090e": "Git-synk",
   "cceeafb201bb183e": "Importera till CoByte",
   "61f73c3690a50df6": [
     "Aktiv revision: ",
@@ -6490,6 +6491,224 @@
   "adde67815887c451": "Importera data till CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "CoByte-import",
+  "e956772fd960fb0e": "Initierad",
+  "4668d11aa0d2bd03": "Lokal arkivsökväg",
+  "c412c433fd973a5f": "Git-fjärr-URL",
+  "81a94cf65021640e": "Exportera & pusha",
+  "ed1b54f9f9a6331f": "Exportera & committa",
+  "0424c0ac78792981": "Commit-meddelande",
+  "3a63d8d89f929c7a": "Valfritt commit-meddelande",
+  "ef5ea61e4975f951": "Mål för {provider}",
+  "8020bd6636684dbc": "Mappa till {target} ({driver})",
+  "6244328a541e7b8f": "Skapa ny okonfigurerad leverantörsstub",
+  "3523525f5ba7d1c3": "Hoppa över den här leverantören",
+  "c0987c27d4c4517c": "Nytt lokalt leverantörs-ID för {provider}",
+  "e02c8377b2c12e5c": "Visningsnamn för {provider}",
+  "5568492e47b57061": "Portabel Git-konfigurationssynk",
+  "42ffd99c716339fa": "Synkronisera koordinator-mallar, modellprofiler, komprimeringsregler, plugins, kortkommandon och teman via Git utan hemligheter i klartext.",
+  "ea1caee999904d0b": "Synk-arkiv",
+  "9b426c39c93edcfc": "Ej initierad",
+  "e75e176a4bddded0": "Lokal arkivsökväg",
+  "8442520a76b08b92": "Git-fjärr-URL (valfri, endast SSH eller autentiseringshjälpare)",
+  "730b5e8ba3e7d707": [
+    "Senaste commit: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "889a36cbd9cc2af8": "Inloggningsuppgifter, API-nycklar, OAuth-token och körningsdatabaser exporteras aldrig.",
+  "23868ac8bc79112c": "Spara arkiv",
+  "1b8a35052b763f23": "Exportera & pusha",
+  "3af19a33e2799dec": "Förhandsgranska export",
+  "f85d1621b79ce9d3": "Pusha till fjärrarkiv",
+  "3e4f38a8832a6f3b": "Noll-hemlighetsgranskning godkänd",
+  "9cb29d5a392f013e": [
+    "Leverantörer: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Mallar: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profiler: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Kortkommandon: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Teman: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Borttagna fält: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "7d3028191e00bf6a": [
+    "Exporterade ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " fil(er) på gren ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") och pushade till fjärrarkiv."
+  ],
+  "7d863107ad216db6": [
+    "Exporterade ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " fil(er) på gren ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") och sparade lokalt."
+  ],
+  "0226a0ed28d98745": "Hämta & importera med leverantörsmappning",
+  "55b23864504cce47": "Hämta från fjärrarkiv först",
+  "5768f25edd699d6a": "Hämta & granska",
+  "13e63b2c5b10a351": "Import blockerad av noll-hemlighetsspärren",
+  "076a81cfa725c902": [
+    "Ögonblicksbild från ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Noll hemligheter verifierat",
+  "d6a9f979bb1d13fc": "Inställningar & koordinator",
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Kortkommandon (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Teman (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Leverantörsmappning",
+  "d7ae02ebb1baf458": "Mappa varje exporterad leverantör till en befintlig lokal instans eller skapa en inaktiverad stub för att ställa in inloggning / API-nyckel lokalt efter import.",
+  "ba629fe05dd5ebbe": "Nytt lokalt leverantörs-ID",
+  "ee21fef822c4f18b": "Visningsnamn",
+  "fc8cedd184f1cc1b": "Tillämpa import",
+  "42f545687a4827cb": "Portabel konfiguration importerad",
+  "af111bbdc7b2dd3b": [
+    "Avsnitt: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Mappade: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Skapade stubbar: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Överhoppade: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Uppdaterade plugins: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Kortkommandon: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Teman: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Nya leverantörsstubbar kräver lokal inloggning eller API-nyckel",
+  "2f15ecbca27af017": "Öppna leverantörsinställningar",
   "23f5959bd4881607": "LAN direkt",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -8693,7 +8912,6 @@
   "d4703b165d6e7c97": "Anpassat…",
   "a3ff891f04a7a07f": "Val",
   "0eef76cf8ecee457": "Lägg till val",
-  "ee21fef822c4f18b": "Visningsnamn",
   "7ea2b2ddea55aa92": "Alternativ som visas i inmatningsfältet",
   "b1137657751dd7f0": "Kopiera från…",
   "5bcce79726ce6ad8": "Inga anpassade alternativ. Inmatningsfältet använder leverantörens standardalternativ.",
@@ -9795,6 +10013,19 @@
   "5090c39fdb0b2bce": "Återställ budget för fortsättningssammanfattning till standard",
   "4e6f278d5585bc4d": "Budget för fortsättningssammanfattning i tokens",
   "86e30e80deefb764": "Ange ett heltal mellan 2 000 och 120 000.",
+  "95709908b98881e7": "Kontextpaus mitt i tur",
+  "c67bbfd45cb4c45d": "Pausa en lång enskild tur och komprimera till en ny session när livekontexten når detta antal tokens (10 000–1 000 000; standard {defaultTokens}). Lämna tomt för att inaktivera.",
+  "e029216a1978263f": "Återställ kontextpaus mitt i tur till standard",
+  "779aa71c498a4d88": "Kontextpaus mitt i tur i tokens",
+  "38acc79861aa8e91": "Inaktivera kontextpaus mitt i tur",
+  "0b236f40b2a852aa": "Inaktiverad",
+  "6d8f96cc13b814c5": "Ange ett heltal mellan 10 000 och 1 000 000, eller lämna tomt för att inaktivera.",
+  "168e7b95c4e325f0": "Max verktygsanrop per tur",
+  "a1673bd77e1a5183": "Pausa en tur för extern komprimering efter så här många slutförda verktygsanrop (1–500; standard {defaultToolCalls}). Lämna tomt för att inaktivera.",
+  "21a9e532bd90396a": "Återställ max verktygsanrop per tur till standard",
+  "3ce1ca8fbd6cb219": "Inaktivera gräns för verktygsanrop per tur",
+  "0296f86f9dc1a833": "anrop",
+  "03cdbd0695389a77": "Ange ett heltal mellan 1 och 500, eller lämna tomt för att inaktivera.",
   "c749e91a6fec5cf9": "Rensa {field}",
   "95e568730bdde867": "Variabler",
   "134c2eb478dce8d9": "API-nycklar, bas-URL:er och andra CLI-inställningar per instans.",
@@ -10122,7 +10353,6 @@
   "e07fa9933c316dab": "Batteri",
   "cd03f1a6d9d79875": "Extern ström",
   "7918a964c1578170": "Strömsparläge",
-  "0b236f40b2a852aa": "Inaktiverad",
   "6318d52001c1021f": "Inaktiv",
   "a8b0545544a81b2d": "Aktiv",
   "51a1d52c0e4eb89a": "Session",
@@ -13476,17 +13706,5 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
-  "95709908b98881e7": "Kontextpaus mitt i tur",
-  "c67bbfd45cb4c45d": "Pausa en lång enskild tur och komprimera till en ny session när livekontexten når detta antal tokens (10 000–1 000 000; standard {defaultTokens}). Lämna tomt för att inaktivera.",
-  "e029216a1978263f": "Återställ kontextpaus mitt i tur till standard",
-  "779aa71c498a4d88": "Kontextpaus mitt i tur i tokens",
-  "38acc79861aa8e91": "Inaktivera kontextpaus mitt i tur",
-  "6d8f96cc13b814c5": "Ange ett heltal mellan 10 000 och 1 000 000, eller lämna tomt för att inaktivera.",
-  "168e7b95c4e325f0": "Max verktygsanrop per tur",
-  "a1673bd77e1a5183": "Pausa en tur för extern komprimering efter så här många slutförda verktygsanrop (1–500; standard {defaultToolCalls}). Lämna tomt för att inaktivera.",
-  "21a9e532bd90396a": "Återställ max verktygsanrop per tur till standard",
-  "3ce1ca8fbd6cb219": "Inaktivera gräns för verktygsanrop per tur",
-  "0296f86f9dc1a833": "anrop",
-  "03cdbd0695389a77": "Ange ett heltal mellan 1 och 500, eller lämna tomt för att inaktivera."
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
 }
