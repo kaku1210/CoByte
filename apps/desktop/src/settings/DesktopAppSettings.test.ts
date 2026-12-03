@@ -105,11 +105,15 @@ describe("DesktopSettings", () => {
         assert.deepEqual((yield* settings.load).updateCenter, {
           checkingEnabled: true,
           quickUpdateEnabled: false,
+          autoInstallQuickUpdate: false,
+          allowRemoteQuickUpdate: false,
           sourcePath: null,
         });
         const preferences = {
           checkingEnabled: false,
           quickUpdateEnabled: true,
+          autoInstallQuickUpdate: true,
+          allowRemoteQuickUpdate: true,
           sourcePath: "D:\\开发\\cobyteplus",
         };
         yield* settings.setUpdateCenter(preferences);
@@ -142,6 +146,8 @@ describe("DesktopSettings", () => {
         assert.deepEqual((yield* settings.load).updateCenter, {
           checkingEnabled: false,
           quickUpdateEnabled: true,
+          autoInstallQuickUpdate: false,
+          allowRemoteQuickUpdate: false,
           sourcePath: null,
         });
       }),

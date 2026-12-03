@@ -25,6 +25,10 @@ export function isReleaseBuild(build: Pick<DesktopBuildInfo, "sourceBranch">): b
 export const LOCAL_PACKAGE_INFO_FILE = "local-package.json";
 /** Touching this file in `release/` asks a client watching the checkout to compare it again. */
 export const LOCAL_UPDATE_REFRESH_FILE = ".refresh-local-update";
+/** Desktop publishes its local Quick Update state here so the host server can inspect it safely. */
+export const QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE = "quick-local-update-status.json";
+/** Host server writes authorized remote Quick Local Update requests here for the desktop process. */
+export const QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE = "quick-local-update-request.json";
 
 /** Describes the newest installer in a checkout's `release/` directory for quick local updates. */
 export const DesktopLocalPackageInfo = Schema.Struct({
@@ -38,6 +42,10 @@ export type DesktopLocalPackageInfo = typeof DesktopLocalPackageInfo.Type;
 export const DesktopUpdateCenterPreferences = Schema.Struct({
   checkingEnabled: Schema.Boolean,
   quickUpdateEnabled: Schema.Boolean,
+  /** Automatically install newly detected local packages without a blocking confirmation dialog. */
+  autoInstallQuickUpdate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Allow authorized remote sessions/AI to trigger unattended Quick Local Update on this host. */
+  allowRemoteQuickUpdate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Local CoByte checkout whose `release/` directory holds the installer to apply. */
   sourcePath: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
@@ -46,6 +54,8 @@ export type DesktopUpdateCenterPreferences = typeof DesktopUpdateCenterPreferenc
 export const DEFAULT_UPDATE_CENTER_PREFERENCES: DesktopUpdateCenterPreferences = {
   checkingEnabled: true,
   quickUpdateEnabled: false,
+  autoInstallQuickUpdate: false,
+  allowRemoteQuickUpdate: false,
   sourcePath: null,
 };
 
@@ -82,6 +92,46 @@ export const DesktopUpdateSource = Schema.Struct({
 });
 export type DesktopUpdateSource = typeof DesktopUpdateSource.Type;
 
+export const QuickLocalUpdateLastResult = Schema.Struct({
+  requestId: Schema.NullOr(Schema.String),
+  source: Schema.Literals(["auto", "remote", "local"]),
+  status: Schema.Literals(["launching", "checked", "rejected", "error"]),
+  targetVersion: Schema.NullOr(Schema.String),
+  message: Schema.NullOr(Schema.String),
+  updatedAt: Schema.String,
+});
+export type QuickLocalUpdateLastResult = typeof QuickLocalUpdateLastResult.Type;
+
+export const QuickLocalUpdateBridgeStatus = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  pid: Schema.Int,
+  supported: Schema.Boolean,
+  localAllowed: Schema.Boolean,
+  checkingEnabled: Schema.Boolean,
+  quickUpdateEnabled: Schema.Boolean,
+  autoInstallQuickUpdate: Schema.Boolean,
+  allowRemoteQuickUpdate: Schema.Boolean,
+  sourcePath: Schema.NullOr(Schema.String),
+  installedVersion: Schema.String,
+  installing: Schema.Boolean,
+  local: DesktopUpdateSource,
+  lastResult: Schema.NullOr(QuickLocalUpdateLastResult).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  updatedAt: Schema.String,
+});
+export type QuickLocalUpdateBridgeStatus = typeof QuickLocalUpdateBridgeStatus.Type;
+
+export const QuickLocalUpdateBridgeRequest = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  requestId: Schema.String,
+  action: Schema.Literals(["check", "install"]),
+  requestedAt: Schema.String,
+  requestedBy: Schema.String,
+  targetVersion: Schema.optionalKey(Schema.String),
+});
+export type QuickLocalUpdateBridgeRequest = typeof QuickLocalUpdateBridgeRequest.Type;
+
 export const DesktopUpdateCenterState = Schema.Struct({
   supported: Schema.Boolean,
   localAllowed: Schema.Boolean,
@@ -93,12 +143,22 @@ export const DesktopUpdateCenterState = Schema.Struct({
   release: DesktopUpdateSource,
   local: DesktopUpdateSource,
   installing: Schema.Boolean,
+  autoInstallPending: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        version: Schema.String,
+        scheduledAt: Schema.String,
+      }),
+    ),
+  ),
 });
 export type DesktopUpdateCenterState = typeof DesktopUpdateCenterState.Type;
 
 export const DesktopUpdateCenterChange = Schema.Struct({
   checkingEnabled: Schema.optional(Schema.Boolean),
   quickUpdateEnabled: Schema.optional(Schema.Boolean),
+  autoInstallQuickUpdate: Schema.optional(Schema.Boolean),
+  allowRemoteQuickUpdate: Schema.optional(Schema.Boolean),
 });
 export type DesktopUpdateCenterChange = typeof DesktopUpdateCenterChange.Type;
 

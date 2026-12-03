@@ -13794,5 +13794,20 @@
       "v": "v"
     }
   ],
-  "1f618d5018f97b81": "Konfigurationsimport och -export"
+  "1f618d5018f97b81": "Konfigurationsimport och -export",
+  "0747eb02b1d3177f": "Fjärrstyrd snabb lokal uppdatering",
+  "179824b4aec6d496": "Kontrollera och starta obevakad snabb lokal uppdatering på anslutna Windows-datorer som tillåter fjärruppdatering.",
+  "7c29dbfc9ad21b79": "Auto-install på",
+  "6000065dab7815ee": "Kontrollera status",
+  "fd2aa84d8250289d": "Uppdatera och starta om",
+  "33b24a4e81eb673b": [
+    "Redo paket: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Fjärrutlösning är inaktiverad på denna dator.",
+  "163070bd02bfc81c": "Skrivbordsklientens brygga är offline eller kör en äldre version."
 }

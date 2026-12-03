@@ -20,6 +20,7 @@ import type * as Keybindings from "../keybindings.ts";
 import type * as ServerSettingsModule from "../serverSettings.ts";
 import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
 import * as PortableConfigSyncService from "./PortableConfigSyncService.ts";
+import * as QuickLocalUpdateBridge from "./QuickLocalUpdateBridge.ts";
 import {
   CONTROL_PLANE_PLUGIN_ID,
   type ControlPlaneActor,
@@ -112,6 +113,34 @@ export const invokeBuiltinPluginMethod = Effect.fn(
     }
     if (input.method === "listApprovals") {
       return yield* input.controlPlane.approvals.listApprovals();
+    }
+    if (input.method === "quickLocalUpdateStatus") {
+      return yield* QuickLocalUpdateBridge.getQuickLocalUpdateStatus(input.controlPlane.stateDir);
+    }
+    if (input.method === "quickLocalUpdateTrigger") {
+      const action =
+        body.action === "check" ? "check" : body.action === "install" ? "install" : null;
+      if (!action) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: 'quickLocalUpdateTrigger requires action "check" or "install".',
+        });
+      }
+      return yield* QuickLocalUpdateBridge.triggerQuickLocalUpdate(input.controlPlane.stateDir, {
+        action,
+        requestedBy: input.hostActorId ?? "host-session",
+        targetVersion: typeof body.targetVersion === "string" ? body.targetVersion : undefined,
+      }).pipe(
+        Effect.mapError(
+          (err) =>
+            new PluginRpcError({
+              code: "invoke_failed",
+              pluginId: input.pluginId,
+              message: err.message,
+            }),
+        ),
+      );
     }
     if (
       input.method === "configSyncStatus" ||

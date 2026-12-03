@@ -4,9 +4,14 @@ import {
   isReleaseBuild,
   LOCAL_PACKAGE_INFO_FILE,
   LOCAL_UPDATE_REFRESH_FILE,
+  QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE,
+  QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE,
+  QuickLocalUpdateBridgeRequest,
+  QuickLocalUpdateBridgeStatus,
   type DesktopUpdateCenterChange,
   type DesktopUpdateCenterState,
   type DesktopUpdateSource,
+  type QuickLocalUpdateLastResult,
 } from "@cobyte/contracts";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -31,7 +36,11 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { LocalUpdateRequest, startLocalUpdateCoordinator } from "../electron/WindowsLocalUpdate.ts";
+import {
+  LocalUpdateRequest,
+  startLocalUpdateCoordinator,
+  type WindowsLocalUpdateError,
+} from "../electron/WindowsLocalUpdate.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import {
@@ -60,6 +69,8 @@ const PackageInfo = Schema.Struct({ cobyteBuildInfo: DesktopBuildInfo });
 const GITHUB_REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 const REMOTE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const LOCAL_CHECK_INTERVAL = "10 minutes";
+const AUTO_INSTALL_GRACE_DELAY = "10 seconds";
+const REMOTE_REQUEST_MAX_AGE_MS = 2 * 60 * 1000;
 const LOCAL_WATCH_FILES = new Set([LOCAL_PACKAGE_INFO_FILE, LOCAL_UPDATE_REFRESH_FILE]);
 const decodeApiRelease = Schema.decodeUnknownEffect(
   Schema.Struct({ body: Schema.NullOr(Schema.String), published_at: Schema.NullOr(Schema.String) }),
@@ -67,6 +78,10 @@ const decodeApiRelease = Schema.decodeUnknownEffect(
 const decodeLocalPackage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(DesktopLocalPackageInfo),
 );
+const decodeBridgeRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(QuickLocalUpdateBridgeRequest),
+);
+const encodeBridgeStatus = Schema.encodeEffect(Schema.fromJsonString(QuickLocalUpdateBridgeStatus));
 const isRevision = (value: string | null): value is string =>
   value !== null && /^[a-f0-9]{40}$/i.test(value);
 const encodeLocalUpdateRequest = Schema.encodeEffect(Schema.fromJsonString(LocalUpdateRequest));
@@ -75,6 +90,17 @@ const asUpdateError = (error: unknown) =>
   isUpdateCenterError(error)
     ? error
     : new UpdateCenterError({ detail: error instanceof Error ? error.message : String(error) });
+
+/** Injectable launcher reference so tests can verify unattended coordinator invocation cleanly. */
+export const LocalUpdateCoordinatorLauncher = Context.Reference<
+  (input: {
+    readonly script: string;
+    readonly requestPath: string;
+    readonly unattended?: boolean | undefined;
+  }) => Effect.Effect<void, WindowsLocalUpdateError>
+>("@cobyte/desktop/updates/LocalUpdateCoordinatorLauncher", {
+  defaultValue: () => startLocalUpdateCoordinator,
+});
 
 export class DesktopUpdateCenter extends Context.Service<
   DesktopUpdateCenter,
@@ -102,7 +128,10 @@ export const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const assets = yield* DesktopAssets.DesktopAssets;
   const executable = yield* HostProcess.ExecutablePath;
+  const launchCoordinator = yield* LocalUpdateCoordinatorLauncher;
   const path = environment.path;
+  const bridgeStatusPath = path.join(environment.stateDir, QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE);
+  const bridgeRequestPath = path.join(environment.stateDir, QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE);
   const parsed = yield* fs
     .readFileString(path.join(environment.appPath, "package.json"))
     .pipe(
@@ -132,12 +161,44 @@ export const make = Effect.gen(function* () {
     release: updateSource(build.artifactVersion),
     local: updateSource(build.artifactVersion),
     installing: false,
+    autoInstallPending: null,
+  });
+  const lastResultRef = yield* Ref.make<QuickLocalUpdateLastResult | null>(null);
+  const writeBridgeStatus = Effect.fn("desktop.updateCenter.writeBridgeStatus")(function* (
+    state: DesktopUpdateCenterState,
+  ) {
+    if (!state.supported || !state.localAllowed) return;
+    const lastResult = yield* Ref.get(lastResultRef);
+    const updatedAt = DateTime.formatIso(yield* DateTime.now);
+    const payload = yield* encodeBridgeStatus({
+      schemaVersion: 1,
+      pid: Math.trunc(process.pid),
+      supported: state.supported,
+      localAllowed: state.localAllowed,
+      checkingEnabled: state.preferences.checkingEnabled,
+      quickUpdateEnabled: state.preferences.quickUpdateEnabled,
+      autoInstallQuickUpdate:
+        state.preferences.quickUpdateEnabled && state.preferences.autoInstallQuickUpdate,
+      allowRemoteQuickUpdate:
+        state.preferences.quickUpdateEnabled && state.preferences.allowRemoteQuickUpdate,
+      sourcePath: state.preferences.sourcePath,
+      installedVersion: state.build.artifactVersion,
+      installing: state.installing,
+      local: state.local,
+      lastResult,
+      updatedAt,
+    });
+    const tempPath = `${bridgeStatusPath}.tmp-${Math.trunc(process.pid)}`;
+    yield* fs.makeDirectory(environment.stateDir, { recursive: true });
+    yield* fs.writeFileString(tempPath, `${payload}\n`);
+    yield* fs.rename(tempPath, bridgeStatusPath);
   });
   const publish = Effect.fn("desktop.updateCenter.publish")(function* (
     change: Partial<DesktopUpdateCenterState>,
   ) {
     const next = yield* Ref.updateAndGet(stateRef, (state) => ({ ...state, ...change }));
     yield* windows.sendAll(IpcChannels.UPDATE_CENTER_STATE_CHANNEL, next);
+    yield* writeBridgeStatus(next).pipe(Effect.ignore);
     return next;
   });
   const timerRef = yield* Ref.make<Fiber.Fiber<void> | null>(null);
@@ -148,6 +209,13 @@ export const make = Effect.gen(function* () {
   const checkGate = yield* Semaphore.make(1);
   const actionGate = yield* Semaphore.make(1);
   const watcherRef = yield* Ref.make<Fiber.Fiber<void> | null>(null);
+  const bridgeWatcherRef = yield* Ref.make<Fiber.Fiber<void> | null>(null);
+  const autoInstallFiberRef = yield* Ref.make<{
+    readonly key: string;
+    readonly fiber: Fiber.Fiber<void>;
+  } | null>(null);
+  const lastAutoInstalledKeyRef = yield* Ref.make<string | null>(null);
+  const processedRequestIds = new Set<string>();
   const lastRemote = yield* Ref.make(-REMOTE_CHECK_INTERVAL_MS);
 
   // Public github.com pages, the ones the built-in updater reads, avoid the REST API's 60
@@ -429,6 +497,241 @@ export const make = Effect.gen(function* () {
     return yield* Ref.get(stateRef);
   });
 
+  const recordLastResult = Effect.fn("desktop.updateCenter.recordLastResult")(function* (
+    result: QuickLocalUpdateLastResult,
+  ) {
+    yield* Ref.set(lastResultRef, result);
+    yield* writeBridgeStatus(yield* Ref.get(stateRef)).pipe(Effect.ignore);
+  });
+
+  const cancelAutoInstall = Effect.gen(function* () {
+    const pending = yield* Ref.getAndSet(autoInstallFiberRef, null);
+    if (pending) yield* Fiber.interrupt(pending.fiber);
+    const state = yield* Ref.get(stateRef);
+    if (state.autoInstallPending !== null && state.autoInstallPending !== undefined) {
+      yield* publish({ autoInstallPending: null });
+    }
+  });
+
+  const stop = Effect.gen(function* () {
+    yield* cancelAutoInstall;
+    const timer = yield* Ref.getAndSet(timerRef, null);
+    if (timer) yield* Fiber.interrupt(timer);
+    const watcher = yield* Ref.getAndSet(watcherRef, null);
+    if (watcher) yield* Fiber.interrupt(watcher);
+    const bridgeWatcher = yield* Ref.getAndSet(bridgeWatcherRef, null);
+    if (bridgeWatcher) yield* Fiber.interrupt(bridgeWatcher);
+    const running = yield* Ref.getAndSet(checkRef, null);
+    if (running) yield* Fiber.interrupt(running.fiber);
+    const state = yield* Ref.get(stateRef);
+    yield* publish(
+      Object.fromEntries(
+        (["upstream", "repository", "release", "local"] as const)
+          .filter((key) => state[key].status === "checking")
+          .map((key) => [
+            key,
+            { ...state[key], status: "idle", message: "Update check canceled." },
+          ]),
+      ),
+    );
+  });
+
+  let restartOnLaunchError: Effect.Effect<void> = Effect.void;
+
+  const runInstall = Effect.fn("desktop.updateCenter.runInstall")(function* (options: {
+    readonly unattended: boolean;
+    readonly source: "local" | "auto" | "remote";
+    readonly requestId?: string | undefined;
+    readonly expectedVersion?: string | undefined;
+  }) {
+    const state = yield* Ref.get(stateRef);
+    if (
+      !state.supported ||
+      !state.preferences.checkingEnabled ||
+      !state.localAllowed ||
+      !state.preferences.quickUpdateEnabled
+    )
+      return yield* fail("Quick Local Update is not enabled on this client.");
+    if (options.source === "remote" && !state.preferences.allowRemoteQuickUpdate)
+      return yield* fail(
+        "Remote Quick Local Update is disabled in Desktop Settings on this machine.",
+      );
+    if (options.source === "auto" && !state.preferences.autoInstallQuickUpdate)
+      return yield* fail("Auto-install Quick Local Update is disabled on this client.");
+
+    const { update, local, installer } = yield* readLocal();
+    if (update.status !== "available" || !local || !installer)
+      return yield* fail(update.message ?? "No installable local update is available.");
+    if (options.expectedVersion && local.version !== options.expectedVersion)
+      return yield* fail(
+        `Available local package version is ${local.version}, not requested ${options.expectedVersion}.`,
+      );
+
+    // NSIS installs into the directory that holds the running executable.
+    const installDirectory = path.dirname(executable);
+    const scriptSource = yield* assets.resolveResourcePath("local-update.ps1");
+    if (Option.isNone(scriptSource))
+      return yield* fail(
+        "This build is missing local-update.ps1. Run the installer manually once.",
+      );
+    yield* cancelAutoInstall;
+    yield* publish({ installing: true });
+    const handoff = Effect.gen(function* () {
+      if (!options.unattended) {
+        const owner = Option.getOrUndefined(yield* windows.focusedMainOrFirst);
+        const answer = yield* dialog.showMessageBox(
+          {
+            type: "question",
+            title: "Update CoByte",
+            message: `Quit and update to ${local.version}?`,
+            detail: `Current version: ${build.artifactVersion}\nInstall directory: ${installDirectory}\nInstaller: ${installer}\n\nCoByte and locally managed tasks will exit cleanly, a separate window will show installer progress, and the updated app will relaunch automatically.`,
+            buttons: ["Cancel", "Quit & Update"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          },
+          owner,
+        );
+        if (answer.response !== 1) return false;
+      }
+      // The coordinator outlives this installation, so it runs from a temporary copy.
+      const temporary = yield* fs.makeTempDirectory({ prefix: "cobyte-local-update-" });
+      const script = path.join(temporary, "local-update.ps1");
+      const requestPath = path.join(temporary, "request.json");
+      // Windows PowerShell 5 reads a UTF-8 script correctly only with a BOM.
+      yield* fs.writeFileString(
+        script,
+        `﻿${(yield* fs.readFileString(scriptSource.value)).replace(/^﻿/, "")}`,
+      );
+      yield* fs.writeFileString(
+        requestPath,
+        yield* encodeLocalUpdateRequest({
+          installer,
+          installDirectory,
+          executable,
+          targetVersion: local.version,
+        }),
+      );
+      yield* recordLastResult({
+        requestId: options.requestId ?? null,
+        source: options.source,
+        status: "launching",
+        targetVersion: local.version,
+        message: `Launching Quick Local Update to ${local.version}.`,
+        updatedAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      yield* stop;
+      yield* launchCoordinator({
+        script,
+        requestPath,
+        unattended: options.unattended,
+      }).pipe(
+        Effect.mapError(asUpdateError),
+        Effect.tapError((err) =>
+          Effect.gen(function* () {
+            yield* recordLastResult({
+              requestId: options.requestId ?? null,
+              source: options.source,
+              status: "error",
+              targetVersion: local.version,
+              message: err.message,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            });
+            yield* restartOnLaunchError;
+          }),
+        ),
+      );
+      yield* app.quit;
+      return true;
+    });
+    return yield* handoff.pipe(Effect.ensuring(publish({ installing: false }).pipe(Effect.asVoid)));
+  });
+
+  const scheduleAutoInstallIfNeeded = Effect.fn("desktop.updateCenter.scheduleAutoInstall")(
+    function* (state: DesktopUpdateCenterState) {
+      if (
+        !state.supported ||
+        !state.localAllowed ||
+        !state.preferences.checkingEnabled ||
+        !state.preferences.quickUpdateEnabled ||
+        !state.preferences.autoInstallQuickUpdate ||
+        state.installing ||
+        state.local.status !== "available" ||
+        !state.local.latest
+      ) {
+        yield* cancelAutoInstall;
+        return;
+      }
+      const version = state.local.latest;
+      const dedupeKey = `${version}:${state.local.packageUpdatedAt ?? ""}`;
+      if ((yield* Ref.get(lastAutoInstalledKeyRef)) === dedupeKey) return;
+      const existing = yield* Ref.get(autoInstallFiberRef);
+      if (existing && existing.key === dedupeKey) return;
+      yield* cancelAutoInstall;
+
+      const scheduledAt = DateTime.formatIso(yield* DateTime.now);
+      yield* publish({ autoInstallPending: { version, scheduledAt } });
+      const fiber = yield* Effect.forkIn(
+        Effect.gen(function* () {
+          yield* Effect.sleep(AUTO_INSTALL_GRACE_DELAY);
+          // Detach from autoInstallFiberRef before calling runInstall so `stop` inside runInstall never self-interrupts.
+          const current = yield* Ref.get(autoInstallFiberRef);
+          if (current?.key === dedupeKey) {
+            yield* Ref.set(autoInstallFiberRef, null);
+          }
+          yield* Effect.forkIn(
+            actionGate.withPermits(1)(
+              Effect.gen(function* () {
+                const latest = yield* Ref.get(stateRef);
+                if (
+                  !latest.supported ||
+                  !latest.localAllowed ||
+                  !latest.preferences.checkingEnabled ||
+                  !latest.preferences.quickUpdateEnabled ||
+                  !latest.preferences.autoInstallQuickUpdate ||
+                  latest.installing
+                ) {
+                  return;
+                }
+                yield* Ref.set(lastAutoInstalledKeyRef, dedupeKey);
+                yield* runInstall({
+                  unattended: true,
+                  source: "auto",
+                  expectedVersion: version,
+                }).pipe(
+                  Effect.catch((err) =>
+                    Effect.gen(function* () {
+                      yield* recordLastResult({
+                        requestId: null,
+                        source: "auto",
+                        status: "error",
+                        targetVersion: version,
+                        message: err instanceof Error ? err.message : String(err),
+                        updatedAt: DateTime.formatIso(yield* DateTime.now),
+                      });
+                    }),
+                  ),
+                );
+              }),
+            ),
+            scope,
+          );
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              const current = yield* Ref.get(autoInstallFiberRef);
+              if (current?.key === dedupeKey) {
+                yield* Ref.set(autoInstallFiberRef, null);
+              }
+            }),
+          ),
+        ),
+        scope,
+      );
+      yield* Ref.set(autoInstallFiberRef, { key: dedupeKey, fiber });
+    },
+  );
+
   const check = Effect.fn("desktop.updateCenter.check")(function* (
     remote: boolean,
   ): Effect.fn.Return<DesktopUpdateCenterState> {
@@ -454,30 +757,85 @@ export const make = Effect.gen(function* () {
     // A manual click joining the minute-only local check must still refresh both remote sources.
     if (remote && !active.remote && state.preferences.checkingEnabled && !state.installing)
       return yield* check(true);
-    return state;
+    yield* scheduleAutoInstallIfNeeded(state);
+    return yield* Ref.get(stateRef);
   });
-  const stop = Effect.gen(function* () {
-    const timer = yield* Ref.getAndSet(timerRef, null);
-    if (timer) yield* Fiber.interrupt(timer);
-    const watcher = yield* Ref.getAndSet(watcherRef, null);
-    if (watcher) yield* Fiber.interrupt(watcher);
-    const running = yield* Ref.getAndSet(checkRef, null);
-    if (running) yield* Fiber.interrupt(running.fiber);
-    const state = yield* Ref.get(stateRef);
-    yield* publish(
-      Object.fromEntries(
-        (["upstream", "repository", "release", "local"] as const)
-          .filter((key) => state[key].status === "checking")
-          .map((key) => [
-            key,
-            { ...state[key], status: "idle", message: "Update check canceled." },
-          ]),
+
+  const handleBridgeRequest = Effect.fn("desktop.updateCenter.handleBridgeRequest")(function* () {
+    if (!(yield* fs.exists(bridgeRequestPath))) return;
+    const raw = yield* fs.readFileString(bridgeRequestPath).pipe(Effect.option);
+    yield* fs.remove(bridgeRequestPath, { force: true }).pipe(Effect.ignore);
+    if (Option.isNone(raw)) return;
+    const decoded = yield* decodeBridgeRequest(raw.value).pipe(Effect.option);
+    if (Option.isNone(decoded)) return;
+    const request = decoded.value;
+    if (processedRequestIds.has(request.requestId)) return;
+    processedRequestIds.add(request.requestId);
+    if (processedRequestIds.size > 64) {
+      const oldest = processedRequestIds.values().next().value;
+      if (oldest) processedRequestIds.delete(oldest);
+    }
+
+    const nowMs = yield* Clock.currentTimeMillis;
+    const reqMs = Date.parse(request.requestedAt);
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    if (!Number.isFinite(reqMs) || Math.abs(nowMs - reqMs) > REMOTE_REQUEST_MAX_AGE_MS) {
+      yield* recordLastResult({
+        requestId: request.requestId,
+        source: "remote",
+        status: "rejected",
+        targetVersion: request.targetVersion ?? null,
+        message: "Remote Quick Local Update request expired.",
+        updatedAt: nowIso,
+      });
+      return;
+    }
+
+    if (request.action === "check") {
+      const next = yield* check(false);
+      yield* recordLastResult({
+        requestId: request.requestId,
+        source: "remote",
+        status: "checked",
+        targetVersion: next.local.latest,
+        message: next.local.message,
+        updatedAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      return;
+    }
+
+    // Fork install outside bridgeWatcher's fiber so `stop` inside runInstall never self-interrupts.
+    yield* Effect.forkIn(
+      actionGate.withPermits(1)(
+        runInstall({
+          unattended: true,
+          source: "remote",
+          requestId: request.requestId,
+          expectedVersion: request.targetVersion,
+        }).pipe(
+          Effect.catch((err) =>
+            Effect.gen(function* () {
+              const msg = err instanceof Error ? err.message : String(err);
+              yield* recordLastResult({
+                requestId: request.requestId,
+                source: "remote",
+                status: msg.includes("disabled") ? "rejected" : "error",
+                targetVersion: request.targetVersion ?? null,
+                message: msg,
+                updatedAt: DateTime.formatIso(yield* DateTime.now),
+              });
+            }),
+          ),
+        ),
       ),
+      scope,
     );
   });
+
   const restart = Effect.gen(function* () {
     yield* stop;
     const state = yield* Ref.get(stateRef);
+    yield* writeBridgeStatus(state).pipe(Effect.ignore);
     if (!state.supported || !state.preferences.checkingEnabled) return;
     const timer = yield* Effect.forkIn(
       check(false).pipe(
@@ -488,6 +846,31 @@ export const make = Effect.gen(function* () {
       scope,
     );
     yield* Ref.set(timerRef, timer);
+
+    if (state.localAllowed) {
+      yield* fs.makeDirectory(environment.stateDir, { recursive: true }).pipe(Effect.ignore);
+      const bridgeReady = yield* Deferred.make<void>();
+      const bridgeWatcher = yield* Effect.forkIn(
+        fs
+          .watch(environment.stateDir, {
+            onReady: () => Deferred.doneUnsafe(bridgeReady, Effect.void),
+          })
+          .pipe(
+            Stream.filter(
+              (event) => path.basename(event.path) === QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE,
+            ),
+            Stream.ignore,
+            Stream.ensuring(Deferred.succeed(bridgeReady, undefined)),
+            Stream.runForEach(() => handleBridgeRequest().pipe(Effect.ignore)),
+            Effect.ignore,
+          ),
+        scope,
+      );
+      yield* Ref.set(bridgeWatcherRef, bridgeWatcher);
+      yield* Deferred.await(bridgeReady);
+      yield* handleBridgeRequest().pipe(Effect.ignore);
+    }
+
     const source = state.preferences.sourcePath;
     if (!state.localAllowed || !state.preferences.quickUpdateEnabled || !source) return;
     // A finished build or a refresh request updates the entry at once instead of on the next poll.
@@ -530,6 +913,7 @@ export const make = Effect.gen(function* () {
     yield* Deferred.await(releaseReady);
     yield* Deferred.await(headReady);
   });
+  restartOnLaunchError = restart;
 
   const chooseSource = Effect.gen(function* () {
     const state = yield* Ref.get(stateRef);
@@ -553,69 +937,7 @@ export const make = Effect.gen(function* () {
     return yield* Ref.get(stateRef);
   });
 
-  const install = Effect.gen(function* () {
-    const state = yield* Ref.get(stateRef);
-    if (
-      !state.supported ||
-      !state.preferences.checkingEnabled ||
-      !state.localAllowed ||
-      !state.preferences.quickUpdateEnabled
-    )
-      return yield* fail("Quick Local Update is not enabled on this client.");
-    const { update, local, installer } = yield* readLocal();
-    if (update.status !== "available" || !local || !installer)
-      return yield* fail(update.message ?? "No installable local update is available.");
-    // NSIS installs into the directory that holds the running executable.
-    const installDirectory = path.dirname(executable);
-    const scriptSource = yield* assets.resolveResourcePath("local-update.ps1");
-    if (Option.isNone(scriptSource))
-      return yield* fail(
-        "This build is missing local-update.ps1. Run the installer manually once.",
-      );
-    yield* publish({ installing: true });
-    const handoff = Effect.gen(function* () {
-      const owner = Option.getOrUndefined(yield* windows.focusedMainOrFirst);
-      const answer = yield* dialog.showMessageBox(
-        {
-          type: "question",
-          title: "Update CoByte",
-          message: `Quit and update to ${local.version}?`,
-          detail: `Current version: ${build.artifactVersion}\nInstall directory: ${installDirectory}\nInstaller: ${installer}\n\nCoByte and locally managed tasks will exit cleanly, a separate window will show installer progress, and the updated app will relaunch automatically.`,
-          buttons: ["Cancel", "Quit & Update"],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-        },
-        owner,
-      );
-      if (answer.response !== 1) return false;
-      // The coordinator outlives this installation, so it runs from a temporary copy.
-      const temporary = yield* fs.makeTempDirectory({ prefix: "cobyte-local-update-" });
-      const script = path.join(temporary, "local-update.ps1");
-      const requestPath = path.join(temporary, "request.json");
-      // Windows PowerShell 5 reads a UTF-8 script correctly only with a BOM.
-      yield* fs.writeFileString(
-        script,
-        `﻿${(yield* fs.readFileString(scriptSource.value)).replace(/^﻿/, "")}`,
-      );
-      yield* fs.writeFileString(
-        requestPath,
-        yield* encodeLocalUpdateRequest({
-          installer,
-          installDirectory,
-          executable,
-          targetVersion: local.version,
-        }),
-      );
-      yield* stop;
-      yield* startLocalUpdateCoordinator({ script, requestPath }).pipe(
-        Effect.tapError(() => restart),
-      );
-      yield* app.quit;
-      return true;
-    });
-    return yield* handoff.pipe(Effect.ensuring(publish({ installing: false }).pipe(Effect.asVoid)));
-  });
+  const install = runInstall({ unattended: false, source: "local" });
 
   return DesktopUpdateCenter.of({
     start: Effect.gen(function* () {
@@ -630,19 +952,34 @@ export const make = Effect.gen(function* () {
         .withPermits(1)(
           Effect.gen(function* () {
             const state = yield* Ref.get(stateRef);
-            if (change.quickUpdateEnabled && !state.localAllowed)
+            if (
+              (change.quickUpdateEnabled ||
+                change.autoInstallQuickUpdate ||
+                change.allowRemoteQuickUpdate) &&
+              !state.localAllowed
+            )
               return yield* fail(
                 "Quick Local Update is available only for packaged Windows builds.",
               );
+            let currentState = state;
             if (
               change.quickUpdateEnabled &&
               (!state.preferences.sourcePath || !(yield* fs.exists(state.preferences.sourcePath)))
-            )
-              return yield* chooseSource;
+            ) {
+              currentState = yield* chooseSource;
+              if (!currentState.preferences.quickUpdateEnabled) {
+                return currentState;
+              }
+            }
             const preferences = {
-              ...state.preferences,
-              checkingEnabled: change.checkingEnabled ?? state.preferences.checkingEnabled,
-              quickUpdateEnabled: change.quickUpdateEnabled ?? state.preferences.quickUpdateEnabled,
+              ...currentState.preferences,
+              checkingEnabled: change.checkingEnabled ?? currentState.preferences.checkingEnabled,
+              quickUpdateEnabled:
+                change.quickUpdateEnabled ?? currentState.preferences.quickUpdateEnabled,
+              autoInstallQuickUpdate:
+                change.autoInstallQuickUpdate ?? currentState.preferences.autoInstallQuickUpdate,
+              allowRemoteQuickUpdate:
+                change.allowRemoteQuickUpdate ?? currentState.preferences.allowRemoteQuickUpdate,
             };
             yield* settings.setUpdateCenter(preferences);
             yield* publish({ preferences });

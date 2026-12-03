@@ -13785,5 +13785,20 @@
       "v": "v"
     }
   ],
-  "1f618d5018f97b81": "Importação e exportação de configuração"
+  "1f618d5018f97b81": "Importação e exportação de configuração",
+  "0747eb02b1d3177f": "Atualização local rápida remota",
+  "179824b4aec6d496": "Verifique e dispare atualização local rápida autônoma em máquinas Windows remotas conectadas que habilitaram atualizações remotas.",
+  "7c29dbfc9ad21b79": "Auto-instalação ativa",
+  "6000065dab7815ee": "Verificar status",
+  "fd2aa84d8250289d": "Atualizar e reiniciar",
+  "33b24a4e81eb673b": [
+    "Pacote pronto: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Disparo remoto desativado nesta máquina.",
+  "163070bd02bfc81c": "A ponte do cliente desktop está offline ou em uma versão anterior."
 }
