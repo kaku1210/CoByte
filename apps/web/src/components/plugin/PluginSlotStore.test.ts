@@ -1,8 +1,10 @@
+import { EnvironmentId } from "@cobyte/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
 import {
   applyUiControlCommand,
+  clearEnvironmentPendingApprovals,
   clearUiNotification,
   getPluginSlotSnapshot,
   handleControlPlaneStreamPayload,
@@ -11,6 +13,7 @@ import {
   registerCoByteModalHost,
   registerUiNavigateHandler,
   resetPluginSlotStoreForTest,
+  setPendingApprovalCount,
 } from "./PluginSlotStore";
 
 describe("PluginSlotStore real-time CoByte UI control bus", () => {
@@ -293,5 +296,36 @@ describe("PluginSlotStore real-time CoByte UI control bus", () => {
     expect(getPluginSlotSnapshot().modalHost).toBe("chat");
 
     unregisterChat();
+  });
+
+  it("tracks pending approval counts per connected environment and targets remote open_control_center commands", () => {
+    const localEnv = EnvironmentId.make("env-local");
+    const remoteEnv = EnvironmentId.make("env-remote-home");
+
+    setPendingApprovalCount(0, localEnv);
+    handleControlPlaneStreamPayload(
+      { kind: "approval-created", requestId: "req-remote-1", pendingApprovals: 1 },
+      remoteEnv,
+    );
+    expect(getPluginSlotSnapshot().pendingApprovalCount).toBe(1);
+    expect(getPluginSlotSnapshot().pendingApprovalCountsByEnv[remoteEnv]).toBe(1);
+
+    handleControlPlaneStreamPayload(
+      {
+        kind: "ui-command",
+        command: {
+          commandId: "cmd-remote-open-1",
+          action: "open_control_center",
+          tab: "plugins",
+        },
+      },
+      remoteEnv,
+    );
+    expect(getPluginSlotSnapshot().modalOpen).toBe(true);
+    expect(getPluginSlotSnapshot().modalEnvironmentId).toBe(remoteEnv);
+
+    clearEnvironmentPendingApprovals(remoteEnv);
+    expect(getPluginSlotSnapshot().pendingApprovalCount).toBe(0);
+    expect(getPluginSlotSnapshot().pendingApprovalCountsByEnv[remoteEnv]).toBeUndefined();
   });
 });

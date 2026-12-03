@@ -461,7 +461,10 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
   cobyte_system_control: McpToolAccess.either(
     (params) =>
       params.action === "status" ||
-      (params.action === "quick_local_update" && params.payload?.operation === "status"),
+      (params.action === "quick_local_update" &&
+        (params.payload?.operation === undefined || params.payload?.operation === "status")) ||
+      (params.action === "desktop_shell_control" &&
+        (params.payload?.operation === undefined || params.payload?.operation === "status")),
     McpToolAccess.reads((params) =>
       Effect.gen(function* () {
         const hostControl = yield* HostControlService.HostControlService;

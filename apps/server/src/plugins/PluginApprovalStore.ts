@@ -33,7 +33,8 @@ export type HostSystemActionKind =
   | "terminal_open"
   | "terminal_write"
   | "terminal_close"
-  | "quick_local_update";
+  | "quick_local_update"
+  | "desktop_shell_control";
 
 export type HostApprovalMutation =
   | {
