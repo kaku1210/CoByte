@@ -1696,14 +1696,18 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
               requestedBy: {
                 kind: "main-thread",
                 threadId: input.actor.threadId,
-                providerInstanceId: input.actor.providerInstanceId,
+                ...(input.actor.providerInstanceId !== undefined
+                  ? { providerInstanceId: input.actor.providerInstanceId }
+                  : {}),
               },
               expectedMtimeMs,
               mutation: {
                 kind: "set-enabled",
                 pluginId: input.pluginId,
                 enabled: input.enabled,
-                permissionsFingerprint: localFingerprint,
+                ...(localFingerprint !== undefined
+                  ? { permissionsFingerprint: localFingerprint }
+                  : {}),
               },
             });
             const pendingApprovals = yield* approvals.getPendingCount();
@@ -1846,7 +1850,9 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
             requestedBy: {
               kind: "main-thread",
               threadId: input.actor.threadId,
-              providerInstanceId: input.actor.providerInstanceId,
+              ...(input.actor.providerInstanceId !== undefined
+                ? { providerInstanceId: input.actor.providerInstanceId }
+                : {}),
             },
             expectedMtimeMs,
             mutation: {

@@ -183,6 +183,29 @@ function isoFromMs(ms: number): string {
   return DateTime.formatIso(DateTime.makeUnsafe(ms));
 }
 
+// Effect RPC and MCP `Schema.Unknown` JSON codecs reject `undefined` object properties and non-finite numbers.
+function sanitizeApprovalJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value !== "object") return String(value);
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const normalized = value.map((item) => sanitizeApprovalJsonValue(item, seen));
+    seen.delete(value);
+    return normalized;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined) continue;
+    out[key] = sanitizeApprovalJsonValue(entry, seen);
+  }
+  seen.delete(value);
+  return out;
+}
+
 function readPersistedApprovals(filePath: string): PersistedApprovalsDocument {
   if (!NodeFS.existsSync(filePath)) {
     return { schemaVersion: 1, approvedLocalPlugins: {} };
@@ -328,6 +351,13 @@ export const makePluginApprovalStore = Effect.fn("PluginApprovalStore.make")(fun
     const nowMs = yield* Clock.currentTimeMillis;
     const ttlMs = args.ttlMs ?? defaultTtlMs;
     const expiresAtMs = nowMs + ttlMs;
+    const normalizedRequestedBy: ControlPlaneApprovalRequest["requestedBy"] = {
+      kind: args.requestedBy.kind,
+      threadId: args.requestedBy.threadId,
+      ...(args.requestedBy.providerInstanceId !== undefined
+        ? { providerInstanceId: args.requestedBy.providerInstanceId }
+        : {}),
+    };
     const request: ControlPlaneApprovalRequest = {
       requestId: NodeCrypto.randomUUID(),
       kind: args.kind,
@@ -335,10 +365,13 @@ export const makePluginApprovalStore = Effect.fn("PluginApprovalStore.make")(fun
       riskLevel: "high",
       reasons: [...args.reasons],
       summary: args.summary,
-      diffPreview: args.diffPreview,
-      requestedBy: args.requestedBy,
+      diffPreview: {
+        before: sanitizeApprovalJsonValue(args.diffPreview.before),
+        after: sanitizeApprovalJsonValue(args.diffPreview.after),
+      },
+      requestedBy: normalizedRequestedBy,
       expectedMtimeMs: args.expectedMtimeMs,
-      mutation: args.mutation,
+      mutation: sanitizeApprovalJsonValue(args.mutation) as ApprovalMutation,
       status: "pending",
       createdAt: isoFromMs(nowMs),
       createdAtMs: nowMs,

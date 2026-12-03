@@ -576,7 +576,9 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         return {
           kind: "main-thread" as const,
           threadId: actor.threadId,
-          providerInstanceId: actor.providerInstanceId,
+          ...(actor.providerInstanceId !== undefined
+            ? { providerInstanceId: actor.providerInstanceId }
+            : {}),
         };
       }
       if (actor.kind === "host-client") {
@@ -2042,7 +2044,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               sourceProviders: inspected.sourceProviders.map((p) => ({
                 sourceInstanceId: p.sourceInstanceId,
                 driver: p.driver,
-                displayName: p.displayName,
+                ...(p.displayName !== undefined ? { displayName: p.displayName } : {}),
               })),
             };
           } else {

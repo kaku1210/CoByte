@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { WS_METHODS, type EnvironmentId } from "@cobyte/contracts";
+import { WS_METHODS, type ClientSettingsPatch, type EnvironmentId } from "@cobyte/contracts";
 import {
   createEnvironmentRpcCommand,
   squashAtomCommandFailure,
@@ -682,6 +682,28 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     });
     if (!AsyncResult.isSuccess(res)) {
       setErrorText(gt("Failed to resolve approval request."));
+    } else if (
+      decision === "approve" &&
+      (envId === primaryEnvironmentId ||
+        (selectedEnvironment !== undefined && isHostedByThisApp(selectedEnvironment)))
+    ) {
+      const resolution = res.value.result as
+        | {
+            readonly hostResult?: {
+              readonly clientSettingsPatch?: Readonly<Record<string, unknown>> | undefined;
+            };
+          }
+        | undefined;
+      const clientSettingsPatch = resolution?.hostResult?.clientSettingsPatch;
+      if (
+        clientSettingsPatch &&
+        typeof clientSettingsPatch === "object" &&
+        !Array.isArray(clientSettingsPatch) &&
+        Object.keys(clientSettingsPatch).length > 0
+      ) {
+        const { persistClientSettingsPatch } = await import("../../hooks/useSettings");
+        persistClientSettingsPatch(clientSettingsPatch as ClientSettingsPatch);
+      }
     }
     await refreshControlPlane(envId);
     setBusy(false);

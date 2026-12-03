@@ -39,6 +39,7 @@ const testState = vi.hoisted(() => {
   return {
     runCommand: vi.fn(),
     readThread: vi.fn(),
+    persistClientSettingsPatch: vi.fn(),
     environments: [] as Array<unknown>,
     getNowMs: () => nowMs,
     setNowMs: (next: number) => {
@@ -79,6 +80,11 @@ vi.mock(import("../../state/threads"), async (original) => ({
   useEnvironmentThread: testState.readThread,
 }));
 
+vi.mock("../../hooks/useSettings", () => ({
+  persistClientSettingsPatch: (patch: Record<string, unknown>) =>
+    testState.persistClientSettingsPatch(patch),
+}));
+
 vi.mock("~/hooks/useNowSecond", () => ({
   useNowSecond: () =>
     useSyncExternalStore(testState.subscribeNow, testState.getNowMs, testState.getNowMs),
@@ -90,6 +96,7 @@ function pluginSlotStoreScope(): Disposable {
   resetPluginSlotStoreForTest();
   testState.runCommand.mockReset();
   testState.readThread.mockReset().mockReturnValue({ data: Option.none() });
+  testState.persistClientSettingsPatch.mockReset();
   testState.setNowMs(1_700_000_000_000);
   if (testPrimaryEnvironmentIdAtom.atom) {
     appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
@@ -98,6 +105,7 @@ function pluginSlotStoreScope(): Disposable {
     [Symbol.dispose]() {
       resetPluginSlotStoreForTest();
       testState.runCommand.mockReset();
+      testState.persistClientSettingsPatch.mockReset();
       testState.setNowMs(1_700_000_000_000);
       if (testPrimaryEnvironmentIdAtom.atom) {
         appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom, null);
@@ -1066,6 +1074,116 @@ describe("CoByteControlCenterModal", () => {
       await expect
         .poll(() => resolvedCalls)
         .toEqual([{ environmentId: remoteEnv, requestId: "req-remote-shell-1" }]);
+      expect(testState.persistClientSettingsPatch).not.toHaveBeenCalled();
+    } finally {
+      testState.environments = [];
+    }
+  });
+
+  it("persists clientSettingsPatch when approving a local config-sync import", async () => {
+    using _scope = pluginSlotStoreScope();
+    const localEnv = EnvironmentId.make("env-local-sync");
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, localEnv);
+    testState.environments = [
+      {
+        environmentId: localEnv,
+        label: "Work Laptop",
+        connection: { phase: "connected" },
+        descriptor: {
+          environmentId: localEnv,
+          label: "Work Laptop",
+          platform: { os: "windows", arch: "x64" },
+          transport: { kind: "local" },
+        },
+        source: "local-desktop",
+      },
+    ];
+
+    let resolved = false;
+    testState.runCommand.mockImplementation(
+      ({
+        input,
+      }: {
+        readonly input: {
+          readonly pluginId?: string;
+          readonly method?: string;
+          readonly payload?: Record<string, unknown>;
+        };
+      }) => {
+        if (input.pluginId === "builtin.control-plane" && input.method === "getState") {
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: resolved ? 2 : 1,
+              result: {
+                activeRevision: resolved ? 2 : 1,
+                plugins: [],
+                approvals: resolved
+                  ? []
+                  : [
+                      {
+                        requestId: "req-local-config-sync-1",
+                        kind: "config-sync",
+                        pluginId: "builtin.control-plane",
+                        riskLevel: "high",
+                        reasons: ["portable-config-sync:apply_import"],
+                        summary: "Import portable CoByte JSON config with provider mappings",
+                        diffPreview: {
+                          before: { source: "file" },
+                          after: {
+                            sections: { settings: true, clientSettings: true },
+                            sourceProviders: [{ sourceInstanceId: "codex", driver: "codex" }],
+                          },
+                        },
+                        status: "pending",
+                        createdAt: "2026-12-03T07:00:00.000Z",
+                        expiresAt: new Date(testState.getNowMs() + 300_000).toISOString(),
+                      },
+                    ],
+              },
+            }),
+          );
+        }
+        if (input.pluginId === "builtin.control-plane" && input.method === "resolveApproval") {
+          resolved = true;
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 2,
+              result: {
+                request: { requestId: "req-local-config-sync-1", status: "approved" },
+                hostResult: {
+                  clientSettingsPatch: {
+                    language: "zh",
+                    chatWidth: "comfortable",
+                  },
+                },
+              },
+            }),
+          );
+        }
+        return Promise.resolve(AsyncResult.success({ revision: 1, result: {} }));
+      },
+    );
+
+    try {
+      await using _screen = await render(
+        <AppAtomRegistryProvider>
+          <CoByteControlCenterModal host="chat" />
+        </AppAtomRegistryProvider>,
+      );
+
+      await act(() => {
+        openCoByteModal("plugins", "chat");
+      });
+
+      const modal = page.getByRole("dialog", { name: MODAL_NAME });
+      await expect
+        .element(modal.getByText("Import portable CoByte JSON config with provider mappings"))
+        .toBeVisible();
+
+      await userEvent.click(modal.getByRole("button", { name: "Approve & Apply" }));
+      await expect
+        .poll(() => testState.persistClientSettingsPatch.mock.calls)
+        .toEqual([[{ language: "zh", chatWidth: "comfortable" }]]);
     } finally {
       testState.environments = [];
     }

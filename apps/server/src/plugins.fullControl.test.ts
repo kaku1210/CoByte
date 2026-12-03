@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  PluginsInvokeResult,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
@@ -27,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -1078,9 +1080,32 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           expect(exportedBundleData.suggestedFileName).toMatch(/^cobyte-config-.*\.json$/);
 
           const bundleFilePath = NodePath.join(env.rootDir, exportedBundleData.suggestedFileName);
+          const rawBundle = exportedBundleData.bundle as {
+            readonly settings?: {
+              readonly providers?: ReadonlyArray<Record<string, unknown>>;
+            };
+          };
+          // Include a provider without `displayName` and portable `clientSettings` to ensure approval
+          // diffPreview and RPC/MCP JSON codecs never fail with `Expected JSON value`.
+          const bundleWithUnnamedProvider = {
+            ...exportedBundleData.bundle,
+            clientSettings: { language: "zh", chatWidth: "comfortable" },
+            settings: {
+              ...rawBundle.settings,
+              providers: [
+                ...(rawBundle.settings?.providers ?? []),
+                {
+                  sourceInstanceId: "codex",
+                  driver: "codex",
+                  enabled: true,
+                  referencedBy: ["favorites"],
+                },
+              ],
+            },
+          };
           NodeFS.writeFileSync(
             bundleFilePath,
-            JSON.stringify(exportedBundleData.bundle, null, 2),
+            JSON.stringify(bundleWithUnnamedProvider, null, 2),
             "utf8",
           );
 
@@ -1113,7 +1138,13 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             action: "config_sync_apply_import",
             payload: {
               filePath: bundleFilePath,
-              sections: { settings: true, plugins: true, keybindings: false, themes: false },
+              sections: {
+                settings: true,
+                clientSettings: true,
+                plugins: true,
+                keybindings: false,
+                themes: false,
+              },
             },
           });
           expect(mainImportRes.isError).toBeFalsy();
@@ -1123,12 +1154,38 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           };
           expect(importApproval.status).toBe("approval_required");
           expect(importApproval.approval?.summary).toContain(exportedBundleData.suggestedFileName);
+
+          // Both MCP cobyte_config_read and WebSocket plugins.invoke JSON encoding must succeed
+          // while the config-sync approval is pending.
+          const configReadWhilePending = yield* callAs(readOnlyScope, "cobyte_config_read", {});
+          expect(configReadWhilePending.isError).toBeFalsy();
+          const encodeInvokeResult = Schema.encodeSync(PluginsInvokeResult);
+          const cpStateWhilePending = yield* cp.getState();
+          expect(() =>
+            encodeInvokeResult({
+              revision: cpStateWhilePending.activeRevision,
+              auditId: "audit-pending-config-sync",
+              result: cpStateWhilePending,
+            }),
+          ).not.toThrow();
+
           const resolvedImport = yield* cp.resolveApproval({
             requestId: importApproval.approval!.requestId,
             decision: "approve",
             actor: { kind: "host-client", actorId: "human-1" },
           });
           expect(resolvedImport.request.status).toBe("approved");
+          expect(
+            (resolvedImport.hostResult as { readonly clientSettingsPatch?: unknown })
+              ?.clientSettingsPatch,
+          ).toEqual({ language: "zh", chatWidth: "comfortable" });
+          expect(() =>
+            encodeInvokeResult({
+              revision: cpStateWhilePending.activeRevision,
+              auditId: "audit-resolved-config-sync",
+              result: resolvedImport,
+            }),
+          ).not.toThrow();
 
           // 5c. Quick Local Update bridge status (read-only), approval-gated configure & direct main-session install (even when allowRemoteQuickUpdate is false).
           const bridgeStatusPath = NodePath.join(env.stateDir, "quick-local-update-status.json");
