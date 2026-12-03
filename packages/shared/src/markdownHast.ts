@@ -2,9 +2,17 @@ import { isLocalEditorFileUrl, LOCAL_FILE_LINK_SCHEMES } from "@cobyte/contracts
 import type { Root } from "hast";
 import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
 
+import {
+  ASSISTANT_CITATION_PROTOCOL,
+  LEGACY_ASSISTANT_CITATION_PROTOCOL,
+} from "./assistantCitations.ts";
 import { CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES } from "./codexArtifactTemplates.ts";
+import {
+  COMPOSER_CONTEXT_PROTOCOL,
+  LEGACY_COMPOSER_CONTEXT_PROTOCOL,
+} from "./composerContextReferences.ts";
 import { isWindowsDrivePathHref, normalizeMarkdownLinkDestination } from "./markdownLinks.ts";
-import { THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
+import { LEGACY_THREAD_LINK_PROTOCOL, THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
 
 type MarkdownImageHastNode = {
   type?: string;
@@ -105,7 +113,12 @@ export function rehypePreserveImageSourceMeta() {
   };
 }
 
-const IMAGE_SRC_PROTOCOLS = [...(defaultSchema.protocols?.src ?? []), "file", "t3-context"];
+const IMAGE_SRC_PROTOCOLS = [
+  ...(defaultSchema.protocols?.src ?? []),
+  "file",
+  COMPOSER_CONTEXT_PROTOCOL,
+  LEGACY_COMPOSER_CONTEXT_PROTOCOL,
+];
 
 // The sanitizer compares schemes case-sensitively, so lowercase accepted editor links first.
 function normalizeLocalEditorHref(href: string): string {
@@ -163,9 +176,12 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
     href: [
       ...(defaultSchema.protocols?.href ?? []),
       "file",
-      "t3-citation",
-      "t3-context",
+      ASSISTANT_CITATION_PROTOCOL,
+      LEGACY_ASSISTANT_CITATION_PROTOCOL,
+      COMPOSER_CONTEXT_PROTOCOL,
+      LEGACY_COMPOSER_CONTEXT_PROTOCOL,
       THREAD_LINK_PROTOCOL,
+      LEGACY_THREAD_LINK_PROTOCOL,
       // Scheme only: the renderer's URL transform checks the rest of the link shape.
       ...LOCAL_FILE_LINK_SCHEMES,
     ],

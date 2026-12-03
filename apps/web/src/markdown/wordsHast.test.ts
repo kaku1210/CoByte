@@ -415,4 +415,26 @@ describe("wordsHast", () => {
     expect(html).not.toMatch(/onload|javascript|position|<a |<script/);
     expect(html).toContain('aria-label="y"');
   });
+
+  it("preserves cobyte-citation and cobyte-context protocols after sanitization", () => {
+    const citationHref =
+      "cobyte-citation://v1/env/thread/msg?text=hello&start=0&end=5&prefix=&suffix=";
+    const contextHref = "cobyte-context://v1/preview-annotation/ann_1";
+    const imageContextSrc = "cobyte-context://v1/image/img_1";
+    const html = toHtml(
+      wordsHast(
+        `[Assistant quote](${citationHref}) [Annotation](${contextHref}) ![Shot](${imageContextSrc})`,
+        {
+          math: false,
+          breaks: true,
+          escapeHtml: true,
+          insights: false,
+          extensions: { userMessage: true },
+        },
+      ),
+    );
+    expect(html).toContain(`href="${citationHref.replaceAll("&", "&#x26;")}"`);
+    expect(html).toContain(`href="${contextHref}"`);
+    expect(html).toContain(`src="${imageContextSrc}"`);
+  });
 });

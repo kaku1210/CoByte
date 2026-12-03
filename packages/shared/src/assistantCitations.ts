@@ -8,8 +8,10 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-const CITATION_PROTOCOL = "cobyte-citation:";
-const LEGACY_CITATION_PROTOCOL = "t3-citation:";
+export const ASSISTANT_CITATION_PROTOCOL = "cobyte-citation";
+export const LEGACY_ASSISTANT_CITATION_PROTOCOL = "t3-citation";
+const CITATION_PROTOCOL = `${ASSISTANT_CITATION_PROTOCOL}:`;
+const LEGACY_CITATION_PROTOCOL = `${LEGACY_ASSISTANT_CITATION_PROTOCOL}:`;
 const CITATION_HREF_PREFIX = `${CITATION_PROTOCOL}//v1/`;
 const LEGACY_CITATION_HREF_PREFIX = `${LEGACY_CITATION_PROTOCOL}//v1/`;
 // Percent encoding needs up to nine characters per UTF-16 code unit; 1k covers keys and offsets.

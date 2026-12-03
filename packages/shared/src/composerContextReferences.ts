@@ -13,9 +13,11 @@ import {
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
 import { replaceThreadLinks, threadLinkCandidates } from "./threadLinks.ts";
 
-const CONTEXT_PROTOCOL = "cobyte-context:";
+export const COMPOSER_CONTEXT_PROTOCOL = "cobyte-context";
+export const LEGACY_COMPOSER_CONTEXT_PROTOCOL = "t3-context";
+const CONTEXT_PROTOCOL = `${COMPOSER_CONTEXT_PROTOCOL}:`;
 const COMPOSER_CONTEXT_HREF_PREFIX = `${CONTEXT_PROTOCOL}//v1/`;
-const LEGACY_COMPOSER_CONTEXT_HREF_PREFIX = "t3-context://v1/";
+const LEGACY_COMPOSER_CONTEXT_HREF_PREFIX = `${LEGACY_COMPOSER_CONTEXT_PROTOCOL}://v1/`;
 const CONTEXT_KIND_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
 const CONTEXT_ID_PATTERN = /^[a-z0-9_-]{1,128}$/i;
 const MAX_LINK_LABEL_LENGTH = 512;

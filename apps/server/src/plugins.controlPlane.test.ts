@@ -6,7 +6,13 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@cobyte/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  EnvironmentId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@cobyte/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -771,6 +777,51 @@ describe("CoByte AI Control Plane (OpenSpec cobyte-ai-control-plane)", () => {
             | undefined;
           expect(reloadContent?.activeRevision).toBeGreaterThanOrEqual(2);
         }).pipe(Effect.provide(mcpServices));
+      }),
+  );
+
+  it.effect(
+    "registers portable JSON config sync and Quick Local Update RPC methods on the plugin broker",
+    () =>
+      Effect.gen(function* () {
+        const env = makeTempEnv();
+        const kernel = yield* PluginKernel.makePluginKernel();
+        yield* makePluginControlPlane({
+          kernel,
+          ...env,
+          watchFiles: false,
+        });
+
+        const caller = { kind: "host-client" as const, sessionHash: "test-session" };
+        for (const method of [
+          "configSyncExportBundle",
+          "configSyncInspectBundle",
+          "quickLocalUpdateStatus",
+        ]) {
+          const readVerdict = yield* kernel.broker.authorize({
+            caller,
+            callerScopes: [AuthOrchestrationReadScope],
+            pluginId: "builtin.control-plane",
+            method,
+          });
+          expect(readVerdict.allowed).toBe(true);
+        }
+
+        const triggerReadOnly = yield* kernel.broker.authorize({
+          caller,
+          callerScopes: [AuthOrchestrationReadScope],
+          pluginId: "builtin.control-plane",
+          method: "quickLocalUpdateTrigger",
+        });
+        expect(triggerReadOnly.allowed).toBe(false);
+
+        const triggerOperate = yield* kernel.broker.authorize({
+          caller,
+          callerScopes: [AuthOrchestrationOperateScope],
+          pluginId: "builtin.control-plane",
+          method: "quickLocalUpdateTrigger",
+        });
+        expect(triggerOperate.allowed).toBe(true);
       }),
   );
 });

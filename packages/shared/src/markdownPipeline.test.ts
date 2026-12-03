@@ -955,3 +955,59 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
   expect(links(`[notes](${path}) and \`${path}\``)).toEqual([path]);
   expect(links(`\`\`\`\n${path}\n\`\`\``)).toEqual([]);
 });
+
+it("preserves current and legacy CoByte citation, context, and thread protocols through sanitization", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type HastNode = {
+    type: string;
+    tagName?: string;
+    properties?: { href?: unknown; src?: unknown };
+    children?: HastNode[];
+  };
+  const collect = (node: HastNode, tagName: "a" | "img"): Array<unknown> => [
+    ...(node.tagName === tagName
+      ? [tagName === "a" ? node.properties?.href : node.properties?.src]
+      : []),
+    ...(node.children ?? []).flatMap((child) => collect(child, tagName)),
+  ];
+  const citationHref =
+    "cobyte-citation://v1/env/thread/msg?text=hello&start=0&end=5&prefix=&suffix=";
+  const legacyCitationHref =
+    "t3-citation://v1/env/thread/msg?text=hello&start=0&end=5&prefix=&suffix=";
+  const contextHref = "cobyte-context://v1/preview-annotation/ann_1";
+  const legacyContextHref = "t3-context://v1/terminal/term_1";
+  const threadHref = "cobyte-thread://v2/env/thread";
+  const legacyThreadHref = "t3-thread://v2/env/thread";
+  const imageContextSrc = "cobyte-context://v1/image/img_1";
+  const legacyImageContextSrc = "t3-context://v1/image/img_2";
+  const tree = processor.runSync(
+    processor.parse(
+      [
+        `[Assistant quote](${citationHref})`,
+        `[Assistant quote](${legacyCitationHref})`,
+        `[Annotation](${contextHref})`,
+        `[Terminal](${legacyContextHref})`,
+        `[Thread](${threadHref})`,
+        `[Legacy thread](${legacyThreadHref})`,
+        `[Unsafe](javascript:alert(1))`,
+        `![Shot](${imageContextSrc})`,
+        `![Legacy shot](${legacyImageContextSrc})`,
+      ].join("\n\n"),
+    ),
+  ) as HastNode;
+
+  expect(collect(tree, "a")).toEqual([
+    citationHref,
+    legacyCitationHref,
+    contextHref,
+    legacyContextHref,
+    threadHref,
+    legacyThreadHref,
+    undefined,
+  ]);
+  expect(collect(tree, "img")).toEqual([imageContextSrc, legacyImageContextSrc]);
+});

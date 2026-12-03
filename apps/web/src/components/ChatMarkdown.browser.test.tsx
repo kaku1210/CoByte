@@ -1,5 +1,7 @@
 import { MISSING_FILE_ACCESS_MESSAGE } from "@cobyte/client-runtime/state/assets";
-import { EnvironmentId, ThreadId } from "@cobyte/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@cobyte/contracts";
+import { serializeAssistantCitation } from "@cobyte/shared/assistantCitations";
+import { formatComposerContextReference } from "@cobyte/shared/composerContextReferences";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -1245,5 +1247,68 @@ describe("ChatMarkdown host media", () => {
       expect(screen.container.textContent).toContain(MISSING_FILE_ACCESS_MESSAGE),
     );
     expect(screen.container.textContent).not.toContain("Retry video");
+  });
+});
+
+describe("ChatMarkdown assistant citations and context references", () => {
+  it("renders serialized cobyte-citation quotes and comments instead of raw link text", async () => {
+    setup();
+    const quoted = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("env:local"),
+      threadId: ThreadId.make("thread:1"),
+      messageId: MessageId.make("message:assistant-1"),
+      text: "highlight brightness is too high",
+      start: 10,
+      end: 42,
+      prefix: "The border ",
+      suffix: " compared to the demo.",
+      comment: "Please tone it down",
+    });
+
+    await using screen = await renderText(`${quoted}\n\nFollow-up question`, {
+      parseRawHtml: false,
+      lineBreaks: true,
+    });
+
+    expect(screen.container.textContent).not.toContain("Assistant quote");
+    expect(screen.container.textContent).toContain("highlight brightness is too high");
+    expect(screen.container.textContent).toContain("Please tone it down");
+    expect(screen.container.textContent).toContain("Follow-up question");
+    expect(screen.container.querySelector("mark")?.textContent).toBe(
+      "highlight brightness is too high",
+    );
+  });
+
+  it("preserves cobyte-context link and image references for renderContextReference", async () => {
+    setup();
+    const annotationRef = formatComposerContextReference({
+      kind: "preview-annotation",
+      contextId: "annotation_1" as never,
+      label: "Header crop",
+    });
+    const imageRef = formatComposerContextReference({
+      kind: "image",
+      contextId: "image_1" as never,
+      label: "screenshot.png",
+    });
+
+    await using screen = await renderText(`${annotationRef} ${imageRef}`, {
+      parseRawHtml: false,
+      lineBreaks: true,
+      renderContextReference: (reference) => (
+        <span data-context-ref={`${reference.kind}:${reference.contextId}`}>{reference.label}</span>
+      ),
+    });
+
+    expect(
+      [...screen.container.querySelectorAll("[data-context-ref]")].map((element) => [
+        element.getAttribute("data-context-ref"),
+        element.textContent,
+      ]),
+    ).toEqual([
+      ["preview-annotation:annotation_1", "Header crop"],
+      ["image:image_1", "screenshot.png"],
+    ]);
   });
 });
