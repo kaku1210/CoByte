@@ -17,7 +17,7 @@ import { AdvertisedEndpoint } from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from "./settings.ts";
 import type { EditorId } from "./editor.ts";
-import { KeybindingShortcut, type PreviewForwardedShortcut } from "./keybindings.ts";
+import type { PreviewForwardedShortcut } from "./keybindings.ts";
 
 import type {
   DesktopAppActivationRequest,
@@ -1124,22 +1124,6 @@ export const DesktopMediaReadSchema = Schema.Struct({
 });
 export type DesktopMediaRead = typeof DesktopMediaReadSchema.Type;
 
-/** `value` is the resolved locale from `prepare` and the transcript from `transcribe`. */
-export const DesktopAppleSpeechResultSchema = Schema.Union([
-  Schema.Struct({ ok: Schema.Literal(true), value: Schema.String }),
-  Schema.Struct({
-    ok: Schema.Literal(false),
-    code: Schema.Literals(["unavailable", "unsupported-locale", "failed"]),
-  }),
-]);
-export type DesktopAppleSpeechResult = typeof DesktopAppleSpeechResultSchema.Type;
-
-export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
-  locale: Schema.String.check(Schema.isMaxLength(64)),
-  // 16 kHz mono Float32 PCM, at most five minutes.
-  pcm: Schema.Uint8Array,
-});
-
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
@@ -1151,7 +1135,6 @@ export interface DesktopBridge {
   getRelayTelemetryEnabled: () => boolean | null;
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
-  restartAudioService?: () => Promise<boolean>;
   relaunchApp?: (reason?: string) => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
@@ -1293,88 +1276,13 @@ export interface DesktopBridge {
   preview: DesktopPreviewBridge;
   /** Bidirectional E2EE/PoP connector for remote CoByte hosts over `cobyte-relay`. */
   readonly relayConnector?: DesktopRelayBridge;
-  /** On-device dictation through macOS 26 SpeechAnalyzer; absent in older desktop builds. */
-  appleSpeech?: {
-    supportedLocales: () => Promise<readonly string[]>;
-    prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
-    transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
-  };
 }
 
 /** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */
 export const DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER = "__t3DesktopPreviewRecordingCapture";
 
-/**
- * Dictation for the annotation editor drawn inside a preview guest. The guest only shows
- * controls and forwards trusted user gestures; the renderer records, with its consent
- * checks, and publishes state back. `shortcuts` are the dictation chords in effect.
- */
-export const DesktopPreviewAnnotationVoiceConfigSchema = Schema.Struct({
-  sessionId: Schema.String.check(Schema.isMaxLength(64)),
-  shortcuts: Schema.Array(KeybindingShortcut).check(Schema.isMaxLength(16)),
-});
-export type DesktopPreviewAnnotationVoiceConfig =
-  typeof DesktopPreviewAnnotationVoiceConfigSchema.Type;
-
-export const DesktopPreviewAnnotationVoiceEventSchema = Schema.Struct({
-  sessionId: Schema.String.check(Schema.isMaxLength(64)),
-  text: Schema.String.check(Schema.isMaxLength(100_000)),
-  cursor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  selectionEnd: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  action: Schema.Literals([
-    "sync",
-    "start",
-    "stop",
-    "cancel",
-    "skip",
-    "settings",
-    "key",
-    "focus",
-    "blur",
-  ]),
-  keyboard: Schema.optional(
-    Schema.Struct({
-      type: Schema.Literals(["keydown", "keyup"]),
-      key: Schema.String.check(Schema.isMaxLength(32)),
-      code: Schema.String.check(Schema.isMaxLength(64)),
-      metaKey: Schema.Boolean,
-      ctrlKey: Schema.Boolean,
-      shiftKey: Schema.Boolean,
-      altKey: Schema.Boolean,
-      repeat: Schema.Boolean,
-    }),
-  ),
-});
-export type DesktopPreviewAnnotationVoiceEvent =
-  typeof DesktopPreviewAnnotationVoiceEventSchema.Type;
-
-export const DesktopPreviewAnnotationVoiceStateSchema = Schema.Struct({
-  tabId: DesktopPreviewTabIdSchema,
-  sessionId: Schema.String.check(Schema.isMaxLength(64)),
-  available: Schema.Boolean,
-  phase: Schema.Literals([
-    "idle",
-    "preparing",
-    "recording",
-    "transcribing",
-    "post-processing",
-    "error",
-  ]),
-  status: Schema.NullOr(Schema.String),
-  errorAction: Schema.NullOr(Schema.Literals(["retry", "settings"])),
-  preview: Schema.NullOr(Schema.String),
-  level: Schema.Number,
-  shortcutLabel: Schema.NullOr(Schema.String),
-  freezesEditor: Schema.Boolean,
-  blocksSubmission: Schema.Boolean,
-  draft: Schema.NullOr(Schema.Struct({ text: Schema.String, cursor: Schema.Int })),
-});
-export type DesktopPreviewAnnotationVoiceState =
-  typeof DesktopPreviewAnnotationVoiceStateSchema.Type;
-
 export const DesktopPreviewPickElementInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
-  voice: Schema.optional(DesktopPreviewAnnotationVoiceConfigSchema),
 });
 
 export interface DesktopPreviewBridge {
@@ -1433,17 +1341,8 @@ export interface DesktopPreviewBridge {
   }) => Promise<BrowserImportResult>;
   setAnnotationTheme: (theme: DesktopPreviewAnnotationTheme) => Promise<void>;
   setAnnotationSendEnabled: (tabId: string, enabled: boolean) => Promise<void>;
-  annotationVoice: {
-    onEvent: (
-      listener: (tabId: string, event: DesktopPreviewAnnotationVoiceEvent) => void,
-    ) => () => void;
-    update: (state: DesktopPreviewAnnotationVoiceState) => Promise<void>;
-  };
   /** Resolves with the annotation and attach/send intent, or null on cancellation. Rejects if activation fails. */
-  pickElement: (
-    tabId: string,
-    voice?: DesktopPreviewAnnotationVoiceConfig,
-  ) => Promise<PreviewAnnotationSubmissionResult | null>;
+  pickElement: (tabId: string) => Promise<PreviewAnnotationSubmissionResult | null>;
   cancelPickElement: (tabId: string) => Promise<void>;
   captureScreenshot: (
     tabId: string,

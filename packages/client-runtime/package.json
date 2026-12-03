@@ -187,10 +187,6 @@
       "types": "./src/providerSubProviders.ts",
       "default": "./src/providerSubProviders.ts"
     },
-    "./voice-input": {
-      "types": "./src/voice-input/index.ts",
-      "default": "./src/voice-input/index.ts"
-    },
     "./cobyteToolSummary": {
       "types": "./src/cobyteToolSummary.ts",
       "default": "./src/cobyteToolSummary.ts"

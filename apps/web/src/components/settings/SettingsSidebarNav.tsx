@@ -1,5 +1,5 @@
 import { useUiLanguage } from "../../i18n/useUiLanguage";
-import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react"; // cobyte-idea-sync:prune-t3-legacy
 import {
   ArchiveIcon,
   FlaskConicalIcon,
@@ -16,7 +16,6 @@ import {
   PanelsTopLeftIcon,
   KeyboardIcon,
   KeyRoundIcon,
-  MicIcon,
   NetworkIcon,
   PaletteIcon,
   SearchIcon,
@@ -77,7 +76,6 @@ const SETTINGS_SECTION_ICONS: Readonly<
 > = {
   "/settings/general": Settings2Icon,
   "/settings/diagnostics": WrenchIcon,
-  "/settings/voice": MicIcon,
   "/settings/appearance": PaletteIcon,
   "/settings/chat": MessageSquareTextIcon,
   "/settings/diffs": FileDiffIcon,
