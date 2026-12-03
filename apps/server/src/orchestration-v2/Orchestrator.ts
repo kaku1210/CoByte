@@ -14667,13 +14667,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedRun.rootNodeId === null ? {} : { nodeId: queuedRun.rootNodeId }),
       providerInstanceId: queuedRun.providerInstanceId,
       occurredAt: now,
-      payload: withoutGuestAttribution({
+      payload: {
         ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
         updatedAt: now,
-      }),
+      },
     });
     if (queuedTurnItem !== undefined && queuedTurnItem.type === "user_message") {
       yield* emitEvent({
@@ -14683,13 +14683,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(queuedRun.rootNodeId === null ? {} : { nodeId: queuedRun.rootNodeId }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: withoutGuestAttribution({
+        payload: {
           ...queuedTurnItem,
           text: command.text,
           ...editedAttachments,
           ...(command.context ? { context: command.context } : {}),
           updatedAt: now,
-        }),
+        },
       });
     }
     // Thread deletion only cleans files the thread still references.
@@ -18141,11 +18141,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
-          cancelUnsettledEffects = yield* dispatchMessage(
-            withoutGuestAttribution(initialMessage),
-            events,
-            effects,
-          );
+          cancelUnsettledEffects = yield* dispatchMessage(initialMessage, events, effects);
         }
         break;
       }

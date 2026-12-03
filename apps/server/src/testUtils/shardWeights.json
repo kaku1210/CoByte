@@ -20,7 +20,6 @@
   "src/cli/uninstall.test.ts": 0.5,
   "src/cli/update.test.ts": 1.7,
   "src/service/bootService.test.ts": 0.5,
-  "src/cloud/managedTunnelStartup.test.ts": 0.5,
   "src/service/selfUpdate.test.ts": 0.6,
   "src/codexModelOptions.test.ts": 0.6,
   "src/device/DeviceActions.test.ts": 0.7,

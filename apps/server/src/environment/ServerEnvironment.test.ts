@@ -14,13 +14,12 @@ import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as OtelEnvironment from "@cobyte/shared/otelEnvironment";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import {
-  PUBLISH_AGENT_ACTIVITY_SECRET,
-  RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-  RELAY_URL_SECRET,
-} from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
+
+const PUBLISH_AGENT_ACTIVITY_SECRET = "cloud-publish-agent-activity";
+const RELAY_ENVIRONMENT_CREDENTIAL_SECRET = "cloud-relay-environment-credential";
+const RELAY_URL_SECRET = "cloud-relay-url";
 
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
