@@ -967,11 +967,18 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
 
 const RUN_COMMAND_STEP_TYPE = 21;
 const GENERIC_STEP_TYPE = 132;
+const STEP_STATUS_PENDING = 1;
+const STEP_STATUS_RUNNING = 2;
 const STEP_STATUS_DONE = 3;
 const STEP_STATUS_CLEARED = 5;
 const STEP_STATUS_CANCELLED = 6;
 const STEP_STATUS_ERROR = 7;
 const MAX_RECONCILE_COMMAND_ROWS = 2_000;
+const MAX_ACTIVE_COMMAND_ROWS = 200;
+
+const decodeDaemonCommandArg = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ IsDaemon: Schema.optional(Schema.Boolean) })),
+);
 
 export interface AntigravityStepToolCall {
   readonly id: string | undefined;
@@ -1007,6 +1014,103 @@ export function decodeAntigravityStepToolCall(input: {
   return fromPayload === undefined ? undefined : decodeToolCallMessage(fromPayload);
 }
 
+async function scanAntigravityCommandSteps<A>(input: {
+  readonly profileDirectory: string;
+  readonly sessionId: string;
+  readonly statuses: ReadonlyArray<number>;
+  readonly limit: number;
+  readonly fallback: A;
+  readonly visit: (
+    rows: Iterable<{
+      readonly stepType: number;
+      readonly status: number;
+      readonly toolCall: AntigravityStepToolCall;
+    }>,
+  ) => A;
+}): Promise<A> {
+  const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+  if (profileRoot === undefined) return input.fallback;
+  const databasePath = (
+    await antigravityManagedPath(
+      profileRoot,
+      ["antigravity-acp", "conversations", `${input.sessionId}.db`],
+      "file",
+    )
+  )?.path;
+  if (databasePath === undefined) return input.fallback;
+  const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+  try {
+    database.exec("PRAGMA busy_timeout = 100");
+    const hasSteps =
+      database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
+        .get() !== undefined;
+    if (!hasSteps) return input.fallback;
+    const columns = new Set(
+      database
+        .prepare("PRAGMA table_info(steps)")
+        .all()
+        .flatMap((row) =>
+          row !== null && typeof row === "object" && "name" in row && typeof row.name === "string"
+            ? [row.name]
+            : [],
+        ),
+    );
+    if (!columns.has("status") || !columns.has("step_type")) return input.fallback;
+    const hasMetadata = columns.has("metadata");
+    const hasPayload = columns.has("step_payload");
+    if (!hasMetadata && !hasPayload) return input.fallback;
+    const selectColumns = [
+      "step_type AS type",
+      "status",
+      hasMetadata
+        ? "CASE WHEN length(metadata) <= ? THEN metadata END AS metadata"
+        : "NULL AS metadata",
+      hasPayload
+        ? "CASE WHEN length(step_payload) <= ? THEN step_payload END AS step_payload"
+        : "NULL AS step_payload",
+    ].join(", ");
+    const bindArgs: Array<number> = [];
+    if (hasMetadata) bindArgs.push(MAX_STEP_BYTES);
+    if (hasPayload) bindArgs.push(MAX_STEP_BYTES);
+    bindArgs.push(RUN_COMMAND_STEP_TYPE, GENERIC_STEP_TYPE, ...input.statuses, input.limit);
+    const statusPlaceholders = input.statuses.map(() => "?").join(", ");
+    const rawRows = database
+      .prepare(
+        `SELECT ${selectColumns}
+         FROM steps
+         WHERE step_type IN (?, ?) AND status IN (${statusPlaceholders})
+         ORDER BY idx DESC
+         LIMIT ?`,
+      )
+      .iterate(...bindArgs);
+    function* decodedRows() {
+      for (const row of rawRows) {
+        if (row === null || typeof row !== "object") continue;
+        const stepType = "type" in row ? Number(row.type) : 0;
+        const status = "status" in row ? Number(row.status) : 0;
+        const metadata =
+          "metadata" in row && row.metadata instanceof Uint8Array ? row.metadata : undefined;
+        const payload =
+          "step_payload" in row && row.step_payload instanceof Uint8Array
+            ? row.step_payload
+            : undefined;
+        const toolCall = decodeAntigravityStepToolCall({ metadata, payload });
+        if (
+          toolCall?.id === undefined ||
+          (stepType === GENERIC_STEP_TYPE && toolCall.name !== "run_command")
+        ) {
+          continue;
+        }
+        yield { stepType, status, toolCall };
+      }
+    }
+    return input.visit(decodedRows());
+  } finally {
+    database.close();
+  }
+}
+
 /**
  * Checks native `steps` records for running command tool calls whose terminal ACP update or wake
  * was dropped. Returns only tool calls proven terminal in this session's unlinked SQLite log;
@@ -1024,110 +1128,38 @@ export const readAntigravityFinishedCommands = Effect.fn("readAntigravityFinishe
         readonly status: "completed" | "failed";
       }>;
     }
-    const read = async (): Promise<
-      ReadonlyArray<{
-        readonly toolCallId: string;
-        readonly status: "completed" | "failed";
-      }>
-    > => {
-      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
-      if (profileRoot === undefined) return [];
-      const databasePath = (
-        await antigravityManagedPath(
-          profileRoot,
-          ["antigravity-acp", "conversations", `${input.sessionId}.db`],
-          "file",
-        )
-      )?.path;
-      if (databasePath === undefined) return [];
-      const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
-      try {
-        database.exec("PRAGMA busy_timeout = 100");
-        const hasSteps =
-          database
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
-            .get() !== undefined;
-        if (!hasSteps) return [];
-        const columns = new Set(
-          database
-            .prepare("PRAGMA table_info(steps)")
-            .all()
-            .flatMap((row) =>
-              row !== null &&
-              typeof row === "object" &&
-              "name" in row &&
-              typeof row.name === "string"
-                ? [row.name]
-                : [],
-            ),
-        );
-        if (!columns.has("status") || !columns.has("step_type")) return [];
-        const hasMetadata = columns.has("metadata");
-        const hasPayload = columns.has("step_payload");
-        if (!hasMetadata && !hasPayload) return [];
-        const selectColumns = [
-          "step_type AS type",
-          "status",
-          hasMetadata
-            ? "CASE WHEN length(metadata) <= ? THEN metadata END AS metadata"
-            : "NULL AS metadata",
-          hasPayload
-            ? "CASE WHEN length(step_payload) <= ? THEN step_payload END AS step_payload"
-            : "NULL AS step_payload",
-        ].join(", ");
-        const bindArgs: Array<number> = [];
-        if (hasMetadata) bindArgs.push(MAX_STEP_BYTES);
-        if (hasPayload) bindArgs.push(MAX_STEP_BYTES);
-        bindArgs.push(
-          RUN_COMMAND_STEP_TYPE,
-          GENERIC_STEP_TYPE,
-          STEP_STATUS_DONE,
-          STEP_STATUS_CLEARED,
-          STEP_STATUS_CANCELLED,
-          STEP_STATUS_ERROR,
-          MAX_RECONCILE_COMMAND_ROWS,
-        );
-        const wanted = new Set(input.toolCallIds);
-        const resolved = new Map<string, "completed" | "failed">();
-        const rows = database
-          .prepare(
-            `SELECT ${selectColumns}
-             FROM steps
-             WHERE step_type IN (?, ?) AND status IN (?, ?, ?, ?)
-             ORDER BY idx DESC
-             LIMIT ?`,
-          )
-          .iterate(...bindArgs);
-        for (const row of rows) {
-          if (row === null || typeof row !== "object") continue;
-          const stepType = "type" in row ? Number(row.type) : 0;
-          const status = "status" in row ? Number(row.status) : 0;
-          const metadata =
-            "metadata" in row && row.metadata instanceof Uint8Array ? row.metadata : undefined;
-          const payload =
-            "step_payload" in row && row.step_payload instanceof Uint8Array
-              ? row.step_payload
-              : undefined;
-          const toolCall = decodeAntigravityStepToolCall({ metadata, payload });
-          if (
-            toolCall?.id === undefined ||
-            (stepType === GENERIC_STEP_TYPE && toolCall.name !== "run_command") ||
-            !wanted.has(toolCall.id) ||
-            resolved.has(toolCall.id)
-          ) {
-            continue;
+    const wanted = new Set(input.toolCallIds);
+    const read = () =>
+      scanAntigravityCommandSteps({
+        profileDirectory: input.profileDirectory,
+        sessionId: input.sessionId,
+        statuses: [STEP_STATUS_DONE, STEP_STATUS_CLEARED, STEP_STATUS_CANCELLED, STEP_STATUS_ERROR],
+        limit: MAX_RECONCILE_COMMAND_ROWS,
+        fallback: [] as ReadonlyArray<{
+          readonly toolCallId: string;
+          readonly status: "completed" | "failed";
+        }>,
+        visit: (rows) => {
+          const resolved = new Map<string, "completed" | "failed">();
+          for (const { status, toolCall } of rows) {
+            if (
+              toolCall.id === undefined ||
+              !wanted.has(toolCall.id) ||
+              resolved.has(toolCall.id)
+            ) {
+              continue;
+            }
+            resolved.set(
+              toolCall.id,
+              status === STEP_STATUS_DONE || status === STEP_STATUS_CLEARED
+                ? "completed"
+                : "failed",
+            );
+            if (resolved.size === wanted.size) break;
           }
-          resolved.set(
-            toolCall.id,
-            status === STEP_STATUS_DONE || status === STEP_STATUS_CLEARED ? "completed" : "failed",
-          );
-          if (resolved.size === wanted.size) break;
-        }
-        return [...resolved.entries()].map(([toolCallId, status]) => ({ toolCallId, status }));
-      } finally {
-        database.close();
-      }
-    };
+          return [...resolved.entries()].map(([toolCallId, status]) => ({ toolCallId, status }));
+        },
+      });
     return yield* Effect.tryPromise({
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
@@ -1139,5 +1171,47 @@ export const readAntigravityFinishedCommands = Effect.fn("readAntigravityFinishe
         }> => [],
       ),
     );
+  },
+);
+
+/**
+ * Checks whether any tracked non-daemon command tool call is still proven `PENDING` or `RUNNING`
+ * in this session's unlinked native SQLite log so long silent commands stay held past the
+ * default silence timeout. Fails closed (`false`) when records are missing or unreadable.
+ */
+export const readAntigravityActiveCommands = Effect.fn("readAntigravityActiveCommands")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly sessionId: string;
+    readonly toolCallIds: ReadonlyArray<string>;
+  }) {
+    if (!NATIVE_ID.test(input.sessionId) || input.toolCallIds.length === 0) {
+      return false;
+    }
+    const wanted = new Set(input.toolCallIds);
+    const read = () =>
+      scanAntigravityCommandSteps({
+        profileDirectory: input.profileDirectory,
+        sessionId: input.sessionId,
+        statuses: [STEP_STATUS_PENDING, STEP_STATUS_RUNNING],
+        limit: MAX_ACTIVE_COMMAND_ROWS,
+        fallback: false,
+        visit: (rows) => {
+          for (const { toolCall } of rows) {
+            if (toolCall.id === undefined || !wanted.has(toolCall.id)) continue;
+            const isDaemon =
+              toolCall.argumentsJson !== undefined &&
+              Option.getOrUndefined(decodeDaemonCommandArg(toolCall.argumentsJson))?.IsDaemon ===
+                true;
+            if (isDaemon) continue;
+            return true;
+          }
+          return false;
+        },
+      });
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => false));
   },
 );
