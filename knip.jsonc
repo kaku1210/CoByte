@@ -23,10 +23,6 @@
       // Loaded by the sandbox HTML and by the offline shell build plugin, respectively.
       "entry": ["public/module-frame.js", "offline-worker.js"],
     },
-    "evals": {
-      // The grader loads these answers by path, as the server loads a definitions file.
-      "entry": ["workflow-authoring/fixtures/*.ts"],
-    },
     "scripts": {
       // Knip loads its preprocessor through a CLI option; native verification and
       // worktree setup (from cobyte.json) run directly. release-desktop.yml bundles the

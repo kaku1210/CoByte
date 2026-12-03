@@ -87,8 +87,7 @@ import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
-import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
-import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
+// cobyte-idea-sync:prune-t3-legacy -- retired WorkflowToolkit
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -297,15 +296,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
-  // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit
+  // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit & WorkflowToolkit
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
-      workflows: settings.workflowsEnabled,
     })),
     Effect.orElseSucceed(() => ({
       linkedEnvironments: false,
-      workflows: false,
     })),
   );
   // end-cobyte-idea-sync:prune-t3-legacy
@@ -381,8 +378,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const asked = withModeLimit(withSenderThread(invocation, request), request);
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit
-    const { linkedEnvironments, workflows } = yield* settingsFlags;
+    // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit & WorkflowToolkit
+    const { linkedEnvironments } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
@@ -392,7 +389,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     return {
       ...limited,
       linkedEnvironments,
-      workflows,
       origin,
       ...(forge === undefined ? {} : { forge }),
     };
@@ -1393,7 +1389,7 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 ).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
-const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
+// cobyte-idea-sync:prune-t3-legacy -- retired WorkflowToolkit
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
@@ -1467,7 +1463,7 @@ export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
-  layerWorkflowToolkit,
+  // cobyte-idea-sync:prune-t3-legacy -- retired WorkflowToolkit
   layerAttachmentToolkit,
   layerProjectRegistration,
   // cobyte-idea-sync:prune-t3-legacy -- retired layerFeedbackToolkit
@@ -1674,14 +1670,7 @@ export const layerMilestoneEvents = Layer.effectDiscard(
     for (const options of events.threads) {
       yield* McpServer.registerEvent({ ...options, annotations });
     }
-    // Listed only while Labs → Workflows is on, since no run can reach them otherwise.
-    const workflowAnnotations = Context.make(
-      McpSchema.EnabledWhen,
-      McpInvocationContext.hiddenUnlessWorkflowEvents,
-    );
-    for (const options of events.workflows) {
-      yield* McpServer.registerEvent({ ...options, annotations: workflowAnnotations });
-    }
+    // cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge milestone events
   }),
 ).pipe(
   Layer.provide(McpServer.layerEventWebhooks({ principal: webhookPrincipal })),
