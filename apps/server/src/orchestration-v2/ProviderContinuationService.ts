@@ -209,6 +209,7 @@ export const layer = Layer.effectDiscard(
             (run) =>
               run.id !== sourceRun.id &&
               run.ordinal > sourceRun.ordinal &&
+              run.status !== "queued" &&
               run.status !== "cancelled" &&
               run.status !== "rolled_back",
           );
