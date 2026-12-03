@@ -100,6 +100,8 @@ describe("DesktopUpdates", () => {
           yield* settings.setUpdateCenter({
             checkingEnabled: false,
             quickUpdateEnabled: false,
+            autoInstallQuickUpdate: false,
+            allowRemoteQuickUpdate: false,
             sourcePath: null,
           });
           yield* updates.configure;
@@ -109,6 +111,8 @@ describe("DesktopUpdates", () => {
           yield* settings.setUpdateCenter({
             checkingEnabled: true,
             quickUpdateEnabled: false,
+            autoInstallQuickUpdate: false,
+            allowRemoteQuickUpdate: false,
             sourcePath: null,
           });
           yield* updates.check("manual");

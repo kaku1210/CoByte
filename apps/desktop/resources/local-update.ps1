@@ -3,14 +3,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$RequestPath,
-    # No window or dialogs, for tests.
-    [switch]$Quiet
+    # No window or dialogs, for tests (skips relaunch).
+    [switch]$Quiet,
+    # Unattended remote/auto update: no blocking dialogs or window, logs to update.log, still relaunches CoByte.
+    [switch]$Unattended
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $logPath = Join-Path (Split-Path -Parent $RequestPath) 'update.log'
 $installRoot = $request.installDirectory.TrimEnd('\') + '\'
+$noUi = $Quiet -or $Unattended
 $form = $null
 $status = $null
 
@@ -44,11 +47,11 @@ function Get-InstalledProcesses {
 
 function Show-Message([string]$Text, [string]$Title, [string]$Icon) {
     Write-UpdateLog $Text
-    if ($Quiet) { return }
+    if ($noUi) { return }
     [Windows.Forms.MessageBox]::Show($script:form, $Text, $Title, 'OK', $Icon) | Out-Null
 }
 
-if (-not $Quiet) {
+if (-not $noUi) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()

@@ -1130,6 +1130,70 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           });
           expect(resolvedImport.request.status).toBe("approved");
 
+          // 5c. Quick Local Update bridge status (read-only) + approval-gated install.
+          const bridgeStatusPath = NodePath.join(env.stateDir, "quick-local-update-status.json");
+          const bridgeRequestPath = NodePath.join(env.stateDir, "quick-local-update-request.json");
+          NodeFS.writeFileSync(
+            bridgeStatusPath,
+            JSON.stringify({
+              schemaVersion: 1,
+              pid: process.pid,
+              supported: true,
+              localAllowed: true,
+              checkingEnabled: true,
+              quickUpdateEnabled: true,
+              autoInstallQuickUpdate: false,
+              allowRemoteQuickUpdate: true,
+              sourcePath: env.rootDir,
+              installedVersion: "0.1.0-plus.20261203.3",
+              installing: false,
+              local: {
+                status: "available",
+                current: "0.1.0-plus.20261203.3",
+                latest: "0.1.0-plus.20261203.4",
+                message: "Local package ready.",
+                url: null,
+                checkedAt: "2026-12-03T06:00:00.000Z",
+                majorUpdate: false,
+              },
+              lastResult: null,
+              updatedAt: "2026-12-03T06:00:00.000Z",
+            }),
+            "utf8",
+          );
+          const qluRead = yield* callAs(readOnlyScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: { operation: "status" },
+          });
+          expect(qluRead.isError).toBeFalsy();
+          const qluSubagent = yield* callAs(subagentScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: { operation: "install" },
+          });
+          expect(qluSubagent.isError).toBe(true);
+          const qluInstall = yield* callAs(mainScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: { operation: "install", targetVersion: "0.1.0-plus.20261203.4" },
+          });
+          expect(qluInstall.isError).toBeFalsy();
+          const qluApproval = qluInstall.structuredContent as {
+            readonly status: string;
+            readonly approval?: {
+              readonly requestId: string;
+              readonly summary: string;
+              readonly reasons: ReadonlyArray<string>;
+            };
+          };
+          expect(qluApproval.status).toBe("approval_required");
+          expect(qluApproval.approval?.reasons).toContain("restarts-cobyte-desktop");
+          const qluResolved = yield* cp.resolveApproval({
+            requestId: qluApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "human-1" },
+          });
+          expect(qluResolved.request.status).toBe("approved");
+          expect(NodeFS.existsSync(bridgeRequestPath)).toBe(true);
+
           // 6. Audit chain remains intact across all operations.
           const audit = cp.approvals.verifyAuditChain();
           expect(audit.state).toBe("verified");

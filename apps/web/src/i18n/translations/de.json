@@ -13788,5 +13788,20 @@
       "v": "v"
     }
   ],
-  "1f618d5018f97b81": "Konfiguration importieren & exportieren"
+  "1f618d5018f97b81": "Konfiguration importieren & exportieren",
+  "0747eb02b1d3177f": "Lokales Schnellupdate (Remote)",
+  "179824b4aec6d496": "Prüft und startet unbeaufsichtigte lokale Schnellupdates auf verbundenen Windows-Remote-Rechnern mit aktivierter Freigabe.",
+  "7c29dbfc9ad21b79": "Auto-Install aktiv",
+  "6000065dab7815ee": "Status prüfen",
+  "fd2aa84d8250289d": "Aktualisieren & neu starten",
+  "33b24a4e81eb673b": [
+    "Bereites Paket: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Remote-Auslösung auf diesem Gerät deaktiviert.",
+  "163070bd02bfc81c": "Desktop-Client-Bridge ist offline oder nutzt eine ältere Version."
 }

@@ -1,7 +1,10 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Read bridge status JSON inside Vitest expect.poll without a manual Effect runtime.
+import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -15,7 +18,10 @@ import {
   DesktopBuildInfo,
   DesktopLocalPackageInfo,
   LOCAL_PACKAGE_INFO_FILE,
+  QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE,
+  QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE,
   type DesktopUpdateCenterState,
+  type QuickLocalUpdateBridgeStatus,
 } from "@cobyte/contracts";
 import * as Electron from "electron";
 import * as DesktopAssets from "../app/DesktopAssets.ts";
@@ -25,7 +31,7 @@ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
-import { make } from "./DesktopUpdateCenter.ts";
+import { LocalUpdateCoordinatorLauncher, make } from "./DesktopUpdateCenter.ts";
 
 vi.mock("electron", () => ({ net: { fetch: vi.fn() }, app: {} }));
 const encodePackageInfo = Schema.encodeEffect(
@@ -506,4 +512,248 @@ it.live("compares the checkout again as soon as a commit lands", () =>
     yield* Deferred.await(rechecked);
     yield* center.configure({ checkingEnabled: false });
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);
+
+it.effect(
+  "auto-installs a newly available local build after the grace delay without blocking dialogs",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-auto-install-root-" });
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-auto-install-repo-" });
+      yield* (yield* spawner.spawn(ChildProcess.make("git", ["init", "-q", repo]))).exitCode;
+      yield* fs.writeFileString(`${root}/local-update.ps1`, "# stub");
+      const build = buildInfo("develop");
+      yield* fs.writeFileString(
+        `${root}/package.json`,
+        yield* encodePackageInfo({ cobyteBuildInfo: build }),
+      );
+
+      const target = { ...build, artifactVersion: "0.1.7-plus.20261109.9" };
+      const installer = `CoByte-${target.artifactVersion}-x64.exe`;
+      yield* fs.makeDirectory(`${repo}/release`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/release/${installer}`, "installer-bytes");
+      yield* fs.writeFileString(
+        `${repo}/release/${LOCAL_PACKAGE_INFO_FILE}`,
+        yield* encodeLocalPackage({
+          version: target.artifactVersion,
+          installer,
+          buildInfo: target,
+        }),
+      );
+
+      using _fetch = githubPages({});
+      const launchedDeferred = yield* Deferred.make<{
+        readonly script: string;
+        readonly requestPath: string;
+        readonly unattended?: boolean | undefined;
+      }>();
+      const quitDeferred = yield* Deferred.make<void>();
+      let launchedCount = 0;
+      let dialogCalls = 0;
+
+      const environment = DesktopEnvironment.layer({
+        dirname: root,
+        homeDirectory: root,
+        platform: "win32",
+        processArch: "x64",
+        appVersion: build.artifactVersion,
+        appPath: root,
+        isPackaged: true,
+        resourcesPath: root,
+        runningUnderArm64Translation: false,
+      }).pipe(Layer.provide(DesktopConfig.layerTest({ COBYTE_HOME: root })));
+
+      const center = yield* make.pipe(
+        Effect.provideService(LocalUpdateCoordinatorLauncher, (input) =>
+          Effect.gen(function* () {
+            launchedCount += 1;
+            yield* Deferred.succeed(launchedDeferred, input);
+          }),
+        ),
+        Effect.provide(
+          Layer.mergeAll(
+            DesktopAppSettings.layerTest(),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              create: () => Effect.die("unexpected"),
+              main: Effect.succeedNone,
+              currentMainOrFirst: Effect.succeedNone,
+              focusedMainOrFirst: Effect.succeedNone,
+              setMain: () => Effect.void,
+              clearMain: () => Effect.void,
+              prepareReveal: () => Effect.die("unexpected"),
+              reveal: () => Effect.void,
+              sendAll: () => Effect.void,
+              destroyAll: Effect.void,
+              syncAllAppearance: () => Effect.void,
+            }),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              ...ElectronApp.make,
+              quit: Deferred.succeed(quitDeferred, undefined).pipe(Effect.asVoid),
+            }),
+            Layer.succeed(ElectronDialog.ElectronDialog, {
+              ...ElectronDialog.make,
+              pickFolder: () => Effect.succeedSome(repo),
+              showMessageBox: () =>
+                Effect.sync(() => {
+                  dialogCalls += 1;
+                  return { response: 0, checkboxChecked: false };
+                }),
+            }),
+            DesktopAssets.layer,
+          ).pipe(Layer.provideMerge(environment)),
+        ),
+      );
+
+      yield* center.configure({ quickUpdateEnabled: true, autoInstallQuickUpdate: true });
+      yield* center.check;
+      assert.equal((yield* center.getState).autoInstallPending?.version, target.artifactVersion);
+      assert.equal(launchedCount, 0);
+
+      yield* TestClock.adjust("10 seconds");
+      const launched = yield* Deferred.await(launchedDeferred);
+      yield* Deferred.await(quitDeferred);
+      assert.equal(launchedCount, 1);
+      assert.isTrue(launched.unattended === true);
+      assert.equal(dialogCalls, 0);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);
+
+it.live(
+  "enforces allowRemoteQuickUpdate opt-in and launches unattended install on remote bridge request",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-remote-qlu-root-" });
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-remote-qlu-repo-" });
+      yield* (yield* spawner.spawn(ChildProcess.make("git", ["init", "-q", repo]))).exitCode;
+      yield* fs.writeFileString(`${root}/local-update.ps1`, "# stub");
+      const build = buildInfo("develop");
+      yield* fs.writeFileString(
+        `${root}/package.json`,
+        yield* encodePackageInfo({ cobyteBuildInfo: build }),
+      );
+
+      const target = { ...build, artifactVersion: "0.1.7-plus.20261109.10" };
+      const installer = `CoByte-${target.artifactVersion}-x64.exe`;
+      yield* fs.makeDirectory(`${repo}/release`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/release/${installer}`, "installer-bytes");
+      yield* fs.writeFileString(
+        `${repo}/release/${LOCAL_PACKAGE_INFO_FILE}`,
+        yield* encodeLocalPackage({
+          version: target.artifactVersion,
+          installer,
+          buildInfo: target,
+        }),
+      );
+
+      using _fetch = githubPages({});
+      const launchedDeferred = yield* Deferred.make<{
+        readonly unattended?: boolean | undefined;
+      }>();
+      const quitDeferred = yield* Deferred.make<void>();
+      let quitCount = 0;
+
+      const environment = DesktopEnvironment.layer({
+        dirname: root,
+        homeDirectory: root,
+        platform: "win32",
+        processArch: "x64",
+        appVersion: build.artifactVersion,
+        appPath: root,
+        isPackaged: true,
+        resourcesPath: root,
+        runningUnderArm64Translation: false,
+      }).pipe(Layer.provide(DesktopConfig.layerTest({ COBYTE_HOME: root })));
+
+      const envSvc = yield* DesktopEnvironment.DesktopEnvironment.pipe(Effect.provide(environment));
+      const statusPath = `${envSvc.stateDir}/${QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE}`;
+      const requestPath = `${envSvc.stateDir}/${QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE}`;
+
+      const center = yield* make.pipe(
+        Effect.provideService(LocalUpdateCoordinatorLauncher, (input) =>
+          Deferred.succeed(launchedDeferred, { unattended: input.unattended }).pipe(Effect.asVoid),
+        ),
+        Effect.provide(
+          Layer.mergeAll(
+            DesktopAppSettings.layerTest(),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              create: () => Effect.die("unexpected"),
+              main: Effect.succeedNone,
+              currentMainOrFirst: Effect.succeedNone,
+              focusedMainOrFirst: Effect.succeedNone,
+              setMain: () => Effect.void,
+              clearMain: () => Effect.void,
+              prepareReveal: () => Effect.die("unexpected"),
+              reveal: () => Effect.void,
+              sendAll: () => Effect.void,
+              destroyAll: Effect.void,
+              syncAllAppearance: () => Effect.void,
+            }),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              ...ElectronApp.make,
+              quit: Effect.gen(function* () {
+                quitCount += 1;
+                yield* Deferred.succeed(quitDeferred, undefined);
+              }),
+            }),
+            Layer.succeed(ElectronDialog.ElectronDialog, {
+              ...ElectronDialog.make,
+              pickFolder: () => Effect.succeedSome(repo),
+            }),
+            DesktopAssets.layer,
+          ).pipe(Layer.provideMerge(environment)),
+        ),
+      );
+
+      // 1. Remote install is rejected while allowRemoteQuickUpdate is false.
+      yield* center.configure({ quickUpdateEnabled: true, allowRemoteQuickUpdate: false });
+      yield* fs.writeFileString(
+        requestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          requestId: "req-denied-1",
+          action: "install",
+          requestedAt: DateTime.formatIso(yield* DateTime.now),
+          requestedBy: "remote:test",
+        }),
+      );
+      yield* Effect.promise(() =>
+        expect
+          .poll(() => {
+            if (!NodeFS.existsSync(statusPath)) return null;
+            try {
+              const parsed = JSON.parse(
+                NodeFS.readFileSync(statusPath, "utf8"),
+              ) as QuickLocalUpdateBridgeStatus;
+              return parsed.lastResult?.requestId === "req-denied-1"
+                ? parsed.lastResult.status
+                : null;
+            } catch {
+              return null;
+            }
+          })
+          .toBe("rejected"),
+      );
+
+      // 2. Enabling allowRemoteQuickUpdate allows remote install without dialog.
+      yield* center.configure({ allowRemoteQuickUpdate: true });
+      yield* fs.writeFileString(
+        requestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          requestId: "req-allow-2",
+          action: "install",
+          requestedAt: DateTime.formatIso(yield* DateTime.now),
+          requestedBy: "remote:test",
+          targetVersion: target.artifactVersion,
+        }),
+      );
+      const launch = yield* Deferred.await(launchedDeferred);
+      yield* Deferred.await(quitDeferred);
+      assert.isTrue(launch.unattended === true);
+      assert.equal(quitCount, 1);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
 );

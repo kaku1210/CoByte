@@ -40,6 +40,7 @@ import type { LegacyImportCategory, LegacySourceBrand } from "@cobyte/plugin-sdk
 import type { ProviderMappingDecision } from "@cobyte/shared/portableConfigSync";
 import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
 import * as PortableConfigSyncService from "./PortableConfigSyncService.ts";
+import * as QuickLocalUpdateBridge from "./QuickLocalUpdateBridge.ts";
 import type {
   ControlPlaneApprovalRequest,
   HostApprovalMutation,
@@ -799,6 +800,30 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         return retentionSweep ? { ...report, retentionSweep } : report;
       }
 
+      if (action === "quick_local_update") {
+        const result = yield* QuickLocalUpdateBridge.triggerQuickLocalUpdate(
+          controlPlane.stateDir,
+          {
+            action: "install",
+            requestedBy: actorId,
+            targetVersion:
+              typeof mutation.payload.targetVersion === "string"
+                ? mutation.payload.targetVersion
+                : undefined,
+          },
+        );
+        yield* controlPlane.approvals.recordAudit({
+          event: "host_system_action_applied",
+          requestId: request.requestId,
+          actorId,
+          action,
+          updateRequestId: result.requestId,
+          state: result.state,
+          targetVersion: result.targetVersion,
+        });
+        return result;
+      }
+
       if (action === "database_reclaim") {
         if (!deps.databaseStorage) {
           return yield* new ControlPlaneError({
@@ -1210,6 +1235,12 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               action: "open_editor",
               risk: "low-risk",
               description: "Open a local path in an installed desktop editor or file manager.",
+            },
+            {
+              action: "quick_local_update",
+              risk: "conditional",
+              description:
+                "Inspect or trigger unattended Quick Local Update on a packaged Windows desktop host (status=read-only, check=low-risk, install=high-risk requiring human approval and desktop opt-in).",
             },
             {
               action: "storage_cleanup",
@@ -2238,6 +2269,10 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           )
         : { available: false as const };
 
+      const quickLocalUpdate = yield* QuickLocalUpdateBridge.getQuickLocalUpdateStatus(
+        controlPlane.stateDir,
+      );
+
       return {
         status: "ok",
         applied: false,
@@ -2249,8 +2284,32 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           externalTunnel,
           externalLauncher,
           terminalManager: { available: deps.terminalManager !== undefined },
+          quickLocalUpdate,
         },
       } satisfies HostControlOutcome;
+    }
+
+    if (input.action === "quick_local_update") {
+      const payload = input.payload ?? {};
+      const operation =
+        payload.operation === "status" ||
+        payload.operation === "check" ||
+        payload.operation === "install"
+          ? payload.operation
+          : "status";
+
+      if (operation === "status") {
+        const data = yield* QuickLocalUpdateBridge.getQuickLocalUpdateStatus(controlPlane.stateDir);
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
+      }
+
+      if (operation === "check") {
+        const data = yield* QuickLocalUpdateBridge.triggerQuickLocalUpdate(controlPlane.stateDir, {
+          action: "check",
+          requestedBy: actorToLabel(input.actor),
+        });
+        return { status: "applied", applied: true, data } satisfies HostControlOutcome;
+      }
     }
 
     if (input.action === "open_editor") {
@@ -2343,6 +2402,50 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       }
       const decoded = yield* decodeOrFail(decodeTerminalWrite, payload, "TerminalWriteInput");
       summary = `Write command input to host terminal "${decoded.terminalId}"`;
+    } else if (action === "quick_local_update") {
+      const current = yield* QuickLocalUpdateBridge.getQuickLocalUpdateStatus(
+        controlPlane.stateDir,
+      );
+      if (!current.bridge || !current.desktopRunning) {
+        return yield* new ControlPlaneError({
+          code: "service_unavailable",
+          message:
+            "The CoByte desktop client is not running with Quick Local Update bridge support on this host.",
+        });
+      }
+      if (!current.bridge.quickUpdateEnabled) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message: "Quick Local Update is disabled in Desktop Settings on this machine.",
+        });
+      }
+      if (!current.bridge.allowRemoteQuickUpdate) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message:
+            'Remote Quick Local Update is disabled on this machine. Enable "Allow remote Quick Local Update" in Settings -> About first.',
+        });
+      }
+      if (current.bridge.local.status !== "available" || !current.bridge.local.latest) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message:
+            current.bridge.local.message ??
+            `No installable local package is ready (status: ${current.bridge.local.status}).`,
+        });
+      }
+      const requestedTarget =
+        typeof payload.targetVersion === "string" && payload.targetVersion.trim().length > 0
+          ? payload.targetVersion.trim()
+          : current.bridge.local.latest;
+      if (requestedTarget !== current.bridge.local.latest) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message: `Available local package version is ${current.bridge.local.latest}, not requested ${requestedTarget}.`,
+        });
+      }
+      reasons.push("restarts-cobyte-desktop");
+      summary = `Install Quick Local Update ${current.bridge.installedVersion} -> ${requestedTarget} (quits, installs silently, and relaunches CoByte)`;
     } else if (action === "terminal_close") {
       if (!deps.terminalManager) {
         return yield* new ControlPlaneError({

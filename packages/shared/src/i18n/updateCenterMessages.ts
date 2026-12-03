@@ -14,6 +14,20 @@ export const updateCenterMessages = {
   "updates.choose": ["Choose source folder", "选择源码仓库"],
   "updates.change": ["Change source folder", "更换源码仓库"],
   "updates.pathMissing": ["No source folder selected", "尚未选择源码仓库"],
+  "updates.autoInstallQuick": ["Auto-install quick local updates", "自动安装本地快捷更新"],
+  "updates.autoInstallQuickDescription": [
+    "Automatically quit, install silently, and relaunch CoByte 10 seconds after a newer local package is detected (skips confirmation popup).",
+    "检测到新的本地安装包后，等待 10 秒自动退出、静默覆盖安装并重新打开 CoByte（跳过本机确认弹窗）。",
+  ],
+  "updates.autoInstallPending": [
+    "Auto-installing the new local build shortly. Turn off Auto-install to cancel.",
+    "即将自动安装新版本本地包，关闭「自动安装本地快捷更新」可取消。",
+  ],
+  "updates.allowRemoteQuick": ["Allow remote quick local update", "允许远程触发快捷更新"],
+  "updates.allowRemoteQuickDescription": [
+    "Allow connected remote CoByte clients and approved AI sessions to check and trigger unattended Quick Local Update on this computer.",
+    "允许已连接的远程 CoByte 客户端及经审批的 AI 会话检查状态并触发本机免弹窗快捷更新重启。",
+  ],
   "updates.upstream": ["Upstream CoByte", "上游 CoByte"],
   "updates.release": ["CoByte release", "CoByte 发布"],
   "updates.sourceSync": ["Source sync", "源码同步"],
