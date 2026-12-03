@@ -45,6 +45,14 @@ import {
 import { Button, InlineButton } from "../ui/button";
 import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+import { useCachedRemoteMediaUrl } from "../../assets/localMediaCache";
+import {
+  buildAssetPosterUrl,
+  buildAssetThumbnailUrl,
+  buildStableAssetCacheKey,
+  isCoByteAssetUrl,
+  isLoopbackOriginUrl,
+} from "../../assets/mediaPreviewUrl";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import {
@@ -230,9 +238,17 @@ function UserVideoAttachment({
     );
   }
 
+  const posterSrc = buildAssetPosterUrl(src);
+  const posterCacheKey = buildStableAssetCacheKey({
+    environmentId,
+    resource,
+    variant: "poster",
+  });
   const player = (
     <MediaVideoPlayer
       src={src}
+      posterSrc={posterSrc}
+      posterCacheKey={posterCacheKey}
       sourceFailed={
         file.previewUrl === undefined && resource !== null && assetUrl._tag === "Failure"
       }
@@ -454,6 +470,50 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
         {status}
       </span>
     </div>
+  );
+}
+
+function TimelineAttachmentImage({
+  environmentId,
+  attachmentId,
+  src,
+  width,
+  name,
+  mimeType,
+  alt,
+  className,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly attachmentId: string;
+  readonly src: string;
+  readonly width: 480 | 960;
+  readonly name: string;
+  readonly mimeType?: string | undefined;
+  readonly alt: string;
+  readonly className?: string | undefined;
+}) {
+  const thumbUrl = buildAssetThumbnailUrl(src, width);
+  const isRemote = isCoByteAssetUrl(thumbUrl) && !isLoopbackOriginUrl(thumbUrl);
+  const cacheKey = buildStableAssetCacheKey({
+    environmentId,
+    resource: { _tag: "attachment", attachmentId },
+    variant: width === 480 ? "thumb-480" : "thumb-960",
+  });
+  const cached = useCachedRemoteMediaUrl({
+    enabled: isRemote && cacheKey !== null,
+    cacheKey,
+    remoteUrl: thumbUrl,
+  });
+  return (
+    <AttachmentImage
+      name={name}
+      mimeType={mimeType}
+      src={cached.url ?? undefined}
+      alt={alt}
+      decoding="async"
+      loading="lazy"
+      className={className}
+    />
   );
 }
 
@@ -791,13 +851,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 }}
               >
                 {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                <AttachmentImage
+                <TimelineAttachmentImage
+                  environmentId={ctx.activeThreadEnvironmentId}
+                  attachmentId={image.id}
+                  width={loneImage ? 960 : 480}
                   name={image.name}
                   mimeType={image.mimeType}
                   src={image.previewUrl}
                   alt={image.name}
-                  decoding="async"
-                  loading="lazy"
                   className={cn(
                     "block transform-gpu",
                     standaloneMedia && image.source?.kind === "snap-shot"

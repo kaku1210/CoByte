@@ -60,6 +60,11 @@ describe("ExternalTunnelService helpers", () => {
     ]);
     expect(av?.code).toBe("av_blocked");
 
+    const localizedAv = diagnoseTunnelLogs([
+      "2026-12-01 22:57:52 [warn] frpc.exe could not run (由于出现以下错误，无法运行此命令: 拒绝访问。。); falling back to SSH-over-Hysteria2",
+    ]);
+    expect(localizedAv?.code).toBe("av_blocked");
+
     const frp = diagnoseTunnelLogs([
       "2026-11-26 00:01:06 [error] login to server failed: token in login doesn't match",
     ]);

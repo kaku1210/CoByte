@@ -30,6 +30,7 @@ import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { PluginTimelineCardHost } from "../plugin/PluginUiSlots"; // cobyte-seam-import:ui-slots-v01
+import { useTimelineAutoLoadEarlier } from "./timelineAutoLoad"; // cobyte-seam-import:ui-slots-v01
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
@@ -1467,6 +1468,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
     navigate: navigateTimeline,
     history: historyControls,
   });
+
+  // cobyte-seam:ui-slots-v01
+  useTimelineAutoLoadEarlier({
+    listIdentityKey,
+    firstRowId: rows[0]?.id ?? "",
+    rowCount: rows.length,
+    listRef,
+    viewportElement: timelineViewportElement,
+    historyControls,
+    restoringThreadPosition,
+    settling: settlingListIdentity !== null,
+    findActive,
+    citationPositioning,
+    anchoredEndSpace: anchoredEndSpace !== undefined,
+  });
+  // end-cobyte-seam:ui-slots-v01
 
   // LegendList moves rows one commit late; per-row providers prevent thread context leaks.
   const onAudioPlaybackChange = (rowId: string, event: SyntheticEvent) => {

@@ -316,7 +316,7 @@ export function diagnoseTunnelLogs(lines: ReadonlyArray<string>): LogDiagnosis |
   const joined = relevant.join("\n");
 
   if (
-    /pua:win32\/frproxy|operation did not complete successfully because the file contains a virus|unwanted software|frpc.*access is denied|access is denied.*frpc|eacces.*frpc/i.test(
+    /pua:win32\/frproxy|operation did not complete successfully because the file contains a virus|unwanted software|frpc.*access is denied|access is denied.*frpc|eacces.*frpc|frpc.*拒绝访问|拒绝访问.*frpc|包含病毒|潜在不需要的软件/i.test(
       joined,
     )
   ) {
@@ -324,8 +324,11 @@ export function diagnoseTunnelLogs(lines: ReadonlyArray<string>): LogDiagnosis |
       code: "av_blocked",
       severity: "error",
       title: "Tunnel binary blocked by antivirus (Windows Defender)",
-      detail: extractLastMatchingLine(relevant, /pua|virus|unwanted|access is denied|eacces/i),
-      hint: "Windows Defender often flags frpc.exe as PUA:Win32/FRProxy. Either switch tunnel mode to SSH-over-Hysteria2 (auto/ssh) or add the tunnel bin folder to Defender exclusions.",
+      detail: extractLastMatchingLine(
+        relevant,
+        /pua|virus|unwanted|access is denied|eacces|拒绝访问|包含病毒|潜在不需要的软件/i,
+      ),
+      hint: "Windows Defender often flags frpc.exe as PUA:Win32/FRProxy and forces a slower SSH-over-Hysteria2 fallback. Allow frpc.exe in Windows Security Protection History or add the tunnel bin folder to Defender exclusions.",
     };
   }
 
@@ -779,7 +782,7 @@ async function probeBinaryVersion(
     const isAv =
       err?.code === "EACCES" ||
       err?.code === "EPERM" ||
-      /access is denied|virus|unwanted|pua/i.test(message);
+      /access is denied|virus|unwanted|pua|拒绝访问|包含病毒|潜在不需要的软件/i.test(message);
     return {
       version: null,
       blockedByAv: isAv,
@@ -938,6 +941,8 @@ try {
           "-N",
           "-o", "HostName=127.0.0.1",
           "-o", "Port=10222",
+          "-o", "Compression=no",
+          "-o", "Ciphers=aes128-gcm@openssh.com,chacha20-poly1305@openssh.com",
           "-o", "StrictHostKeyChecking=no",
           "-o", "UserKnownHostsFile=NUL",
           "-o", "ExitOnForwardFailure=yes",
@@ -1072,6 +1077,7 @@ auth.token = "${options.frpToken}"
 
 transport.proxyURL = "socks5://127.0.0.1:10873"
 transport.tls.enable = true
+transport.poolCount = 4
 transport.heartbeatInterval = 15
 transport.heartbeatTimeout = 45
 transport.tcpMux = true
