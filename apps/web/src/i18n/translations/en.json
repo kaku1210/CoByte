@@ -13724,5 +13724,108 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "32bbc1d236b5689c": "Config Sync",
+  "8ccd5684baaea088": "Config Import & Export",
+  "04e0ee6c41f46fa3": "Paste or select a valid CoByte configuration JSON file.",
+  "198c6171867a2d03": "Paste portable configuration JSON",
+  "b991ed72563af8c9": [
+    "Client UI (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "9f25610c8d529b66": "Single-File JSON Export & Import",
+  "08275ce79acc4637": "Export or import a single secret-free JSON file with providers, coordinator templates, plugins, keybindings, themes, and UI preferences.",
+  "e529e77699016850": "Export JSON",
+  "c8eeae5cbbeb841e": "Import JSON File",
+  "b1906c681e8cdc33": "Paste JSON",
+  "374a121557638544": "You can also drop a CoByte config JSON file into chat and ask the AI to inspect and import it with your provider mappings.",
+  "f765a009d10b24c2": [
+    "Exported ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (zero-secret audit passed)"
+  ],
+  "c46ee9cdb2a33cfc": [
+    "Providers: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Templates:",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profiles:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins:",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Keybindings:",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Client UI:",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Stripped fields:",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "76cf3819de32fdaa": "Inspect JSON",
+  "73e7fe664b1e8045": [
+    "Loaded file: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f618d5018f97b81": "Configuration Import & Export",
+  "0747eb02b1d3177f": "Remote Quick Local Update",
+  "179824b4aec6d496": "Check and trigger unattended Quick Local Update on connected remote Windows machines that enabled remote updates.",
+  "7c29dbfc9ad21b79": "Auto-install on",
+  "6000065dab7815ee": "Check status",
+  "fd2aa84d8250289d": "Update & Restart",
+  "33b24a4e81eb673b": [
+    "Ready package: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "582df9b157f7bcb2": "Remote trigger disabled on this machine.",
+  "163070bd02bfc81c": "Desktop client bridge is offline or running an older version."
 }

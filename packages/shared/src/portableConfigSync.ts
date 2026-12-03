@@ -13,6 +13,23 @@ import {
 } from "@cobyte/contracts";
 
 export const PORTABLE_CONFIG_SYNC_SCHEMA_VERSION = 1 as const;
+export const PORTABLE_CONFIG_BUNDLE_FORMAT = "cobyte-portable-config-bundle" as const;
+
+export interface PortableThemeEntry {
+  readonly fileName: string;
+  readonly content: Readonly<Record<string, unknown>>;
+}
+
+export interface PortableConfigBundle {
+  readonly format: typeof PORTABLE_CONFIG_BUNDLE_FORMAT;
+  readonly schemaVersion: typeof PORTABLE_CONFIG_SYNC_SCHEMA_VERSION;
+  readonly manifest: PortableSyncManifest;
+  readonly settings: PortableSettingsSnapshot | null;
+  readonly clientSettings?: Readonly<Record<string, unknown>> | null | undefined;
+  readonly plugins: PortablePluginsSnapshot | null;
+  readonly keybindings: ReadonlyArray<Record<string, unknown>>;
+  readonly themes: ReadonlyArray<PortableThemeEntry>;
+}
 
 export interface PortableProviderTemplate {
   readonly sourceInstanceId: string;
@@ -53,6 +70,7 @@ export interface PortableSyncManifest {
   readonly sourceHost: string;
   readonly sections: {
     readonly settings: boolean;
+    readonly clientSettings?: boolean | undefined;
     readonly plugins: boolean;
     readonly keybindings: boolean;
     readonly themes: boolean;
@@ -61,6 +79,7 @@ export interface PortableSyncManifest {
     readonly providersCount: number;
     readonly coordinatorTemplatesCount: number;
     readonly coordinatorProfilesCount: number;
+    readonly clientSettingsCount?: number | undefined;
     readonly pluginsCount: number;
     readonly keybindingsCount: number;
     readonly themesCount: number;
@@ -183,6 +202,7 @@ const PORTABLE_SCALAR_SETTINGS_KEYS = [
   "providerModelPreferences",
   "defaultModelSelection",
   "fallbackModelSelection",
+  "defaultRuntimeMode",
   "textGenerationModelSelection",
   "nextPromptSuggestionModelSelection",
   "sourceControlWriterModelSelection",
@@ -199,9 +219,14 @@ const PORTABLE_SCALAR_SETTINGS_KEYS = [
   "removeAgentCreditsOnMerge",
   "sourceControlWritingStyle",
   "pullRequestMergeMethod",
+  "offeredSourceControlProviders",
   "defaultThreadEnvMode",
   "newWorktreesStartFromOrigin",
   "worktreeSubmodules",
+  "defaultAutoPull",
+  "ghqCloneLayout",
+  "worktreeCleanup",
+  "storageCleanup",
   "defaultTheme",
   "defaultAppearance",
   "backgroundActivity",
@@ -209,16 +234,98 @@ const PORTABLE_SCALAR_SETTINGS_KEYS = [
   "sidebarAutoSettleAfterDays",
   "sidebarAutoSettleKeepPullRequests",
   "sidebarAutoSettleOnMerge",
+  "idleCompaction",
+  "compactIdleThreads",
   "snoozePresets",
   "snoozeLimitedThreads",
   "autoResumeLimitedThreads",
   "hiddenThreadTags",
   "hideTaggedThreads",
   "responseStreamingMode",
+  "agentFeedback",
   "keepAwakeWhileAgentsWork",
   "continueThreadsAfterServerUpdate",
   "enableProviderUpdateChecks",
   "usageHistoryRetentionDays",
+  "speechModelId",
+  "speechAcceleration",
+  "speechModelUnloadTimeout",
+  "speechProjectCustomWords",
+] as const;
+
+const PORTABLE_CLIENT_SETTINGS_KEYS = [
+  "language",
+  "uiLanguage",
+  "timestampFormat",
+  "notificationMode",
+  "inAppNotificationsEnabled",
+  "diffColorScheme",
+  "diffLayout",
+  "diffFilesCollapsed",
+  "diffIgnoreWhitespace",
+  "chatWidth",
+  "htmlPreviewWidth",
+  "effortDisplay",
+  "appearanceContrast",
+  "glassOpacity",
+  "panelAnimationDurationMs",
+  "fontSizeInterface",
+  "fontSizePrompt",
+  "fontSizeCode",
+  "fontSizeTerminal",
+  "fontFamilySans",
+  "fontFamilyCode",
+  "fontFamilyComposer",
+  "fontFamilyTerminal",
+  "fontSmoothing",
+  "wordWrap",
+  "mathRenderingEnabled",
+  "environmentIdentificationMode",
+  "confirmQuit",
+  "confirmThreadArchive",
+  "confirmTerminalClose",
+  "confirmThreadDelete",
+  "confirmThreadUnpin",
+  "composerRichTextEnabled",
+  "persistComposerContextStrip",
+  "sendShortcut",
+  "followUpBehavior",
+  "sideThreadOpenTarget",
+  "proactivePanelsEnabled",
+  "showSkillsInSlashMenu",
+  "boringSidebarEnabled",
+  "boringSidebarMultilineRows",
+  "toolCallVisibility",
+  "enhancedToolGroupDisplay",
+  "screenReaderAnnouncements",
+  "screenReaderWindowTitle",
+  "threadDetailsItems",
+  "sidebarWorkingShelfEnabled",
+  "sidebarProjectGroupingMode",
+  "sidebarProjectSortOrder",
+  "sidebarThreadSortOrder",
+  "pullRequestLinksOpenInApp",
+  "browserDefaultAppearance",
+  "browserDefaultZoomFactor",
+  "browserLinkTarget",
+  "browserSearchEngine",
+  "browserAutoShowFloatingPreview",
+  "voiceShortcutMode",
+  "speechLanguage",
+  "speechTranslateToEnglish",
+  "speechCustomWords",
+  "speechSilenceFiltering",
+  "speechStreaming",
+  "speechRemoveFillerWords",
+  "speechPostProcessingPrompt",
+  "speechCorrectionWord",
+  "snapShotEnabled",
+  "snapShotIncludeAccessibility",
+  "snapShotShortcut",
+  "snapShotPlaySound",
+  "snapShotSound",
+  "snapShotFlash",
+  "snapShotAnimations",
 ] as const;
 
 function splitCamelCaseKey(key: string): string {
@@ -572,6 +679,196 @@ function allocateUnusedInstanceId(baseId: string, existingIds: ReadonlySet<strin
   return `${cleaned}_sync_extra`;
 }
 
+const VALID_PORTABLE_THEME_FILE_RE = /^[a-zA-Z0-9._-]+\.json$/;
+
+/** Extracts strictly allowlisted, secret-free client UI settings for portable export/import. */
+export function extractPortableClientSettings(rawClientSettings: unknown): {
+  readonly clientSettings: Readonly<Record<string, unknown>>;
+  readonly strippedCount: number;
+} {
+  if (
+    rawClientSettings === null ||
+    typeof rawClientSettings !== "object" ||
+    Array.isArray(rawClientSettings)
+  ) {
+    return { clientSettings: {}, strippedCount: 0 };
+  }
+  const source = rawClientSettings as Readonly<Record<string, unknown>>;
+  let strippedCount = 0;
+  const out: Record<string, unknown> = {};
+  for (const key of PORTABLE_CLIENT_SETTINGS_KEYS) {
+    if (!Object.hasOwn(source, key)) continue;
+    const raw = source[key];
+    if (raw === undefined) continue;
+    const sanitized = sanitizePortableValue(raw);
+    strippedCount += sanitized.strippedCount;
+    if (sanitized.value !== undefined) {
+      out[key] = sanitized.value;
+    }
+  }
+  return { clientSettings: out, strippedCount };
+}
+
+/** Validates and normalizes a single-file CoByte portable config JSON bundle. */
+export function parsePortableConfigBundle(raw: unknown): PortableConfigBundle {
+  let candidate: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      candidate = JSON.parse(raw) as unknown;
+    } catch (err) {
+      throw new Error(
+        `Invalid portable config JSON: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
+      );
+    }
+  }
+  if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) {
+    throw new Error("Portable config bundle must be a JSON object.");
+  }
+  const obj = candidate as Readonly<Record<string, unknown>>;
+  if (obj.format !== PORTABLE_CONFIG_BUNDLE_FORMAT) {
+    throw new Error(
+      `Unsupported portable config bundle format (expected "${PORTABLE_CONFIG_BUNDLE_FORMAT}").`,
+    );
+  }
+  if (obj.schemaVersion !== PORTABLE_CONFIG_SYNC_SCHEMA_VERSION) {
+    throw new Error(
+      `Unsupported portable config bundle schemaVersion (expected ${PORTABLE_CONFIG_SYNC_SCHEMA_VERSION}).`,
+    );
+  }
+
+  let settings: PortableSettingsSnapshot | null = null;
+  if (obj.settings !== null && obj.settings !== undefined) {
+    if (typeof obj.settings !== "object" || Array.isArray(obj.settings)) {
+      throw new Error("Portable config bundle 'settings' section must be an object or null.");
+    }
+    const rawSettings = obj.settings as Readonly<Record<string, unknown>>;
+    if (
+      rawSettings.schemaVersion !== PORTABLE_CONFIG_SYNC_SCHEMA_VERSION ||
+      rawSettings.portableSettings === null ||
+      typeof rawSettings.portableSettings !== "object" ||
+      Array.isArray(rawSettings.portableSettings) ||
+      !Array.isArray(rawSettings.providers)
+    ) {
+      throw new Error("Portable config bundle 'settings' section has invalid structure.");
+    }
+    settings = rawSettings as unknown as PortableSettingsSnapshot;
+  }
+
+  let clientSettings: Readonly<Record<string, unknown>> | null = null;
+  if (obj.clientSettings !== null && obj.clientSettings !== undefined) {
+    if (typeof obj.clientSettings !== "object" || Array.isArray(obj.clientSettings)) {
+      throw new Error("Portable config bundle 'clientSettings' section must be an object or null.");
+    }
+    clientSettings = obj.clientSettings as Readonly<Record<string, unknown>>;
+  }
+
+  let plugins: PortablePluginsSnapshot | null = null;
+  if (obj.plugins !== null && obj.plugins !== undefined) {
+    if (typeof obj.plugins !== "object" || Array.isArray(obj.plugins)) {
+      throw new Error("Portable config bundle 'plugins' section must be an object or null.");
+    }
+    const rawPlugins = obj.plugins as Readonly<Record<string, unknown>>;
+    if (
+      rawPlugins.schemaVersion !== PORTABLE_CONFIG_SYNC_SCHEMA_VERSION ||
+      !Array.isArray(rawPlugins.plugins)
+    ) {
+      throw new Error("Portable config bundle 'plugins' section has invalid structure.");
+    }
+    plugins = rawPlugins as unknown as PortablePluginsSnapshot;
+  }
+
+  const keybindings: Array<Record<string, unknown>> = [];
+  if (Array.isArray(obj.keybindings)) {
+    for (const entry of obj.keybindings) {
+      if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
+        keybindings.push(entry as Record<string, unknown>);
+      }
+    }
+  }
+
+  const themes: Array<PortableThemeEntry> = [];
+  if (Array.isArray(obj.themes)) {
+    for (const entry of obj.themes) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const rec = entry as Readonly<Record<string, unknown>>;
+      if (
+        typeof rec.fileName === "string" &&
+        VALID_PORTABLE_THEME_FILE_RE.test(rec.fileName) &&
+        rec.content !== null &&
+        typeof rec.content === "object" &&
+        !Array.isArray(rec.content)
+      ) {
+        themes.push({
+          fileName: rec.fileName,
+          content: rec.content as Readonly<Record<string, unknown>>,
+        });
+      }
+    }
+  }
+
+  const rawManifest = obj.manifest;
+  if (rawManifest === null || typeof rawManifest !== "object" || Array.isArray(rawManifest)) {
+    throw new Error("Portable config bundle is missing a valid 'manifest' object.");
+  }
+  const mObj = rawManifest as Readonly<Record<string, unknown>>;
+  const coordinatorTemplates =
+    settings?.portableSettings.coordinatorRoleTemplates &&
+    typeof settings.portableSettings.coordinatorRoleTemplates === "object" &&
+    !Array.isArray(settings.portableSettings.coordinatorRoleTemplates)
+      ? Object.keys(settings.portableSettings.coordinatorRoleTemplates as Record<string, unknown>)
+          .length
+      : 0;
+  const coordinatorProfiles =
+    settings?.portableSettings.coordinatorModelProfiles &&
+    typeof settings.portableSettings.coordinatorModelProfiles === "object" &&
+    !Array.isArray(settings.portableSettings.coordinatorModelProfiles)
+      ? Object.keys(settings.portableSettings.coordinatorModelProfiles as Record<string, unknown>)
+          .length
+      : 0;
+  const clientSettingsCount = clientSettings ? Object.keys(clientSettings).length : 0;
+
+  const manifest: PortableSyncManifest = {
+    schemaVersion: PORTABLE_CONFIG_SYNC_SCHEMA_VERSION,
+    exportedAt: typeof mObj.exportedAt === "string" ? mObj.exportedAt : "1970-01-01T00:00:00.000Z",
+    sourceHost:
+      typeof mObj.sourceHost === "string" && mObj.sourceHost.trim() ? mObj.sourceHost : "unknown",
+    sections: {
+      settings: settings !== null,
+      clientSettings: clientSettingsCount > 0,
+      plugins: plugins !== null,
+      keybindings: keybindings.length > 0,
+      themes: themes.length > 0,
+    },
+    summary: {
+      providersCount: settings?.providers.length ?? 0,
+      coordinatorTemplatesCount: coordinatorTemplates,
+      coordinatorProfilesCount: coordinatorProfiles,
+      clientSettingsCount,
+      pluginsCount: plugins?.plugins.length ?? 0,
+      keybindingsCount: keybindings.length,
+      themesCount: themes.length,
+      strippedFieldCount:
+        typeof (mObj.summary as Readonly<Record<string, unknown>> | undefined)
+          ?.strippedFieldCount === "number"
+          ? ((mObj.summary as Readonly<Record<string, unknown>>).strippedFieldCount as number)
+          : (settings?.strippedFieldCount ?? 0) + (plugins?.strippedFieldCount ?? 0),
+    },
+    secretAuditPassed: mObj.secretAuditPassed === true,
+  };
+
+  return {
+    format: PORTABLE_CONFIG_BUNDLE_FORMAT,
+    schemaVersion: PORTABLE_CONFIG_SYNC_SCHEMA_VERSION,
+    manifest,
+    settings,
+    clientSettings,
+    plugins,
+    keybindings,
+    themes,
+  };
+}
+
 /** Suggests sensible default mappings from exported source providers to local providers or stubs. */
 export function buildSuggestedProviderMappings(
   sourceProviders: ReadonlyArray<PortableProviderTemplate>,
@@ -579,6 +876,16 @@ export function buildSuggestedProviderMappings(
 ): ReadonlyArray<ProviderMappingSuggestion> {
   const localById = new Map(localProviders.map((entry) => [entry.instanceId, entry]));
   const existingIds = new Set(localProviders.map((entry) => entry.instanceId));
+  // Track local providers already claimed by an exact source-ID + driver match so a distinct
+  // custom provider sharing the same driver (e.g. `fableAI` alongside `claudeAgent`) defaults to
+  // creating a new stub rather than silently collapsing into the built-in instance.
+  const exactClaimedLocalIds = new Set<string>();
+  for (const source of sourceProviders) {
+    const exact = localById.get(source.sourceInstanceId);
+    if (exact && exact.driver === source.driver) {
+      exactClaimedLocalIds.add(exact.instanceId);
+    }
+  }
 
   return sourceProviders.map((source) => {
     const matchingDriverLocals = localProviders.filter((local) => local.driver === source.driver);
@@ -602,8 +909,11 @@ export function buildSuggestedProviderMappings(
       };
     }
 
-    if (matchingDriverLocals.length === 1) {
-      const single = matchingDriverLocals[0]!;
+    const unclaimedMatchingLocals = matchingDriverLocals.filter(
+      (local) => !exactClaimedLocalIds.has(local.instanceId),
+    );
+    if (matchingDriverLocals.length === 1 && unclaimedMatchingLocals.length === 1) {
+      const single = unclaimedMatchingLocals[0]!;
       return {
         sourceInstanceId: source.sourceInstanceId,
         driver: source.driver,
@@ -635,8 +945,8 @@ export function buildSuggestedProviderMappings(
       },
       matchingLocalInstanceIds,
       reason:
-        matchingDriverLocals.length > 1
-          ? `Multiple local "${source.driver}" providers exist; choose one or create a new unconfigured stub.`
+        matchingDriverLocals.length > 0
+          ? `Choose an existing local "${source.driver}" provider or create a new unconfigured stub.`
           : `No local "${source.driver}" provider found; creates a disabled unconfigured stub for local sign-in / API setup.`,
     };
   });

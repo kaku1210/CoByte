@@ -30,11 +30,13 @@ const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
 function coordinatorLaunchScript(input: {
   readonly script: string;
   readonly requestPath: string;
+  readonly unattended?: boolean | undefined;
 }): string {
+  const unattendedFlag = input.unattended === true ? " -Unattended" : "";
   return [
     "$ErrorActionPreference = 'Stop'",
     "$powershell = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
-    `$command = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ${literal(input.script)} + '" -RequestPath "' + ${literal(input.requestPath)} + '"'`,
+    `$command = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ${literal(input.script)} + '" -RequestPath "' + ${literal(input.requestPath)} + '"${unattendedFlag}'`,
     "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
     "$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command; CurrentDirectory = $env:TEMP; ProcessStartupInformation = $startup }",
     "if ($result.ReturnValue -ne 0) { [Console]::Error.Write('Win32_Process.Create ' + $result.ReturnValue); exit 1 }",
@@ -43,7 +45,11 @@ function coordinatorLaunchScript(input: {
 
 /** Resolves once the coordinator is running on its own; the caller then quits. */
 export const startLocalUpdateCoordinator = Effect.fn("desktop.windows.startLocalUpdateCoordinator")(
-  function (input: { readonly script: string; readonly requestPath: string }) {
+  function (input: {
+    readonly script: string;
+    readonly requestPath: string;
+    readonly unattended?: boolean | undefined;
+  }) {
     if ([input.script, input.requestPath].some((value) => /["\r\n]/.test(value)))
       return Effect.fail(new WindowsLocalUpdateError({ detail: "更新临时目录的路径无效。" }));
     return Effect.callback<void, WindowsLocalUpdateError>((resume) => {

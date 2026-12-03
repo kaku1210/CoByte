@@ -393,6 +393,8 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       params.action === "legacy_scan" ||
       params.action === "config_sync_status" ||
       params.action === "config_sync_preview_export" ||
+      params.action === "config_sync_export_bundle" ||
+      params.action === "config_sync_inspect_bundle" ||
       params.action === "config_sync_pull_inspect",
     McpToolAccess.reads((params) =>
       Effect.gen(function* () {
@@ -457,12 +459,18 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
     ),
   ),
   cobyte_system_control: McpToolAccess.either(
-    (params) => params.action === "status",
-    McpToolAccess.reads(() =>
+    (params) =>
+      params.action === "status" ||
+      (params.action === "quick_local_update" && params.payload?.operation === "status"),
+    McpToolAccess.reads((params) =>
       Effect.gen(function* () {
         const hostControl = yield* HostControlService.HostControlService;
         const outcome = yield* hostControl
-          .runSystemControl({ action: "status", actor: READ_ONLY_ACTOR })
+          .runSystemControl({
+            action: params.action,
+            actor: READ_ONLY_ACTOR,
+            payload: params.payload,
+          })
           .pipe(Effect.mapError(mapControlPlaneError));
         return formatHostOutcome(outcome);
       }),

@@ -26,6 +26,8 @@ const sampleState: DesktopUpdateCenterState = {
   preferences: {
     checkingEnabled: true,
     quickUpdateEnabled: true,
+    autoInstallQuickUpdate: false,
+    allowRemoteQuickUpdate: false,
     sourcePath: "D:\\Project\\cobyteplus",
   },
   build: {

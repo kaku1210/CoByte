@@ -231,7 +231,7 @@ const CoByteSettingsControlTool = Tool.make("cobyte_settings_control", {
 const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
   ...shared,
   description:
-    "Execute CoByte plugin and portable Git config sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (approval required), invoke, or scaffold_local_plugin.",
+    "Execute CoByte plugin and portable config import/export/sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_export_bundle (single-file JSON export), config_sync_inspect_bundle (inspect single-file JSON with suggested local provider mappings for conversational import), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (apply from filePath/bundle/bundleJson or Git repo with provider mappings; approval required), invoke, or scaffold_local_plugin.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "egress_proof",
@@ -243,6 +243,8 @@ const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
       "config_sync_status",
       "config_sync_configure",
       "config_sync_preview_export",
+      "config_sync_export_bundle",
+      "config_sync_inspect_bundle",
       "config_sync_push",
       "config_sync_pull_inspect",
       "config_sync_apply_import",
@@ -289,11 +291,12 @@ const CoByteUiControlTool = Tool.make("cobyte_ui_control", {
 const CoByteSystemControlTool = Tool.make("cobyte_system_control", {
   ...shared,
   description:
-    "Inspect and control CoByte host system capabilities: status (CPU/RAM, storage cleanup report, DB storage, external tunnel, editors), open_editor (low-risk direct launch), or high-risk actions requiring a live local main session and human approval (storage_cleanup, database_reclaim, tunnel_action, terminal_open, terminal_write, terminal_close).",
+    "Inspect and control CoByte host system capabilities: status (CPU/RAM, storage cleanup report, DB storage, external tunnel, editors, Quick Local Update bridge status), open_editor (low-risk direct launch), quick_local_update (operation: 'status' read-only, 'check' low-risk, or 'install' high-risk requiring main session + human approval + desktop 'Allow remote Quick Local Update' enabled), or high-risk actions requiring a live local main session and human approval (storage_cleanup, database_reclaim, tunnel_action, terminal_open, terminal_write, terminal_close).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "status",
       "open_editor",
+      "quick_local_update",
       "storage_cleanup",
       "database_reclaim",
       "tunnel_action",

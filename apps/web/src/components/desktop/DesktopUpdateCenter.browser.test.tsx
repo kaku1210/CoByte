@@ -27,7 +27,13 @@ it("shows detection separately from local installation and honors both switches 
     supported: true,
     localAllowed: true,
     installing: false,
-    preferences: { checkingEnabled: true, quickUpdateEnabled: false, sourcePath: null },
+    preferences: {
+      checkingEnabled: true,
+      quickUpdateEnabled: false,
+      autoInstallQuickUpdate: false,
+      allowRemoteQuickUpdate: false,
+      sourcePath: null,
+    },
     build: {
       artifactVersion: "0.1.7-plus.20261109.3",
       upstreamVersion: "0.1.7",

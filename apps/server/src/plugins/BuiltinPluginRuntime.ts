@@ -20,6 +20,7 @@ import type * as Keybindings from "../keybindings.ts";
 import type * as ServerSettingsModule from "../serverSettings.ts";
 import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
 import * as PortableConfigSyncService from "./PortableConfigSyncService.ts";
+import * as QuickLocalUpdateBridge from "./QuickLocalUpdateBridge.ts";
 import {
   CONTROL_PLANE_PLUGIN_ID,
   type ControlPlaneActor,
@@ -113,10 +114,40 @@ export const invokeBuiltinPluginMethod = Effect.fn(
     if (input.method === "listApprovals") {
       return yield* input.controlPlane.approvals.listApprovals();
     }
+    if (input.method === "quickLocalUpdateStatus") {
+      return yield* QuickLocalUpdateBridge.getQuickLocalUpdateStatus(input.controlPlane.stateDir);
+    }
+    if (input.method === "quickLocalUpdateTrigger") {
+      const action =
+        body.action === "check" ? "check" : body.action === "install" ? "install" : null;
+      if (!action) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: 'quickLocalUpdateTrigger requires action "check" or "install".',
+        });
+      }
+      return yield* QuickLocalUpdateBridge.triggerQuickLocalUpdate(input.controlPlane.stateDir, {
+        action,
+        requestedBy: input.hostActorId ?? "host-session",
+        targetVersion: typeof body.targetVersion === "string" ? body.targetVersion : undefined,
+      }).pipe(
+        Effect.mapError(
+          (err) =>
+            new PluginRpcError({
+              code: "invoke_failed",
+              pluginId: input.pluginId,
+              message: err.message,
+            }),
+        ),
+      );
+    }
     if (
       input.method === "configSyncStatus" ||
       input.method === "configSyncConfigure" ||
       input.method === "configSyncPreviewExport" ||
+      input.method === "configSyncExportBundle" ||
+      input.method === "configSyncInspectBundle" ||
       input.method === "configSyncPush" ||
       input.method === "configSyncPullInspect" ||
       input.method === "configSyncApplyImport"
@@ -152,6 +183,24 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           mapSyncError,
         );
       }
+      if (input.method === "configSyncExportBundle") {
+        const clientSettings =
+          body.clientSettings &&
+          typeof body.clientSettings === "object" &&
+          !Array.isArray(body.clientSettings)
+            ? (body.clientSettings as Readonly<Record<string, unknown>>)
+            : undefined;
+        return yield* PortableConfigSyncService.exportPortableConfigBundle(syncDeps, {
+          clientSettings,
+        }).pipe(mapSyncError);
+      }
+      if (input.method === "configSyncInspectBundle") {
+        return yield* PortableConfigSyncService.inspectPortableConfigBundle(syncDeps, {
+          bundle: body.bundle,
+          bundleJson: typeof body.bundleJson === "string" ? body.bundleJson : undefined,
+          filePath: typeof body.filePath === "string" ? body.filePath : undefined,
+        }).pipe(mapSyncError);
+      }
       if (input.method === "configSyncPush") {
         return yield* PortableConfigSyncService.pushPortableConfigSync(syncDeps, {
           commitMessage: typeof body.commitMessage === "string" ? body.commitMessage : undefined,
@@ -168,6 +217,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
         body.sections && typeof body.sections === "object" && !Array.isArray(body.sections)
           ? (body.sections as {
               readonly settings?: boolean | undefined;
+              readonly clientSettings?: boolean | undefined;
               readonly plugins?: boolean | undefined;
               readonly keybindings?: boolean | undefined;
               readonly themes?: boolean | undefined;
@@ -180,6 +230,9 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           ? (body.providerMappings as Readonly<Record<string, ProviderMappingDecision>>)
           : undefined;
       return yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+        bundle: body.bundle,
+        bundleJson: typeof body.bundleJson === "string" ? body.bundleJson : undefined,
+        filePath: typeof body.filePath === "string" ? body.filePath : undefined,
         sections,
         providerMappings,
         actor: input.hostActorId ?? "host-session",

@@ -32,7 +32,8 @@ export type HostSystemActionKind =
   | "tunnel_action"
   | "terminal_open"
   | "terminal_write"
-  | "terminal_close";
+  | "terminal_close"
+  | "quick_local_update";
 
 export type HostApprovalMutation =
   | {

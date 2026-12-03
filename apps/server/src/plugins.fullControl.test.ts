@@ -1060,6 +1060,140 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           });
           expect(terminalOps).toEqual(["open:term-1", "write:term-1:echo hi\n", "close:term-1"]);
 
+          // 5b. Conversational single-file JSON config export, inspect, and approval-gated import.
+          const exportBundleRes = yield* callAs(readOnlyScope, "cobyte_plugin_action", {
+            action: "config_sync_export_bundle",
+          });
+          expect(exportBundleRes.isError).toBeFalsy();
+          const exportedBundleData = (
+            exportBundleRes.structuredContent as {
+              readonly data: {
+                readonly bundle: Record<string, unknown>;
+                readonly suggestedFileName: string;
+                readonly secretAuditPassed: boolean;
+              };
+            }
+          ).data;
+          expect(exportedBundleData.secretAuditPassed).toBe(true);
+          expect(exportedBundleData.suggestedFileName).toMatch(/^cobyte-config-.*\.json$/);
+
+          const bundleFilePath = NodePath.join(env.rootDir, exportedBundleData.suggestedFileName);
+          NodeFS.writeFileSync(
+            bundleFilePath,
+            JSON.stringify(exportedBundleData.bundle, null, 2),
+            "utf8",
+          );
+
+          const inspectBundleRes = yield* callAs(readOnlyScope, "cobyte_plugin_action", {
+            action: "config_sync_inspect_bundle",
+            payload: { filePath: bundleFilePath },
+          });
+          expect(inspectBundleRes.isError).toBeFalsy();
+          const inspectedData = (
+            inspectBundleRes.structuredContent as {
+              readonly data: {
+                readonly source: string;
+                readonly secretAuditPassed: boolean;
+                readonly suggestedMappings: ReadonlyArray<unknown>;
+              };
+            }
+          ).data;
+          expect(inspectedData.source).toBe("file");
+          expect(inspectedData.secretAuditPassed).toBe(true);
+
+          // Subagent cannot invoke config_sync_apply_import.
+          const subImportRes = yield* callAs(subagentScope, "cobyte_plugin_action", {
+            action: "config_sync_apply_import",
+            payload: { filePath: bundleFilePath },
+          });
+          expect(subImportRes.isError).toBe(true);
+
+          // Main thread queues an approval card and applies cleanly after human approval.
+          const mainImportRes = yield* callAs(mainScope, "cobyte_plugin_action", {
+            action: "config_sync_apply_import",
+            payload: {
+              filePath: bundleFilePath,
+              sections: { settings: true, plugins: true, keybindings: false, themes: false },
+            },
+          });
+          expect(mainImportRes.isError).toBeFalsy();
+          const importApproval = mainImportRes.structuredContent as {
+            readonly status: string;
+            readonly approval?: { readonly requestId: string; readonly summary: string };
+          };
+          expect(importApproval.status).toBe("approval_required");
+          expect(importApproval.approval?.summary).toContain(exportedBundleData.suggestedFileName);
+          const resolvedImport = yield* cp.resolveApproval({
+            requestId: importApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "human-1" },
+          });
+          expect(resolvedImport.request.status).toBe("approved");
+
+          // 5c. Quick Local Update bridge status (read-only) + approval-gated install.
+          const bridgeStatusPath = NodePath.join(env.stateDir, "quick-local-update-status.json");
+          const bridgeRequestPath = NodePath.join(env.stateDir, "quick-local-update-request.json");
+          NodeFS.writeFileSync(
+            bridgeStatusPath,
+            JSON.stringify({
+              schemaVersion: 1,
+              pid: process.pid,
+              supported: true,
+              localAllowed: true,
+              checkingEnabled: true,
+              quickUpdateEnabled: true,
+              autoInstallQuickUpdate: false,
+              allowRemoteQuickUpdate: true,
+              sourcePath: env.rootDir,
+              installedVersion: "0.1.0-plus.20261203.3",
+              installing: false,
+              local: {
+                status: "available",
+                current: "0.1.0-plus.20261203.3",
+                latest: "0.1.0-plus.20261203.4",
+                message: "Local package ready.",
+                url: null,
+                checkedAt: "2026-12-03T06:00:00.000Z",
+                majorUpdate: false,
+              },
+              lastResult: null,
+              updatedAt: "2026-12-03T06:00:00.000Z",
+            }),
+            "utf8",
+          );
+          const qluRead = yield* callAs(readOnlyScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: { operation: "status" },
+          });
+          expect(qluRead.isError).toBeFalsy();
+          const qluSubagent = yield* callAs(subagentScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: { operation: "install" },
+          });
+          expect(qluSubagent.isError).toBe(true);
+          const qluInstall = yield* callAs(mainScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: { operation: "install", targetVersion: "0.1.0-plus.20261203.4" },
+          });
+          expect(qluInstall.isError).toBeFalsy();
+          const qluApproval = qluInstall.structuredContent as {
+            readonly status: string;
+            readonly approval?: {
+              readonly requestId: string;
+              readonly summary: string;
+              readonly reasons: ReadonlyArray<string>;
+            };
+          };
+          expect(qluApproval.status).toBe("approval_required");
+          expect(qluApproval.approval?.reasons).toContain("restarts-cobyte-desktop");
+          const qluResolved = yield* cp.resolveApproval({
+            requestId: qluApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "human-1" },
+          });
+          expect(qluResolved.request.status).toBe("approved");
+          expect(NodeFS.existsSync(bridgeRequestPath)).toBe(true);
+
           // 6. Audit chain remains intact across all operations.
           const audit = cp.approvals.verifyAuditChain();
           expect(audit.state).toBe("verified");

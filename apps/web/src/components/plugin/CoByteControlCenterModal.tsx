@@ -812,7 +812,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
             onClick={() => setCoByteModalTab("sync")}
           >
             <GitBranchIcon className="size-3.5" />
-            <T>Git Sync</T>
+            <T>Config Sync</T>
           </Button>
           <Button
             type="button"

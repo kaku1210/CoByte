@@ -810,6 +810,9 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   }
   const serviceScope = yield* Scope.Scope;
   const opGate = yield* Semaphore.make(1);
+  // Strict lock hierarchy: approvalGate -> opGate (never reverse) so approved host mutations
+  // (e.g. portable config import updating plugins) can safely call controlPlane mutations without deadlocking.
+  const approvalGate = yield* Semaphore.make(1);
   const configService = yield* PluginKernel.makePluginConfigService(options.pluginConfigPath);
   const approvals = yield* makePluginApprovalStore({
     stateDir: options.stateDir,
@@ -1875,7 +1878,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     );
 
   const resolveApproval: PluginControlPlaneService["resolveApproval"] = (input) =>
-    opGate.withPermits(1)(
+    approvalGate.withPermits(1)(
       Effect.gen(function* () {
         if (input.actor.kind !== "host-client") {
           return yield* new ControlPlaneError({
@@ -1932,20 +1935,26 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
         let hostResult: unknown;
 
         if (pending.mutation.kind === "set-enabled") {
-          applied = yield* applyPersistedMutationUnlocked({
-            pluginId: pending.mutation.pluginId,
-            expectedMtimeMs: pending.expectedMtimeMs,
-            enabled: pending.mutation.enabled,
-            approvedLocalFingerprint: pending.mutation.permissionsFingerprint,
-            actorSummary: `host-approved:${input.actor.actorId}`,
-          });
+          const mutation = pending.mutation;
+          applied = yield* opGate.withPermits(1)(
+            applyPersistedMutationUnlocked({
+              pluginId: mutation.pluginId,
+              expectedMtimeMs: pending.expectedMtimeMs,
+              enabled: mutation.enabled,
+              approvedLocalFingerprint: mutation.permissionsFingerprint,
+              actorSummary: `host-approved:${input.actor.actorId}`,
+            }),
+          );
         } else if (pending.mutation.kind === "patch-config") {
-          applied = yield* applyPersistedMutationUnlocked({
-            pluginId: pending.mutation.pluginId,
-            expectedMtimeMs: pending.expectedMtimeMs,
-            config: pending.mutation.nextConfig,
-            actorSummary: `host-approved:${input.actor.actorId}`,
-          });
+          const mutation = pending.mutation;
+          applied = yield* opGate.withPermits(1)(
+            applyPersistedMutationUnlocked({
+              pluginId: mutation.pluginId,
+              expectedMtimeMs: pending.expectedMtimeMs,
+              config: mutation.nextConfig,
+              actorSummary: `host-approved:${input.actor.actorId}`,
+            }),
+          );
         } else {
           const hostActorId = input.actor.actorId;
           const executor = hostMutationExecutor;

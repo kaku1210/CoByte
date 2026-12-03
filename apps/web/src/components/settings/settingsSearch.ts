@@ -831,6 +831,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("timestamp clock locale system browser os 12 hour 24 hour")],
   },
   {
+    id: "config-import-export",
+    title: msg("Configuration Import & Export"),
+    to: "/settings/general",
+    searchTerms: [
+      "import export backup restore json config settings providers plugins keybindings themes sync 配置 导入 导出 备份 恢复 供应商 插件",
+    ],
+  },
+  {
     id: "response-streaming",
     title: msg("Response streaming"),
     to: "/settings/threads",
