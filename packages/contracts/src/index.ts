@@ -11,6 +11,7 @@ export * from "./relayClient.ts";
 export * from "./externalTunnel.ts";
 export * from "./desktopBootstrap.ts";
 export * from "./desktopRelay.ts";
+export * from "./desktopShellControl.ts";
 export * from "./desktopUpdateCenter.ts";
 export * from "./desktopBrowser.ts";
 export * from "./desktopAppActivation.ts";

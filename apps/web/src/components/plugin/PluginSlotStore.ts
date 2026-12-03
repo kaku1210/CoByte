@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@cobyte/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@cobyte/contracts";
 import { useSyncExternalStore } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
@@ -62,11 +62,13 @@ export interface PluginSlotState {
   readonly modalOpen: boolean;
   readonly modalTab: CoByteModalTab;
   readonly modalHost: CoByteModalHost;
+  readonly modalEnvironmentId: EnvironmentId | null;
   readonly activeThread: ScopedThreadRef | null;
   readonly activeDockPluginId: string | null;
   readonly activeDockTree: JsonNode | null;
   readonly timelineCards: Readonly<Record<string, PluginTimelineCardEntry>>;
   readonly pendingApprovalCount: number;
+  readonly pendingApprovalCountsByEnv: Readonly<Record<string, number>>;
   readonly pendingDecisionGateCount: number;
   readonly activeNotification: CoByteUiNotification | null;
   readonly tokenOptimizerConfig: TokenOptimizerRuntimeConfig;
@@ -75,15 +77,27 @@ export interface PluginSlotState {
   readonly approvalsRevision: number;
 }
 
+const DEFAULT_APPROVAL_ENV_KEY = "__default__";
+
+function sumApprovalCounts(byEnv: Readonly<Record<string, number>>): number {
+  let total = 0;
+  for (const value of Object.values(byEnv)) {
+    total += value;
+  }
+  return total;
+}
+
 let state: PluginSlotState = {
   modalOpen: false,
   modalTab: "plugins",
   modalHost: "chat",
+  modalEnvironmentId: null,
   activeThread: null,
   activeDockPluginId: null,
   activeDockTree: null,
   timelineCards: {},
   pendingApprovalCount: 0,
+  pendingApprovalCountsByEnv: {},
   pendingDecisionGateCount: 0,
   activeNotification: null,
   tokenOptimizerConfig: DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,
@@ -171,6 +185,7 @@ export function openCoByteModal(
   tab: CoByteModalTab = "plugins",
   host?: CoByteModalHost,
   threadRef?: ScopedThreadRef | null,
+  environmentId?: EnvironmentId | null,
 ) {
   const targetHost = host ?? resolvePreferredModalHost();
   state = {
@@ -178,8 +193,15 @@ export function openCoByteModal(
     modalOpen: true,
     modalTab: tab,
     modalHost: targetHost,
+    ...(environmentId !== undefined ? { modalEnvironmentId: environmentId } : {}),
     ...(threadRef !== undefined ? { activeThread: threadRef } : {}),
   };
+  emit();
+}
+
+export function setCoByteModalEnvironmentId(environmentId: EnvironmentId | null) {
+  if (state.modalEnvironmentId === environmentId) return;
+  state = { ...state, modalEnvironmentId: environmentId };
   emit();
 }
 
@@ -222,8 +244,8 @@ export function setTokenOptimizerRuntimeConfig(config: TokenOptimizerRuntimeConf
 }
 
 export function closeCoByteModal() {
-  if (!state.modalOpen) return;
-  state = { ...state, modalOpen: false };
+  if (!state.modalOpen && state.modalEnvironmentId === null) return;
+  state = { ...state, modalOpen: false, modalEnvironmentId: null };
   emit();
 }
 
@@ -244,10 +266,42 @@ export function clearActivePluginDockPanel() {
   emit();
 }
 
-export function setPendingApprovalCount(count: number) {
+export function setPendingApprovalCount(count: number, environmentId?: EnvironmentId | null) {
   const normalized = Math.max(0, Math.trunc(count));
-  if (state.pendingApprovalCount === normalized) return;
-  state = { ...state, pendingApprovalCount: normalized };
+  const envKey = environmentId ?? DEFAULT_APPROVAL_ENV_KEY;
+  const nextByEnv: Record<string, number> = { ...state.pendingApprovalCountsByEnv };
+  if (environmentId) {
+    delete nextByEnv[DEFAULT_APPROVAL_ENV_KEY];
+  }
+  if (normalized === 0) {
+    delete nextByEnv[envKey];
+  } else {
+    nextByEnv[envKey] = normalized;
+  }
+  const nextTotal = sumApprovalCounts(nextByEnv);
+  if (
+    state.pendingApprovalCount === nextTotal &&
+    (state.pendingApprovalCountsByEnv[envKey] ?? 0) === normalized
+  ) {
+    return;
+  }
+  state = {
+    ...state,
+    pendingApprovalCount: nextTotal,
+    pendingApprovalCountsByEnv: nextByEnv,
+  };
+  emit();
+}
+
+export function clearEnvironmentPendingApprovals(environmentId: EnvironmentId) {
+  if (!(environmentId in state.pendingApprovalCountsByEnv)) return;
+  const nextByEnv: Record<string, number> = { ...state.pendingApprovalCountsByEnv };
+  delete nextByEnv[environmentId];
+  state = {
+    ...state,
+    pendingApprovalCount: sumApprovalCounts(nextByEnv),
+    pendingApprovalCountsByEnv: nextByEnv,
+  };
   emit();
 }
 
@@ -273,6 +327,7 @@ export function clearUiNotification() {
 export function applyUiControlCommand(
   command: CoByteUiControlCommand,
   navigateFn?: (safePath: string) => void,
+  environmentId?: EnvironmentId | null,
 ): { readonly applied: boolean; readonly reason?: string | undefined } {
   if (command.commandId) {
     if (processedCommandIds.has(command.commandId)) {
@@ -296,7 +351,7 @@ export function applyUiControlCommand(
             : command.tab === "bots"
               ? "bots"
               : "plugins";
-    openCoByteModal(tab, resolvePreferredModalHost());
+    openCoByteModal(tab, resolvePreferredModalHost(), undefined, environmentId);
     return { applied: true };
   }
 
@@ -348,11 +403,14 @@ export function applyUiControlCommand(
 }
 
 /** Handles one PluginsStreamEvent from builtin.control-plane/events. */
-export function handleControlPlaneStreamPayload(payload: unknown): void {
+export function handleControlPlaneStreamPayload(
+  payload: unknown,
+  environmentId?: EnvironmentId | null,
+): void {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
   const record = payload as Record<string, unknown>;
   if (record.kind === "ui-command" && record.command && typeof record.command === "object") {
-    applyUiControlCommand(record.command as CoByteUiControlCommand);
+    applyUiControlCommand(record.command as CoByteUiControlCommand, undefined, environmentId);
     return;
   }
   if (
@@ -360,20 +418,32 @@ export function handleControlPlaneStreamPayload(payload: unknown): void {
     record.kind === "approval-resolved" ||
     record.kind === "approval-expired"
   ) {
-    let nextPending: number;
+    const envKey = environmentId ?? DEFAULT_APPROVAL_ENV_KEY;
+    const prevForEnv = state.pendingApprovalCountsByEnv[envKey] ?? 0;
+    let nextForEnv: number;
     if (typeof record.pendingApprovals === "number" && Number.isFinite(record.pendingApprovals)) {
-      nextPending = Math.max(0, Math.floor(record.pendingApprovals));
+      nextForEnv = Math.max(0, Math.floor(record.pendingApprovals));
     } else if (record.kind === "approval-created") {
-      nextPending = state.pendingApprovalCount + 1;
+      nextForEnv = prevForEnv + 1;
     } else if (record.kind === "approval-resolved") {
-      nextPending = Math.max(0, state.pendingApprovalCount - 1);
+      nextForEnv = Math.max(0, prevForEnv - 1);
     } else {
       const expiredCount = Array.isArray(record.requestIds) ? record.requestIds.length : 1;
-      nextPending = Math.max(0, state.pendingApprovalCount - expiredCount);
+      nextForEnv = Math.max(0, prevForEnv - expiredCount);
+    }
+    const nextByEnv: Record<string, number> = { ...state.pendingApprovalCountsByEnv };
+    if (environmentId) {
+      delete nextByEnv[DEFAULT_APPROVAL_ENV_KEY];
+    }
+    if (nextForEnv === 0) {
+      delete nextByEnv[envKey];
+    } else {
+      nextByEnv[envKey] = nextForEnv;
     }
     state = {
       ...state,
-      pendingApprovalCount: nextPending,
+      pendingApprovalCount: sumApprovalCounts(nextByEnv),
+      pendingApprovalCountsByEnv: nextByEnv,
       approvalsRevision: state.approvalsRevision + 1,
     };
     emit();
@@ -446,11 +516,13 @@ export function resetPluginSlotStoreForTest() {
     modalOpen: false,
     modalTab: "plugins",
     modalHost: "chat",
+    modalEnvironmentId: null,
     activeThread: null,
     activeDockPluginId: null,
     activeDockTree: null,
     timelineCards: {},
     pendingApprovalCount: 0,
+    pendingApprovalCountsByEnv: {},
     pendingDecisionGateCount: 0,
     activeNotification: null,
     tokenOptimizerConfig: DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,

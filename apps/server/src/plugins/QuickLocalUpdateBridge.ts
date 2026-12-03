@@ -8,6 +8,7 @@ import {
   QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE,
   QuickLocalUpdateBridgeRequest,
   QuickLocalUpdateBridgeStatus,
+  type QuickLocalUpdateBridgePreferencesPatch,
 } from "@cobyte/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -40,8 +41,8 @@ export interface QuickLocalUpdateServerStatus {
 
 export interface QuickLocalUpdateTriggerResult {
   readonly requestId: string;
-  readonly action: "check" | "install";
-  readonly state: "launching" | "checked" | "rejected" | "error" | "queued";
+  readonly action: "check" | "install" | "configure";
+  readonly state: "launching" | "checked" | "configured" | "rejected" | "error" | "queued";
   readonly targetVersion: string | null;
   readonly installedVersion: string;
   readonly message: string;
@@ -91,12 +92,15 @@ export const getQuickLocalUpdateStatus = Effect.fn("QuickLocalUpdateBridge.getSt
 export const triggerQuickLocalUpdate = Effect.fn("QuickLocalUpdateBridge.trigger")(function* (
   stateDir: string,
   input: {
-    readonly action: "check" | "install";
+    readonly action: "check" | "install" | "configure";
+    readonly triggerOrigin?: "local-ai" | "remote" | undefined;
     readonly requestedBy: string;
     readonly targetVersion?: string | undefined;
+    readonly preferences?: QuickLocalUpdateBridgePreferencesPatch | undefined;
     readonly waitForAckMs?: number | undefined;
   },
 ) {
+  const triggerOrigin = input.triggerOrigin ?? "remote";
   const initial = readBridgeStatusSync(stateDir);
   if (!initial.bridge || !initial.desktopRunning) {
     return yield* new ControlPlaneError({
@@ -114,7 +118,28 @@ export const triggerQuickLocalUpdate = Effect.fn("QuickLocalUpdateBridge.trigger
     });
   }
 
-  if (!bridge.checkingEnabled) {
+  if (input.action === "configure") {
+    if (triggerOrigin !== "local-ai") {
+      return yield* new ControlPlaneError({
+        code: "invalid_config",
+        message: "Configuring Quick Local Update switches requires an approved local host session.",
+      });
+    }
+    const patch = input.preferences;
+    if (
+      !patch ||
+      (patch.checkingEnabled === undefined &&
+        patch.quickUpdateEnabled === undefined &&
+        patch.autoInstallQuickUpdate === undefined &&
+        patch.allowRemoteQuickUpdate === undefined &&
+        patch.sourcePath === undefined)
+    ) {
+      return yield* new ControlPlaneError({
+        code: "invalid_config",
+        message: "quick_local_update configure requires at least one setting in preferences.",
+      });
+    }
+  } else if (!bridge.checkingEnabled) {
     return yield* new ControlPlaneError({
       code: "invalid_config",
       message: "Update checks are disabled in Desktop Settings on this machine.",
@@ -128,7 +153,7 @@ export const triggerQuickLocalUpdate = Effect.fn("QuickLocalUpdateBridge.trigger
         message: "Quick Local Update is disabled in Desktop Settings on this machine.",
       });
     }
-    if (!bridge.allowRemoteQuickUpdate) {
+    if (triggerOrigin === "remote" && !bridge.allowRemoteQuickUpdate) {
       return yield* new ControlPlaneError({
         code: "invalid_config",
         message:
@@ -163,9 +188,11 @@ export const triggerQuickLocalUpdate = Effect.fn("QuickLocalUpdateBridge.trigger
     schemaVersion: 1,
     requestId,
     action: input.action,
+    triggerOrigin,
     requestedAt: new Date().toISOString(),
     requestedBy: input.requestedBy,
     ...(input.targetVersion !== undefined ? { targetVersion: input.targetVersion } : {}),
+    ...(input.preferences !== undefined ? { preferences: input.preferences } : {}),
   });
 
   yield* Effect.try({
@@ -224,7 +251,9 @@ export const triggerQuickLocalUpdate = Effect.fn("QuickLocalUpdateBridge.trigger
     message:
       input.action === "install"
         ? "Quick Local Update request queued for the desktop client; it will quit, install silently, and relaunch automatically."
-        : "Quick Local Update check requested from the desktop client.",
+        : input.action === "configure"
+          ? "Quick Local Update preference update queued for the desktop client."
+          : "Quick Local Update check requested from the desktop client.",
     bridge: latest.bridge ?? bridge,
   } satisfies QuickLocalUpdateTriggerResult;
 });

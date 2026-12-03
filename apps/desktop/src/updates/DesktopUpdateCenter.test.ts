@@ -757,3 +757,183 @@ it.live(
       assert.equal(quitCount, 1);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
 );
+
+it.live(
+  "allows local-ai bridge configure and direct local-ai install without allowRemoteQuickUpdate, while rejecting remote configure",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-local-ai-qlu-root-" });
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-local-ai-qlu-repo-" });
+      yield* (yield* spawner.spawn(ChildProcess.make("git", ["init", "-q", repo]))).exitCode;
+      yield* fs.writeFileString(`${root}/local-update.ps1`, "# stub");
+      const build = buildInfo("develop");
+      yield* fs.writeFileString(
+        `${root}/package.json`,
+        yield* encodePackageInfo({ cobyteBuildInfo: build }),
+      );
+      const target = {
+        ...build,
+        artifactVersion: "0.1.7-plus.20261115.1",
+      };
+      const installer = `CoByte-${target.artifactVersion}-x64.exe`;
+      yield* fs.makeDirectory(`${repo}/release`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/release/${installer}`, "exe");
+      yield* fs.writeFileString(
+        `${repo}/release/${LOCAL_PACKAGE_INFO_FILE}`,
+        yield* encodeLocalPackage({
+          version: target.artifactVersion,
+          installer,
+          buildInfo: target,
+        }),
+      );
+
+      using _fetch = githubPages({});
+      const launchedDeferred = yield* Deferred.make<{
+        readonly unattended?: boolean | undefined;
+      }>();
+      const quitDeferred = yield* Deferred.make<void>();
+      let pickFolderCalls = 0;
+
+      const environment = DesktopEnvironment.layer({
+        dirname: root,
+        homeDirectory: root,
+        platform: "win32",
+        processArch: "x64",
+        appVersion: build.artifactVersion,
+        appPath: root,
+        isPackaged: true,
+        resourcesPath: root,
+        runningUnderArm64Translation: false,
+      }).pipe(Layer.provide(DesktopConfig.layerTest({ COBYTE_HOME: root })));
+      const envSvc = yield* DesktopEnvironment.DesktopEnvironment.pipe(Effect.provide(environment));
+      const statusPath = `${envSvc.stateDir}/${QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE}`;
+      const requestPath = `${envSvc.stateDir}/${QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE}`;
+
+      const center = yield* make.pipe(
+        Effect.provideService(LocalUpdateCoordinatorLauncher, (input) =>
+          Deferred.succeed(launchedDeferred, { unattended: input.unattended }).pipe(Effect.asVoid),
+        ),
+        Effect.provide(
+          Layer.mergeAll(
+            DesktopAppSettings.layerTest(),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              create: () => Effect.die("unexpected"),
+              main: Effect.succeedNone,
+              currentMainOrFirst: Effect.succeedNone,
+              focusedMainOrFirst: Effect.succeedNone,
+              setMain: () => Effect.void,
+              clearMain: () => Effect.void,
+              prepareReveal: () => Effect.die("unexpected"),
+              reveal: () => Effect.void,
+              sendAll: () => Effect.void,
+              destroyAll: Effect.void,
+              syncAllAppearance: () => Effect.void,
+            }),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              ...ElectronApp.make,
+              quit: Deferred.succeed(quitDeferred, undefined).pipe(Effect.asVoid),
+            }),
+            Layer.succeed(ElectronDialog.ElectronDialog, {
+              ...ElectronDialog.make,
+              pickFolder: () => {
+                pickFolderCalls += 1;
+                return Effect.succeedSome(repo);
+              },
+            }),
+            DesktopAssets.layer,
+          ).pipe(Layer.provideMerge(environment)),
+        ),
+      );
+      yield* center.start;
+
+      // 1. Remote origin cannot configure switches.
+      yield* fs.writeFileString(
+        requestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          requestId: "req-remote-cfg-deny",
+          action: "configure",
+          triggerOrigin: "remote",
+          requestedAt: DateTime.formatIso(yield* DateTime.now),
+          requestedBy: "remote:test",
+          preferences: { allowRemoteQuickUpdate: true },
+        }),
+      );
+      yield* Effect.promise(() =>
+        expect
+          .poll(() => {
+            if (!NodeFS.existsSync(statusPath)) return null;
+            try {
+              const parsed = JSON.parse(
+                NodeFS.readFileSync(statusPath, "utf8"),
+              ) as QuickLocalUpdateBridgeStatus;
+              return parsed.lastResult?.requestId === "req-remote-cfg-deny"
+                ? parsed.lastResult.status
+                : null;
+            } catch {
+              return null;
+            }
+          })
+          .toBe("rejected"),
+      );
+
+      // 2. Approved local-ai configure enables quickUpdateEnabled + sourcePath without pickFolder,
+      //    leaving allowRemoteQuickUpdate false and autoInstallQuickUpdate false.
+      yield* fs.writeFileString(
+        requestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          requestId: "req-local-cfg-ok",
+          action: "configure",
+          triggerOrigin: "local-ai",
+          requestedAt: DateTime.formatIso(yield* DateTime.now),
+          requestedBy: "mcp:main",
+          preferences: {
+            quickUpdateEnabled: true,
+            autoInstallQuickUpdate: false,
+            allowRemoteQuickUpdate: false,
+            sourcePath: repo,
+          },
+        }),
+      );
+      yield* Effect.promise(() =>
+        expect
+          .poll(() => {
+            if (!NodeFS.existsSync(statusPath)) return null;
+            try {
+              const parsed = JSON.parse(
+                NodeFS.readFileSync(statusPath, "utf8"),
+              ) as QuickLocalUpdateBridgeStatus;
+              return parsed.lastResult?.requestId === "req-local-cfg-ok" &&
+                parsed.quickUpdateEnabled &&
+                !parsed.allowRemoteQuickUpdate
+                ? parsed.lastResult.status
+                : null;
+            } catch {
+              return null;
+            }
+          })
+          .toBe("configured"),
+      );
+      assert.equal(pickFolderCalls, 0);
+
+      // 3. Approved local-ai install succeeds even while allowRemoteQuickUpdate is false.
+      yield* fs.writeFileString(
+        requestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          requestId: "req-local-install-ok",
+          action: "install",
+          triggerOrigin: "local-ai",
+          requestedAt: DateTime.formatIso(yield* DateTime.now),
+          requestedBy: "mcp:main",
+          targetVersion: target.artifactVersion,
+        }),
+      );
+      const launch = yield* Deferred.await(launchedDeferred);
+      yield* Deferred.await(quitDeferred);
+      assert.isTrue(launch.unattended === true);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);

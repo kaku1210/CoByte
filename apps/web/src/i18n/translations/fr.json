@@ -13800,5 +13800,7 @@
     }
   ],
   "582df9b157f7bcb2": "Déclenchement à distance désactivé sur cette machine.",
-  "163070bd02bfc81c": "Le pont du client bureau est hors ligne ou dans une version plus ancienne."
+  "163070bd02bfc81c": "Le pont du client bureau est hors ligne ou dans une version plus ancienne.",
+  "4d1326fad2b65d90": "Local",
+  "5e8b5f680d43ceb4": "Distant"
 }

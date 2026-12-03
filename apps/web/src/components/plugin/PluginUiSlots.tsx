@@ -37,6 +37,7 @@ import { CoByteControlCenterModal } from "./CoByteControlCenterModal";
 import { PluginNodeRenderer } from "./PluginNodeRenderer";
 import {
   clearActivePluginDockPanel,
+  clearEnvironmentPendingApprovals,
   clearUiNotification,
   handleControlPlaneStreamPayload,
   openCoByteModal,
@@ -69,7 +70,7 @@ const controlPlaneEventsAtom = Atom.family((environmentId: EnvironmentId) =>
         }).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
-              handleControlPlaneStreamPayload(event.payload);
+              handleControlPlaneStreamPayload(event.payload, environmentId);
             }),
           ),
           Stream.catch(() => Stream.empty),
@@ -79,42 +80,41 @@ const controlPlaneEventsAtom = Atom.family((environmentId: EnvironmentId) =>
     .pipe(Atom.withLabel(`cobyte-control-plane-events:${environmentId}`)),
 );
 
-const idleControlPlaneAtom = Atom.make<null>(null).pipe(
-  Atom.withLabel("cobyte-control-plane-events:idle"),
-);
-
 const botsStatusHydrateCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "cobyte:bots:status-hydrate",
   tag: WS_METHODS.pluginsInvoke,
 });
 
-function PluginControlBusBridge() {
-  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
-  const connectedEnvironmentIds = useAtomValue(environmentSummaries.connectedEnvironmentIdsAtom);
-  const isConnected = environmentId !== null && connectedEnvironmentIds.includes(environmentId);
-  const router = useRouter();
+function EnvironmentControlPlaneBridge({
+  environmentId,
+  hydrateBots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly hydrateBots: boolean;
+}) {
   const runInvoke = useAtomCommand(botsStatusHydrateCommand);
 
-  // Keep a single deduplicated control-plane stream subscription per connected environment.
-  useAtomValue(environmentId ? controlPlaneEventsAtom(environmentId) : idleControlPlaneAtom);
+  // Keep a single deduplicated control-plane stream subscription per connected environment (local and remote).
+  useAtomValue(controlPlaneEventsAtom(environmentId));
 
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- hydrates initial pending Bot Decision Gate and Control Plane approval counts on connect/reconnect so badges are accurate before opening Control Center
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- hydrates initial pending Control Plane approval (and primary Bot Decision Gate) counts per connected environment so local and remote badges stay accurate
   useEffect(() => {
-    if (!environmentId || !isConnected) return;
     let cancelled = false;
     void (async () => {
-      const [botsRes, approvalsRes] = await Promise.all([
-        runInvoke({
-          environmentId,
-          input: { pluginId: "builtin.bots-core", method: "status", payload: {} },
-        }),
-        runInvoke({
-          environmentId,
-          input: { pluginId: "builtin.control-plane", method: "listApprovals", payload: {} },
-        }),
-      ]);
+      const approvalsPromise = runInvoke({
+        environmentId,
+        input: { pluginId: "builtin.control-plane", method: "listApprovals", payload: {} },
+      });
+      const botsPromise = hydrateBots
+        ? runInvoke({
+            environmentId,
+            input: { pluginId: "builtin.bots-core", method: "status", payload: {} },
+          })
+        : Promise.resolve(null);
+      const [approvalsRes, botsRes] = await Promise.all([approvalsPromise, botsPromise]);
       if (cancelled) return;
       if (
+        botsRes &&
         AsyncResult.isSuccess(botsRes) &&
         botsRes.value.result &&
         typeof botsRes.value.result === "object"
@@ -132,13 +132,22 @@ function PluginControlBusBridge() {
             typeof entry === "object" &&
             (entry as { readonly status?: unknown }).status === "pending",
         ).length;
-        setPendingApprovalCount(pendingCount);
+        setPendingApprovalCount(pendingCount, environmentId);
       }
     })();
     return () => {
       cancelled = true;
+      clearEnvironmentPendingApprovals(environmentId);
     };
-  }, [environmentId, isConnected, runInvoke]);
+  }, [environmentId, hydrateBots, runInvoke]);
+
+  return null;
+}
+
+function PluginControlBusBridge() {
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const connectedEnvironmentIds = useAtomValue(environmentSummaries.connectedEnvironmentIdsAtom);
+  const router = useRouter();
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- registers TanStack Router navigation sink for real-time MCP UI control commands
   useEffect(() => {
@@ -147,7 +156,17 @@ function PluginControlBusBridge() {
     });
   }, [router]);
 
-  return null;
+  return (
+    <>
+      {connectedEnvironmentIds.map((envId) => (
+        <EnvironmentControlPlaneBridge
+          key={envId}
+          environmentId={envId}
+          hydrateBots={envId === primaryEnvironmentId}
+        />
+      ))}
+    </>
+  );
 }
 
 /**
@@ -348,7 +367,7 @@ export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: Scoped
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => openCoByteModal("plugins", "chat", threadRef)}
+            onClick={() => openCoByteModal("plugins", "chat", threadRef, threadRef.environmentId)}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
           >
             <ShieldCheckIcon className="size-3 text-success" />

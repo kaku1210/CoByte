@@ -1130,7 +1130,7 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           });
           expect(resolvedImport.request.status).toBe("approved");
 
-          // 5c. Quick Local Update bridge status (read-only) + approval-gated install.
+          // 5c. Quick Local Update bridge status (read-only), approval-gated configure & direct main-session install (even when allowRemoteQuickUpdate is false).
           const bridgeStatusPath = NodePath.join(env.stateDir, "quick-local-update-status.json");
           const bridgeRequestPath = NodePath.join(env.stateDir, "quick-local-update-request.json");
           NodeFS.writeFileSync(
@@ -1143,7 +1143,7 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
               checkingEnabled: true,
               quickUpdateEnabled: true,
               autoInstallQuickUpdate: false,
-              allowRemoteQuickUpdate: true,
+              allowRemoteQuickUpdate: false,
               sourcePath: env.rootDir,
               installedVersion: "0.1.0-plus.20261203.3",
               installing: false,
@@ -1166,6 +1166,44 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             payload: { operation: "status" },
           });
           expect(qluRead.isError).toBeFalsy();
+          const qluConfigureSubagent = yield* callAs(subagentScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: {
+              operation: "configure",
+              preferences: { allowRemoteQuickUpdate: true },
+            },
+          });
+          expect(qluConfigureSubagent.isError).toBe(true);
+          const qluConfigure = yield* callAs(mainScope, "cobyte_system_control", {
+            action: "quick_local_update",
+            payload: {
+              operation: "configure",
+              preferences: { autoInstallQuickUpdate: false, allowRemoteQuickUpdate: true },
+            },
+          });
+          expect(qluConfigure.isError).toBeFalsy();
+          const qluCfgApproval = qluConfigure.structuredContent as {
+            readonly status: string;
+            readonly approval?: {
+              readonly requestId: string;
+              readonly reasons: ReadonlyArray<string>;
+            };
+          };
+          expect(qluCfgApproval.status).toBe("approval_required");
+          expect(qluCfgApproval.approval?.reasons).toContain("enables-remote-quick-update");
+          const qluCfgResolved = yield* cp.resolveApproval({
+            requestId: qluCfgApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "human-1" },
+          });
+          expect(qluCfgResolved.request.status).toBe("approved");
+          const cfgReqJson = JSON.parse(NodeFS.readFileSync(bridgeRequestPath, "utf8")) as {
+            readonly action: string;
+            readonly triggerOrigin: string;
+          };
+          expect(cfgReqJson.action).toBe("configure");
+          expect(cfgReqJson.triggerOrigin).toBe("local-ai");
+
           const qluSubagent = yield* callAs(subagentScope, "cobyte_system_control", {
             action: "quick_local_update",
             payload: { operation: "install" },
@@ -1192,7 +1230,75 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             actor: { kind: "host-client", actorId: "human-1" },
           });
           expect(qluResolved.request.status).toBe("approved");
-          expect(NodeFS.existsSync(bridgeRequestPath)).toBe(true);
+          const installReqJson = JSON.parse(NodeFS.readFileSync(bridgeRequestPath, "utf8")) as {
+            readonly action: string;
+            readonly triggerOrigin: string;
+          };
+          expect(installReqJson.action).toBe("install");
+          expect(installReqJson.triggerOrigin).toBe("local-ai");
+
+          // 5d. Electron desktop shell bridge status (read-only) + approval-gated configure.
+          const shellStatusPath = NodePath.join(env.stateDir, "desktop-shell-status.json");
+          const shellRequestPath = NodePath.join(env.stateDir, "desktop-shell-request.json");
+          NodeFS.writeFileSync(
+            shellStatusPath,
+            JSON.stringify({
+              schemaVersion: 1,
+              pid: process.pid,
+              platform: "win32",
+              arch: "x64",
+              appVersion: "0.1.0-plus.20261203.5",
+              isPackaged: true,
+              settings: {
+                updateChannel: "latest",
+                serverExposureMode: "local-only",
+                tailscaleServeEnabled: false,
+                tailscaleServePort: 443,
+                wslBackendEnabled: false,
+                wslDistro: null,
+                wslOnly: false,
+                localEnvironmentEnabled: true,
+              },
+              lastResult: null,
+              updatedAt: "2026-12-03T07:00:00.000Z",
+            }),
+            "utf8",
+          );
+          const shellRead = yield* callAs(readOnlyScope, "cobyte_system_control", {
+            action: "desktop_shell_control",
+            payload: { operation: "status" },
+          });
+          expect(shellRead.isError).toBeFalsy();
+          const shellSubagent = yield* callAs(subagentScope, "cobyte_system_control", {
+            action: "desktop_shell_control",
+            payload: { operation: "configure", patch: { updateChannel: "nightly" } },
+          });
+          expect(shellSubagent.isError).toBe(true);
+          const shellCfg = yield* callAs(mainScope, "cobyte_system_control", {
+            action: "desktop_shell_control",
+            payload: {
+              operation: "configure",
+              patch: { updateChannel: "nightly", serverExposureMode: "network-accessible" },
+            },
+          });
+          expect(shellCfg.isError).toBeFalsy();
+          const shellApproval = shellCfg.structuredContent as {
+            readonly status: string;
+            readonly approval?: {
+              readonly requestId: string;
+              readonly reasons: ReadonlyArray<string>;
+            };
+          };
+          expect(shellApproval.status).toBe("approval_required");
+          expect(shellApproval.approval?.reasons).toContain("modifies-desktop-shell-settings");
+          expect(shellApproval.approval?.reasons).toContain("restarts-cobyte-desktop");
+          const shellResolved = yield* cp.resolveApproval({
+            requestId: shellApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "human-1" },
+          });
+          expect(shellResolved.request.status).toBe("approved");
+          expect(NodeFS.existsSync(shellRequestPath)).toBe(true);
 
           // 6. Audit chain remains intact across all operations.
           const audit = cp.approvals.verifyAuditChain();

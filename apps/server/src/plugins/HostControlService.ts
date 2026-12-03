@@ -4,11 +4,13 @@ import * as NodePath from "node:path";
 
 import {
   DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS,
+  DesktopShellSettingsPatch,
   ExternalTunnelActionInput,
   LaunchEditorInput,
   ProviderExternalCompactionSettings,
   ProviderInstanceId,
   ProviderInstanceMutation,
+  QuickLocalUpdateBridgePreferencesPatch,
   ServerRemoveKeybindingInput,
   ServerSettings as ServerSettingsContract,
   ServerSettingsPatch,
@@ -38,6 +40,7 @@ import { BUILTIN_PLUGIN_MANIFESTS } from "./BuiltinPluginManifests.ts";
 import * as BuiltinPluginRuntime from "./BuiltinPluginRuntime.ts";
 import type { LegacyImportCategory, LegacySourceBrand } from "@cobyte/plugin-sdk/legacyImporter";
 import type { ProviderMappingDecision } from "@cobyte/shared/portableConfigSync";
+import * as DesktopShellBridge from "./DesktopShellBridge.ts";
 import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
 import * as PortableConfigSyncService from "./PortableConfigSyncService.ts";
 import * as QuickLocalUpdateBridge from "./QuickLocalUpdateBridge.ts";
@@ -68,6 +71,10 @@ const decodeLaunchEditor = Schema.decodeUnknownSync(LaunchEditorInput);
 const decodeTerminalOpen = Schema.decodeUnknownSync(TerminalOpenInput);
 const decodeTerminalWrite = Schema.decodeUnknownSync(TerminalWriteInput);
 const decodeTerminalClose = Schema.decodeUnknownSync(TerminalCloseInput);
+const decodeQuickLocalUpdatePatch = Schema.decodeUnknownSync(
+  QuickLocalUpdateBridgePreferencesPatch,
+);
+const decodeDesktopShellSettingsPatch = Schema.decodeUnknownSync(DesktopShellSettingsPatch);
 
 const VALID_LEGACY_CATEGORIES = new Set<LegacyImportCategory>([
   "settings",
@@ -801,15 +808,29 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       }
 
       if (action === "quick_local_update") {
+        const operation =
+          mutation.payload.operation === "configure"
+            ? ("configure" as const)
+            : ("install" as const);
+        const preferences =
+          operation === "configure"
+            ? yield* decodeOrFail(
+                decodeQuickLocalUpdatePatch,
+                mutation.payload.preferences ?? {},
+                "QuickLocalUpdateBridgePreferencesPatch",
+              )
+            : undefined;
         const result = yield* QuickLocalUpdateBridge.triggerQuickLocalUpdate(
           controlPlane.stateDir,
           {
-            action: "install",
+            action: operation,
+            triggerOrigin: "local-ai",
             requestedBy: actorId,
             targetVersion:
               typeof mutation.payload.targetVersion === "string"
                 ? mutation.payload.targetVersion
                 : undefined,
+            preferences,
           },
         );
         yield* controlPlane.approvals.recordAudit({
@@ -817,9 +838,40 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           requestId: request.requestId,
           actorId,
           action,
+          operation,
           updateRequestId: result.requestId,
           state: result.state,
           targetVersion: result.targetVersion,
+        });
+        return result;
+      }
+
+      if (action === "desktop_shell_control") {
+        const operation =
+          mutation.payload.operation === "relaunch"
+            ? ("relaunch" as const)
+            : ("configure" as const);
+        const patch =
+          operation === "configure"
+            ? yield* decodeOrFail(
+                decodeDesktopShellSettingsPatch,
+                mutation.payload.patch ?? {},
+                "DesktopShellSettingsPatch",
+              )
+            : undefined;
+        const result = yield* DesktopShellBridge.triggerDesktopShellControl(controlPlane.stateDir, {
+          action: operation,
+          requestedBy: actorId,
+          patch,
+        });
+        yield* controlPlane.approvals.recordAudit({
+          event: "host_system_action_applied",
+          requestId: request.requestId,
+          actorId,
+          action,
+          operation,
+          shellRequestId: result.requestId,
+          state: result.state,
         });
         return result;
       }
@@ -1240,7 +1292,13 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               action: "quick_local_update",
               risk: "conditional",
               description:
-                "Inspect or trigger unattended Quick Local Update on a packaged Windows desktop host (status=read-only, check=low-risk, install=high-risk requiring human approval and desktop opt-in).",
+                "Inspect, configure switches, or trigger unattended Quick Local Update on a packaged Windows desktop host (status=read-only, check=low-risk, configure/install=high-risk requiring local main session + human approval).",
+            },
+            {
+              action: "desktop_shell_control",
+              risk: "conditional",
+              description:
+                "Inspect or configure Electron desktop shell settings (updateChannel, serverExposureMode, tailscaleServe, wslBackend, localEnvironmentEnabled) or relaunch the desktop app (status=read-only, configure/relaunch=high-risk requiring local main session + human approval).",
             },
             {
               action: "storage_cleanup",
@@ -2272,6 +2330,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       const quickLocalUpdate = yield* QuickLocalUpdateBridge.getQuickLocalUpdateStatus(
         controlPlane.stateDir,
       );
+      const desktopShell = yield* DesktopShellBridge.getDesktopShellStatus(controlPlane.stateDir);
 
       return {
         status: "ok",
@@ -2285,6 +2344,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           externalLauncher,
           terminalManager: { available: deps.terminalManager !== undefined },
           quickLocalUpdate,
+          desktopShell,
         },
       } satisfies HostControlOutcome;
     }
@@ -2294,6 +2354,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       const operation =
         payload.operation === "status" ||
         payload.operation === "check" ||
+        payload.operation === "configure" ||
         payload.operation === "install"
           ? payload.operation
           : "status";
@@ -2306,9 +2367,25 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       if (operation === "check") {
         const data = yield* QuickLocalUpdateBridge.triggerQuickLocalUpdate(controlPlane.stateDir, {
           action: "check",
+          triggerOrigin: "local-ai",
           requestedBy: actorToLabel(input.actor),
         });
         return { status: "applied", applied: true, data } satisfies HostControlOutcome;
+      }
+    }
+
+    if (input.action === "desktop_shell_control") {
+      const payload = input.payload ?? {};
+      const operation =
+        payload.operation === "status" ||
+        payload.operation === "configure" ||
+        payload.operation === "relaunch"
+          ? payload.operation
+          : "status";
+
+      if (operation === "status") {
+        const data = yield* DesktopShellBridge.getDesktopShellStatus(controlPlane.stateDir);
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
       }
     }
 
@@ -2351,6 +2428,8 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
     const action: HostSystemActionKind = input.action;
     const reasons: Array<string> = [`system-action:${action}`];
     let summary = `Execute CoByte system action: ${action}`;
+    let diffPreviewBefore: unknown = { action, status: "pending" };
+    let diffPreviewAfter: unknown = { action, payload };
 
     if (action === "storage_cleanup") {
       if (!deps.storageCleanup) {
@@ -2413,39 +2492,134 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
             "The CoByte desktop client is not running with Quick Local Update bridge support on this host.",
         });
       }
-      if (!current.bridge.quickUpdateEnabled) {
+      if (!current.bridge.supported || !current.bridge.localAllowed) {
         return yield* new ControlPlaneError({
           code: "invalid_config",
-          message: "Quick Local Update is disabled in Desktop Settings on this machine.",
+          message: "Quick Local Update is available only on packaged Windows desktop builds.",
         });
       }
-      if (!current.bridge.allowRemoteQuickUpdate) {
+      if (payload.operation === "configure") {
+        const patch = yield* decodeOrFail(
+          decodeQuickLocalUpdatePatch,
+          payload.preferences ?? {},
+          "QuickLocalUpdateBridgePreferencesPatch",
+        );
+        const changedKeys = Object.keys(patch).filter(
+          (key) => (patch as Record<string, unknown>)[key] !== undefined,
+        );
+        if (changedKeys.length === 0) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message: "quick_local_update configure requires at least one setting in preferences.",
+          });
+        }
+        const beforePrefs = {
+          checkingEnabled: current.bridge.checkingEnabled,
+          quickUpdateEnabled: current.bridge.quickUpdateEnabled,
+          autoInstallQuickUpdate: current.bridge.autoInstallQuickUpdate,
+          allowRemoteQuickUpdate: current.bridge.allowRemoteQuickUpdate,
+          sourcePath: current.bridge.sourcePath,
+        };
+        const afterPrefs = {
+          checkingEnabled: patch.checkingEnabled ?? beforePrefs.checkingEnabled,
+          quickUpdateEnabled: patch.quickUpdateEnabled ?? beforePrefs.quickUpdateEnabled,
+          autoInstallQuickUpdate:
+            patch.autoInstallQuickUpdate ?? beforePrefs.autoInstallQuickUpdate,
+          allowRemoteQuickUpdate:
+            patch.allowRemoteQuickUpdate ?? beforePrefs.allowRemoteQuickUpdate,
+          sourcePath: patch.sourcePath !== undefined ? patch.sourcePath : beforePrefs.sourcePath,
+        };
+        reasons.push("modifies-desktop-update-settings");
+        if (patch.autoInstallQuickUpdate === true) {
+          reasons.push("enables-auto-install-quick-update");
+        }
+        if (patch.allowRemoteQuickUpdate === true) {
+          reasons.push("enables-remote-quick-update");
+        }
+        summary = `Update Quick Local Update switches (${changedKeys.join(", ")})`;
+        diffPreviewBefore = beforePrefs;
+        diffPreviewAfter = afterPrefs;
+      } else {
+        if (!current.bridge.checkingEnabled) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message: "Update checks are disabled in Desktop Settings on this machine.",
+          });
+        }
+        if (!current.bridge.quickUpdateEnabled) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message: "Quick Local Update is disabled in Desktop Settings on this machine.",
+          });
+        }
+        if (current.bridge.local.status !== "available" || !current.bridge.local.latest) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message:
+              current.bridge.local.message ??
+              `No installable local package is ready (status: ${current.bridge.local.status}).`,
+          });
+        }
+        const requestedTarget =
+          typeof payload.targetVersion === "string" && payload.targetVersion.trim().length > 0
+            ? payload.targetVersion.trim()
+            : current.bridge.local.latest;
+        if (requestedTarget !== current.bridge.local.latest) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message: `Available local package version is ${current.bridge.local.latest}, not requested ${requestedTarget}.`,
+          });
+        }
+        reasons.push("restarts-cobyte-desktop");
+        summary = `Install Quick Local Update ${current.bridge.installedVersion} -> ${requestedTarget} (quits, installs silently, and relaunches CoByte)`;
+        diffPreviewBefore = { installedVersion: current.bridge.installedVersion };
+        diffPreviewAfter = { targetVersion: requestedTarget };
+      }
+    } else if (action === "desktop_shell_control") {
+      const current = yield* DesktopShellBridge.getDesktopShellStatus(controlPlane.stateDir);
+      if (!current.bridge || !current.desktopRunning) {
         return yield* new ControlPlaneError({
-          code: "invalid_config",
+          code: "service_unavailable",
           message:
-            'Remote Quick Local Update is disabled on this machine. Enable "Allow remote Quick Local Update" in Settings -> About first.',
+            "The CoByte desktop client is not running with desktop shell control bridge support on this host.",
         });
       }
-      if (current.bridge.local.status !== "available" || !current.bridge.local.latest) {
-        return yield* new ControlPlaneError({
-          code: "invalid_config",
-          message:
-            current.bridge.local.message ??
-            `No installable local package is ready (status: ${current.bridge.local.status}).`,
-        });
+      if (payload.operation === "relaunch") {
+        reasons.push("restarts-cobyte-desktop");
+        summary = `Relaunch CoByte Desktop (${current.bridge.appVersion})`;
+        diffPreviewBefore = { appVersion: current.bridge.appVersion, state: "running" };
+        diffPreviewAfter = { action: "relaunch" };
+      } else {
+        const patch = yield* decodeOrFail(
+          decodeDesktopShellSettingsPatch,
+          payload.patch ?? {},
+          "DesktopShellSettingsPatch",
+        );
+        const changedKeys = Object.keys(patch).filter(
+          (key) => (patch as Record<string, unknown>)[key] !== undefined,
+        );
+        if (changedKeys.length === 0) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message: "desktop_shell_control configure requires at least one setting in patch.",
+          });
+        }
+        reasons.push("modifies-desktop-shell-settings");
+        if (
+          patch.serverExposureMode !== undefined ||
+          patch.tailscaleServeEnabled !== undefined ||
+          patch.tailscaleServePort !== undefined ||
+          patch.localEnvironmentEnabled !== undefined ||
+          patch.wslOnly !== undefined ||
+          patch.wslBackendEnabled !== undefined ||
+          patch.wslDistro !== undefined
+        ) {
+          reasons.push("restarts-cobyte-desktop");
+        }
+        summary = `Update Electron desktop shell settings (${changedKeys.join(", ")})`;
+        diffPreviewBefore = current.bridge.settings;
+        diffPreviewAfter = { ...current.bridge.settings, ...patch };
       }
-      const requestedTarget =
-        typeof payload.targetVersion === "string" && payload.targetVersion.trim().length > 0
-          ? payload.targetVersion.trim()
-          : current.bridge.local.latest;
-      if (requestedTarget !== current.bridge.local.latest) {
-        return yield* new ControlPlaneError({
-          code: "invalid_config",
-          message: `Available local package version is ${current.bridge.local.latest}, not requested ${requestedTarget}.`,
-        });
-      }
-      reasons.push("restarts-cobyte-desktop");
-      summary = `Install Quick Local Update ${current.bridge.installedVersion} -> ${requestedTarget} (quits, installs silently, and relaunches CoByte)`;
     } else if (action === "terminal_close") {
       if (!deps.terminalManager) {
         return yield* new ControlPlaneError({
@@ -2472,8 +2646,8 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           reasons,
           summary,
           diffPreview: {
-            before: { action, status: "pending" },
-            after: { action, payload },
+            before: diffPreviewBefore,
+            after: diffPreviewAfter,
           },
           requestedBy,
           mutation: {

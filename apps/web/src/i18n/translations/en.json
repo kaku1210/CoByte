@@ -13827,5 +13827,7 @@
     }
   ],
   "582df9b157f7bcb2": "Remote trigger disabled on this machine.",
-  "163070bd02bfc81c": "Desktop client bridge is offline or running an older version."
+  "163070bd02bfc81c": "Desktop client bridge is offline or running an older version.",
+  "4d1326fad2b65d90": "Local",
+  "5e8b5f680d43ceb4": "Remote"
 }
