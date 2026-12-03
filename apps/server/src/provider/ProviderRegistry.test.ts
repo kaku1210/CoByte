@@ -98,7 +98,6 @@ import { makeManualOnlyProviderMaintenanceCapabilities } from "@cobyte/provider-
 import * as SecretResolver from "@cobyte/secret-provider-core/server/SecretResolver";
 import * as ProviderHostPathWatcher from "./ProviderHostPathWatcher.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
-import { providerHostEnvironment } from "../policy/managedProviders.ts";
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
 const decodeServerProvider = Schema.decodeSync(ServerProvider);
@@ -1980,10 +1979,7 @@ it.layer(
         const failsEarly = mode === "installed error";
         const replay = mode === "replay" || failsEarly;
         const host = { PATH: "/early/bin", COBYTE_CODEX_LAUNCH_ARGS: "hidden" };
-        const environment = providerHostEnvironment(
-          { organization: "PATH test", lockedSettings: [] },
-          host,
-        );
+        const environment = host;
         const updates = yield* DesktopTelemetryReceiver.makeDesktopShellEnvironmentUpdates(
           host,
           "linux",

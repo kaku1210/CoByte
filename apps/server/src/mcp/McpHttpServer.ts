@@ -285,8 +285,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
-  // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit & WorkflowToolkit
+  // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit, WorkflowToolkit & ManagedPolicy
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
@@ -367,17 +366,16 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     }
     const asked = withModeLimit(withSenderThread(invocation, request), request);
     if (asked === undefined) return invalidModeLimit;
-    const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit & WorkflowToolkit
+    // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackToolkit, WorkflowToolkit & ManagedPolicy
     const { linkedEnvironments } = yield* settingsFlags;
-    if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+    if (asked.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
-      limited.thread === undefined
+      asked.thread === undefined
         ? undefined
-        : yield* Cache.get(forgeOfThread, limited.thread.threadId);
+        : yield* Cache.get(forgeOfThread, asked.thread.threadId);
     return {
-      ...limited,
+      ...asked,
       linkedEnvironments,
       origin,
       ...(forge === undefined ? {} : { forge }),

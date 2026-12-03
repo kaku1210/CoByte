@@ -28,8 +28,8 @@ it.effect("relayLayer never attaches an external relay tracer or sends requests"
 });
 
 it("always reports relay tracing as disabled to clients", () => {
-  assert.isFalse(allowedFor({}, undefined));
-  assert.isFalse(allowedFor({ COBYTE_TELEMETRY_ENABLED: "true" }, undefined));
-  assert.isFalse(allowedFor({ COBYTE_TELEMETRY_ENABLED: "false" }, undefined));
-  assert.isFalse(allowedFor({ CI: "true", COBYTE_TELEMETRY_ENABLED: "true" }, undefined));
+  assert.isFalse(allowedFor({}));
+  assert.isFalse(allowedFor({ COBYTE_TELEMETRY_ENABLED: "true" }));
+  assert.isFalse(allowedFor({ COBYTE_TELEMETRY_ENABLED: "false" }));
+  assert.isFalse(allowedFor({ CI: "true", COBYTE_TELEMETRY_ENABLED: "true" }));
 });

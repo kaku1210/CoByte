@@ -87,7 +87,6 @@ export class PeerClientPairing extends Context.Service<
 const makeIssuer = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
@@ -104,12 +103,8 @@ const makeIssuer = Effect.gen(function* () {
     }
     // A full-access link's agents already run as this machine's user and could run
     // `t3 auth pairing create` themselves, so minting here adds no power. Any lower link would
-    // gain more than it holds, and so would one an administrator's ceiling holds below full access.
-    if (
-      !caller.peerLink ||
-      caller.access !== "full-access" ||
-      (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access")
-    ) {
+    // gain more than it holds.
+    if (!caller.peerLink || caller.access !== "full-access") {
       return yield* new PeerClientPairingRefused({
         reason: "not_a_full_access_link",
         message: "Only a full-access link may pair a client here.",
@@ -118,18 +113,14 @@ const makeIssuer = Effect.gen(function* () {
     const via = caller.label.startsWith(PeerLinks.LINK_CLIENT_NAME_PREFIX)
       ? caller.label.slice(PeerLinks.LINK_CLIENT_NAME_PREFIX.length)
       : caller.label;
-    const refusedByPolicy = (error: { readonly message: string }) =>
-      Effect.fail(new PeerClientPairingRefused({ reason: "policy", message: error.message }));
     if (request.link !== undefined) {
       // A link pairing code, as this machine's own Sharing & access would mint: the full-access
       // caller could mint it by running the CLI here, so no access level is more than it holds.
-      const issued = yield* auth
-        .issuePairingCredential({
-          access: request.link.access,
-          purpose: "peer-link",
-          label: `Link · via ${via}`,
-        })
-        .pipe(Effect.catchTags({ ManagedPolicyRefusedError: refusedByPolicy }));
+      const issued = yield* auth.issuePairingCredential({
+        access: request.link.access,
+        purpose: "peer-link",
+        label: `Link · via ${via}`,
+      });
       return { credential: issued.credential, expiresAt: issued.expiresAt };
     }
     // Never more than the client holds where it asked, nor more than a pairing code grants.
@@ -141,13 +132,11 @@ const makeIssuer = Effect.gen(function* () {
       });
     }
     const clientLabel = Array.from(request.clientLabel).slice(0, CLIENT_LABEL_MAX_LENGTH).join("");
-    const issued = yield* auth
-      .createPairingLink({
-        scopes,
-        ttl: CLIENT_PAIRING_TTL,
-        label: `${clientLabel} · via ${via}`,
-      })
-      .pipe(Effect.catchTags({ ManagedPolicyRefusedError: refusedByPolicy }));
+    const issued = yield* auth.createPairingLink({
+      scopes,
+      ttl: CLIENT_PAIRING_TTL,
+      label: `${clientLabel} · via ${via}`,
+    });
     return { credential: issued.credential, expiresAt: issued.expiresAt };
   });
 

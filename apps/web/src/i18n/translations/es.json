@@ -219,18 +219,6 @@
   "7953122755efa56e": "Resolviendo deltas",
   "d9a8c7734f54ea3f": "Haciendo checkout de archivos",
   "215fbed6f97db37d": "Detenido",
-  "4eca70178573ca8b": "{organization} gestiona las actualizaciones de CoByte.",
-  "357aceb0d824ff79": "{organization} gestiona las actualizaciones de CoByte. Solo se pueden instalar versiones estables.",
-  "6365146db77a8dac": "{organization} limita los hilos a Supervisado.",
-  "2aa1c01bf8014725": "{organization} limita los hilos a Aceptar ediciones automáticamente.",
-  "89563a8fff8bb751": "{organization} limita los hilos a Automático.",
-  "5b7ff1208620c2c2": "{organization} limita los hilos a Acceso total.",
-  "9bf017edd3847eb1": "La política de {organization} no permite conectarse desde otros dispositivos.",
-  "7bcfa1e7d34707c1": "La política de {organization} no permite CoByte Connect.",
-  "986b0873f913a840": "La política de {organization} no permite tareas de webhook.",
-  "eebc538e25b09fe2": "La política de {organization} no permite importar cookies del navegador.",
-  "7642a133db05f164": "La política de {organization} no permite abrir los servidores locales de esta máquina en otros dispositivos.",
-  "e0856d6a402ad821": "La política de {organization} no permite comandos de diseño de worktrees de proyectos.",
   "39f6771b49f9b3b6": "Usar valor predeterminado",
   "45bb0e90e1c42046": "Cuando vuelvas",
   "d8fa0a55446bbb0d": "Antes de que caduque la caché (beta)",
@@ -2308,16 +2296,6 @@
   "8fffd1cf07b7fbc6": "Configuración de atajos de teclado no válida",
   "9e4394e5b89e57a1": "Restaurando tus hilos…",
   "5579a5d039c6962c": "{count, plural, one {Migrando {total} hilo de la versión anterior. Puedes seguir trabajando mientras termina.} other {Migrando {total} hilos de la versión anterior. Puedes seguir trabajando mientras termina.}}",
-  "8117d2b1eaef9f82": [
-    "Este entorno lo gestiona ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
-  "d71a78d5a0b8045d": "Obtener ayuda",
   "b9e49ec03efc8383": "No hay ningún hilo activo",
   "fc7b51a6f2a86236": "Elige un hilo para continuar",
   "7543807a82fa9ccd": "Selecciona un hilo existente o crea uno nuevo para empezar.",
@@ -2571,7 +2549,6 @@
   "9eb2dbf6073def42": "Guardar",
   "dbee351bab2cd123": "Descargando…",
   "ca48915197db99c8": "Reiniciando…",
-  "f77699af2f516e56": "{serverLabel} no actualizado",
   "14c6474d167e703d": "Falló la actualización de {serverLabel}",
   "42276d8ce4986860": "{serverLabel} actualizado",
   "6dc325bc8a355b3c": "La app de escritorio se reinició con la versión {version}.",
@@ -3136,8 +3113,6 @@
   "c646366e142ba05f": "El estado de WSL del escritorio no está disponible.",
   "228dcd284ea651b3": "No se pudo cargar el estado de WSL.",
   "b08d105dd2553f8d": "El proyecto no apareció en la app de escritorio.",
-  "7a4b3f3b83e121d7": "{organization} desactivó los datos de uso anónimos.",
-  "d85822b18e9475df": "Gestionado por {organization}.",
   "a6dd531d58080010": "Conéctate a este servidor para comprobar las versiones.",
   "314cdccee9c14774": "Este servidor no permite consultas al registro. Actualízalo antes de cambiar de canal.",
   "22da1d00403ab2fd": "No se pudo comprobar el registro npm de este entorno. Revisa la conexión y los ajustes del registro.",
@@ -3411,15 +3386,6 @@
   "6d66186eedd8009b": "Activa un proveedor en Ajustes para enviar un mensaje",
   "98e9e63a4e9bdd45": "Usar el prompt sugerido",
   "977ead973131917d": "Transcripción en directo",
-  "412187d16dc11adf": [
-    "Cambiar a",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
   "3dbc42464b2bfb20": "Fast y Ultrafast no están disponibles con esta conexión de ChatGPT. Usa un inicio de sesión existente de Codex CLI para las opciones de velocidad que admita tu cuenta.",
   "5c0eb4217bb673bd": "Usando el plan de ChatGPT",
   "3e545d70d0c3535c": "Ruta de navegación del hilo",
@@ -4228,7 +4194,6 @@
   "451204c240ead696": "Los proveedores compatibles aprueban las acciones rutinarias; los demás siguen preguntando.",
   "1eed3d794eed6b65": "Acceso completo",
   "7f284f51644bb125": "Permite comandos y ediciones sin preguntar.",
-  "4f402027a24d31c4": "{organization} limita los hilos a {mode}.",
   "6435447ce7656f13": "Mostrar {label}",
   "993dcd04611f9571": "Guardar de forma segura",
   "ccbe48efc8e30c52": "¿Eliminar el chat lateral \"{title}\"?",
@@ -5799,26 +5764,6 @@
   ],
   "216ab7514aea1d61": "Empezar sin agente",
   "501ce2d99da8bfd1": "Configura un agente para empezar.",
-  "e220608012933baa": [
-    "CoByte recopila datos de uso anónimos para mejorar la app. Para desactivarlo, consulta la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "política de privacidad"
-    },
-    "."
-  ],
-  "b33f35083757b42c": [
-    "Consulta la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "política de privacidad"
-    },
-    "."
-  ],
   "f77d000c0710f066": "Activar",
   "4ed27bf946e504db": "Configurar",
   "7a26eaacff0607f7": [
@@ -9862,7 +9807,6 @@
     },
     " de este proyecto prepara los hilos en worktrees con sus propios comandos. Se ejecutan en la máquina de este entorno con tus permisos y solo tal como se aprobaron aquí: un comando cuyo texto cambia necesita aprobación de nuevo."
   ],
-  "8e73b883d41d4102": "Desactivado",
   "f6a91589456cca50": "Aprobado",
   "c92657bb7f2293ff": "Necesita aprobación",
   "224e9839195b63b2": "Revocar",
@@ -10541,7 +10485,6 @@
   "8b724804e55e48e6": "Ruta del checkout",
   "074bdabe78bea12d": "Prompt",
   "297673223a27dbea": "¿Qué debe hacer el agente cada vez que se ejecute?",
-  "584c1f819fa0994e": "{webhookDenial} Cambia esta tarea a una hora o un intervalo, o desactívala, para guardarla.",
   "240f05be00adba61": "Cada solicitud ejecuta el prompt. Usa {bodyPath}, {headerName}, {queryName}, {body} o {request} en el prompt; solo lo que nombra llega al agente.",
   "35392e3532a2d798": "Omitir solicitudes con más de",
   "d205c48ceb3391c8": "minutos, opcional",
@@ -10781,8 +10724,6 @@
   "943047215ad556d5": "Buscar actualizaciones",
   "a474bef3f2ff5815": "Actualización disponible.",
   "8bf01d9bb1aee8ad": "Versión actual de la aplicación.",
-  "04252d1e180b2731": "{policy} Las compilaciones Nightly no están disponibles; cambia a Stable para seguir recibiendo actualizaciones.",
-  "7636fc45b55353dd": "{policy} Las compilaciones Nightly no están disponibles.",
   "c14b0386a7b5ea1e": "{count, plural, one {{count} máquina aún ejecuta {track}.} other {{count} máquinas aún ejecutan {track}.}}",
   "d549b07e6da417d6": "Cambia esta app y todas las máquinas conectadas cuya base de datos admita la versión de destino.",
   "a7963e0a4a243657": "Canal de actualizaciones",
@@ -10945,12 +10886,9 @@
   "8f0f33564b6f67d3": "Inspecciona los procesos, el uso de recursos y los registros de este entorno.",
   "414e240899c5f148": "Inspecciona los procesos, el uso de recursos y los registros de un entorno cada vez.",
   "6ebd73c7bfb58bb7": "App",
-  "6939d310de8dfe5b": "Organización",
-  "c424bee294b9f778": "Este entorno lo gestiona {organization}. Algunos ajustes y funciones siguen su política.",
   "82d9538af590f58c": "Consulta tus agentes, importa proyectos y configura tu teléfono.",
   "6a48fd0a37e725a1": "Legal",
-  "646fa83a063ddb43": "Cómo tratamos tus datos, incluidos los datos de uso anónimos que recopila CoByte.",
-  "e741b1ab9396053a": "Cómo tratamos tus datos. {telemetryOff}",
+  "a4c62f9830ae17c9": "How we handle your data.",
   "b3463eba22fea7e7": "Avisos de las dependencias, recursos y herramientas opcionales que usa CoByte.",
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estable",
@@ -12002,6 +11940,7 @@
   "b0d0aebadc521ed1": "Elimina las capturas del navegador guardadas tras este número de días. Los enlaces a capturas antiguas dejarán de abrirse.",
   "fe4208562792c313": "Eliminar registros rotados antiguos",
   "8debac9c8e9cff47": "Elimina los archivos de registro rotados inactivos tras este número de días. Se conservan los registros actuales.",
+  "8e73b883d41d4102": "Desactivado",
   "80d58a3fd4e4212a": "Proyecto",
   "de770505be25f1ff": "Carpeta",
   "ada7b9a4d96959d2": "Hilo",

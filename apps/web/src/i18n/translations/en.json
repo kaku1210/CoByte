@@ -219,18 +219,6 @@
   "7953122755efa56e": "Resolving deltas",
   "d9a8c7734f54ea3f": "Checking out files",
   "215fbed6f97db37d": "Stalled",
-  "4eca70178573ca8b": "{organization} manages CoByte updates.",
-  "357aceb0d824ff79": "{organization} manages CoByte updates. Only stable releases can be installed.",
-  "6365146db77a8dac": "{organization} limits threads to Supervised.",
-  "2aa1c01bf8014725": "{organization} limits threads to Auto-accept edits.",
-  "89563a8fff8bb751": "{organization} limits threads to Auto.",
-  "5b7ff1208620c2c2": "{organization} limits threads to Full access.",
-  "9bf017edd3847eb1": "{organization}'s policy does not allow connecting from other devices.",
-  "7bcfa1e7d34707c1": "{organization}'s policy does not allow CoByte Connect.",
-  "986b0873f913a840": "{organization}'s policy does not allow webhook tasks.",
-  "eebc538e25b09fe2": "{organization}'s policy does not allow importing browser cookies.",
-  "7642a133db05f164": "{organization}'s policy does not allow opening this machine's local servers on other devices.",
-  "e0856d6a402ad821": "{organization}'s policy does not allow project worktree layout commands.",
   "39f6771b49f9b3b6": "Use default",
   "45bb0e90e1c42046": "When you return",
   "d8fa0a55446bbb0d": "Before the cache expires (beta)",
@@ -2308,16 +2296,6 @@
   "8fffd1cf07b7fbc6": "Invalid keybindings configuration",
   "9e4394e5b89e57a1": "Restoring your threads…",
   "5579a5d039c6962c": "{count, plural, one {Migrating {total} thread from the previous version. You can keep working while this finishes.} other {Migrating {total} threads from the previous version. You can keep working while this finishes.}}",
-  "8117d2b1eaef9f82": [
-    "This environment is managed by ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
-  "d71a78d5a0b8045d": "Get help",
   "b9e49ec03efc8383": "No active thread",
   "fc7b51a6f2a86236": "Pick a thread to continue",
   "7543807a82fa9ccd": "Select an existing thread or create a new one to get started.",
@@ -2571,7 +2549,6 @@
   "9eb2dbf6073def42": "Save",
   "dbee351bab2cd123": "Downloading…",
   "ca48915197db99c8": "Restarting…",
-  "f77699af2f516e56": "{serverLabel} not updated",
   "14c6474d167e703d": "{serverLabel} update failed",
   "42276d8ce4986860": "{serverLabel} updated",
   "6dc325bc8a355b3c": "Desktop app relaunched on {version}.",
@@ -3136,8 +3113,6 @@
   "c646366e142ba05f": "Desktop WSL state is unavailable.",
   "228dcd284ea651b3": "Failed to load WSL state.",
   "b08d105dd2553f8d": "The project did not appear in the desktop app.",
-  "7a4b3f3b83e121d7": "{organization} turned off anonymous usage data.",
-  "d85822b18e9475df": "Managed by {organization}.",
   "a6dd531d58080010": "Connect to this server to check releases.",
   "314cdccee9c14774": "This server does not support registry lookups. Update it before switching tracks.",
   "22da1d00403ab2fd": "Could not check this environment's npm registry. Check the connection and registry settings.",
@@ -3411,15 +3386,6 @@
   "6d66186eedd8009b": "Enable a provider in Settings to send a message",
   "98e9e63a4e9bdd45": "Use suggested prompt",
   "977ead973131917d": "Live transcription",
-  "412187d16dc11adf": [
-    "Switch to",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
   "3dbc42464b2bfb20": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "5c0eb4217bb673bd": "Using ChatGPT plan",
   "3e545d70d0c3535c": "Thread breadcrumb",
@@ -4230,7 +4196,6 @@
   "451204c240ead696": "Supported providers approve routine actions; others still ask.",
   "1eed3d794eed6b65": "Full access",
   "7f284f51644bb125": "Allow commands and edits without prompts.",
-  "4f402027a24d31c4": "{organization} limits threads to {mode}.",
   "6435447ce7656f13": "Show {label}",
   "993dcd04611f9571": "Save securely",
   "ccbe48efc8e30c52": "Delete side chat \"{title}\"?",
@@ -5801,26 +5766,6 @@
   ],
   "216ab7514aea1d61": "Start without an agent",
   "501ce2d99da8bfd1": "Set up one agent to start.",
-  "e220608012933baa": [
-    "CoByte collects anonymous usage data to improve the app. To opt out, see the",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "privacy policy"
-    },
-    "."
-  ],
-  "b33f35083757b42c": [
-    "See the",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "privacy policy"
-    },
-    "."
-  ],
   "f77d000c0710f066": "Turn on",
   "4ed27bf946e504db": "Set up",
   "7a26eaacff0607f7": [
@@ -9888,7 +9833,6 @@
     },
     " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
   ],
-  "8e73b883d41d4102": "Off",
   "f6a91589456cca50": "Approved",
   "c92657bb7f2293ff": "Needs approval",
   "224e9839195b63b2": "Revoke",
@@ -10569,7 +10513,6 @@
   "8b724804e55e48e6": "Checkout path",
   "074bdabe78bea12d": "Prompt",
   "297673223a27dbea": "What should the agent do each time this runs?",
-  "584c1f819fa0994e": "{webhookDenial} Switch this task to a time or an interval, or turn it off, to save it.",
   "240f05be00adba61": "Each request runs the prompt. Use {bodyPath}, {headerName}, {queryName}, {body} or {request} in the prompt; only what it names reaches the agent.",
   "35392e3532a2d798": "Skip requests older than",
   "d205c48ceb3391c8": "minutes, optional",
@@ -10809,8 +10752,6 @@
   "943047215ad556d5": "Check for Updates",
   "a474bef3f2ff5815": "Update available.",
   "8bf01d9bb1aee8ad": "Current version of the application.",
-  "04252d1e180b2731": "{policy} Nightly builds are not available; switch to Stable to keep getting updates.",
-  "7636fc45b55353dd": "{policy} Nightly builds are not available.",
   "c14b0386a7b5ea1e": "{count, plural, one {{count} machine still runs {track}.} other {{count} machines still run {track}.}}",
   "d549b07e6da417d6": "Switches this app and every connected machine whose database the target release supports.",
   "a7963e0a4a243657": "Update track",
@@ -10973,12 +10914,9 @@
   "8f0f33564b6f67d3": "Inspect processes, resource use, and logs on this environment.",
   "414e240899c5f148": "Inspect processes, resource use, and logs on one environment at a time.",
   "6ebd73c7bfb58bb7": "App",
-  "6939d310de8dfe5b": "Organization",
-  "c424bee294b9f778": "This environment is managed by {organization}. Some settings and features follow its policy.",
   "82d9538af590f58c": "See your agents, import projects, and set up your phone.",
   "6a48fd0a37e725a1": "Legal",
-  "646fa83a063ddb43": "How we handle your data, including the anonymous usage data CoByte collects.",
-  "e741b1ab9396053a": "How we handle your data. {telemetryOff}",
+  "a4c62f9830ae17c9": "How we handle your data.",
   "b3463eba22fea7e7": "Notices for dependencies, assets, and optional tools used by CoByte.",
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
@@ -12033,6 +11971,7 @@
   "b0d0aebadc521ed1": "Delete saved browser captures after this many days. Older capture links will no longer open.",
   "fe4208562792c313": "Delete old rotated logs",
   "8debac9c8e9cff47": "Delete inactive rotated log files after this many days. Current logs are kept.",
+  "8e73b883d41d4102": "Off",
   "80d58a3fd4e4212a": "Project",
   "de770505be25f1ff": "Folder",
   "ada7b9a4d96959d2": "Thread",

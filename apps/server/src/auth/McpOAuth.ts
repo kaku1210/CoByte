@@ -16,7 +16,6 @@ import {
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
   parseMcpApprovalCode,
-  type RuntimeMode,
 } from "@cobyte/contracts";
 import { DEFAULT_HOSTED_APP_URL } from "@cobyte/shared/connectAuth";
 import { encodeOAuthScope } from "@cobyte/shared/oauthScope";
@@ -228,10 +227,6 @@ export class McpOAuth extends Context.Service<
       readonly decision: ApprovalDecision;
     }) => Effect.Effect<string, EnvironmentAuth.ServerAuthMcpApprovalCodeError | McpOAuthPageError>;
     readonly deny: (authorization: AuthorizationRequest) => string;
-    /** A managed policy's runtime-mode ceiling, shown on the approval page. */
-    readonly runtimeModeCeiling:
-      | { readonly organization: string; readonly maxRuntimeMode: RuntimeMode }
-      | undefined;
     readonly exchangeCode: (input: {
       readonly request: HttpServerRequest.HttpServerRequest;
       readonly urls: McpOAuthUrls;
@@ -595,13 +590,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const managedPolicy = serverSettings.managedPolicy;
-  const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
   return McpOAuth.of({
-    runtimeModeCeiling:
-      managedPolicy === undefined || maxRuntimeMode === undefined
-        ? undefined
-        : { organization: managedPolicy.organization, maxRuntimeMode },
     register,
     validateAuthorization,
     approvingSession,

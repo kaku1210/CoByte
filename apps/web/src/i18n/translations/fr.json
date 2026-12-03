@@ -219,18 +219,6 @@
   "7953122755efa56e": "Résolution des deltas",
   "d9a8c7734f54ea3f": "Extraction des fichiers",
   "215fbed6f97db37d": "Bloqué",
-  "4eca70178573ca8b": "{organization} gère les mises à jour de CoByte.",
-  "357aceb0d824ff79": "{organization} gère les mises à jour de CoByte. Seules les versions stables peuvent être installées.",
-  "6365146db77a8dac": "{organization} limite les fils au mode Supervisé.",
-  "2aa1c01bf8014725": "{organization} limite les fils au mode Acceptation auto des modifications.",
-  "89563a8fff8bb751": "{organization} limite les fils au mode Auto.",
-  "5b7ff1208620c2c2": "{organization} limite les fils au mode Accès complet.",
-  "9bf017edd3847eb1": "La politique de {organization} n’autorise pas la connexion depuis d’autres appareils.",
-  "7bcfa1e7d34707c1": "La politique de {organization} n’autorise pas CoByte Connect.",
-  "986b0873f913a840": "La politique de {organization} n’autorise pas les tâches webhook.",
-  "eebc538e25b09fe2": "La politique de {organization} n’autorise pas l’import des cookies du navigateur.",
-  "7642a133db05f164": "La stratégie de {organization} n’autorise pas l’ouverture des serveurs locaux de cette machine sur d’autres appareils.",
-  "e0856d6a402ad821": "La politique de {organization} n’autorise pas les commandes de disposition des worktrees des projets.",
   "39f6771b49f9b3b6": "Utiliser la valeur par défaut",
   "45bb0e90e1c42046": "À votre retour",
   "d8fa0a55446bbb0d": "Avant l’expiration du cache (bêta)",
@@ -2308,16 +2296,6 @@
   "8fffd1cf07b7fbc6": "Configuration des raccourcis clavier non valide",
   "9e4394e5b89e57a1": "Restauration de vos fils…",
   "5579a5d039c6962c": "{count, plural, one {Migration de {total} fil depuis la version précédente. Vous pouvez continuer à travailler en attendant.} other {Migration de {total} fils depuis la version précédente. Vous pouvez continuer à travailler en attendant.}}",
-  "8117d2b1eaef9f82": [
-    "Cet environnement est géré par ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
-  "d71a78d5a0b8045d": "Obtenir de l’aide",
   "b9e49ec03efc8383": "Aucun fil actif",
   "fc7b51a6f2a86236": "Choisissez un fil pour continuer",
   "7543807a82fa9ccd": "Sélectionnez un fil existant ou créez-en un pour commencer.",
@@ -2571,7 +2549,6 @@
   "9eb2dbf6073def42": "Enregistrer",
   "dbee351bab2cd123": "Téléchargement…",
   "ca48915197db99c8": "Redémarrage…",
-  "f77699af2f516e56": "{serverLabel} non mis à jour",
   "14c6474d167e703d": "Échec de la mise à jour de {serverLabel}",
   "42276d8ce4986860": "{serverLabel} mis à jour",
   "6dc325bc8a355b3c": "App desktop relancée en version {version}.",
@@ -3136,8 +3113,6 @@
   "c646366e142ba05f": "L’état WSL de l’app desktop n’est pas disponible.",
   "228dcd284ea651b3": "Échec du chargement de l’état WSL.",
   "b08d105dd2553f8d": "Le projet n’est pas apparu dans l’app desktop.",
-  "7a4b3f3b83e121d7": "{organization} a désactivé les données d’utilisation anonymes.",
-  "d85822b18e9475df": "Géré par {organization}.",
   "a6dd531d58080010": "Connectez-vous à ce serveur pour vérifier les versions.",
   "314cdccee9c14774": "Ce serveur ne prend pas en charge les recherches dans le registre. Mettez-le à jour avant de changer de canal.",
   "22da1d00403ab2fd": "Impossible de vérifier le registre npm de cet environnement. Vérifiez la connexion et les paramètres du registre.",
@@ -3411,15 +3386,6 @@
   "6d66186eedd8009b": "Activez un fournisseur dans les Paramètres pour envoyer un message",
   "98e9e63a4e9bdd45": "Utiliser le prompt suggéré",
   "977ead973131917d": "Transcription en direct",
-  "412187d16dc11adf": [
-    "Passer à",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
   "3dbc42464b2bfb20": "Fast et Ultrafast ne sont pas disponibles avec cette connexion ChatGPT. Utilisez une connexion Codex CLI existante pour les options de vitesse prises en charge par votre compte.",
   "5c0eb4217bb673bd": "Forfait ChatGPT utilisé",
   "3e545d70d0c3535c": "Fil d’Ariane du fil",
@@ -4229,7 +4195,6 @@
   "451204c240ead696": "Les fournisseurs compatibles approuvent les actions courantes ; les autres demandent toujours.",
   "1eed3d794eed6b65": "Accès complet",
   "7f284f51644bb125": "Autoriser les commandes et les modifications sans demander.",
-  "4f402027a24d31c4": "{organization} limite les fils au mode {mode}.",
   "6435447ce7656f13": "Afficher {label}",
   "993dcd04611f9571": "Enregistrer de façon sécurisée",
   "ccbe48efc8e30c52": "Supprimer la discussion annexe « {title} » ?",
@@ -5800,26 +5765,6 @@
   ],
   "216ab7514aea1d61": "Commencer sans agent",
   "501ce2d99da8bfd1": "Configurez un agent pour commencer.",
-  "e220608012933baa": [
-    "CoByte collecte des données d’utilisation anonymes pour améliorer l’app. Pour vous désinscrire, consultez la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "politique de confidentialité"
-    },
-    "."
-  ],
-  "b33f35083757b42c": [
-    "Consultez la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "politique de confidentialité"
-    },
-    "."
-  ],
   "f77d000c0710f066": "Activer",
   "4ed27bf946e504db": "Configurer",
   "7a26eaacff0607f7": [
@@ -9861,7 +9806,6 @@
     },
     " de ce projet prépare les fils en worktree avec ses propres commandes. Elles s’exécutent sur la machine de cet environnement avec vos autorisations, et uniquement telles qu’approuvées ici : une commande dont le texte change doit être approuvée de nouveau."
   ],
-  "8e73b883d41d4102": "Désactivé",
   "f6a91589456cca50": "Approuvée",
   "c92657bb7f2293ff": "Approbation requise",
   "224e9839195b63b2": "Révoquer",
@@ -10540,7 +10484,6 @@
   "8b724804e55e48e6": "Chemin du checkout",
   "074bdabe78bea12d": "Prompt",
   "297673223a27dbea": "Que doit faire l’agent à chaque exécution ?",
-  "584c1f819fa0994e": "{webhookDenial} Passez cette tâche sur une heure ou un intervalle, ou désactivez-la, pour l’enregistrer.",
   "240f05be00adba61": "Chaque requête exécute le prompt. Utilisez {bodyPath}, {headerName}, {queryName}, {body} ou {request} dans le prompt ; seul ce qu’il nomme parvient à l’agent.",
   "35392e3532a2d798": "Ignorer les requêtes de plus de",
   "d205c48ceb3391c8": "minutes, facultatif",
@@ -10780,8 +10723,6 @@
   "943047215ad556d5": "Rechercher des mises à jour",
   "a474bef3f2ff5815": "Mise à jour disponible.",
   "8bf01d9bb1aee8ad": "Version actuelle de l’application.",
-  "04252d1e180b2731": "{policy} Les builds Nightly ne sont pas disponibles ; passez à Stable pour continuer à recevoir les mises à jour.",
-  "7636fc45b55353dd": "{policy} Les builds Nightly ne sont pas disponibles.",
   "c14b0386a7b5ea1e": "{count, plural, one {{count} machine exécute encore {track}.} other {{count} machines exécutent encore {track}.}}",
   "d549b07e6da417d6": "Bascule cette app et chaque machine connectée dont la base de données est prise en charge par la version cible.",
   "a7963e0a4a243657": "Canal de mise à jour",
@@ -10944,12 +10885,9 @@
   "8f0f33564b6f67d3": "Inspectez les processus, l’utilisation des ressources et les journaux de cet environnement.",
   "414e240899c5f148": "Inspectez les processus, l’utilisation des ressources et les journaux d’un environnement à la fois.",
   "6ebd73c7bfb58bb7": "App",
-  "6939d310de8dfe5b": "Organisation",
-  "c424bee294b9f778": "Cet environnement est géré par {organization}. Certains paramètres et fonctionnalités suivent sa politique.",
   "82d9538af590f58c": "Voyez vos agents, importez des projets et configurez votre téléphone.",
   "6a48fd0a37e725a1": "Mentions légales",
-  "646fa83a063ddb43": "Comment nous traitons vos données, y compris les données d’utilisation anonymes collectées par CoByte.",
-  "e741b1ab9396053a": "Comment nous traitons vos données. {telemetryOff}",
+  "a4c62f9830ae17c9": "How we handle your data.",
   "b3463eba22fea7e7": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par CoByte.",
   "e39a57514be028e9": "Consulter",
   "7c0512387c3a42ea": "Stable",
@@ -12004,6 +11942,7 @@
   "b0d0aebadc521ed1": "Supprime les captures du navigateur enregistrées après ce nombre de jours. Les liens vers les anciennes captures ne s’ouvriront plus.",
   "fe4208562792c313": "Supprimer les anciens journaux archivés",
   "8debac9c8e9cff47": "Supprime les fichiers journaux archivés inactifs après ce nombre de jours. Les journaux actuels sont conservés.",
+  "8e73b883d41d4102": "Désactivé",
   "80d58a3fd4e4212a": "Projet",
   "de770505be25f1ff": "Dossier",
   "ada7b9a4d96959d2": "Fil",

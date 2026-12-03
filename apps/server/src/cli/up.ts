@@ -12,8 +12,6 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../service/bootService.ts";
 import { compareExactServiceVersions } from "../service/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
-import * as ManagedLimits from "../policy/managedLimits.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import * as CliService from "./service.ts";
@@ -152,12 +150,6 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       cause: "lan",
       userMessage: "No terminal. Choose --lan, --no-lan, or --yes.",
     });
-  }
-  if (lan && !before.lan) {
-    const policy = yield* ManagedPolicy.ManagedPolicy;
-    if (!ManagedLimits.allowsRemoteClients(policy)) {
-      return yield* ManagedLimits.refuseRemoteClients(policy);
-    }
   }
   // Nothing to run in the background, but a route left on still gets turned off.
   if (!before.service.installed && !lan) {
@@ -313,9 +305,7 @@ export const upCommand = Command.make("up", {
       });
       return yield* setUp(flags).pipe(
         Effect.provide(
-          Layer.merge(CliService.layer(config), ManagedPolicy.layer).pipe(
-            Layer.provideMerge(ServerConfig.layer(config)),
-          ),
+          CliService.layer(config).pipe(Layer.provideMerge(ServerConfig.layer(config))),
         ),
       );
     }),

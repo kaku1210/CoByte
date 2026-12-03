@@ -4,7 +4,6 @@ import {
   EnvironmentId,
   ProjectId,
   type AuthEnvironmentScope,
-  type ManagedPolicySummary,
   type WorktreeLayoutCommand,
 } from "@cobyte/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -15,7 +14,6 @@ const projectId = ProjectId.make("project:layout");
 const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
   commands: [] as WorktreeLayoutCommand[] | null,
-  policy: undefined as ManagedPolicySummary | undefined,
   approveFails: false,
   approved: [] as unknown[],
 }));
@@ -57,14 +55,6 @@ vi.mock(
       environmentPresentations: { serverConfigsAtom: "server-configs" },
     }) as never,
 );
-vi.mock(
-  import("./rpc/atomRegistry"),
-  () =>
-    ({
-      appAtomRegistry: { get: () => new Map([[environmentId, { managedPolicy: state.policy }]]) },
-    }) as never,
-);
-
 import {
   ensureWorktreeLayoutApproved,
   readWorktreeLayoutApprovalState,
@@ -94,7 +84,6 @@ describe("worktree layout approval before a worktree thread starts", () => {
   beforeEach(() => {
     state.scopes = new Set([AuthFilesystemReadScope, AuthTerminalOperateScope]);
     state.commands = [create, remove];
-    state.policy = undefined;
     state.approveFails = false;
     state.approved = [];
   });
@@ -188,18 +177,8 @@ describe("worktree layout approval before a worktree thread starts", () => {
     expect(state.approved).toEqual([]);
   });
 
-  it("leaves the answer to the server when the commands cannot be read or policy turns them off", async () => {
+  it("leaves the answer to the server when the commands cannot be read", async () => {
     state.commands = null;
-    await expect(ensure()).resolves.toEqual({ status: "proceed" });
-    state.commands = [create];
-    state.policy = {
-      organization: "Example Corp",
-      lockedSettings: [],
-      limits: { worktreeLayoutCommands: false },
-    };
-    await expect(ensure()).resolves.toEqual({ status: "proceed" });
-    state.scopes = new Set([AuthTerminalOperateScope]);
-    state.policy = undefined;
     await expect(ensure()).resolves.toEqual({ status: "proceed" });
     expect(state.approved).toEqual([]);
   });
