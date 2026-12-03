@@ -333,11 +333,6 @@ export const CURSOR_MODEL_SELECTION = {
   model: "composer-2.5",
 } satisfies ModelSelection;
 
-export const MUSE_MODEL_SELECTION = {
-  instanceId: ProviderInstanceId.make("muse"),
-  model: "muse-spark-1.3-contributor",
-} satisfies ModelSelection;
-
 export const OPENCODE_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("opencode"),
   model: "openai/gpt-5.4-mini",
@@ -348,11 +343,6 @@ export const OPENCODE2_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("opencode"),
   model: "opencode/space-bunny-free",
   options: [{ id: "variant", value: "high" }],
-} satisfies ModelSelection;
-
-export const PI_MODEL_SELECTION = {
-  instanceId: ProviderInstanceId.make("pi"),
-  model: "openrouter/deepseek/deepseek-v4-flash",
 } satisfies ModelSelection;
 
 export const ACP_REGISTRY_MODEL_SELECTION = {

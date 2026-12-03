@@ -23,7 +23,6 @@ import {
 } from "@cobyte/contracts";
 import * as ProviderLatestVersions from "@cobyte/provider-core/server/ProviderLatestVersions";
 import { OpenCodeSettings } from "@cobyte/provider-opencode/settings";
-import { PiDriver } from "@cobyte/provider-pi/server";
 import * as McpProviderSessions from "@cobyte/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -385,27 +384,27 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("restores the default Pi name after clearing a saved custom label", () =>
+  it.effect("restores the default driver name after clearing a saved custom label", () =>
     Effect.gen(function* () {
-      const instanceId = ProviderInstanceId.make("pi-account");
+      const instanceId = ProviderInstanceId.make("codex-account");
       const entry = {
-        driver: PiDriver.driverKind,
+        driver: CodexDriver.driverKind,
         enabled: true,
-        config: { ...PiDriver.defaultConfig(), binaryPath: "unused-pi" },
+        config: makeCodexConfig({ enabled: true }),
       };
       const { registry, mutator } = yield* makeProviderInstanceRegistry({
-        drivers: [PiDriver],
-        configMap: { [instanceId]: { ...entry, displayName: "My Pi account" } },
+        drivers: [CodexDriver],
+        configMap: { [instanceId]: { ...entry, displayName: "My Codex account" } },
       });
       const initial = yield* registry.getInstance(instanceId);
       const before = yield* initial!.snapshot.getSnapshot;
-      expect(before.displayName).toBe("My Pi account");
+      expect(before.displayName).toBe("My Codex account");
 
       yield* mutator.reconcile({ [instanceId]: entry });
 
       const updated = yield* registry.getInstance(instanceId);
       const after = yield* updated!.snapshot.getSnapshot;
-      expect(after.displayName).toBe("Pi");
+      expect(after.displayName).toBe("Codex");
     }).pipe(Effect.provide(layerTest)),
   );
 

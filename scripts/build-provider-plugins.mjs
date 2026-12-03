@@ -31,9 +31,7 @@ const jsonParser = {
 };
 const providers = {
   cursor: ["Cursor", "CursorDriver"],
-  muse: ["Muse", "MuseDriver"],
   opencode: ["OpenCode", "OpenCodeDriver"],
-  pi: ["Pi", "PiDriver"],
 };
 
 // Resolve symlinked pnpm dependency roots at build time. The installed archive contains regular files.

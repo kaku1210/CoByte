@@ -35,7 +35,6 @@ const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 const TEST_ONLY_DEPS = {
   // Evals import the server's source to test its real model-facing text.
   "@cobyte/evals": ["t3"],
-  "@cobyte/provider-pi": ["@cobyte/client-runtime"],
   "@cobyte/scripts": ["@cobyte/desktop", "@cobyte/web", "t3", "@cobyte/provider-cursor"],
 };
 // The server bundles the web build without importing it.
