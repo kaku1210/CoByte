@@ -24,6 +24,8 @@ import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
+import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
+import { isLoopbackHostname } from "../../environments/primary/target";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironments } from "../../state/environments";
@@ -175,6 +177,31 @@ function buildEgressKpiNode(
       ],
     },
   };
+}
+
+function isLoopbackUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    return isLoopbackHostname(new URL(rawUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+// Restrict browser setting persistence to desktop-hosted local targets or loopback web primaries,
+// excluding remote secondary environments and remote web primary origins.
+function isLocalApprovalTarget(
+  environment: ReturnType<typeof useEnvironments>["environments"][number] | undefined,
+): boolean {
+  if (!environment) return false;
+  if (isHostedByThisApp(environment)) return true;
+  const target = environment.entry?.target;
+  if (!target) return false;
+  if (isDesktopLocalConnectionTarget(target)) return true;
+  if (target._tag === "PrimaryConnectionTarget") {
+    return isLoopbackUrl(target.httpBaseUrl) && isLoopbackUrl(target.wsBaseUrl);
+  }
+  return false;
 }
 
 function resolveApprovalExpiresAtMs(item: ControlPlaneApprovalItem): number | undefined {
@@ -682,13 +709,13 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
     });
     if (!AsyncResult.isSuccess(res)) {
       setErrorText(gt("Failed to resolve approval request."));
-    } else if (
-      decision === "approve" &&
-      (envId === primaryEnvironmentId ||
-        (selectedEnvironment !== undefined && isHostedByThisApp(selectedEnvironment)))
-    ) {
+    } else if (decision === "approve" && isLocalApprovalTarget(selectedEnvironment)) {
       const resolution = res.value.result as
         | {
+            readonly request?: {
+              readonly kind?: string | undefined;
+              readonly status?: string | undefined;
+            };
             readonly hostResult?: {
               readonly clientSettingsPatch?: Readonly<Record<string, unknown>> | undefined;
             };
@@ -696,6 +723,8 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
         | undefined;
       const clientSettingsPatch = resolution?.hostResult?.clientSettingsPatch;
       if (
+        resolution?.request?.status === "approved" &&
+        resolution?.request?.kind === "config-sync" &&
         clientSettingsPatch &&
         typeof clientSettingsPatch === "object" &&
         !Array.isArray(clientSettingsPatch) &&

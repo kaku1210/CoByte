@@ -110,7 +110,12 @@ export interface ControlPlaneApprovalRequest {
 export class ApprovalStoreError extends Schema.TaggedError<ApprovalStoreError>()(
   "ApprovalStoreError",
   {
-    code: Schema.Literals(["approval_not_found", "approval_expired", "approval_already_resolved"]),
+    code: Schema.Literals([
+      "approval_not_found",
+      "approval_expired",
+      "approval_already_resolved",
+      "invalid_expected_mtime",
+    ]),
     requestId: Schema.String,
     message: Schema.String,
   },
@@ -158,7 +163,7 @@ export interface PluginApprovalStoreService {
     readonly expectedMtimeMs: number;
     readonly mutation: ApprovalMutation;
     readonly ttlMs?: number | undefined;
-  }) => Effect.Effect<ControlPlaneApprovalRequest>;
+  }) => Effect.Effect<ControlPlaneApprovalRequest, ApprovalStoreError>;
   readonly expireDue: () => Effect.Effect<{
     readonly expiredIds: ReadonlyArray<string>;
     readonly pendingCount: number;
@@ -193,7 +198,11 @@ function sanitizeApprovalJsonValue(value: unknown, seen = new WeakSet<object>())
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
   if (Array.isArray(value)) {
-    const normalized = value.map((item) => sanitizeApprovalJsonValue(item, seen));
+    // Visit every index explicitly so sparse array holes normalize to `null` for JSON codecs.
+    const normalized: Array<unknown> = new Array(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      normalized[index] = index in value ? sanitizeApprovalJsonValue(value[index], seen) : null;
+    }
     seen.delete(value);
     return normalized;
   }
@@ -347,6 +356,13 @@ export const makePluginApprovalStore = Effect.fn("PluginApprovalStore.make")(fun
   const createApproval: PluginApprovalStoreService["createApproval"] = Effect.fn(
     "PluginApprovalStore.createApproval",
   )(function* (args) {
+    if (typeof args.expectedMtimeMs !== "number" || !Number.isFinite(args.expectedMtimeMs)) {
+      return yield* new ApprovalStoreError({
+        code: "invalid_expected_mtime",
+        requestId: "",
+        message: "Approval expectedMtimeMs must be a finite number.",
+      });
+    }
     yield* expireDue();
     const nowMs = yield* Clock.currentTimeMillis;
     const ttlMs = args.ttlMs ?? defaultTtlMs;

@@ -38,6 +38,7 @@ import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "./mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
+import { makePluginApprovalStore } from "./plugins/PluginApprovalStore.ts";
 import { makePluginControlPlane, PluginControlPlane } from "./plugins/PluginControlPlane.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
@@ -1159,15 +1160,15 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           // while the config-sync approval is pending.
           const configReadWhilePending = yield* callAs(readOnlyScope, "cobyte_config_read", {});
           expect(configReadWhilePending.isError).toBeFalsy();
-          const encodeInvokeResult = Schema.encodeSync(PluginsInvokeResult);
+          const encodeInvokeResultJson = Schema.encodeEffect(
+            Schema.toCodecJson(PluginsInvokeResult),
+          );
           const cpStateWhilePending = yield* cp.getState();
-          expect(() =>
-            encodeInvokeResult({
-              revision: cpStateWhilePending.activeRevision,
-              auditId: "audit-pending-config-sync",
-              result: cpStateWhilePending,
-            }),
-          ).not.toThrow();
+          yield* encodeInvokeResultJson({
+            revision: cpStateWhilePending.activeRevision,
+            auditId: "audit-pending-config-sync",
+            result: cpStateWhilePending,
+          });
 
           const resolvedImport = yield* cp.resolveApproval({
             requestId: importApproval.approval!.requestId,
@@ -1179,13 +1180,11 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             (resolvedImport.hostResult as { readonly clientSettingsPatch?: unknown })
               ?.clientSettingsPatch,
           ).toEqual({ language: "zh", chatWidth: "comfortable" });
-          expect(() =>
-            encodeInvokeResult({
-              revision: cpStateWhilePending.activeRevision,
-              auditId: "audit-resolved-config-sync",
-              result: resolvedImport,
-            }),
-          ).not.toThrow();
+          yield* encodeInvokeResultJson({
+            revision: cpStateWhilePending.activeRevision,
+            auditId: "audit-resolved-config-sync",
+            result: resolvedImport,
+          });
 
           // 5c. Quick Local Update bridge status (read-only), approval-gated configure & direct main-session install (even when allowRemoteQuickUpdate is false).
           const bridgeStatusPath = NodePath.join(env.stateDir, "quick-local-update-status.json");
@@ -1362,6 +1361,115 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           expect(audit.state).toBe("verified");
           expect(audit.count).toBeGreaterThanOrEqual(10);
         }).pipe(Effect.provide(mcpServices));
+      }),
+  );
+
+  it.effect(
+    "normalizes sparse arrays and nested undefined for RPC JSON codec and rejects non-finite expectedMtimeMs",
+    () =>
+      Effect.gen(function* () {
+        const env = makeTempEnv();
+        const store = yield* makePluginApprovalStore({
+          stateDir: env.stateDir,
+          logsDir: env.logsDir,
+        });
+        const encodeInvokeResultJson = Schema.encodeEffect(Schema.toCodecJson(PluginsInvokeResult));
+
+        // Prove the RPC JSON codec itself catches unsanitized nested undefined and sparse holes.
+        const rawSparse: Array<unknown> = ["first"];
+        rawSparse[2] = "third";
+        const undefinedErr = yield* Effect.flip(
+          encodeInvokeResultJson({
+            revision: 1,
+            auditId: "audit-unsanitized-undefined",
+            result: { nested: { displayName: undefined } },
+          }),
+        );
+        expect(String(undefinedErr)).toMatch(/Expected JSON value/);
+        const sparseErr = yield* Effect.flip(
+          encodeInvokeResultJson({
+            revision: 1,
+            auditId: "audit-unsanitized-sparse",
+            result: { items: rawSparse },
+          }),
+        );
+        expect(String(sparseErr)).toMatch(/Expected JSON value/);
+
+        const request = yield* store.createApproval({
+          kind: "config-sync",
+          pluginId: "builtin.control-plane",
+          reasons: ["portable-config-sync:apply_import"],
+          summary: "Import config with sparse array and undefined metadata",
+          diffPreview: {
+            before: { items: rawSparse, score: Number.NaN },
+            after: {
+              sourceProviders: [{ sourceInstanceId: "codex", displayName: undefined }],
+              bounds: [Number.POSITIVE_INFINITY, undefined, "ok"],
+            },
+          },
+          requestedBy: {
+            kind: "main-thread",
+            threadId: "thread-codec-test",
+            providerInstanceId: undefined,
+          },
+          expectedMtimeMs: 12345,
+          mutation: {
+            kind: "config-sync",
+            action: "apply_import",
+            payload: { sparse: rawSparse, optional: undefined },
+          },
+        });
+
+        expect((request.diffPreview.before as { readonly items: unknown }).items).toEqual([
+          "first",
+          null,
+          "third",
+        ]);
+        expect((request.diffPreview.before as { readonly score: unknown }).score).toBeNull();
+        expect(
+          (
+            request.diffPreview.after as {
+              readonly sourceProviders: ReadonlyArray<Record<string, unknown>>;
+            }
+          ).sourceProviders,
+        ).toEqual([{ sourceInstanceId: "codex" }]);
+        expect("providerInstanceId" in request.requestedBy).toBe(false);
+
+        const pendingList = yield* store.listApprovals();
+        yield* encodeInvokeResultJson({
+          revision: 1,
+          auditId: "audit-sanitized-pending",
+          result: { approvals: pendingList },
+        });
+
+        const nanError = yield* Effect.flip(
+          store.createApproval({
+            kind: "config-sync",
+            pluginId: "builtin.control-plane",
+            reasons: ["portable-config-sync:apply_import"],
+            summary: "Invalid NaN mtime",
+            diffPreview: { before: {}, after: {} },
+            requestedBy: { kind: "main-thread", threadId: "thread-codec-test" },
+            expectedMtimeMs: Number.NaN,
+            mutation: { kind: "config-sync", action: "apply_import", payload: {} },
+          }),
+        );
+        expect(nanError.code).toBe("invalid_expected_mtime");
+
+        const infError = yield* Effect.flip(
+          store.createApproval({
+            kind: "config-sync",
+            pluginId: "builtin.control-plane",
+            reasons: ["portable-config-sync:apply_import"],
+            summary: "Invalid Infinity mtime",
+            diffPreview: { before: {}, after: {} },
+            requestedBy: { kind: "main-thread", threadId: "thread-codec-test" },
+            expectedMtimeMs: Number.POSITIVE_INFINITY,
+            mutation: { kind: "config-sync", action: "apply_import", payload: {} },
+          }),
+        );
+        expect(infError.code).toBe("invalid_expected_mtime");
+        expect(yield* store.getPendingCount()).toBe(1);
       }),
   );
 });

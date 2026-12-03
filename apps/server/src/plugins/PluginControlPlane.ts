@@ -1676,40 +1676,51 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
               });
             }
             yield* expireDueAndEmit();
-            const req = yield* approvals.createApproval({
-              kind: approvalKind,
-              pluginId: input.pluginId,
-              reasons,
-              summary:
-                approvalKind === "local-plugin-enable"
-                  ? `Enable local plugin ${input.pluginId} (${found.kind === "local" ? found.local.manifest.trust : "local-dev"})`
-                  : `${input.enabled ? "Enable" : "Disable"} ${input.pluginId}`,
-              diffPreview: {
-                before: { enabled: prevEnabled },
-                after: {
-                  enabled: input.enabled,
-                  ...(found.kind === "local"
-                    ? { permissions: found.local.manifest.permissions }
+            const req = yield* approvals
+              .createApproval({
+                kind: approvalKind,
+                pluginId: input.pluginId,
+                reasons,
+                summary:
+                  approvalKind === "local-plugin-enable"
+                    ? `Enable local plugin ${input.pluginId} (${found.kind === "local" ? found.local.manifest.trust : "local-dev"})`
+                    : `${input.enabled ? "Enable" : "Disable"} ${input.pluginId}`,
+                diffPreview: {
+                  before: { enabled: prevEnabled },
+                  after: {
+                    enabled: input.enabled,
+                    ...(found.kind === "local"
+                      ? { permissions: found.local.manifest.permissions }
+                      : {}),
+                  },
+                },
+                requestedBy: {
+                  kind: "main-thread",
+                  threadId: input.actor.threadId,
+                  ...(input.actor.providerInstanceId !== undefined
+                    ? { providerInstanceId: input.actor.providerInstanceId }
                     : {}),
                 },
-              },
-              requestedBy: {
-                kind: "main-thread",
-                threadId: input.actor.threadId,
-                ...(input.actor.providerInstanceId !== undefined
-                  ? { providerInstanceId: input.actor.providerInstanceId }
-                  : {}),
-              },
-              expectedMtimeMs,
-              mutation: {
-                kind: "set-enabled",
-                pluginId: input.pluginId,
-                enabled: input.enabled,
-                ...(localFingerprint !== undefined
-                  ? { permissionsFingerprint: localFingerprint }
-                  : {}),
-              },
-            });
+                expectedMtimeMs,
+                mutation: {
+                  kind: "set-enabled",
+                  pluginId: input.pluginId,
+                  enabled: input.enabled,
+                  ...(localFingerprint !== undefined
+                    ? { permissionsFingerprint: localFingerprint }
+                    : {}),
+                },
+              })
+              .pipe(
+                Effect.mapError(
+                  (err) =>
+                    new ControlPlaneError({
+                      code: "invalid_config",
+                      pluginId: input.pluginId,
+                      message: err.message,
+                    }),
+                ),
+              );
             const pendingApprovals = yield* approvals.getPendingCount();
             yield* emitControlEvent("approval-created", {
               requestId: req.requestId,
@@ -1838,29 +1849,40 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           }
 
           yield* expireDueAndEmit();
-          const req = yield* approvals.createApproval({
-            kind: "plugin-config-patch",
-            pluginId: input.pluginId,
-            reasons: privilege.reasons,
-            summary: `Update privileged config for ${input.pluginId}: ${privilege.reasons.join(", ")}`,
-            diffPreview: {
-              before: prevConfig,
-              after: validated.config,
-            },
-            requestedBy: {
-              kind: "main-thread",
-              threadId: input.actor.threadId,
-              ...(input.actor.providerInstanceId !== undefined
-                ? { providerInstanceId: input.actor.providerInstanceId }
-                : {}),
-            },
-            expectedMtimeMs,
-            mutation: {
-              kind: "patch-config",
+          const req = yield* approvals
+            .createApproval({
+              kind: "plugin-config-patch",
               pluginId: input.pluginId,
-              nextConfig: validated.config,
-            },
-          });
+              reasons: privilege.reasons,
+              summary: `Update privileged config for ${input.pluginId}: ${privilege.reasons.join(", ")}`,
+              diffPreview: {
+                before: prevConfig,
+                after: validated.config,
+              },
+              requestedBy: {
+                kind: "main-thread",
+                threadId: input.actor.threadId,
+                ...(input.actor.providerInstanceId !== undefined
+                  ? { providerInstanceId: input.actor.providerInstanceId }
+                  : {}),
+              },
+              expectedMtimeMs,
+              mutation: {
+                kind: "patch-config",
+                pluginId: input.pluginId,
+                nextConfig: validated.config,
+              },
+            })
+            .pipe(
+              Effect.mapError(
+                (err) =>
+                  new ControlPlaneError({
+                    code: "invalid_config",
+                    pluginId: input.pluginId,
+                    message: err.message,
+                  }),
+              ),
+            );
           const pendingApprovals = yield* approvals.getPendingCount();
           yield* emitControlEvent("approval-created", {
             requestId: req.requestId,
@@ -1904,7 +1926,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           Effect.mapError(
             (err) =>
               new ControlPlaneError({
-                code: err.code,
+                code: err.code === "invalid_expected_mtime" ? "invalid_config" : err.code,
                 requestId: err.requestId,
                 message: err.message,
               }),
@@ -1923,7 +1945,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
               Effect.mapError(
                 (err) =>
                   new ControlPlaneError({
-                    code: err.code,
+                    code: err.code === "invalid_expected_mtime" ? "invalid_config" : err.code,
                     requestId: err.requestId,
                     message: err.message,
                   }),
@@ -2005,7 +2027,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
             Effect.mapError(
               (err) =>
                 new ControlPlaneError({
-                  code: err.code,
+                  code: err.code === "invalid_expected_mtime" ? "invalid_config" : err.code,
                   requestId: err.requestId,
                   message: err.message,
                 }),
@@ -2601,16 +2623,18 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   )(function* (input) {
     yield* expireDueAndEmit();
     const st = yield* Ref.get(stateRef);
-    const req = yield* approvals.createApproval({
-      kind: input.kind,
-      pluginId: input.targetId,
-      reasons: input.reasons,
-      summary: input.summary,
-      diffPreview: input.diffPreview,
-      requestedBy: input.requestedBy,
-      expectedMtimeMs: st.mtimeMs,
-      mutation: input.mutation,
-    });
+    const req = yield* approvals
+      .createApproval({
+        kind: input.kind,
+        pluginId: input.targetId,
+        reasons: input.reasons,
+        summary: input.summary,
+        diffPreview: input.diffPreview,
+        requestedBy: input.requestedBy,
+        expectedMtimeMs: st.mtimeMs,
+        mutation: input.mutation,
+      })
+      .pipe(Effect.orDie);
     const pendingApprovals = yield* approvals.getPendingCount();
     yield* emitControlEvent("approval-created", {
       requestId: req.requestId,
