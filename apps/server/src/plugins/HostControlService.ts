@@ -37,7 +37,9 @@ import * as ExternalTunnelService from "../tunnel/ExternalTunnelService.ts";
 import { BUILTIN_PLUGIN_MANIFESTS } from "./BuiltinPluginManifests.ts";
 import * as BuiltinPluginRuntime from "./BuiltinPluginRuntime.ts";
 import type { LegacyImportCategory, LegacySourceBrand } from "@cobyte/plugin-sdk/legacyImporter";
+import type { ProviderMappingDecision } from "@cobyte/shared/portableConfigSync";
 import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
+import * as PortableConfigSyncService from "./PortableConfigSyncService.ts";
 import type {
   ControlPlaneApprovalRequest,
   HostApprovalMutation,
@@ -506,7 +508,13 @@ export interface HostControlServiceShape {
       | "legacy_scan"
       | "legacy_import"
       | "invoke"
-      | "scaffold_local_plugin";
+      | "scaffold_local_plugin"
+      | "config_sync_status"
+      | "config_sync_configure"
+      | "config_sync_preview_export"
+      | "config_sync_push"
+      | "config_sync_pull_inspect"
+      | "config_sync_apply_import";
     readonly actor: ControlPlaneActor;
     readonly pluginId?: string | undefined;
     readonly method?: string | undefined;
@@ -524,7 +532,7 @@ export interface HostControlServiceShape {
   readonly runUiControl: (input: {
     readonly action: UiControlCommand["action"];
     readonly actor: ControlPlaneActor;
-    readonly tab?: "plugins" | "xray" | "bots" | "import" | undefined;
+    readonly tab?: "plugins" | "xray" | "bots" | "sync" | "import" | undefined;
     readonly pluginId?: string | undefined;
     readonly node?: unknown;
     readonly path?: string | undefined;
@@ -698,6 +706,49 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
           restartRequired: report.restartRequired,
         });
         return report;
+      }
+
+      if (mutation.kind === "config-sync") {
+        const syncDeps: PortableConfigSyncService.PortableConfigSyncDependencies = {
+          stateDir: controlPlane.stateDir,
+          controlPlane,
+          serverSettings: deps.serverSettings,
+          keybindings: deps.keybindings,
+        };
+        if (mutation.action === "push") {
+          return yield* PortableConfigSyncService.pushPortableConfigSync(syncDeps, {
+            commitMessage:
+              typeof mutation.payload.commitMessage === "string"
+                ? mutation.payload.commitMessage
+                : undefined,
+            pushRemote: mutation.payload.pushRemote === true,
+            actor: actorId,
+          });
+        }
+        const sections =
+          mutation.payload.sections &&
+          typeof mutation.payload.sections === "object" &&
+          !Array.isArray(mutation.payload.sections)
+            ? (mutation.payload.sections as {
+                readonly settings?: boolean | undefined;
+                readonly plugins?: boolean | undefined;
+                readonly keybindings?: boolean | undefined;
+                readonly themes?: boolean | undefined;
+              })
+            : undefined;
+        const providerMappings =
+          mutation.payload.providerMappings &&
+          typeof mutation.payload.providerMappings === "object" &&
+          !Array.isArray(mutation.payload.providerMappings)
+            ? (mutation.payload.providerMappings as Readonly<
+                Record<string, ProviderMappingDecision>
+              >)
+            : undefined;
+        return yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+          sections,
+          providerMappings,
+          actor: actorId,
+        });
       }
 
       // mutation.kind === "system-action"
@@ -1048,6 +1099,39 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               description:
                 "Create a safe disabled/unapproved local plugin skeleton in ~/.cobyte/plugins.",
             },
+            {
+              action: "config_sync_status",
+              risk: "read-only",
+              description: "Read portable Git config sync repository and snapshot status.",
+            },
+            {
+              action: "config_sync_preview_export",
+              risk: "read-only",
+              description: "Dry-run zero-secret portable settings and plugins export summary.",
+            },
+            {
+              action: "config_sync_pull_inspect",
+              risk: "read-only",
+              description:
+                "Inspect a pulled portable config snapshot and suggested local provider mappings.",
+            },
+            {
+              action: "config_sync_configure",
+              risk: "low-risk",
+              description: "Configure local Git sync directory, remote URL, and branch.",
+            },
+            {
+              action: "config_sync_push",
+              risk: "high-risk",
+              description:
+                "Export, commit, and optionally push sanitized portable config to Git (main-session + human approval required).",
+            },
+            {
+              action: "config_sync_apply_import",
+              risk: "high-risk",
+              description:
+                "Apply pulled portable config with explicit provider mappings (main-session + human approval required).",
+            },
           ],
         },
         {
@@ -1059,7 +1143,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               action: "open_control_center",
               risk: "low-risk",
               description:
-                "Open CoByte Control Center modal on 'plugins', 'xray', 'bots', or 'import' tab.",
+                "Open CoByte Control Center modal on 'plugins', 'xray', 'bots', 'sync', or 'import' tab.",
             },
             {
               action: "close_control_center",
@@ -1720,6 +1804,136 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         },
         message: `Created local plugin scaffold "${pluginId}" in disabled/unapproved state. Use cobyte_plugin_set_enabled to request human approval when ready.`,
       } satisfies HostControlOutcome;
+    }
+
+    if (
+      input.action === "config_sync_status" ||
+      input.action === "config_sync_configure" ||
+      input.action === "config_sync_preview_export" ||
+      input.action === "config_sync_push" ||
+      input.action === "config_sync_pull_inspect" ||
+      input.action === "config_sync_apply_import"
+    ) {
+      const syncDeps: PortableConfigSyncService.PortableConfigSyncDependencies = {
+        stateDir: controlPlane.stateDir,
+        controlPlane,
+        serverSettings: deps.serverSettings,
+        keybindings: deps.keybindings,
+      };
+      const payload = input.payload ?? {};
+
+      if (input.action === "config_sync_status") {
+        const data = yield* PortableConfigSyncService.getPortableConfigSyncStatus(syncDeps);
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
+      }
+      if (input.action === "config_sync_preview_export") {
+        const data = yield* PortableConfigSyncService.previewPortableConfigExport(syncDeps);
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
+      }
+      if (input.action === "config_sync_pull_inspect") {
+        const data = yield* PortableConfigSyncService.pullInspectPortableConfigSync(syncDeps, {
+          pullRemote: payload.pullRemote === true,
+        });
+        return { status: "ok", applied: false, data } satisfies HostControlOutcome;
+      }
+      if (input.action === "config_sync_configure") {
+        const secretHit = PluginKernel.findPlaintextSecretViolation(payload, "configSync");
+        if (secretHit) {
+          return yield* new ControlPlaneError({
+            code: "invalid_config",
+            message: secretHit,
+          });
+        }
+        const data = yield* PortableConfigSyncService.configurePortableConfigSync(syncDeps, {
+          repoDir: typeof payload.repoDir === "string" ? payload.repoDir : undefined,
+          remoteUrl: typeof payload.remoteUrl === "string" ? payload.remoteUrl : undefined,
+          branch: typeof payload.branch === "string" ? payload.branch : undefined,
+        });
+        return { status: "applied", applied: true, data } satisfies HostControlOutcome;
+      }
+
+      const syncAction = input.action === "config_sync_push" ? "push" : "apply_import";
+      const secretHit = PluginKernel.findPlaintextSecretViolation(payload, "configSync");
+      if (secretHit) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message: secretHit,
+        });
+      }
+
+      if (input.actor.kind !== "host-client") {
+        const reasons = [`portable-config-sync:${syncAction}`];
+        const requestedBy = yield* assertMainSessionForHighRisk(
+          input.actor,
+          CONTROL_PLANE_PLUGIN_ID,
+          input.action,
+          reasons,
+        );
+        if (requestedBy) {
+          const currentStatus =
+            yield* PortableConfigSyncService.getPortableConfigSyncStatus(syncDeps);
+          const req = yield* controlPlane.createHostApproval({
+            kind: "config-sync",
+            targetId: CONTROL_PLANE_PLUGIN_ID,
+            reasons,
+            summary:
+              syncAction === "push"
+                ? `Export and commit portable CoByte config to ${currentStatus.config.repoDir}${payload.pushRemote === true ? " (and push to remote)" : ""}`
+                : `Import portable CoByte config from ${currentStatus.config.repoDir} with provider mappings`,
+            diffPreview: {
+              before: {
+                repoDir: currentStatus.config.repoDir,
+                branch: currentStatus.config.branch,
+              },
+              after: payload,
+            },
+            requestedBy,
+            mutation: {
+              kind: "config-sync",
+              action: syncAction,
+              payload,
+            },
+          });
+          return {
+            status: "approval_required",
+            applied: false,
+            approval: req,
+            message: `Portable Git config sync (${syncAction}) requires human approval in Control Center (requestId: ${req.requestId}).`,
+          } satisfies HostControlOutcome;
+        }
+      }
+
+      if (syncAction === "push") {
+        const data = yield* PortableConfigSyncService.pushPortableConfigSync(syncDeps, {
+          commitMessage:
+            typeof payload.commitMessage === "string" ? payload.commitMessage : undefined,
+          pushRemote: payload.pushRemote === true,
+          actor: actorToLabel(input.actor),
+        });
+        return { status: "applied", applied: true, data } satisfies HostControlOutcome;
+      }
+
+      const sections =
+        payload.sections && typeof payload.sections === "object" && !Array.isArray(payload.sections)
+          ? (payload.sections as {
+              readonly settings?: boolean | undefined;
+              readonly plugins?: boolean | undefined;
+              readonly keybindings?: boolean | undefined;
+              readonly themes?: boolean | undefined;
+            })
+          : undefined;
+      const providerMappings =
+        payload.providerMappings &&
+        typeof payload.providerMappings === "object" &&
+        !Array.isArray(payload.providerMappings)
+          ? (payload.providerMappings as Readonly<Record<string, ProviderMappingDecision>>)
+          : undefined;
+      const data = yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+        sections,
+        providerMappings,
+        actor: actorToLabel(input.actor),
+      });
+      return { status: "applied", applied: true, data } satisfies HostControlOutcome;
     }
 
     // input.action === "invoke"

@@ -16,6 +16,7 @@ const ApprovalSummarySchema = Schema.Struct({
     "host-settings-patch",
     "provider-mutation",
     "legacy-import",
+    "config-sync",
     "system-action",
   ]),
   pluginId: Schema.String,
@@ -230,7 +231,7 @@ const CoByteSettingsControlTool = Tool.make("cobyte_settings_control", {
 const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
   ...shared,
   description:
-    "Execute CoByte plugin actions: egress_audit (read firewall audit & policy), egress_proof (run dual-segment EgressProof), legacy_scan (read-only scan of ByteDock / T3 Code Plus / T3 Code data), legacy_import (main-session + human approval required), invoke (call an enabled non-privileged plugin RPC), or scaffold_local_plugin (safely create a disabled/unapproved plugin skeleton in ~/.cobyte/plugins).",
+    "Execute CoByte plugin and portable Git config sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (approval required), invoke, or scaffold_local_plugin.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "egress_proof",
@@ -239,6 +240,12 @@ const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
       "legacy_import",
       "invoke",
       "scaffold_local_plugin",
+      "config_sync_status",
+      "config_sync_configure",
+      "config_sync_preview_export",
+      "config_sync_push",
+      "config_sync_pull_inspect",
+      "config_sync_apply_import",
     ]),
     pluginId: Schema.optionalKey(Schema.String),
     method: Schema.optionalKey(Schema.String),
@@ -259,7 +266,7 @@ const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
 const CoByteUiControlTool = Tool.make("cobyte_ui_control", {
   ...shared,
   description:
-    "Control CoByte Web/Desktop UI in real time via the control-plane event bus: open/close CoByte Control Center ('plugins', 'xray', 'bots', or 'import' tab), open/close the right plugin dock panel with a validated 12-primitive JsonNode, navigate to a safe internal '/' route, or display a notification banner.",
+    "Control CoByte Web/Desktop UI in real time via the control-plane event bus: open/close CoByte Control Center ('plugins', 'xray', 'bots', 'sync', or 'import' tab), open/close the right plugin dock panel with a validated 12-primitive JsonNode, navigate to a safe internal '/' route, or display a notification banner.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "open_control_center",
@@ -269,7 +276,7 @@ const CoByteUiControlTool = Tool.make("cobyte_ui_control", {
       "navigate",
       "notify",
     ]),
-    tab: Schema.optionalKey(Schema.Literals(["plugins", "xray", "bots", "import"])),
+    tab: Schema.optionalKey(Schema.Literals(["plugins", "xray", "bots", "sync", "import"])),
     pluginId: Schema.optionalKey(Schema.String),
     node: Schema.optionalKey(Schema.Unknown),
     path: Schema.optionalKey(Schema.String),

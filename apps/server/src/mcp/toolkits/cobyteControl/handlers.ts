@@ -388,7 +388,12 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
     ),
   ),
   cobyte_plugin_action: McpToolAccess.either(
-    (params) => params.action === "egress_audit" || params.action === "legacy_scan",
+    (params) =>
+      params.action === "egress_audit" ||
+      params.action === "legacy_scan" ||
+      params.action === "config_sync_status" ||
+      params.action === "config_sync_preview_export" ||
+      params.action === "config_sync_pull_inspect",
     McpToolAccess.reads((params) =>
       Effect.gen(function* () {
         const hostControl = yield* HostControlService.HostControlService;
@@ -396,6 +401,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           .runPluginAction({
             action: params.action,
             actor: READ_ONLY_ACTOR,
+            payload: params.payload,
             customSourceDir: params.customSourceDir,
             limit: params.limit,
           })

@@ -3706,6 +3706,7 @@
   "815ffddea40766e1": "Sua mensagem mudou, então não foi enviada.",
   "16aa57835b1ee840": "Uma aprovação já está sendo respondida, então sua mensagem não foi enviada.",
   "cdfced17f0576311": "Chegou outra aprovação, então sua mensagem não foi enviada.",
+  "000646e27e304b8b": "Abrir chat paralelo",
   "89426e9b039148d7": "Falha na entrada de voz",
   "2220a0fbb5b6fa47": "Baixando o modelo {percent}%",
   "5c05b24be2880672": "Gravando",
@@ -4561,7 +4562,6 @@
   "5e7eb0f2952de1b2": "Substituído",
   "59bcb9db3f0f59ea": "Ocioso",
   "94124ad2133e3aed": "Desconhecido",
-  "000646e27e304b8b": "Abrir chat paralelo",
   "56567586cbe00c86": "Abrir a transferência de contexto neste chat",
   "405e76cdd602bbcf": "Abrir subagente",
   "520c15dbd507b804": "Abrir o agente principal neste chat",
@@ -6305,6 +6305,7 @@
   "5a27775c5739f616": "Plugins e Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots e canais",
+  "30d9479cc9d2090e": "Sincronização Git",
   "cceeafb201bb183e": "Importar para o CoByte",
   "61f73c3690a50df6": [
     "Revisão ativa: ",
@@ -6488,6 +6489,222 @@
   "adde67815887c451": "Importar dados para o CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "Importação do CoByte",
+  "e956772fd960fb0e": "Inicializado",
+  "4668d11aa0d2bd03": "Caminho do repositório local",
+  "c412c433fd973a5f": "URL remota Git",
+  "81a94cf65021640e": "Exportar e enviar",
+  "ed1b54f9f9a6331f": "Exportar e confirmar",
+  "0424c0ac78792981": "Mensagem de commit",
+  "3a63d8d89f929c7a": "Mensagem de commit opcional",
+  "ef5ea61e4975f951": "Destino para {provider}",
+  "8020bd6636684dbc": "Mapear para {target} ({driver})",
+  "6244328a541e7b8f": "Criar novo stub de provedor não configurado",
+  "3523525f5ba7d1c3": "Ignorar este provedor",
+  "c0987c27d4c4517c": "Novo ID local de provedor para {provider}",
+  "e02c8377b2c12e5c": "Nome de exibição para {provider}",
+  "5568492e47b57061": "Sincronização Git de configuração portátil",
+  "42ffd99c716339fa": "Sincronize modelos do coordenador, perfis de modelo, políticas de compactação, plugins, atalhos e temas via Git sem segredos em texto simples.",
+  "ea1caee999904d0b": "Repositório de sincronização",
+  "9b426c39c93edcfc": "Não inicializado",
+  "e75e176a4bddded0": "Caminho do repositório local",
+  "8442520a76b08b92": "URL remota Git (opcional, apenas SSH ou auxiliar de credenciais)",
+  "730b5e8ba3e7d707": [
+    "Último commit: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "889a36cbd9cc2af8": "Credenciais, chaves API, tokens OAuth e bancos em execução nunca são exportados.",
+  "23868ac8bc79112c": "Salvar repositório",
+  "1b8a35052b763f23": "Exportar e enviar",
+  "3af19a33e2799dec": "Prévia da exportação",
+  "f85d1621b79ce9d3": "Enviar para o remoto",
+  "3e4f38a8832a6f3b": "Auditoria zero-segredos aprovada",
+  "9cb29d5a392f013e": [
+    "Provedores: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Modelos: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Perfis: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Atalhos: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Temas: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Campos removidos: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "7d3028191e00bf6a": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " arquivo(s) exportado(s) na branch ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") e enviado(s) ao remoto."
+  ],
+  "7d863107ad216db6": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " arquivo(s) exportado(s) na branch ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") e salvo(s) localmente."
+  ],
+  "0226a0ed28d98745": "Baixar e importar com mapeamento de provedores",
+  "55b23864504cce47": "Baixar do remoto primeiro",
+  "5768f25edd699d6a": "Baixar e inspecionar",
+  "13e63b2c5b10a351": "Importação bloqueada pela barreira zero-segredos",
+  "076a81cfa725c902": [
+    "Snapshot de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Zero-segredos verificado",
+  "d6a9f979bb1d13fc": "Configurações e coordenador",
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Atalhos (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Temas (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Mapeamento de provedores",
+  "d7ae02ebb1baf458": "Mapeie cada provedor exportado para uma instância local existente ou crie um stub desativado para configurar login ou chave API localmente após importar.",
+  "ba629fe05dd5ebbe": "Novo ID local de provedor",
+  "ee21fef822c4f18b": "Nome de exibição",
+  "fc8cedd184f1cc1b": "Aplicar importação",
+  "42f545687a4827cb": "Configuração portátil importada",
+  "af111bbdc7b2dd3b": [
+    "Seções: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Mapeados: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Stubs criados: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Ignorados: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins atualizados: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Atalhos: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Temas: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Novos stubs de provedor exigem login local ou configuração de chave API",
+  "2f15ecbca27af017": "Abrir configurações de provedores",
   "23f5959bd4881607": "LAN direta",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -8687,7 +8904,6 @@
   "d4703b165d6e7c97": "Personalizado…",
   "a3ff891f04a7a07f": "Escolhas",
   "0eef76cf8ecee457": "Adicionar escolha",
-  "ee21fef822c4f18b": "Nome de exibição",
   "7ea2b2ddea55aa92": "Opções mostradas no editor de mensagens",
   "b1137657751dd7f0": "Copiar de…",
   "5bcce79726ce6ad8": "Nenhuma opção personalizada. O editor de mensagens usa as opções padrão do provedor.",
@@ -9789,6 +10005,19 @@
   "5090c39fdb0b2bce": "Redefinir orçamento do resumo de continuação para o padrão",
   "4e6f278d5585bc4d": "Orçamento do resumo de continuação em tokens",
   "86e30e80deefb764": "Digite um número inteiro entre 2.000 e 120.000.",
+  "95709908b98881e7": "Pausa de contexto no meio do turno",
+  "c67bbfd45cb4c45d": "Pausa um turno longo e compacta em uma nova sessão quando o contexto ao vivo atingir essa quantidade de tokens (10.000–1.000.000; padrão {defaultTokens}). Deixe em branco para desativar.",
+  "e029216a1978263f": "Redefinir pausa de contexto no meio do turno",
+  "779aa71c498a4d88": "Pausa de contexto no meio do turno em tokens",
+  "38acc79861aa8e91": "Desativar pausa de contexto no meio do turno",
+  "0b236f40b2a852aa": "Desativado",
+  "6d8f96cc13b814c5": "Digite um número inteiro entre 10.000 e 1.000.000 ou deixe em branco para desativar.",
+  "168e7b95c4e325f0": "Máx. de chamadas de ferramentas no turno",
+  "a1673bd77e1a5183": "Pausa um turno para compactação externa após essa quantidade de chamadas de ferramentas concluídas (1–500; padrão {defaultToolCalls}). Deixe em branco para desativar.",
+  "21a9e532bd90396a": "Redefinir máx. de chamadas de ferramentas no turno",
+  "3ce1ca8fbd6cb219": "Desativar limite de chamadas de ferramentas no turno",
+  "0296f86f9dc1a833": "chamadas",
+  "03cdbd0695389a77": "Digite um número inteiro entre 1 e 500 ou deixe em branco para desativar.",
   "c749e91a6fec5cf9": "Limpar {field}",
   "95e568730bdde867": "Variáveis",
   "134c2eb478dce8d9": "Chaves de API, URLs base e outras configurações de CLI por instância.",
@@ -10116,7 +10345,6 @@
   "e07fa9933c316dab": "Bateria",
   "cd03f1a6d9d79875": "Energia externa",
   "7918a964c1578170": "Modo de pouca energia",
-  "0b236f40b2a852aa": "Desativado",
   "6318d52001c1021f": "Ocioso",
   "a8b0545544a81b2d": "Ativo",
   "51a1d52c0e4eb89a": "Sessão",
@@ -13469,17 +13697,5 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
-  "95709908b98881e7": "Pausa de contexto no meio do turno",
-  "c67bbfd45cb4c45d": "Pausa um turno longo e compacta em uma nova sessão quando o contexto ao vivo atingir essa quantidade de tokens (10.000–1.000.000; padrão {defaultTokens}). Deixe em branco para desativar.",
-  "e029216a1978263f": "Redefinir pausa de contexto no meio do turno",
-  "779aa71c498a4d88": "Pausa de contexto no meio do turno em tokens",
-  "38acc79861aa8e91": "Desativar pausa de contexto no meio do turno",
-  "6d8f96cc13b814c5": "Digite um número inteiro entre 10.000 e 1.000.000 ou deixe em branco para desativar.",
-  "168e7b95c4e325f0": "Máx. de chamadas de ferramentas no turno",
-  "a1673bd77e1a5183": "Pausa um turno para compactação externa após essa quantidade de chamadas de ferramentas concluídas (1–500; padrão {defaultToolCalls}). Deixe em branco para desativar.",
-  "21a9e532bd90396a": "Redefinir máx. de chamadas de ferramentas no turno",
-  "3ce1ca8fbd6cb219": "Desativar limite de chamadas de ferramentas no turno",
-  "0296f86f9dc1a833": "chamadas",
-  "03cdbd0695389a77": "Digite um número inteiro entre 1 e 500 ou deixe em branco para desativar."
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
 }

@@ -2,7 +2,7 @@ import type { ScopedThreadRef } from "@cobyte/contracts";
 import { useSyncExternalStore } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
-export type CoByteModalTab = "plugins" | "xray" | "bots" | "import";
+export type CoByteModalTab = "plugins" | "xray" | "bots" | "sync" | "import";
 export type CoByteModalHost = "settings" | "chat";
 
 export interface TokenOptimizerRuntimeConfig {
@@ -289,11 +289,13 @@ export function applyUiControlCommand(
     const tab: CoByteModalTab =
       command.tab === "import"
         ? "import"
-        : command.tab === "xray"
-          ? "xray"
-          : command.tab === "bots"
-            ? "bots"
-            : "plugins";
+        : command.tab === "sync"
+          ? "sync"
+          : command.tab === "xray"
+            ? "xray"
+            : command.tab === "bots"
+              ? "bots"
+              : "plugins";
     openCoByteModal(tab, resolvePreferredModalHost());
     return { applied: true };
   }

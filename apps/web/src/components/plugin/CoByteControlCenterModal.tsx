@@ -13,6 +13,7 @@ import {
   CheckIcon,
   ClockIcon,
   DownloadIcon,
+  GitBranchIcon,
   PuzzleIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -31,6 +32,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { BotsNapCatPanel } from "./BotsNapCatPanel";
 import { LegacyMigrationPanel } from "./LegacyMigrationPanel";
+import { PortableConfigSyncPanel } from "./PortableConfigSyncPanel";
 import { RemoteControlPanel } from "./RemoteControlPanel";
 import {
   PluginManagementSections,
@@ -806,6 +808,15 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
           <Button
             type="button"
             size="xs"
+            variant={slotState.modalTab === "sync" ? "default" : "ghost"}
+            onClick={() => setCoByteModalTab("sync")}
+          >
+            <GitBranchIcon className="size-3.5" />
+            <T>Git Sync</T>
+          </Button>
+          <Button
+            type="button"
+            size="xs"
             variant={slotState.modalTab === "import" ? "default" : "ghost"}
             onClick={() => setCoByteModalTab("import")}
           >
@@ -1043,6 +1054,22 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
               environmentId={environmentId}
               configMtimeMs={configMtimeMs}
               onConfigSaved={() => {
+                if (environmentId) {
+                  void refreshControlPlane(environmentId);
+                }
+              }}
+            />
+          ) : slotState.modalTab === "sync" ? (
+            <PortableConfigSyncPanel
+              environmentId={environmentId}
+              active={isVisible && slotState.modalTab === "sync"}
+              onNavigateToProviders={() => {
+                closeCoByteModal();
+                window.location.hash = "";
+                window.history.pushState({}, "", "/settings/providers");
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              }}
+              onImported={() => {
                 if (environmentId) {
                   void refreshControlPlane(environmentId);
                 }
