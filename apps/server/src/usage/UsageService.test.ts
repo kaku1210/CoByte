@@ -1,6 +1,5 @@
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import { CursorDriver } from "@cobyte/provider-cursor/server";
-import { GrokDriver } from "@cobyte/provider-grok/server";
 import { MuseDriver } from "@cobyte/provider-muse/server";
 import { OpenCodeDriver } from "@cobyte/provider-opencode/server";
 import { PiDriver } from "@cobyte/provider-pi/server";
@@ -149,16 +148,7 @@ const WINDOW: UsageSummaryInput = {
 
 const makeTestUsageService = UsageService.make<
   BuiltInUsageReadersEnv | CursorUsageAccounts.CursorUsageAccounts | MuseUsageHome.MuseUsageHome
->(
-  Effect.succeed([
-    ...BUILT_IN_USAGE_DRIVERS,
-    GrokDriver,
-    PiDriver,
-    OpenCodeDriver,
-    MuseDriver,
-    CursorDriver,
-  ]),
-);
+>(Effect.succeed([...BUILT_IN_USAGE_DRIVERS, PiDriver, OpenCodeDriver, MuseDriver, CursorDriver]));
 
 const setup = Effect.gen(function* () {
   const home = yield* Effect.promise(() =>
@@ -269,7 +259,6 @@ const layerService = (input: {
     Layer.provideMerge(
       Layer.succeed(HostProcess.Environment, {
         HOME: input.home,
-        GROK_HOME: NodePath.join(input.home, "grok"),
         PI_CODING_AGENT_DIR: NodePath.join(input.home, "pi"),
         OPENCODE_DATA_DIR: NodePath.join(input.home, "opencode"),
         ANTIGRAVITY_DATA_DIR: NodePath.join(input.home, "antigravity"),
@@ -2764,7 +2753,6 @@ describe("UsageService", () => {
       const codexHome = NodePath.join(home, "codex-account");
       const alias = NodePath.join(home, "codex-alias");
       const claudeHome = NodePath.join(home, "claude-account");
-      const grokHome = NodePath.join(home, "grok-account");
       yield* Effect.promise(async () => {
         await NodeFSP.writeFile(transcript, claudeLine(1, 5));
         await NodeFSP.mkdir(NodePath.join(claudeHome, "projects"), { recursive: true });
@@ -2790,22 +2778,6 @@ describe("UsageService", () => {
           ]
             .map((line) => encodeUnknownJsonString(line))
             .join("\n") + "\n",
-        );
-        await NodeFSP.mkdir(NodePath.join(grokHome, "sessions", "session"), { recursive: true });
-        await NodeFSP.writeFile(
-          NodePath.join(grokHome, "sessions", "session", "updates.jsonl"),
-          encodeUnknownJsonString({
-            timestamp: Date.parse("2026-08-01T10:00:00Z") / 1000,
-            method: "_x.ai/session/update",
-            params: {
-              sessionId: "grok-account-session",
-              update: {
-                sessionUpdate: "turn_completed",
-                prompt_id: "prompt-1",
-                usage: { inputTokens: 10, outputTokens: 13 },
-              },
-            },
-          }) + "\n",
         );
       });
       const service = yield* makeTestUsageService.pipe(
@@ -2845,11 +2817,6 @@ describe("UsageService", () => {
                       },
                     ],
                   },
-                  [ProviderInstanceId.make("grok-work")]: {
-                    driver: ProviderDriverKind.make("grok"),
-                    config: { customModels: "not-a-list" },
-                    environment: [{ name: "GROK_HOME", value: grokHome, sensitive: false }],
-                  },
                 },
               },
             }),
@@ -2857,7 +2824,7 @@ describe("UsageService", () => {
         ),
       );
       const summary = yield* service.readSummary(WINDOW);
-      assert.strictEqual(totalOutputTokens(summary), 59);
+      assert.strictEqual(totalOutputTokens(summary), 46);
       yield* Effect.promise(() =>
         NodeFSP.rename(
           NodePath.join(codexHome, "sessions", "rollout.jsonl"),
@@ -2873,10 +2840,10 @@ describe("UsageService", () => {
       assert.deepStrictEqual(removed.buckets, summary.buckets);
 
       const sources = summary.sources.filter((source) => source.status === "ok");
-      assert.strictEqual(sources.length, 4);
+      assert.strictEqual(sources.length, 3);
       assert.strictEqual(
         sources.reduce((sum, source) => sum + source.scannedFiles, 0),
-        4,
+        3,
       );
       assert.strictEqual(
         sources.filter((source) => source.fingerprint.provider === "codex").length,
@@ -3035,11 +3002,6 @@ describe("UsageService", () => {
           summary.sources.find((source) => source.fingerprint.provider === "codex")?.fingerprint
             .resolvedHomePath,
           NodePath.join(home, "inherited-codex", "sessions"),
-        );
-        assert.strictEqual(
-          summary.sources.find((source) => source.fingerprint.provider === "grok")?.fingerprint
-            .resolvedHomePath,
-          NodePath.join(home, "grok", "sessions"),
         );
       }),
   );

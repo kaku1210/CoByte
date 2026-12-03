@@ -292,7 +292,7 @@ function isMiseExecutablePath(commandPath: string): boolean {
 }
 
 /** The Nix store is read-only, so no updater can replace a CLI that lives there. */
-export function isNixStoreCommandPath(commandPath: string): boolean {
+function isNixStoreCommandPath(commandPath: string): boolean {
   return normalizeCommandPath(commandPath).startsWith("/nix/store/");
 }
 
@@ -1113,7 +1113,7 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
  * that reports it as its own. Version checks defer `brew info` until needed.
  * Null when no `brew` is found or it owns another prefix.
  */
-export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProviderMaintenance")(
+const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProviderMaintenance")(
   function* (
     input: { readonly provider: ProviderDriverKind; readonly packageName: string | null },
     homebrew: HomebrewOwnership,
@@ -1187,7 +1187,7 @@ const isMiseWrapperScript = Effect.fn("isMiseWrapperScript")(function* (
  * are root-owned and its Claude port disables `claude update`, so neither npm nor the native
  * updater can upgrade these installs.
  */
-export const resolveMacPortsOwner = Effect.fn("resolveMacPortsOwner")(function* (
+const resolveMacPortsOwner = Effect.fn("resolveMacPortsOwner")(function* (
   context: ProviderMaintenanceResolutionContext,
 ) {
   if (context.platform === "win32") return null;

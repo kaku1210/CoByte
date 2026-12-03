@@ -31,9 +31,6 @@ const jsonParser = {
 };
 const providers = {
   cursor: ["Cursor", "CursorDriver"],
-  fx: ["fx", "FxDriver"],
-  grok: ["Grok", "GrokDriver"],
-  kiro: ["Kiro", "KiroDriver"],
   muse: ["Muse", "MuseDriver"],
   opencode: ["OpenCode", "OpenCodeDriver"],
   pi: ["Pi", "PiDriver"],

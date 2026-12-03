@@ -3,8 +3,6 @@ import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/Antigrav
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import type { CursorDriverEnv } from "@cobyte/provider-cursor/server";
-import type { FxDriverEnv } from "@cobyte/provider-fx/server";
-import type { GrokDriver, GrokDriverEnv } from "@cobyte/provider-grok/server";
 import type { OpenCodeDriver, OpenCodeDriverEnv } from "@cobyte/provider-opencode/server";
 import type { MuseDriverEnv } from "@cobyte/provider-muse/server";
 import type { PiDriver, PiDriverEnv } from "@cobyte/provider-pi/server";
@@ -12,7 +10,6 @@ import type {
   AnyProviderDriver,
   ProviderUsageReaderEnv,
 } from "@cobyte/provider-core/server/driver";
-import type { KiroDriverEnv } from "@cobyte/provider-kiro/server";
 
 import type { CursorAgentSdkRunner } from "@cobyte/provider-cursor/server/CursorAgentSdk";
 import type { CursorSdk } from "@cobyte/provider-cursor/server/CursorSdk";
@@ -25,9 +22,6 @@ export type BuiltInDriversEnv =
   | ClaudeDriverEnv
   | CodexDriverEnv
   | Exclude<CursorDriverEnv, CursorAgentSdkRunner | CursorSdk>
-  | FxDriverEnv
-  | GrokDriverEnv
-  | KiroDriverEnv
   | Exclude<OpenCodeDriverEnv, OpenCodeRuntime>
   | PiDriverEnv
   | MuseDriverEnv;
@@ -43,7 +37,6 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof AcpRegistryDriver>
   | ProviderUsageReaderEnv<typeof ClaudeDriver>
   | ProviderUsageReaderEnv<typeof CodexDriver>
-  | ProviderUsageReaderEnv<typeof GrokDriver>
   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
   | ProviderHost

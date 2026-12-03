@@ -43,7 +43,6 @@ export const isWindowsCommandNotFound = Effect.fn("isWindowsCommandNotFound")(fu
 });
 
 export const DEFAULT_TIMEOUT_MS = 4_000;
-export const AUTH_PROBE_TIMEOUT_MS = 10_000;
 
 export const resolveProviderProbeTimeoutMs = (
   provider: string,

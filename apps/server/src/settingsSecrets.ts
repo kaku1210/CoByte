@@ -14,8 +14,6 @@ import {
 } from "@cobyte/contracts";
 import { acpRegistryClient } from "@cobyte/provider-acp-registry/client";
 import { cursorClient } from "@cobyte/provider-cursor/client";
-import { grokClient } from "@cobyte/provider-grok/client";
-import { kiroClient } from "@cobyte/provider-kiro/client";
 import { museClient } from "@cobyte/provider-muse/client";
 import { openCodeClient } from "@cobyte/provider-opencode/client";
 import { piClient } from "@cobyte/provider-pi/client";
@@ -32,15 +30,7 @@ const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[
-    cursorClient,
-    grokClient,
-    kiroClient,
-    museClient,
-    openCodeClient,
-    piClient,
-    acpRegistryClient,
-  ].map(
+  ...[cursorClient, museClient, openCodeClient, piClient, acpRegistryClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),
