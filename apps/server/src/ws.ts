@@ -139,7 +139,6 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 // cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackStore
-import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
@@ -1437,7 +1436,6 @@ export const layerWsRpc = (
       // cobyte-idea-sync:prune-t3-legacy -- retired Workflow Forge RPCs
       const secretRequests = yield* SecretRequests.SecretRequests;
       // cobyte-idea-sync:prune-t3-legacy -- retired FeedbackStore
-      const guestShares = yield* GuestShareService.GuestShareService;
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
       const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -2336,10 +2334,6 @@ export const layerWsRpc = (
         [WS_METHODS.scheduledTasksRotateWebhookToken]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
-          ),
-        [WS_METHODS.guestShareCreate]: (input) =>
-          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-            Effect.andThen(guestShares.create(input)),
           ),
         [WS_METHODS.secretsAnswerRequest]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

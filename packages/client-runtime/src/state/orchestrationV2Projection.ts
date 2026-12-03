@@ -320,7 +320,6 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.coordinator-mode-updated":
     case "thread.model-selection-updated":
     case "thread.provider-switched":
-    case "thread.guest-share-updated":
       return { ...base, thread: event.payload };
     // Visited tracking and tags are not activity: skip the updatedAt bump.
     case "thread.visited":

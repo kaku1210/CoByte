@@ -191,7 +191,6 @@ import {
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 // cobyte-idea-sync:prune-t3-legacy -- removed EnvironmentAuthPolicy import
 import * as CloudHttp from "./cloud/http.ts";
-import * as GuestHttp from "./guest/http.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
 import * as ConnectReachability from "./cloud/ConnectReachability.ts";
@@ -885,7 +884,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
-    GuestHttp.layer,
     LinkThreadHttp.layer,
     // cobyte-idea-sync:wave1-core-slimming -- retired DeviceHubProxy.layer
     ServerBrowserStream.routeLayer,

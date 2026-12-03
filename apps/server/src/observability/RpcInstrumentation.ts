@@ -115,8 +115,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: "scheduledTasks",
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: "scheduledTasks",
   [WS_METHODS.secretsAnswerRequest]: "secrets",
-  // cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest
-  [WS_METHODS.guestShareCreate]: "guest-share",
+  // cobyte-idea-sync:prune-t3-legacy -- retired agentFeedbackAnswerRequest & guestShareCreate
   [WS_METHODS.cloudGetRelayClientStatus]: "cloud",
   [WS_METHODS.cloudInstallRelayClient]: "cloud",
   [WS_METHODS.pullRequestsList]: "pull-requests",
