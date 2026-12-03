@@ -322,7 +322,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         ServerSettingsModule.redactServerSettingsForClient(settings, { secretReferences: true })
           .secretProviders,
         {
-          personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
+          personal: { kind: "one_password", label: "Personal" },
           vault: { kind: "openbao", label: "Vault" },
         },
       );
@@ -1908,6 +1908,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
   it.effect("removing a secret provider unsets every field that read from it", () =>
     Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          secretProviders: {
+            personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
+            work: { kind: "one_password", label: "Work", config: { account: "work" } },
+          },
+        }),
+      );
       const service = yield* ServerSettingsModule.ServerSettingsService;
       const personal = (reference: string) => ({
         provider: SecretProviderId.make("personal"),
@@ -1916,12 +1927,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const work = { provider: SecretProviderId.make("work"), reference: "op://Work/token" };
       const instanceId = ProviderInstanceId.make("antigravity_refs");
       const hub = UsageLimitSourceId.make("hub");
-      yield* decodeServerSettingsPatch({
-        secretProviders: {
-          personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
-          work: { kind: "one_password", label: "Work", config: { account: "work" } },
-        },
-      }).pipe(Effect.flatMap(service.updateSettings));
       yield* service.updateSettings({
         providerInstances: {
           [instanceId]: {

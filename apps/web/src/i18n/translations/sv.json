@@ -357,7 +357,6 @@
   "07b56c0c12bd2de1": "Hålls utanför chatten, i privata filer som den här agentens kommandon kan läsa i 24 timmar",
   "8c2d901183b4e219": "Klistra in hemligheten",
   "610aea624f895a78": "Sparad säkert och hålls privat",
-  "329b7854b7e0546e": "Använd en 1Password-referens som {example}.",
   "420bea546d5f8802": "Tråden kopierades",
   "2efb2dd3bf170f67": "Det gick inte att kopiera tråden",
   "6c03545936b55e0b": "PR-länken kopierades",
@@ -10306,80 +10305,10 @@
   "faf9725783564c25": "Miljön stöder inte den här inställningen. Uppdatera CoByte där.",
   "af3bf76ebab013ff": "Sparad hemlighet, ange ett nytt värde för att ersätta den",
   "6d5cbb6a55929e77": "Inte angiven",
-  "6855de06fd5c0e7f": "Ange ett namn.",
-  "eb91d60b57d46345": "Ange 1Password-kontot.",
-  "67678fd68bb24d27": "Namnet måste innehålla minst en bokstav eller siffra.",
-  "fe6fc15c3bb8022e": "Det finns redan en hemlighetsleverantör med det här namnet.",
-  "0c816bce39329beb": "Redigera {label}",
-  "02f531b974fc3dd5": "Lägg till en 1Password-leverantör",
-  "acbf0b4710755dc1": "Personlig",
-  "bc714daca44e1826": "Spara ändringar",
-  "787b3fff435313e4": [
-    "Leverantörsvariabler på ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " kan läsa värden från den via namn. Värden läses med op-CLI:t på den servern när en leverantör startar."
-  ],
-  "daf8daec701f0863": "Konto",
-  "c3d6c8494c7d4b8f": "Kontots kortnamn, inloggningsadressen utan https:// eller id:t som op account list visar.",
   "afa8b4a2e025dd36": "Värde",
   "13f8f1e086293635": "Källa för {label}",
-  "4579dce838e7c0a3": "Kunde inte nå servern",
-  "72906d2339314412": "Du kan inte kontrollera hemligheter i den här miljön",
-  "314546d4d3481e1f": "Kontrollera att hemligheten kan lösas",
-  "957c652364c674b4": "Kontrollerar hemligheten",
-  "d4ce4e6e4826e278": "Hemligheten löstes",
-  "40916e46dfac8738": "{label} misslyckades: {detail}",
-  "9064b191dab9f782": "{label} löstes",
   "4d12d2e6d168fdb5": "Referens för {label}",
-  "f7b9aef971c1ce37": "Kontrollera {label}",
   "972be7e4b4a995a0": "Ange en giltig hemlighetsreferens.",
-  "cd90b098a17bca20": "Inga hemlighetsleverantörer konfigurerade.",
-  "1c9374501ee389d3": "Lägg till ett 1Password-konto och välj det sedan som källa för en leverantörsvariabel.",
-  "382541febe15f472": "Växla kontots synlighet",
-  "40426afd511710f8": "Leverantör som inte stöds ({kind})",
-  "318b1b4cdb6686f7": [
-    "Uppdatera CoByte på ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " för att hantera dess hemlighetsleverantörer."
-  ],
-  "13d4f258e93f1dc1": "Anslut en miljö för att hantera de hemlighetsleverantörer som dess leverantörsvariabler läser från.",
-  "88466f5a03be2419": "Inställning för hela miljön. Välj en miljö för att ändra den.",
-  "a3538ba5ca802bd7": [
-    "Ta bort ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "?"
-  ],
-  "0d5b3b39f92c04e4": "Ta bort leverantör",
-  "c52bdbe39649742c": [
-    "Inget läser från ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ". Själva hemligheterna påverkas inte."
-  ],
-  "59c40978bc7c05ad": [
-    "De här läser från ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " och kommer att avmarkeras. Själva hemligheterna påverkas inte."
-  ],
   "910a79263d640e22": "Tillåtet",
   "43e5c059e5308eee": "Inte beviljat",
   "32659cddbd37d220": "De här behörigheterna gäller din aktiva rutt. Andra rutter kan ha andra behörigheter.",
@@ -10856,7 +10785,6 @@
   "4889f7885396c26b": "Worktrees",
   "1de0df2b8a4fb96e": "Delning och åtkomst",
   "b1b5c083a945512a": "External tunnel",
-  "4c70e3e7b3e6c493": "Hemligheter",
   "79b768229c9ef672": "Underhåll",
   "54b188d65247e42f": "Labs",
   "f41ea186c275b56e": "Om",
@@ -11040,10 +10968,6 @@
   "cbf49f84e7f456e5": "Lastbalansering",
   "6f1a769805a28197": "automatisk dator miljö resurser cpu minne kapacitet preferens vikt delade projekt",
   "563b1163723f019b": "Delning av pull requests",
-  "40c9f6f66a0139ff": "Hemlighetsleverantörer",
-  "fd4ec272764a2405": "1password valv autentiseringsuppgifter api-nyckel",
-  "ff679e74f97044e6": "Lägg till hemlighetsleverantör",
-  "ddd5990f613aebb4": "nytt 1password valv op cli konto",
   "b9b1dccabd2ed00d": "Arkiverade trådar",
   "f505371f6f6fd624": "återställ öppna igen borttagen historik projekt",
   "425f7ce2f24cb248": "Inställningsavsnitt",
@@ -11261,6 +11185,7 @@
     "-värd använder, eller stäng av en värd."
   ],
   "9e8b725de0072098": "Inloggad som",
+  "daf8daec701f0863": "Konto",
   "25d2d58cd2a8f103": [
     "Aktivt ",
     {
@@ -11757,6 +11682,7 @@
   "1d4f61e89b446440": "Minimera temaredigeraren",
   "13e2b78d333a32ee": "Stäng temaredigeraren",
   "9137253dc9576644": "Slå ihop med ”{label}”",
+  "bc714daca44e1826": "Spara ändringar",
   "e80f1a3dfabdbae1": "Lägg till ljus palett",
   "e86fd314d1599271": "Lägg till mörk palett",
   "f2ba1c687d850d82": "Temanamn",
@@ -11839,6 +11765,7 @@
   "d4d21ada26ceeb4e": "Använd temat {label}, aktivt nu",
   "1ad8f0ea72e46432": "Använd temat {label}",
   "8ef2b7c62fc504fa": "Duplicera {label}",
+  "0c816bce39329beb": "Redigera {label}",
   "885721ab59f2647b": "Exportera {label}",
   "161ae90f23219c76": "Ta bort teman från {collectionLabel}",
   "0a539f726e6982d3": "Ta bort {label}",
@@ -11954,6 +11881,15 @@
   "dbd877abdc2c7c81": "HTTP-källa för kvoter",
   "4cf6a373a7535324": "{name} · Inaktiverad",
   "c792e744936dbe1b": "Lägg till HTTP-källa",
+  "a3538ba5ca802bd7": [
+    "Ta bort ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "?"
+  ],
   "4032a03ee5301037": "Den sparade anslutningen och dess autentiseringsuppgifter tas bort från den här miljön.",
   "89ef4eae0e856d40": "Kunde inte spara projektåtgärder",
   "0e4cd25642a2df00": "Ingen tillgänglig dator, eller en annan åtgärdsändring håller på att sparas.",

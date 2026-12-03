@@ -21,7 +21,7 @@ import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
 import { SecretInput } from "./SecretInput";
-import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
+import { SecretSourceInput, getSecretSources } from "./SecretSourceInput";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
@@ -524,7 +524,7 @@ function SecretSettingsControl({
   readonly onChange: ProviderSettingsFormProps["onChange"];
 }) {
   const gt = useGT();
-  const sources = useSecretSources(environmentId);
+  const sources = getSecretSources(environmentId);
   const saved =
     value !== null && typeof value === "object"
       ? (value as Record<string, unknown>)[field.key]

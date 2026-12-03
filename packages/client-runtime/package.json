@@ -640,7 +640,6 @@
     "@cobyte/provider-muse": "workspace:*",
     "@cobyte/provider-opencode": "workspace:*",
     "@cobyte/provider-pi": "workspace:*",
-    "@cobyte/secret-provider-definitions": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/source-control-core": "workspace:*",
     "@cobyte/source-control-definitions": "workspace:*",

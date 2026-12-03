@@ -74,8 +74,6 @@
     "@cobyte/provider-pi": "workspace:*",
     "@cobyte/provider-testing": "workspace:*",
     "@cobyte/secret-provider-core": "workspace:*",
-    "@cobyte/secret-provider-definitions": "workspace:*",
-    "@cobyte/secret-provider-onepassword": "workspace:*",
     "@cobyte/shared": "workspace:*",
     "@cobyte/source-control-testing": "workspace:*",
     "@cobyte/surface-bridge": "workspace:*",

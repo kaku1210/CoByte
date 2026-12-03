@@ -54,7 +54,6 @@ import {
   isModelSelectionProviderEnabled,
 } from "@cobyte/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
-import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
   readSecretFieldValues,
@@ -212,12 +211,7 @@ export function applyProviderInstanceMutation(
   return { ...settings, providerInstances };
 }
 
-const secretProviderConfigGuards = new Map(
-  secretProviderDefinitions.definitions.map((definition) => [
-    definition.kind as string,
-    Schema.is(definition.configSchema),
-  ]),
-);
+const secretProviderConfigGuards = new Map<string, (value: unknown) => boolean>();
 
 // Rejects a kind this server has not loaded rather than storing a config it cannot check.
 function ensureSecretProviderWritesAllowed(

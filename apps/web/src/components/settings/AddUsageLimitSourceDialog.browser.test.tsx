@@ -12,7 +12,7 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
 }));
 vi.mock(import("./SecretSourceInput"), async (original) => ({
   ...(await original()),
-  useSecretSources: () => [],
+  getSecretSources: () => [],
 }));
 
 import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";

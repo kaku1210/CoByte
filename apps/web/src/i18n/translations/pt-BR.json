@@ -357,7 +357,6 @@
   "07b56c0c12bd2de1": "Fora do chat, em arquivos privados que os comandos deste agente podem ler por 24 horas",
   "8c2d901183b4e219": "Cole o segredo",
   "610aea624f895a78": "Salvo com segurança e mantido privado",
-  "329b7854b7e0546e": "Use uma referência do 1Password como {example}.",
   "420bea546d5f8802": "Thread copiada",
   "2efb2dd3bf170f67": "Falha ao copiar a thread",
   "6c03545936b55e0b": "Link do PR copiado",
@@ -10295,80 +10294,10 @@
   "faf9725783564c25": "Este ambiente não suporta esta configuração. Atualize o CoByte nele.",
   "af3bf76ebab013ff": "Segredo armazenado, informe um novo valor para substituir",
   "6d5cbb6a55929e77": "Não definido",
-  "6855de06fd5c0e7f": "Informe um nome.",
-  "eb91d60b57d46345": "Informe a conta do 1Password.",
-  "67678fd68bb24d27": "O nome precisa ter pelo menos uma letra ou um dígito.",
-  "fe6fc15c3bb8022e": "Já existe um provedor de segredos com este nome.",
-  "0c816bce39329beb": "Editar {label}",
-  "02f531b974fc3dd5": "Adicionar um provedor 1Password",
-  "acbf0b4710755dc1": "Pessoal",
-  "bc714daca44e1826": "Salvar alterações",
-  "787b3fff435313e4": [
-    "As variáveis de provedor em ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " podem ler valores dele pelo nome. Os valores são lidos com o CLI op nesse servidor quando um provedor inicia."
-  ],
-  "daf8daec701f0863": "Conta",
-  "c3d6c8494c7d4b8f": "O atalho da conta, o endereço de login sem https:// ou o ID que op account list mostra.",
   "afa8b4a2e025dd36": "Valor",
   "13f8f1e086293635": "Origem de {label}",
-  "4579dce838e7c0a3": "Não foi possível acessar o servidor",
-  "72906d2339314412": "Você não pode verificar segredos neste ambiente",
-  "314546d4d3481e1f": "Verificar se o segredo é resolvido",
-  "957c652364c674b4": "Verificando o segredo",
-  "d4ce4e6e4826e278": "Segredo resolvido",
-  "40916e46dfac8738": "{label} falhou: {detail}",
-  "9064b191dab9f782": "{label} resolvido",
   "4d12d2e6d168fdb5": "Referência de {label}",
-  "f7b9aef971c1ce37": "Verificar {label}",
   "972be7e4b4a995a0": "Informe uma referência de segredo válida.",
-  "cd90b098a17bca20": "Nenhum provedor de segredos configurado.",
-  "1c9374501ee389d3": "Adicione uma conta do 1Password e escolha-a como origem de uma variável de provedor.",
-  "382541febe15f472": "Alternar visibilidade da conta",
-  "40426afd511710f8": "Provedor sem suporte ({kind})",
-  "318b1b4cdb6686f7": [
-    "Atualize o CoByte em ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " para gerenciar os provedores de segredos dele."
-  ],
-  "13d4f258e93f1dc1": "Conecte um ambiente para gerenciar os provedores de segredos de onde as variáveis de provedor dele leem.",
-  "88466f5a03be2419": "Configuração do ambiente inteiro. Selecione um ambiente para alterá-la.",
-  "a3538ba5ca802bd7": [
-    "Remover ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "?"
-  ],
-  "0d5b3b39f92c04e4": "Remover provedor",
-  "c52bdbe39649742c": [
-    "Nada lê de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ". Os segredos em si não são afetados."
-  ],
-  "59c40978bc7c05ad": [
-    "Estas variáveis leem de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " e serão removidas. Os segredos em si não são afetados."
-  ],
   "910a79263d640e22": "Permitido",
   "43e5c059e5308eee": "Não concedido",
   "32659cddbd37d220": "Estas permissões valem para sua rota ativa. Outras rotas podem ter permissões diferentes.",
@@ -10845,7 +10774,6 @@
   "4889f7885396c26b": "Worktrees",
   "1de0df2b8a4fb96e": "Compartilhamento e acesso",
   "b1b5c083a945512a": "External tunnel",
-  "4c70e3e7b3e6c493": "Segredos",
   "79b768229c9ef672": "Manutenção",
   "54b188d65247e42f": "Labs",
   "f41ea186c275b56e": "Sobre",
@@ -11029,10 +10957,6 @@
   "cbf49f84e7f456e5": "Balanceamento de carga",
   "6f1a769805a28197": "automático máquina ambiente recursos cpu memória capacidade preferência peso projetos compartilhados",
   "563b1163723f019b": "Compartilhamento de pull requests",
-  "40c9f6f66a0139ff": "Provedores de segredos",
-  "fd4ec272764a2405": "1password cofre credenciais chave de api",
-  "ff679e74f97044e6": "Adicionar provedor de segredos",
-  "ddd5990f613aebb4": "novo 1password cofre op cli conta",
   "b9b1dccabd2ed00d": "Threads arquivadas",
   "f505371f6f6fd624": "restaurar reabrir excluídos histórico projetos",
   "425f7ce2f24cb248": "Seções de configurações",
@@ -11250,6 +11174,7 @@
     " usa ou desative um host."
   ],
   "9e8b725de0072098": "Conectado como",
+  "daf8daec701f0863": "Conta",
   "25d2d58cd2a8f103": [
     "Conta ",
     {
@@ -11746,6 +11671,7 @@
   "1d4f61e89b446440": "Minimizar o editor de temas",
   "13e2b78d333a32ee": "Fechar o editor de temas",
   "9137253dc9576644": "Mesclar em “{label}”",
+  "bc714daca44e1826": "Salvar alterações",
   "e80f1a3dfabdbae1": "Adicionar paleta clara",
   "e86fd314d1599271": "Adicionar paleta escura",
   "f2ba1c687d850d82": "Nome do tema",
@@ -11828,6 +11754,7 @@
   "d4d21ada26ceeb4e": "Usar o tema {label}, ativo no momento",
   "1ad8f0ea72e46432": "Usar o tema {label}",
   "8ef2b7c62fc504fa": "Duplicar {label}",
+  "0c816bce39329beb": "Editar {label}",
   "885721ab59f2647b": "Exportar {label}",
   "161ae90f23219c76": "Remover temas de {collectionLabel}",
   "0a539f726e6982d3": "Remover {label}",
@@ -11943,6 +11870,15 @@
   "dbd877abdc2c7c81": "Fonte de cotas HTTP",
   "4cf6a373a7535324": "{name} · Desativado",
   "c792e744936dbe1b": "Adicionar fonte HTTP",
+  "a3538ba5ca802bd7": [
+    "Remover ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "?"
+  ],
   "4032a03ee5301037": "A conexão salva e suas credenciais são removidas deste ambiente.",
   "89ef4eae0e856d40": "Falha ao salvar as ações do projeto",
   "0e4cd25642a2df00": "Nenhuma máquina disponível, ou outra alteração de ações está sendo salva.",
