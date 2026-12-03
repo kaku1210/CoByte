@@ -1883,16 +1883,21 @@ export const layer: Layer.Layer<
                   }, 0)
                 : 0;
           const pendingWork = yield* hasPendingWork(providerThread);
+          const effectiveUsedTokens = Math.max(
+            currentUsedTokens,
+            run.midTurnCompactionContinuation?.usedTokens ?? 0,
+          );
           const externalDecision = evaluateTurnBoundaryExternalCompaction({
             settings: currentExternalSettings,
             thread: projection.thread,
             run,
             providerThread,
-            usedTokens: currentUsedTokens,
+            usedTokens: effectiveUsedTokens,
             isSlashCommand: slashCommand,
             isNativeFork: nativeForkTransfer !== undefined,
             hasPendingNativeBackgroundWork: pendingWork,
             alreadyCompactedForRun,
+            forceCompaction: run.midTurnCompactionContinuation !== undefined,
           });
           const makeExternalCompactionNotice = Effect.fn("makeExternalCompactionNotice")(function* (
             message: string,
@@ -3102,6 +3107,7 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        isNativeFork: nativeForkTransfer !== undefined,
         ...(coordinatorInstructions === undefined ? {} : { coordinatorInstructions }),
       });
     });

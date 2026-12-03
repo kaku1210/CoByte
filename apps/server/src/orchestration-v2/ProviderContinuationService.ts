@@ -15,6 +15,7 @@ import * as ProviderContinuationRequests from "@cobyte/provider-core/server/Prov
 import * as KeyedLock from "@cobyte/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { midTurnCompactionMessageId } from "./ExternalCompaction.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -158,6 +159,101 @@ export const layer = Layer.effectDiscard(
           } else if (request.dispatchIfCurrent !== undefined) {
             yield* request.dispatchIfCurrent(Effect.void);
           }
+          return;
+        }
+        if (request.midTurnCompaction !== undefined) {
+          const midTurn = request.midTurnCompaction;
+          const messageId = request.messageId ?? midTurnCompactionMessageId(midTurn.sourceRunId);
+          const midTurnProjection = yield* threads.getThreadRecords(
+            request.threadId,
+            ["messages", "runs", "runtimeRequests", "turnItems"],
+            {
+              messageIds: [messageId],
+              turnItemRunIds: [midTurn.sourceRunId],
+              turnItemTypes: ["run_interrupt_request"],
+            },
+          );
+          if (
+            midTurnProjection.thread.archivedAt !== null ||
+            midTurnProjection.thread.deletedAt !== null ||
+            midTurnProjection.thread.settledOverride === "settled"
+          ) {
+            return;
+          }
+          if (midTurnProjection.messages.some((message) => message.id === messageId)) {
+            return;
+          }
+          const sourceRun = midTurnProjection.runs.find((run) => run.id === midTurn.sourceRunId);
+          if (sourceRun === undefined || sourceRun.status !== "interrupted") {
+            return;
+          }
+          if (midTurnProjection.thread.providerInstanceId !== sourceRun.providerInstanceId) {
+            return;
+          }
+          const hasManualStop = midTurnProjection.turnItems.some(
+            (item) => item.runId === sourceRun.id && item.type === "run_interrupt_request",
+          );
+          if (hasManualStop) {
+            return;
+          }
+          const hasPendingUserRequest = midTurnProjection.runtimeRequests.some(
+            (req) =>
+              req.status === "pending" &&
+              req.kind !== "dynamic_tool_call" &&
+              req.kind !== "auth_refresh",
+          );
+          if (hasPendingUserRequest) {
+            return;
+          }
+          const hasNewerRun = midTurnProjection.runs.some(
+            (run) =>
+              run.id !== sourceRun.id &&
+              run.ordinal > sourceRun.ordinal &&
+              run.status !== "cancelled" &&
+              run.status !== "rolled_back",
+          );
+          if (hasNewerRun) {
+            return;
+          }
+          const text =
+            request.detail ??
+            "The prior turn paused automatically due to CoByte's mid-turn compaction guard and was compacted into a fresh session. Continue from the handoff summary.";
+          yield* threads
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`command:midturn-compaction:${midTurn.sourceRunId}`),
+              threadId: request.threadId,
+              messageId,
+              text,
+              notification: request.notification ?? {
+                source: { kind: "system" },
+                outcome: "updated",
+                summary: "Paused turn for mid-turn external compaction",
+                detail: text,
+              },
+              attachments: [],
+              modelSelection: sourceRun.modelSelection,
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "agent",
+              creationSource: "server",
+              midTurnCompactionContinuation: midTurn,
+            })
+            .pipe(
+              Effect.catchTags({
+                ThreadManagementProviderInstanceDisabledError: (error) =>
+                  Effect.logInfo("orchestration-v2.midturn-compaction.instance-disabled", {
+                    threadId: request.threadId,
+                    sourceRunId: midTurn.sourceRunId,
+                    projectId: error.projectId,
+                    instanceId: error.instanceId,
+                  }),
+                OrchestratorRuntimeModeAboveCeilingError: () =>
+                  Effect.logInfo("orchestration-v2.midturn-compaction.above-ceiling", {
+                    threadId: request.threadId,
+                    sourceRunId: midTurn.sourceRunId,
+                  }),
+              }),
+            );
           return;
         }
         if (request.delegatedCompletion !== undefined) {

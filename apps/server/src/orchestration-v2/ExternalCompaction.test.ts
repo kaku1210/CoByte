@@ -1,5 +1,6 @@
 import {
   CheckpointScopeId,
+  CommandId,
   ContextHandoffId,
   ContextTransferId,
   CoordinatorRoleTemplateId,
@@ -16,15 +17,19 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   TextGenerationError,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2MidTurnCompactionContinuation,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type ServerSettings as ServerSettingsContract,
 } from "@cobyte/contracts";
 import * as IdAllocator from "@cobyte/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@cobyte/provider-core/server/ProviderAdapter";
+import type * as ProviderContinuationRequests from "@cobyte/provider-core/server/ProviderContinuationRequests";
 import type { ContinuationSummaryGenerationInput } from "@cobyte/provider-core/server/textGeneration";
 import { it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -34,6 +39,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -42,6 +48,8 @@ import { describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -50,11 +58,14 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as CheckpointService from "./CheckpointService.ts";
 import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { isModelRelayReturnToMainRun } from "./coordinatorRouting.ts";
 import * as EventSink from "./EventSink.ts";
 import {
+  buildMidTurnCompactionContinuationPrompt,
+  evaluateMidTurnExternalCompactionBreak,
   evaluateTurnBoundaryExternalCompaction,
   EXTERNAL_COMPACTION_SUMMARY_MESSAGE_KIND,
   isExternalContinuationSummaryHandoff,
@@ -63,11 +74,13 @@ import {
 import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
@@ -87,6 +100,9 @@ function makeFableSettings(overrides?: {
   readonly rawToolOutputRecentTurns?: number;
   readonly modelSelection?: typeof NEON_SELECTION | null;
   readonly summaryMaxTokens?: number;
+  readonly midTurnBreakContextTokens?: number | null | undefined;
+  readonly midTurnMaxToolCalls?: number | null | undefined;
+  readonly midTurnMaxAutoContinuations?: number | undefined;
   readonly templateTriggerOverride?: number | null;
   readonly idleCompaction?: ServerSettingsContract["idleCompaction"];
 }): ServerSettingsContract {
@@ -106,6 +122,15 @@ function makeFableSettings(overrides?: {
           modelSelection:
             overrides?.modelSelection !== undefined ? overrides.modelSelection : NEON_SELECTION,
           summaryMaxTokens: overrides?.summaryMaxTokens ?? 36_000,
+          ...(overrides?.midTurnBreakContextTokens !== undefined
+            ? { midTurnBreakContextTokens: overrides.midTurnBreakContextTokens }
+            : {}),
+          ...(overrides?.midTurnMaxToolCalls !== undefined
+            ? { midTurnMaxToolCalls: overrides.midTurnMaxToolCalls }
+            : {}),
+          ...(overrides?.midTurnMaxAutoContinuations !== undefined
+            ? { midTurnMaxAutoContinuations: overrides.midTurnMaxAutoContinuations }
+            : {}),
         },
       },
     },
@@ -342,6 +367,9 @@ describe("ExternalCompaction decision policy and relay routing", () => {
       rawToolOutputRecentTurns: 3,
       modelSelection: NEON_SELECTION,
       summaryMaxTokens: 36_000,
+      midTurnBreakContextTokens: 95_000,
+      midTurnMaxToolCalls: 30,
+      midTurnMaxAutoContinuations: 2,
     };
 
     expect(
@@ -760,6 +788,7 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
     readonly largeSummaryChars?: number | undefined;
     readonly cancelBeforeCompactionCommit?: boolean;
     readonly extraHistoryItems?: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly midTurnCompactionContinuation?: OrchestrationV2MidTurnCompactionContinuation;
   }) {
     const threadId = ThreadId.make("thread:turn-start-ext-compact");
     const projectId = ProjectId.make("project:turn-start-ext-compact");
@@ -845,6 +874,9 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
       completedAt: null,
       checkpointId: null,
       contextHandoffId: options.withPendingDeltaHandoff ? deltaHandoffId : null,
+      ...(options.midTurnCompactionContinuation === undefined
+        ? {}
+        : { midTurnCompactionContinuation: options.midTurnCompactionContinuation }),
     };
 
     const verboseOutput = Array.from(
@@ -1743,6 +1775,9 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
           triggerContextTokens: 85_000,
           rawToolOutputRecentTurns: 2,
           summaryMaxTokens: 36_000,
+          midTurnBreakContextTokens: 95_000,
+          midTurnMaxToolCalls: 30,
+          midTurnMaxAutoContinuations: 2,
           triggerSource: "provider_instance" as const,
           providerTriggerContextTokens: 85_000,
           templateTriggerOverrideTokens: null,
@@ -1872,6 +1907,793 @@ describe("ProviderTurnStartService turn-boundary external compaction", () => {
           expect(timeoutErr.detail).toContain("thought_level=high");
           expect(timeoutErr.detail).toContain("gemini-4-hydrogen");
         }
+      }),
+  );
+
+  it.effect(
+    "forces turn-boundary compaction rotation on mid-turn compaction continuation even below triggerContextTokens",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runTurnStartScenario({
+          usedTokens: 42_000,
+          midTurnCompactionContinuation: {
+            sourceRunId: RunId.make("run:2"),
+            continuationCount: 1,
+            trigger: "tool_calls",
+            usedTokens: 42_000,
+            completedToolCalls: 30,
+          },
+        });
+
+        expect(result.ensureThreadCalls).toEqual([{ forceNewNativeThread: true }]);
+        expect(result.resumeThreadCalls).toEqual([]);
+        expect(result.startedRootRuns).toHaveLength(1);
+        expect(result.startedRootRuns[0]!.providerThread.nativeThreadRef?.nativeId).toBe(
+          "native-fresh-session",
+        );
+        expect(result.startedRootRuns[0]!.message.text).toContain("## 1. Goal & Hard Constraints");
+      }),
+  );
+});
+
+describe("Mid-turn external compaction circuit breaker", () => {
+  it("evaluates break triggers, skip guards, continuation caps, and forced turn-boundary compaction", () => {
+    const settings = makeFableSettings({
+      midTurnBreakContextTokens: 95_000,
+      midTurnMaxToolCalls: 30,
+      midTurnMaxAutoContinuations: 2,
+    });
+    const threadId = ThreadId.make("thread:midturn-decision");
+    const run = {
+      id: RunId.make("run:midturn-1"),
+      ordinal: 2,
+      freshContext: undefined,
+      providerInstanceId: FABLE_ID,
+      modelSelection: FABLE_SELECTION,
+    };
+
+    const baseInput = {
+      settings,
+      thread: { id: threadId, coordinatorMode: null },
+      run,
+      usedTokens: 50_000,
+      completedToolCalls: 5,
+      isSlashCommand: false,
+      isNativeFork: false,
+      hasPendingNativeBackgroundWork: false,
+      hasPendingUserRequest: false,
+      autoContinuationCount: 0,
+    } as const;
+
+    expect(evaluateMidTurnExternalCompactionBreak(baseInput)).toMatchObject({
+      action: "skip",
+      reason: "below_threshold",
+    });
+
+    const tokenBreak = evaluateMidTurnExternalCompactionBreak({
+      ...baseInput,
+      usedTokens: 95_000,
+    });
+    expect(tokenBreak).toMatchObject({
+      action: "break",
+      trigger: "context_tokens",
+      usedTokens: 95_000,
+    });
+    if (tokenBreak.action === "break") {
+      const prompt = buildMidTurnCompactionContinuationPrompt(tokenBreak);
+      expect(prompt).toContain("mid-turn compaction guard");
+      expect(prompt).toContain("95,000 tokens");
+      expect(prompt).toContain("L2/L1");
+    }
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        completedToolCalls: 30,
+      }),
+    ).toMatchObject({
+      action: "break",
+      trigger: "tool_calls",
+      completedToolCalls: 30,
+    });
+
+    // Respects max auto-continuations cap, pending user request, background work, slash, fork, disabled.
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        usedTokens: 120_000,
+        autoContinuationCount: 2,
+      }),
+    ).toMatchObject({ action: "skip", reason: "max_auto_continuations_reached" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        usedTokens: 120_000,
+        hasPendingUserRequest: true,
+      }),
+    ).toMatchObject({ action: "skip", reason: "pending_user_request" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        usedTokens: 120_000,
+        hasPendingNativeBackgroundWork: true,
+      }),
+    ).toMatchObject({ action: "skip", reason: "pending_background_work" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        usedTokens: 120_000,
+        isSlashCommand: true,
+      }),
+    ).toMatchObject({ action: "skip", reason: "slash_command" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        usedTokens: 120_000,
+        isNativeFork: true,
+      }),
+    ).toMatchObject({ action: "skip", reason: "native_fork" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        settings: makeFableSettings({ enabled: false }),
+        usedTokens: 120_000,
+      }),
+    ).toMatchObject({ action: "skip", reason: "disabled" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        settings: makeFableSettings({ modelSelection: null }),
+        usedTokens: 120_000,
+      }),
+    ).toMatchObject({ action: "skip", reason: "missing_model_selection" });
+
+    expect(
+      evaluateMidTurnExternalCompactionBreak({
+        ...baseInput,
+        settings: makeFableSettings({
+          midTurnBreakContextTokens: null,
+          midTurnMaxToolCalls: null,
+        }),
+        usedTokens: 120_000,
+        completedToolCalls: 100,
+      }),
+    ).toMatchObject({ action: "skip", reason: "mid_turn_disabled" });
+
+    // forceCompaction allows turn-boundary compaction even below triggerContextTokens.
+    const forced = evaluateTurnBoundaryExternalCompaction({
+      settings,
+      thread: { id: threadId, coordinatorMode: null },
+      run,
+      providerThread: {
+        id: ProviderThreadId.make("pt:forced"),
+        providerInstanceId: FABLE_ID,
+        nativeThreadRef: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          nativeId: "native-1",
+          strength: "strong",
+        },
+        contextUsage: { usedTokens: 40_000 },
+      },
+      usedTokens: 40_000,
+      isSlashCommand: false,
+      isNativeFork: false,
+      hasPendingNativeBackgroundWork: false,
+      forceCompaction: true,
+    });
+    expect(forced.action).toBe("compact");
+  });
+
+  function runExecutionMidTurnScenario(options: {
+    readonly settings: ServerSettingsContract;
+    readonly continuationCount?: number | undefined;
+    readonly manualInterruptRequested?: boolean | undefined;
+    readonly manualInterruptReason?: string | undefined;
+    readonly emitEvents: (input: {
+      readonly queue: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+      readonly attemptId: RunAttemptId;
+      readonly providerThreadId: ProviderThreadId;
+      readonly providerTurnId: ProviderTurnId;
+      readonly rootNodeId: NodeId;
+      readonly interrupted: Deferred.Deferred<ProviderTurnId>;
+    }) => Effect.Effect<void>;
+  }) {
+    return Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:midturn-runtime");
+      const runId = RunId.make("run:midturn-runtime");
+      const attemptId = RunAttemptId.make("attempt:midturn-runtime");
+      const providerThreadId = ProviderThreadId.make("pt:midturn-runtime");
+      const providerSessionId = ProviderSessionId.make("ps:midturn-runtime");
+      const providerTurnId = ProviderTurnId.make("turn:midturn-runtime");
+      const rootNodeId = NodeId.make("node:midturn-runtime");
+      const driver = ProviderDriverKind.make("claudeAgent");
+
+      const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const interruptedDeferred = yield* Deferred.make<ProviderTurnId>();
+      const finalizedDeferred = yield* Deferred.make<void>();
+      const interruptCalls: Array<ProviderTurnId> = [];
+      const enqueuedContinuations: Array<ProviderContinuationRequests.ProviderContinuationRequest> =
+        [];
+
+      const layer = RunExecutionService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            ServerSettings.layerTest(options.settings),
+            McpAppModelContext.layerEmpty,
+            PreviewAgentActivity.layer,
+            ThreadCommandExecutor.layer,
+            Layer.mock(CheckpointService.CheckpointServiceV2)({
+              captureBaseline: () => Effect.void,
+            }),
+            Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+              allocate: () => Effect.succeed(1),
+            }),
+            Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+              ingestNormalized: () => Effect.succeed([]),
+            }),
+            Layer.mock(EventSink.EventSinkV2)({
+              consumeProviderEvents: (events, onEvent, shouldStop) =>
+                events.pipe(
+                  Stream.mapEffect((event) => onEvent(event).pipe(Effect.andThen(shouldStop))),
+                  Stream.takeUntil(Boolean),
+                  Stream.runDrain,
+                  Effect.ensuring(Deferred.succeed(finalizedDeferred, undefined)),
+                ),
+              writeWithEffects: () => Effect.succeed([]),
+              writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+        const run: OrchestrationV2Run = {
+          id: runId,
+          threadId,
+          ordinal: 2,
+          providerInstanceId: FABLE_ID,
+          modelSelection: FABLE_SELECTION,
+          providerThreadId,
+          userMessageId: MessageId.make("msg:midturn-runtime"),
+          rootNodeId,
+          activeAttemptId: attemptId,
+          status: "running",
+          requestedAt: at(),
+          startedAt: at(),
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+          ...(options.continuationCount !== undefined && options.continuationCount > 0
+            ? {
+                midTurnCompactionContinuation: {
+                  sourceRunId: RunId.make("run:midturn-prev"),
+                  continuationCount: options.continuationCount,
+                  trigger: "context_tokens" as const,
+                  usedTokens: 96_000,
+                  completedToolCalls: 12,
+                },
+              }
+            : {}),
+        };
+        const appThread: OrchestrationV2ThreadProjection["thread"] = {
+          id: threadId,
+          projectId: ProjectId.make("project:midturn-runtime"),
+          title: "Mid-turn runtime test",
+          createdBy: "user",
+          creationSource: "web",
+          providerInstanceId: FABLE_ID,
+          modelSelection: FABLE_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: providerThreadId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: at(-10_000),
+          updatedAt: at(),
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: at(),
+          deletedAt: null,
+        };
+        const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
+          id: providerThreadId,
+          driver,
+          providerInstanceId: FABLE_ID,
+          providerSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: { driver, nativeId: "native-midturn", strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 2,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: at(-10_000),
+          updatedAt: at(),
+        };
+        const rootNode: OrchestrationV2ThreadProjection["nodes"][number] = {
+          id: rootNodeId,
+          threadId,
+          runId,
+          parentNodeId: null,
+          rootNodeId,
+          kind: "root_turn",
+          status: "running",
+          countsForRun: true,
+          providerThreadId,
+          providerTurnId,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: CheckpointScopeId.make("scope:midturn-runtime"),
+          startedAt: at(),
+          completedAt: null,
+        };
+        const attempt: OrchestrationV2ThreadProjection["attempts"][number] = {
+          id: attemptId,
+          runId,
+          attemptOrdinal: 1,
+          rootNodeId,
+          providerInstanceId: FABLE_ID,
+          providerThreadId,
+          providerTurnId,
+          reason: "initial",
+          status: "running",
+          startedAt: at(),
+          completedAt: null,
+        };
+
+        const session = {
+          driver,
+          events: Stream.fromQueue(eventQueue),
+          startTurn: () => Effect.void,
+          interruptTurn: (req: { readonly providerTurnId: ProviderTurnId }) =>
+            Effect.sync(() => {
+              interruptCalls.push(req.providerTurnId);
+            }).pipe(Effect.andThen(Deferred.succeed(interruptedDeferred, req.providerTurnId))),
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+
+        yield* runExecution.startRootRun({
+          commandId: CommandId.make("cmd:midturn-runtime"),
+          appThread,
+          providerSessionId,
+          session,
+          run,
+          rootNode,
+          checkpointScope: {
+            id: CheckpointScopeId.make("scope:midturn-runtime"),
+            threadId,
+            runId,
+            nodeId: rootNodeId,
+            parentScopeId: null,
+            providerThreadId,
+            kind: "root_run",
+            ordinalWithinParent: 0,
+            advancesAppRunCount: true,
+            label: "Workspace",
+            cwd: "/repo",
+            createdAt: at(),
+          },
+          providerThread,
+          attempt,
+          attemptId,
+          providerTurnOrdinal: 2,
+          hasUnpairedRunInterruptRequest: () =>
+            Effect.succeed(options.manualInterruptRequested === true),
+          loadRunInterruptReason: () => Effect.succeed(options.manualInterruptReason),
+          onMidTurnCompactionContinuation: (request) =>
+            Effect.sync(() => {
+              enqueuedContinuations.push(request);
+            }),
+          message: {
+            messageId: MessageId.make("msg:midturn-runtime"),
+            text: "Run long multi-step loop",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection: FABLE_SELECTION,
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/repo",
+            approvalPolicy: "never",
+            sandboxPolicy: {
+              type: "readOnly",
+              access: { type: "fullAccess" },
+              networkAccess: false,
+            },
+          },
+        });
+
+        yield* options.emitEvents({
+          queue: eventQueue,
+          threadId,
+          runId,
+          attemptId,
+          providerThreadId,
+          providerTurnId,
+          rootNodeId,
+          interrupted: interruptedDeferred,
+        });
+        yield* Deferred.await(finalizedDeferred);
+      }).pipe(Effect.provide(layer));
+
+      return { interruptCalls, enqueuedContinuations };
+    });
+  }
+
+  it.effect(
+    "intercepts live tokenUsage crossing midTurnBreakContextTokens, interrupts once, and enqueues compacting continuation",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const { interruptCalls, enqueuedContinuations } = yield* runExecutionMidTurnScenario({
+          settings: makeFableSettings({
+            midTurnBreakContextTokens: 95_000,
+            midTurnMaxToolCalls: 30,
+            midTurnMaxAutoContinuations: 2,
+          }),
+          emitEvents: ({
+            queue,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+            interrupted,
+          }) =>
+            Effect.gen(function* () {
+              // Step 1 below threshold.
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 60_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              // Step 2 crosses 95k ceiling -> triggers interrupt once.
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 98_500,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              // Step 3 above ceiling must stay latched (no duplicate interrupt).
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 101_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Deferred.await(interrupted);
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+
+        expect(interruptCalls).toHaveLength(1);
+        expect(enqueuedContinuations).toHaveLength(1);
+        expect(enqueuedContinuations[0]!.midTurnCompaction).toEqual({
+          sourceRunId: RunId.make("run:midturn-runtime"),
+          continuationCount: 1,
+          trigger: "context_tokens",
+          usedTokens: 98_500,
+          completedToolCalls: 0,
+        });
+        expect(enqueuedContinuations[0]!.detail).toContain("mid-turn compaction guard");
+        expect(enqueuedContinuations[0]!.detail).toContain("98,500 tokens");
+      }),
+  );
+
+  it.effect(
+    "counts distinct completed tool calls mid-turn and triggers break on midTurnMaxToolCalls",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const { interruptCalls, enqueuedContinuations } = yield* runExecutionMidTurnScenario({
+          settings: makeFableSettings({
+            midTurnBreakContextTokens: 95_000,
+            midTurnMaxToolCalls: 2,
+            midTurnMaxAutoContinuations: 2,
+          }),
+          emitEvents: ({
+            queue,
+            threadId,
+            runId,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+            interrupted,
+          }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 32_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              const tool1: OrchestrationV2TurnItem = {
+                ...makeCommandItem({
+                  threadId,
+                  runId,
+                  ordinal: 1,
+                  command: "git status",
+                  output: "clean",
+                }),
+                providerThreadId,
+                providerTurnId,
+              };
+              // Duplicate snapshots of tool1 must count only once.
+              yield* Queue.offer(queue, { type: "turn_item.updated", driver, turnItem: tool1 });
+              yield* Queue.offer(queue, { type: "turn_item.updated", driver, turnItem: tool1 });
+              // Second distinct completed tool triggers tool_calls break.
+              const tool2: OrchestrationV2TurnItem = {
+                ...makeCommandItem({
+                  threadId,
+                  runId,
+                  ordinal: 2,
+                  command: "git diff",
+                  output: "ok",
+                }),
+                id: TurnItemId.make("item:cmd-tool-2"),
+                providerThreadId,
+                providerTurnId,
+              };
+              yield* Queue.offer(queue, { type: "turn_item.updated", driver, turnItem: tool2 });
+              yield* Deferred.await(interrupted);
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+
+        expect(interruptCalls).toHaveLength(1);
+        expect(enqueuedContinuations).toHaveLength(1);
+        expect(enqueuedContinuations[0]!.midTurnCompaction).toEqual({
+          sourceRunId: RunId.make("run:midturn-runtime"),
+          continuationCount: 1,
+          trigger: "tool_calls",
+          usedTokens: 32_000,
+          completedToolCalls: 2,
+        });
+      }),
+  );
+
+  it.effect(
+    "respects max auto-continuation cap, manual user interrupts, and pending user requests",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const settings = makeFableSettings({
+          midTurnBreakContextTokens: 95_000,
+          midTurnMaxToolCalls: 30,
+          midTurnMaxAutoContinuations: 2,
+        });
+
+        // 1. At continuationCount === 2 (cap reached), never interrupts or enqueues continuation.
+        const capped = yield* runExecutionMidTurnScenario({
+          settings,
+          continuationCount: 2,
+          emitEvents: ({ queue, attemptId, providerThreadId, providerTurnId, rootNodeId }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 120_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "completed",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(capped.interruptCalls).toEqual([]);
+        expect(capped.enqueuedContinuations).toEqual([]);
+
+        // 2. Manual user stop never enqueues auto-continuation.
+        const manualStop = yield* runExecutionMidTurnScenario({
+          settings,
+          manualInterruptRequested: true,
+          manualInterruptReason: "Stopped by user",
+          emitEvents: ({ queue, attemptId, providerThreadId, providerTurnId, rootNodeId }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 120_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(manualStop.interruptCalls).toEqual([]);
+        expect(manualStop.enqueuedContinuations).toEqual([]);
+
+        // 3. Pending user approval/input request blocks mid-turn interruption.
+        const pendingApproval = yield* runExecutionMidTurnScenario({
+          settings,
+          emitEvents: ({ queue, attemptId, providerThreadId, providerTurnId, rootNodeId }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "runtime_request.updated",
+                driver,
+                runtimeRequest: {
+                  id: RuntimeRequestId.make("req:approval-1"),
+                  nodeId: rootNodeId,
+                  providerTurnId,
+                  nativeRequestRef: null,
+                  kind: "command",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:midturn-runtime"),
+                  },
+                  createdAt: at(),
+                  resolvedAt: null,
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 120_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "completed",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(pendingApproval.interruptCalls).toEqual([]);
+        expect(pendingApproval.enqueuedContinuations).toEqual([]);
       }),
   );
 });

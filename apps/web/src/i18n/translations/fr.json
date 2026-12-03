@@ -13469,5 +13469,17 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "95709908b98881e7": "Coupure de contexte en cours de tour",
+  "c67bbfd45cb4c45d": "Mettre en pause un long tour et compacter dans une nouvelle session dès que le contexte en direct atteint ce nombre de jetons (10 000–1 000 000 ; par défaut {defaultTokens}). Laisser vide pour désactiver.",
+  "e029216a1978263f": "Réinitialiser la coupure de contexte en cours de tour",
+  "779aa71c498a4d88": "Coupure de contexte en cours de tour en jetons",
+  "38acc79861aa8e91": "Désactiver la coupure de contexte en cours de tour",
+  "6d8f96cc13b814c5": "Saisissez un nombre entier entre 10 000 et 1 000 000, ou laissez vide pour désactiver.",
+  "168e7b95c4e325f0": "Appels d’outils max par tour",
+  "a1673bd77e1a5183": "Mettre un tour en pause pour compression externe après ce nombre d’appels d’outils terminés (1–500 ; par défaut {defaultToolCalls}). Laisser vide pour désactiver.",
+  "21a9e532bd90396a": "Réinitialiser le nombre max d’appels d’outils par tour",
+  "3ce1ca8fbd6cb219": "Désactiver la limite d’appels d’outils en cours de tour",
+  "0296f86f9dc1a833": "appels",
+  "03cdbd0695389a77": "Saisissez un nombre entier entre 1 et 500, ou laissez vide pour désactiver."
 }

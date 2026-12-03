@@ -1,4 +1,7 @@
 import {
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   DEFAULT_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
   DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
   DEFAULT_EXTERNAL_COMPACTION_TRIGGER_TOKENS,
@@ -14,10 +17,13 @@ import {
   buildExternalCompactionSettingsUpdate,
   canConfigureExternalCompactionModelTraits,
   evaluateExternalCompactionTargetStatus,
+  EXTERNAL_COMPACTION_MID_TURN_BREAK_BOUNDS,
+  EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS_BOUNDS,
   EXTERNAL_COMPACTION_RAW_TOOL_TURNS_BOUNDS,
   EXTERNAL_COMPACTION_SUMMARY_BUDGET_BOUNDS,
   EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
   parseExternalCompactionInteger,
+  parseOptionalExternalCompactionInteger,
   pickExternalCompactionModelSelection,
   pickInitialExternalCompactionAnchor,
   resolveExternalCompactionEffectiveModelOptions,
@@ -89,6 +95,26 @@ describe("providerExternalCompaction.logic", () => {
       ok: true,
       value: 36_000,
     });
+    expect(
+      parseOptionalExternalCompactionInteger("", EXTERNAL_COMPACTION_MID_TURN_BREAK_BOUNDS),
+    ).toEqual({
+      ok: true,
+      value: null,
+    });
+    expect(
+      parseOptionalExternalCompactionInteger("95,000", EXTERNAL_COMPACTION_MID_TURN_BREAK_BOUNDS),
+    ).toEqual({
+      ok: true,
+      value: 95_000,
+    });
+    expect(
+      parseOptionalExternalCompactionInteger(
+        "0",
+        EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS_BOUNDS,
+      ),
+    ).toEqual({
+      ok: false,
+    });
   });
 
   it("preserves defaults and untouched fields when patching external compaction settings", () => {
@@ -99,16 +125,29 @@ describe("providerExternalCompaction.logic", () => {
       rawToolOutputRecentTurns: DEFAULT_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
       modelSelection: null,
       summaryMaxTokens: DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
+      midTurnBreakContextTokens: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+      midTurnMaxToolCalls: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+      midTurnMaxAutoContinuations: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
     });
 
     const updated = buildExternalCompactionSettingsUpdate(
       { externalCompaction: enabled },
-      { triggerContextTokens: 80_000, rawToolOutputRecentTurns: 2 },
+      {
+        triggerContextTokens: 80_000,
+        rawToolOutputRecentTurns: 2,
+        midTurnBreakContextTokens: null,
+        midTurnMaxToolCalls: 20,
+      },
     );
     expect(updated.enabled).toBe(true);
     expect(updated.triggerContextTokens).toBe(80_000);
     expect(updated.rawToolOutputRecentTurns).toBe(2);
     expect(updated.summaryMaxTokens).toBe(DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS);
+    expect(updated.midTurnBreakContextTokens).toBeNull();
+    expect(updated.midTurnMaxToolCalls).toBe(20);
+    expect(updated.midTurnMaxAutoContinuations).toBe(
+      DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+    );
   });
 
   it("reports missing, unavailable, same-channel, and ready target states accurately", () => {

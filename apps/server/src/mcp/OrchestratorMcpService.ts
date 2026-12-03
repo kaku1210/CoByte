@@ -2092,6 +2092,15 @@ const make = Effect.gen(function* () {
             model: resolvedSelection.model,
             ...(options === undefined ? {} : { options }),
           };
+          if (coordinatorResolved.fallbackUsed === true) {
+            yield* Effect.logInfo("orchestrator-mcp.delegate-task.payg-inheritance-guarded", {
+              parentThreadId: input.parent.thread.id,
+              parentModel: `${input.parent.thread.modelSelection.instanceId}/${input.parent.thread.modelSelection.model}`,
+              routedModel: `${finalSelection.instanceId}/${finalSelection.model}`,
+              targetTier: coordinatorResolved.targetTier,
+              reason: coordinatorResolved.fallbackReason ?? undefined,
+            });
+          }
           return {
             modelSelection: finalSelection,
             expectedTarget: coordinatorResolved.expectedTarget,

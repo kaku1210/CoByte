@@ -13464,5 +13464,17 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "95709908b98881e7": "Corte de contexto a mitad de turno",
+  "c67bbfd45cb4c45d": "Pausa un turno largo y compacta en una nueva sesión cuando el contexto en vivo alcanza esta cantidad de tokens (10.000–1.000.000; predeterminado {defaultTokens}). Déjalo vacío para desactivar.",
+  "e029216a1978263f": "Restablecer corte de contexto a mitad de turno",
+  "779aa71c498a4d88": "Corte de contexto a mitad de turno en tokens",
+  "38acc79861aa8e91": "Desactivar corte de contexto a mitad de turno",
+  "6d8f96cc13b814c5": "Introduce un número entero entre 10.000 y 1.000.000, o déjalo vacío para desactivar.",
+  "168e7b95c4e325f0": "Máx. llamadas de herramientas por turno",
+  "a1673bd77e1a5183": "Pausa un turno para compactación externa tras esta cantidad de llamadas de herramientas completadas (1–500; predeterminado {defaultToolCalls}). Déjalo vacío para desactivar.",
+  "21a9e532bd90396a": "Restablecer máx. llamadas de herramientas por turno",
+  "3ce1ca8fbd6cb219": "Desactivar límite de llamadas de herramientas",
+  "0296f86f9dc1a833": "llamadas",
+  "03cdbd0695389a77": "Introduce un número entero entre 1 y 500, o déjalo vacío para desactivar."
 }

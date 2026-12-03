@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { resolveCoordinatorDelegationTarget } from "@cobyte/shared/coordinator";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1374,9 +1375,142 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
         assert.include(turn.coordinatorInstructions!, "1 L2 recon subtask");
         assert.include(turn.coordinatorInstructions!, "<=1500 chars");
         assert.include(turn.coordinatorInstructions!, "<=80 lines");
+        assert.include(turn.coordinatorInstructions!, "No L0 ops loops");
         assert.include(turn.message.text, "<cobyte_coordinator_instructions>");
         assert.include(turn.message.text, "Cost discipline (pay-as-you-go/premium L0");
       }).pipe(Effect.provide(layer));
     },
+  );
+
+  it.effect(
+    "guards omit-target delegation under default template from inheriting a pay_as_you_go parent while honoring explicit targets",
+    () =>
+      Effect.gen(function* () {
+        const fableId = ProviderInstanceId.make("claudeAgent_fable");
+        const antigravityId = ProviderInstanceId.make("antigravity_sub");
+        const codexId = ProviderInstanceId.make("codex_sub");
+        const fableSelection = { instanceId: fableId, model: "claude-fable-5-2" };
+
+        const providers: ReadonlyArray<ServerProvider> = [
+          {
+            ...sampleProviders(fableId)[0]!,
+            instanceId: fableId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            models: [
+              {
+                slug: "claude-fable-5-2",
+                name: "Claude Fable 5.2",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+          },
+          {
+            ...sampleProviders(codexId)[0]!,
+            instanceId: codexId,
+            driver: ProviderDriverKind.make("codex"),
+            models: [
+              {
+                slug: "gpt-sub-std",
+                name: "GPT Sub Standard",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+          },
+          {
+            ...sampleProviders(antigravityId)[0]!,
+            instanceId: antigravityId,
+            driver: ProviderDriverKind.make("antigravity"),
+            models: [
+              {
+                slug: "gemini-sub-eco",
+                name: "Gemini Sub Economy",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+          },
+        ];
+
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const settings = yield* settingsService.getSettings;
+
+        // Omitting target under default template (L1/L2 unset -> follow_current) routes away from pay_as_you_go.
+        const guarded = resolveCoordinatorDelegationTarget({
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+          },
+          settings,
+          providers,
+          projectId: null,
+          rootModelSelection: fableSelection,
+          callerTier: "L0",
+          orchestrationCapableInstanceIds: new Set([fableId, codexId, antigravityId]),
+        });
+        assert.isTrue(guarded.ok);
+        if (guarded.ok && guarded.mode === "coordinator_resolved") {
+          assert.deepStrictEqual(guarded.modelSelection, {
+            instanceId: antigravityId,
+            model: "gemini-sub-eco",
+          });
+          assert.isTrue(guarded.fallbackUsed);
+          assert.include(guarded.fallbackReason ?? "", "pay-as-you-go");
+        }
+
+        // Explicit tier override (or explicit caller target) is still honored.
+        const explicitOverride = resolveCoordinatorDelegationTarget({
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+            tierModelOverrides: { L1: fableSelection },
+          },
+          settings,
+          providers,
+          projectId: null,
+          rootModelSelection: fableSelection,
+          callerTier: "L0",
+          orchestrationCapableInstanceIds: new Set([fableId, codexId, antigravityId]),
+        });
+        assert.isTrue(explicitOverride.ok);
+        if (explicitOverride.ok && explicitOverride.mode === "coordinator_resolved") {
+          assert.deepStrictEqual(explicitOverride.modelSelection, fableSelection);
+          assert.isFalse(explicitOverride.fallbackUsed);
+        }
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            coordinatorModelProfiles: {
+              "claudeAgent_fable:claude-fable-5-2": {
+                providerInstanceId: ProviderInstanceId.make("claudeAgent_fable"),
+                model: "claude-fable-5-2",
+                tierClass: "premium",
+                allowedRoles: ["plan", "execute"],
+                reviewOnly: false,
+                billingMode: "pay_as_you_go",
+              },
+              "codex_sub:gpt-sub-std": {
+                providerInstanceId: ProviderInstanceId.make("codex_sub"),
+                model: "gpt-sub-std",
+                tierClass: "standard",
+                allowedRoles: ["execute"],
+                reviewOnly: false,
+                billingMode: "subscription",
+              },
+              "antigravity_sub:gemini-sub-eco": {
+                providerInstanceId: ProviderInstanceId.make("antigravity_sub"),
+                model: "gemini-sub-eco",
+                tierClass: "economy",
+                allowedRoles: ["execute"],
+                reviewOnly: false,
+                billingMode: "subscription",
+              },
+            },
+          }).pipe(Layer.orDie),
+        ),
+      ),
   );
 });

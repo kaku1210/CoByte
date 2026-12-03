@@ -44,6 +44,11 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PluginKernel from "@cobyte/plugin-kernel"; // cobyte-seam-import:run-turn-contrib
+import * as ProviderContinuationRequests from "@cobyte/provider-core/server/ProviderContinuationRequests"; // cobyte-seam-import:run-turn-contrib
+import {
+  makeMidTurnCompactionGuard,
+  type MidTurnCompactionGuardHandle,
+} from "./ExternalCompaction.ts"; // cobyte-seam-import:run-turn-contrib
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -683,6 +688,12 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly coordinatorInstructions?: string;
+  // cobyte-seam:run-turn-contrib
+  readonly isNativeFork?: boolean;
+  readonly onMidTurnCompactionContinuation?: (
+    request: ProviderContinuationRequests.ProviderContinuationRequest,
+  ) => Effect.Effect<void>;
+  // end-cobyte-seam:run-turn-contrib
 }
 
 type RunBaselineInput = Pick<
@@ -738,6 +749,7 @@ export const layer: Layer.Layer<
     );
     // cobyte-seam:run-turn-contrib
     const pluginKernel = yield* Effect.serviceOption(PluginKernel.PluginKernel);
+    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     // end-cobyte-seam:run-turn-contrib
 
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
@@ -1317,6 +1329,9 @@ export const layer: Layer.Layer<
             ? Effect.succeed(false)
             : input.hasWorkspaceMoved(),
         );
+        // cobyte-seam:run-turn-contrib
+        let midTurnCompactionGuard: MidTurnCompactionGuardHandle | undefined;
+        // end-cobyte-seam:run-turn-contrib
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
@@ -1388,6 +1403,20 @@ export const layer: Layer.Layer<
             idleFlushClosed = true;
           }
           yield* Ref.set(rootRunFinalized, true);
+          // cobyte-seam:run-turn-contrib
+          if (
+            terminal.status === "interrupted" &&
+            !handedOff &&
+            midTurnCompactionGuard !== undefined
+          ) {
+            yield* midTurnCompactionGuard.onRootRunInterrupted({
+              providerThread,
+              hasManualInterruptRequest:
+                input.hasUnpairedRunInterruptRequest ?? (() => Effect.succeed(false)),
+              loadRunInterruptReason: input.loadRunInterruptReason ?? (() => Effect.undefined),
+            });
+          }
+          // end-cobyte-seam:run-turn-contrib
         });
         // The stored rows of the work this run still tracks as open on the given threads.
         const loadTrackedWork = Effect.fn("RunExecutionService.loadTrackedWork")(function* (
@@ -1693,6 +1722,42 @@ export const layer: Layer.Layer<
             .hasPendingBackgroundWorkForThread(yield* Ref.get(latestProviderThread))
             .pipe(Effect.catchCause(() => Effect.succeed(false)));
         });
+        // cobyte-seam:run-turn-contrib
+        midTurnCompactionGuard = makeMidTurnCompactionGuard({
+          run: input.run,
+          appThread: input.appThread,
+          providerThread: input.providerThread,
+          isSlashCommand: input.message.text.trimStart().startsWith("/"),
+          isNativeFork: input.isNativeFork === true,
+          getSettings: () =>
+            serverSettings.getSettings.pipe(Effect.catchCause(() => Effect.succeed(null))),
+          hasManualInterruptRequest:
+            input.hasUnpairedRunInterruptRequest ?? (() => Effect.succeed(false)),
+          hasPendingNativeBackgroundWork: Effect.fnUntraced(function* () {
+            if (pendingBackgroundProviderTurns.size > 0 || childSnapshotPendingWork.size > 0) {
+              return true;
+            }
+            if ((yield* Ref.get(activeChildProviderTurns)).size > 0) return true;
+            if ((yield* Ref.get(activeChildSubagents)).size > 0) return true;
+            return yield* threadHasPendingBackgroundWork;
+          }),
+          interruptRootTurn: (providerTurnId) =>
+            Ref.get(latestProviderThread).pipe(
+              Effect.flatMap((providerThread) =>
+                input.session.interruptTurn({
+                  providerThread,
+                  providerTurnId,
+                }),
+              ),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            ),
+          enqueueContinuation: (request) =>
+            input.onMidTurnCompactionContinuation !== undefined
+              ? input.onMidTurnCompactionContinuation(request)
+              : continuationRequests.offer(request),
+        });
+        // end-cobyte-seam:run-turn-contrib
         const shouldStopProviderEventIngestion = Effect.gen(function* () {
           if (!(yield* agentTurnsSettled)) {
             return false;
@@ -2034,6 +2099,15 @@ export const layer: Layer.Layer<
             }
           }
           yield* trackChildLifecycle(event, deliveredEvent !== null);
+          // cobyte-seam:run-turn-contrib
+          if (midTurnCompactionGuard !== undefined) {
+            const routing = yield* Ref.get(eventRouting);
+            yield* midTurnCompactionGuard.observeEvent(event, {
+              rootTerminalSeen: yield* Ref.get(rootTerminalSeen),
+              rootProviderTurnId: routing.rootProviderTurnId,
+            });
+          }
+          // end-cobyte-seam:run-turn-contrib
           yield* scheduleIdleFlush;
         });
         let checkoutLeaseRelease: Effect.Effect<void> = Effect.void;

@@ -306,6 +306,7 @@ describe("coordinator instructions", () => {
     assert.include(paygL0, "1 L2 recon subtask");
     assert.include(paygL0, "<=1500 chars");
     assert.include(paygL0, "<=80 lines");
+    assert.include(paygL0, "No L0 ops loops");
     assert.isAtMost(new TextEncoder().encode(paygL0).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
 
     const premiumL0 = buildCoordinatorInstructions(base, {

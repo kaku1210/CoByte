@@ -697,6 +697,8 @@ export type ResolvedCoordinatorDelegationTarget =
       readonly expectedTarget: ModelSelection;
       readonly expectedSource: ModelTargetOrigin;
       readonly resolvedConfig: ResolvedCoordinatorConfiguration;
+      readonly fallbackUsed?: boolean | undefined;
+      readonly fallbackReason?: string | null | undefined;
     }
   | {
       readonly ok: false;
@@ -705,6 +707,122 @@ export type ResolvedCoordinatorDelegationTarget =
       readonly expectedSource: ModelTargetOrigin;
       readonly reason: string;
     };
+
+const SUBSCRIPTION_EXECUTE_TIER_RANK: Record<CoordinatorModelProfile["tierClass"], number> = {
+  economy: 0,
+  standard: 1,
+  unknown: 2,
+  premium: 3,
+};
+
+function matchCoordinatorModelProfile(
+  profiles: Readonly<Record<string, CoordinatorModelProfile>> | undefined,
+  selection: Pick<ModelSelection, "instanceId" | "model">,
+): CoordinatorModelProfile | undefined {
+  if (!profiles) return undefined;
+  const loweredModel = selection.model.toLowerCase();
+  let wildcardMatch: CoordinatorModelProfile | undefined;
+  for (const profile of Object.values(profiles)) {
+    if (profile.providerInstanceId !== selection.instanceId) continue;
+    if (profile.model.toLowerCase() === loweredModel) {
+      return profile;
+    }
+    if (wildcardMatch === undefined && (profile.model === "*" || profile.model === "")) {
+      wildcardMatch = profile;
+    }
+  }
+  return wildcardMatch;
+}
+
+function findSubscriptionExecuteFallback(input: {
+  readonly settings: CoordinatorResolutionSettingsSlice;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly projectId: ProjectId | null;
+  readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly extraReviewOnlyInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+}): { readonly selection: ModelSelection; readonly profile: CoordinatorModelProfile } | null {
+  const profiles = input.settings.coordinatorModelProfiles;
+  if (!profiles) return null;
+
+  const reviewOnlyInstanceIds = resolveReviewOnlyInstanceIds(
+    input.settings,
+    input.extraReviewOnlyInstanceIds,
+  );
+  const usableByInstanceId = new Map<ProviderInstanceId, ServerProvider>();
+  for (const provider of input.providers) {
+    const reason = providerUnavailabilityReason({
+      provider,
+      settings: input.settings,
+      projectId: input.projectId,
+      orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+      allowReviewOnly: false,
+      reviewOnlyInstanceIds,
+    });
+    if (reason === null) {
+      usableByInstanceId.set(provider.instanceId, provider);
+    }
+  }
+
+  const candidates: Array<{
+    readonly key: string;
+    readonly rank: number;
+    readonly selection: ModelSelection;
+    readonly profile: CoordinatorModelProfile;
+  }> = [];
+
+  for (const [key, profile] of Object.entries(profiles).sort(([a], [b]) => a.localeCompare(b))) {
+    if (profile.billingMode !== "subscription") continue;
+    if (profile.reviewOnly) continue;
+    if (!profile.allowedRoles.includes("execute")) continue;
+
+    const provider = usableByInstanceId.get(profile.providerInstanceId);
+    if (provider === undefined || provider.models.length === 0) continue;
+
+    let resolvedSelection: ModelSelection | null = null;
+    if (profile.model === "*" || profile.model === "") {
+      const preferences = input.settings.providerModelPreferences?.[provider.instanceId];
+      const hiddenSet = new Set(preferences?.hiddenModels ?? []);
+      const visible = provider.models.filter((model) => !hiddenSet.has(model.slug));
+      const afterHidden = visible.length > 0 ? visible : provider.models;
+      const nonLegacy = afterHidden.filter((model) => model.isLegacy !== true);
+      const pool = nonLegacy.length > 0 ? nonLegacy : afterHidden;
+      const eligibleModel = pool.find((model) => {
+        const candidateSelection = { instanceId: provider.instanceId, model: model.slug };
+        if (isReviewOnlyModelTarget(input.settings, candidateSelection, reviewOnlyInstanceIds)) {
+          return false;
+        }
+        const matched = matchCoordinatorModelProfile(profiles, candidateSelection);
+        return matched?.billingMode !== "pay_as_you_go";
+      });
+      if (eligibleModel !== undefined) {
+        resolvedSelection = createModelSelection(provider.instanceId, eligibleModel.slug);
+      }
+    } else {
+      const matchedModel = matchProviderModel(provider, profile.model);
+      if (matchedModel !== undefined) {
+        const candidateSelection = createModelSelection(provider.instanceId, matchedModel.slug);
+        if (!isReviewOnlyModelTarget(input.settings, candidateSelection, reviewOnlyInstanceIds)) {
+          resolvedSelection = candidateSelection;
+        }
+      }
+    }
+
+    if (resolvedSelection === null) continue;
+    candidates.push({
+      key,
+      rank: SUBSCRIPTION_EXECUTE_TIER_RANK[profile.tierClass],
+      selection: resolvedSelection,
+      profile,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((left, right) =>
+    left.rank !== right.rank ? left.rank - right.rank : left.key.localeCompare(right.key),
+  );
+  const best = candidates[0]!;
+  return { selection: best.selection, profile: best.profile };
+}
 
 function mapTierSourceToTargetOrigin(
   source: ResolvedCoordinatorTierModel["source"],
@@ -842,6 +960,51 @@ export function resolveCoordinatorDelegationTarget(
     };
   }
 
+  // Guard against omit-target subtasks inheriting a pay-as-you-go parent model when a subscription
+  // execution profile is available (prefer economy, then standard).
+  if (expectedSource === "follow_current" && resolvedTier.source === "root_thread") {
+    const parentProfile = matchCoordinatorModelProfile(
+      settings.coordinatorModelProfiles,
+      resolvedTier.modelSelection,
+    );
+    if (parentProfile?.billingMode === "pay_as_you_go") {
+      const subscriptionFallback = findSubscriptionExecuteFallback({
+        settings,
+        providers,
+        projectId,
+        orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+        extraReviewOnlyInstanceIds: extraReviewOnly,
+      });
+      if (subscriptionFallback !== null) {
+        const fallbackReason = `Guarded omit-target delegation from inheriting pay-as-you-go parent "${resolvedTier.modelSelection.instanceId}/${resolvedTier.modelSelection.model}"; routed to subscription ${subscriptionFallback.profile.tierClass} execute profile "${subscriptionFallback.selection.instanceId}/${subscriptionFallback.selection.model}".`;
+        const guardedTier: ResolvedCoordinatorTierModel = {
+          ...resolvedTier,
+          modelSelection: subscriptionFallback.selection,
+          source: "fallback_available",
+          fallbackUsed: true,
+          fallbackReason,
+        };
+        return {
+          ok: true,
+          mode: "coordinator_resolved",
+          targetTier,
+          modelSelection: subscriptionFallback.selection,
+          expectedTarget: subscriptionFallback.selection,
+          expectedSource,
+          fallbackUsed: true,
+          fallbackReason,
+          resolvedConfig: {
+            ...resolved,
+            tiers: {
+              ...resolved.tiers,
+              [targetTier]: guardedTier,
+            },
+          },
+        };
+      }
+    }
+  }
+
   return {
     ok: true,
     mode: "coordinator_resolved",
@@ -849,6 +1012,8 @@ export function resolveCoordinatorDelegationTarget(
     modelSelection: resolvedTier.modelSelection,
     expectedTarget: resolvedTier.configuredModelSelection ?? resolvedTier.modelSelection,
     expectedSource,
+    fallbackUsed: false,
+    fallbackReason: null,
     resolvedConfig: resolved,
   };
 }
@@ -1386,6 +1551,7 @@ export function buildPayAsYouGoAntiFragmentationRules(
       "  - Bundle recon: merge multi-file reads, corpus searches, or web research into 1 L2 recon subtask; no serial L0 searches or large-document reads.",
       "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, exact refs, verification results; <=1500 chars), never paste full files or long docs.",
       "  - Batch & spot-check: launch independent subtasks in parallel; verify via structured evidence (spot-read <=80 lines by range only if needed); batch minor closing edits in 1 turn.",
+      "  - No L0 ops loops: never run repetitive multi-step batch/publishing/polling loops in L0; delegate them to L2/L1 (`background_split` or `model_relay`) for a concise structured brief.",
     ];
   }
   return [
@@ -1393,5 +1559,6 @@ export function buildPayAsYouGoAntiFragmentationRules(
     "  - Bundle recon: merge multi-file reads, repo search, or web research into 1 L2 recon subtask; no serial L0 searches or large-file reads.",
     "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key interfaces, exact file:line, test cmd/results; <=1500 chars), never paste full files or long docs.",
     "  - Batch & spot-check: launch independent subtasks in parallel; verify via structured evidence (spot-read <=80 lines by range only if needed); batch minor closing edits in 1 turn.",
+    "  - No L0 ops loops: never run heavy multi-step Bash/ops loops in L0 (multi-branch git merges, conflict resolution, worktree cleanup, desktop packaging/release uploads, CI polling); delegate them to L2/L1 (`background_split` or `model_relay`) for a concise structured brief.",
   ];
 }

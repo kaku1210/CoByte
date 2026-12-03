@@ -13469,5 +13469,17 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "95709908b98881e7": "Pausa de contexto no meio do turno",
+  "c67bbfd45cb4c45d": "Pausa um turno longo e compacta em uma nova sessão quando o contexto ao vivo atingir essa quantidade de tokens (10.000–1.000.000; padrão {defaultTokens}). Deixe em branco para desativar.",
+  "e029216a1978263f": "Redefinir pausa de contexto no meio do turno",
+  "779aa71c498a4d88": "Pausa de contexto no meio do turno em tokens",
+  "38acc79861aa8e91": "Desativar pausa de contexto no meio do turno",
+  "6d8f96cc13b814c5": "Digite um número inteiro entre 10.000 e 1.000.000 ou deixe em branco para desativar.",
+  "168e7b95c4e325f0": "Máx. de chamadas de ferramentas no turno",
+  "a1673bd77e1a5183": "Pausa um turno para compactação externa após essa quantidade de chamadas de ferramentas concluídas (1–500; padrão {defaultToolCalls}). Deixe em branco para desativar.",
+  "21a9e532bd90396a": "Redefinir máx. de chamadas de ferramentas no turno",
+  "3ce1ca8fbd6cb219": "Desativar limite de chamadas de ferramentas no turno",
+  "0296f86f9dc1a833": "chamadas",
+  "03cdbd0695389a77": "Digite um número inteiro entre 1 e 500 ou deixe em branco para desativar."
 }
