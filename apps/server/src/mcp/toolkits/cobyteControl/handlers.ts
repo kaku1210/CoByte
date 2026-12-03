@@ -393,6 +393,8 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       params.action === "legacy_scan" ||
       params.action === "config_sync_status" ||
       params.action === "config_sync_preview_export" ||
+      params.action === "config_sync_export_bundle" ||
+      params.action === "config_sync_inspect_bundle" ||
       params.action === "config_sync_pull_inspect",
     McpToolAccess.reads((params) =>
       Effect.gen(function* () {

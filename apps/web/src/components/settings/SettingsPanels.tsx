@@ -132,6 +132,8 @@ import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
+import { PortableConfigJsonSection } from "../plugin/PortableConfigJsonSection";
+import { openCoByteModal } from "../plugin/PluginSlotStore";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
@@ -860,9 +862,13 @@ function AutoSettleDaysInput({
 export function GeneralSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
+  const navigate = useNavigate();
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const settingsScope = useOptionalSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const activeEnvironmentId = settingsScope?.environment?.environmentId ?? primaryEnvironmentId;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -1239,6 +1245,14 @@ export function GeneralSettingsPanel() {
               </SelectPopup>
             </Select>
           }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="config-import-export" title={gt("Configuration Import & Export")}>
+        <PortableConfigJsonSection
+          environmentId={activeEnvironmentId}
+          onNavigateToProviders={() => void navigate({ to: "/settings/providers" })}
+          onOpenGitSync={() => openCoByteModal("sync", "settings")}
         />
       </SettingsSection>
 

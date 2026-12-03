@@ -12,16 +12,20 @@ import {
 } from "@cobyte/contracts";
 import * as PluginKernel from "@cobyte/plugin-kernel";
 import {
+  PORTABLE_CONFIG_BUNDLE_FORMAT,
   PORTABLE_CONFIG_SYNC_SCHEMA_VERSION,
   buildSuggestedProviderMappings,
+  extractPortableClientSettings,
   extractPortablePluginsSnapshot,
   extractPortableSettingsSnapshot,
   materializeImportedSettings,
   mergePortablePluginConfig,
+  parsePortableConfigBundle,
   sanitizePortableValue,
   type CreatedProviderStubSummary,
   type LocalProviderSummary,
   type MappedProviderSummary,
+  type PortableConfigBundle,
   type PortablePluginsSnapshot,
   type PortableSettingsSnapshot,
   type PortableSyncManifest,
@@ -48,6 +52,7 @@ const EGRESS_GUARD_PLUGIN_ID = "builtin.egress-guard";
 
 const VALID_BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 const VALID_THEME_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.json$/;
+const MAX_BUNDLE_JSON_BYTES = 10 * 1024 * 1024;
 
 const SYNC_GITIGNORE = [
   "# CoByte Portable Config Sync: never commit runtime state, secrets, or machine credentials.",
@@ -136,7 +141,38 @@ export interface PortableConfigPullInspectResult {
   readonly themeFiles: ReadonlyArray<string>;
 }
 
+export interface PortableConfigBundleExportResult {
+  readonly bundle: PortableConfigBundle;
+  readonly suggestedFileName: string;
+  readonly manifest: PortableSyncManifest;
+  readonly secretAuditPassed: boolean;
+  readonly strippedFieldCount: number;
+}
+
+export interface PortableConfigBundleInspectResult {
+  readonly source: "file" | "inline";
+  readonly filePath?: string | undefined;
+  readonly manifest: PortableSyncManifest;
+  readonly secretAuditPassed: boolean;
+  readonly secretViolation?: string | undefined;
+  readonly sourceProviders: PortableSettingsSnapshot["providers"];
+  readonly localProviders: ReadonlyArray<LocalProviderSummary>;
+  readonly suggestedMappings: ReadonlyArray<ProviderMappingSuggestion>;
+  readonly sections: {
+    readonly settings: boolean;
+    readonly clientSettings: boolean;
+    readonly plugins: boolean;
+    readonly keybindings: boolean;
+    readonly themes: boolean;
+  };
+  readonly clientSettingsKeyCount: number;
+  readonly pluginsCount: number;
+  readonly keybindingsCount: number;
+  readonly themeFiles: ReadonlyArray<string>;
+}
+
 export interface PortableConfigApplyImportResult {
+  readonly source: "file" | "inline" | "git-repo";
   readonly appliedSections: ReadonlyArray<string>;
   readonly mappedProviders: ReadonlyArray<MappedProviderSummary>;
   readonly createdStubs: ReadonlyArray<CreatedProviderStubSummary>;
@@ -145,6 +181,7 @@ export interface PortableConfigApplyImportResult {
   readonly pluginsSkipped: ReadonlyArray<string>;
   readonly keybindingsApplied: number;
   readonly themesImported: ReadonlyArray<string>;
+  readonly clientSettingsPatch?: Readonly<Record<string, unknown>> | undefined;
   readonly warnings: ReadonlyArray<string>;
   readonly importedAt: string;
 }
@@ -398,12 +435,17 @@ function readLocalThemes(stateDir: string): {
 
 function auditBundleZeroSecrets(input: {
   readonly settingsSnapshot: PortableSettingsSnapshot | null;
+  readonly clientSettings?: Readonly<Record<string, unknown>> | null | undefined;
   readonly pluginsSnapshot: PortablePluginsSnapshot | null;
   readonly keybindings: ReadonlyArray<unknown>;
   readonly themes: ReadonlyArray<{ readonly fileName: string; readonly content: unknown }>;
 }): string | undefined {
   if (input.settingsSnapshot) {
     const hit = PluginKernel.findPlaintextSecretViolation(input.settingsSnapshot, "settings");
+    if (hit) return hit;
+  }
+  if (input.clientSettings) {
+    const hit = PluginKernel.findPlaintextSecretViolation(input.clientSettings, "clientSettings");
     if (hit) return hit;
   }
   if (input.pluginsSnapshot) {
@@ -420,6 +462,79 @@ function auditBundleZeroSecrets(input: {
     if (hit) return hit;
   }
   return undefined;
+}
+
+function sanitizeFileSlug(value: string): string {
+  const cleaned = value
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned.length > 0 ? cleaned.slice(0, 48) : "cobyte-host";
+}
+
+function readSingleFileBundleInput(input: {
+  readonly bundle?: unknown;
+  readonly bundleJson?: string | undefined;
+  readonly filePath?: string | undefined;
+}): {
+  readonly bundle: PortableConfigBundle;
+  readonly source: "file" | "inline";
+  readonly filePath?: string | undefined;
+} | null {
+  if (typeof input.filePath === "string" && input.filePath.trim().length > 0) {
+    const trimmed = input.filePath.trim();
+    if (/[\r\n\0]/.test(trimmed)) {
+      throw new ControlPlaneError({
+        code: "invalid_config",
+        message: "Config bundle filePath cannot contain control characters.",
+      });
+    }
+    const resolvedPath = NodePath.resolve(trimmed);
+    if (!resolvedPath.toLowerCase().endsWith(".json")) {
+      throw new ControlPlaneError({
+        code: "invalid_config",
+        message: "Portable config bundle filePath must point to a .json file.",
+      });
+    }
+    if (!NodeFS.existsSync(resolvedPath)) {
+      throw new ControlPlaneError({
+        code: "invalid_config",
+        message: `Portable config bundle file not found: "${resolvedPath}".`,
+      });
+    }
+    const stat = NodeFS.lstatSync(resolvedPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new ControlPlaneError({
+        code: "invalid_config",
+        message: `Portable config bundle path must be a regular file: "${resolvedPath}".`,
+      });
+    }
+    if (stat.size > MAX_BUNDLE_JSON_BYTES) {
+      throw new ControlPlaneError({
+        code: "invalid_config",
+        message: `Portable config bundle exceeds the ${Math.floor(MAX_BUNDLE_JSON_BYTES / (1024 * 1024))} MiB size limit.`,
+      });
+    }
+    const rawText = NodeFS.readFileSync(resolvedPath, "utf8");
+    const bundle = parsePortableConfigBundle(rawText);
+    return { bundle, source: "file", filePath: resolvedPath };
+  }
+
+  if (typeof input.bundleJson === "string" && input.bundleJson.trim().length > 0) {
+    if (Buffer.byteLength(input.bundleJson, "utf8") > MAX_BUNDLE_JSON_BYTES) {
+      throw new ControlPlaneError({
+        code: "invalid_config",
+        message: `Portable config bundle JSON exceeds the ${Math.floor(MAX_BUNDLE_JSON_BYTES / (1024 * 1024))} MiB size limit.`,
+      });
+    }
+    return { bundle: parsePortableConfigBundle(input.bundleJson), source: "inline" };
+  }
+
+  if (input.bundle !== undefined && input.bundle !== null) {
+    return { bundle: parsePortableConfigBundle(input.bundle), source: "inline" };
+  }
+
+  return null;
 }
 
 function buildLocalProviderSummaries(
@@ -610,6 +725,160 @@ export const previewPortableConfigExport = Effect.fn("PortableConfigSyncService.
       strippedFieldCount: bundle.strippedFieldCount,
       providers: bundle.settingsSnapshot.providers,
     } satisfies PortableConfigExportPreview;
+  },
+);
+
+export const exportPortableConfigBundle = Effect.fn("PortableConfigSyncService.exportBundle")(
+  function* (
+    deps: PortableConfigSyncDependencies,
+    input?: {
+      readonly clientSettings?: Readonly<Record<string, unknown>> | undefined;
+    },
+  ) {
+    const built = yield* buildExportBundle(deps);
+    const extractedClient =
+      input?.clientSettings !== undefined
+        ? extractPortableClientSettings(input.clientSettings)
+        : { clientSettings: {}, strippedCount: 0 };
+    const clientSettingsObj =
+      Object.keys(extractedClient.clientSettings).length > 0
+        ? extractedClient.clientSettings
+        : null;
+
+    if (clientSettingsObj) {
+      const clientSecretHit = auditBundleZeroSecrets({
+        settingsSnapshot: null,
+        clientSettings: clientSettingsObj,
+        pluginsSnapshot: null,
+        keybindings: [],
+        themes: [],
+      });
+      if (clientSecretHit !== undefined) {
+        return yield* new ControlPlaneError({
+          code: "invalid_config",
+          message: `Export aborted by zero-secret gate: ${clientSecretHit}`,
+        });
+      }
+    }
+
+    const totalStripped = built.strippedFieldCount + extractedClient.strippedCount;
+    const clientSettingsCount = clientSettingsObj ? Object.keys(clientSettingsObj).length : 0;
+    const manifest: PortableSyncManifest = {
+      ...built.manifest,
+      sections: {
+        ...built.manifest.sections,
+        clientSettings: clientSettingsCount > 0,
+      },
+      summary: {
+        ...built.manifest.summary,
+        clientSettingsCount,
+        strippedFieldCount: totalStripped,
+      },
+    };
+
+    const bundle: PortableConfigBundle = {
+      format: PORTABLE_CONFIG_BUNDLE_FORMAT,
+      schemaVersion: PORTABLE_CONFIG_SYNC_SCHEMA_VERSION,
+      manifest,
+      settings: built.settingsSnapshot,
+      clientSettings: clientSettingsObj,
+      plugins: built.pluginsSnapshot,
+      keybindings: built.keybindings,
+      themes: built.themes,
+    };
+
+    const dateStamp = manifest.exportedAt.slice(0, 10);
+    const suggestedFileName = `cobyte-config-${sanitizeFileSlug(manifest.sourceHost)}-${dateStamp}.json`;
+
+    return {
+      bundle,
+      suggestedFileName,
+      manifest,
+      secretAuditPassed: true,
+      strippedFieldCount: totalStripped,
+    } satisfies PortableConfigBundleExportResult;
+  },
+);
+
+export const inspectPortableConfigBundle = Effect.fn("PortableConfigSyncService.inspectBundle")(
+  function* (
+    deps: PortableConfigSyncDependencies,
+    input: {
+      readonly bundle?: unknown;
+      readonly bundleJson?: string | undefined;
+      readonly filePath?: string | undefined;
+    },
+  ) {
+    const loaded = yield* Effect.try({
+      try: () => {
+        const res = readSingleFileBundleInput(input);
+        if (!res) {
+          throw new ControlPlaneError({
+            code: "invalid_config",
+            message:
+              'Provide "filePath", "bundleJson", or "bundle" to inspect a portable config JSON.',
+          });
+        }
+        return res;
+      },
+      catch: (err) =>
+        isControlPlaneError(err)
+          ? err
+          : new ControlPlaneError({
+              code: "invalid_config",
+              message: err instanceof Error ? err.message : String(err),
+            }),
+    });
+
+    const parsed = loaded.bundle;
+    const secretViolation = auditBundleZeroSecrets({
+      settingsSnapshot: parsed.settings,
+      clientSettings: parsed.clientSettings ?? null,
+      pluginsSnapshot: parsed.plugins,
+      keybindings: parsed.keybindings,
+      themes: parsed.themes,
+    });
+
+    const currentSettings = deps.serverSettings
+      ? yield* deps.serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (err) =>
+              new ControlPlaneError({
+                code: "action_failed",
+                message: `Failed reading local ServerSettings: ${String(err)}`,
+              }),
+          ),
+        )
+      : undefined;
+    const localProviders = buildLocalProviderSummaries(currentSettings);
+    const sourceProviders = parsed.settings?.providers ?? [];
+    const suggestedMappings = buildSuggestedProviderMappings(sourceProviders, localProviders);
+    const clientSettingsKeyCount =
+      parsed.clientSettings !== null && parsed.clientSettings !== undefined
+        ? Object.keys(parsed.clientSettings).length
+        : 0;
+
+    return {
+      source: loaded.source,
+      ...(loaded.filePath !== undefined ? { filePath: loaded.filePath } : {}),
+      manifest: parsed.manifest,
+      secretAuditPassed: secretViolation === undefined,
+      ...(secretViolation !== undefined ? { secretViolation } : {}),
+      sourceProviders,
+      localProviders,
+      suggestedMappings,
+      sections: {
+        settings: parsed.settings !== null,
+        clientSettings: clientSettingsKeyCount > 0,
+        plugins: parsed.plugins !== null,
+        keybindings: parsed.keybindings.length > 0,
+        themes: parsed.themes.length > 0,
+      },
+      clientSettingsKeyCount,
+      pluginsCount: parsed.plugins?.plugins.length ?? 0,
+      keybindingsCount: parsed.keybindings.length,
+      themeFiles: parsed.themes.map((t) => t.fileName),
+    } satisfies PortableConfigBundleInspectResult;
   },
 );
 
@@ -958,9 +1227,13 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
   function* (
     deps: PortableConfigSyncDependencies,
     input: {
+      readonly bundle?: unknown;
+      readonly bundleJson?: string | undefined;
+      readonly filePath?: string | undefined;
       readonly sections?:
         | {
             readonly settings?: boolean | undefined;
+            readonly clientSettings?: boolean | undefined;
             readonly plugins?: boolean | undefined;
             readonly keybindings?: boolean | undefined;
             readonly themes?: boolean | undefined;
@@ -971,8 +1244,35 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
     },
   ) {
     const config = readSyncConfig(deps.stateDir);
-    const parsed = yield* Effect.try({
-      try: () => readPulledBundleFromDisk(config.repoDir),
+    const loaded = yield* Effect.try({
+      try: () => {
+        const singleFile = readSingleFileBundleInput({
+          bundle: input.bundle,
+          bundleJson: input.bundleJson,
+          filePath: input.filePath,
+        });
+        if (singleFile) {
+          return {
+            source: singleFile.source,
+            manifest: singleFile.bundle.manifest,
+            settingsSnapshot: singleFile.bundle.settings,
+            clientSettings: singleFile.bundle.clientSettings ?? null,
+            pluginsSnapshot: singleFile.bundle.plugins,
+            keybindings: singleFile.bundle.keybindings,
+            themes: singleFile.bundle.themes,
+          };
+        }
+        const fromDisk = readPulledBundleFromDisk(config.repoDir);
+        return {
+          source: "git-repo" as const,
+          manifest: fromDisk.manifest,
+          settingsSnapshot: fromDisk.settingsSnapshot,
+          clientSettings: null,
+          pluginsSnapshot: fromDisk.pluginsSnapshot,
+          keybindings: fromDisk.keybindings,
+          themes: fromDisk.themes,
+        };
+      },
       catch: (err) =>
         isControlPlaneError(err)
           ? err
@@ -981,9 +1281,11 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
               message: err instanceof Error ? err.message : String(err),
             }),
     });
+    const parsed = loaded;
 
     const secretViolation = auditBundleZeroSecrets({
       settingsSnapshot: parsed.settingsSnapshot,
+      clientSettings: parsed.clientSettings,
       pluginsSnapshot: parsed.pluginsSnapshot,
       keybindings: parsed.keybindings,
       themes: parsed.themes,
@@ -996,6 +1298,7 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
     }
 
     const wantSettings = input.sections?.settings !== false;
+    const wantClientSettings = input.sections?.clientSettings !== false;
     const wantPlugins = input.sections?.plugins !== false;
     const wantKeybindings = input.sections?.keybindings !== false;
     const wantThemes = input.sections?.themes !== false;
@@ -1196,6 +1499,15 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
       }
     }
 
+    let clientSettingsPatch: Readonly<Record<string, unknown>> | undefined;
+    if (wantClientSettings && parsed.clientSettings !== null) {
+      const sanitizedClient = extractPortableClientSettings(parsed.clientSettings).clientSettings;
+      if (Object.keys(sanitizedClient).length > 0) {
+        clientSettingsPatch = sanitizedClient;
+        appliedSections.push("clientSettings");
+      }
+    }
+
     const importedAt = new Date().toISOString();
     writeSyncConfig(deps.stateDir, {
       ...config,
@@ -1204,6 +1516,7 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
 
     yield* deps.controlPlane.approvals.recordAudit({
       event: "portable_config_sync_imported",
+      source: parsed.source,
       actor: input.actor ?? "host-client",
       appliedSections,
       mappedProviderCount: mappedProviders.length,
@@ -1215,6 +1528,7 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
     });
 
     return {
+      source: parsed.source,
       appliedSections,
       mappedProviders,
       createdStubs,
@@ -1223,6 +1537,7 @@ export const applyPortableConfigSyncImport = Effect.fn("PortableConfigSyncServic
       pluginsSkipped,
       keybindingsApplied,
       themesImported,
+      ...(clientSettingsPatch !== undefined ? { clientSettingsPatch } : {}),
       warnings,
       importedAt,
     } satisfies PortableConfigApplyImportResult;

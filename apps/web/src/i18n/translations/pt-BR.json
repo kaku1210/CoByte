@@ -13697,5 +13697,93 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "32bbc1d236b5689c": "Sincronizar Config",
+  "8ccd5684baaea088": "Importar e exportar config",
+  "04e0ee6c41f46fa3": "Cole ou selecione um arquivo JSON de configuração CoByte válido.",
+  "198c6171867a2d03": "Colar JSON de configuração portátil",
+  "b991ed72563af8c9": [
+    "Interface do cliente (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "9f25610c8d529b66": "Exportação e importação JSON em arquivo único",
+  "08275ce79acc4637": "Exporte ou importe um único arquivo JSON sem segredos com provedores, modelos de coordenador, plugins, atalhos, temas e preferências de interface.",
+  "e529e77699016850": "Exportar JSON",
+  "c8eeae5cbbeb841e": "Importar arquivo JSON",
+  "b1906c681e8cdc33": "Colar JSON",
+  "374a121557638544": "Você também pode enviar um arquivo JSON de configuração do CoByte no chat e pedir para a IA inspecionar e importar com seu mapeamento de provedores.",
+  "f765a009d10b24c2": [
+    "Exportado ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (auditoria sem segredos aprovada)"
+  ],
+  "c46ee9cdb2a33cfc": [
+    "Provedores: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Modelos:",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Perfis:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins:",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Atalhos:",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Interface:",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Campos removidos:",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "76cf3819de32fdaa": "Inspecionar JSON",
+  "73e7fe664b1e8045": [
+    "Arquivo carregado: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f618d5018f97b81": "Importação e exportação de configuração"
 }

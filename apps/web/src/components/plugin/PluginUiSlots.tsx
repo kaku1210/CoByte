@@ -16,7 +16,14 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 import { T, useGT } from "gt-react";
-import { BotIcon, DownloadIcon, PuzzleIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import {
+  BotIcon,
+  DownloadIcon,
+  FileJsonIcon,
+  PuzzleIcon,
+  ShieldCheckIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -240,6 +247,17 @@ export function PluginSettingsSidebarGroup({
                 {pendingDecisionGateCount}
               </span>
             ) : null}
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+        <SidebarMenuItem>
+          <SidebarMenuButton
+            data-settings-section="/settings/config-sync"
+            onClick={() => openCoByteModal("sync", "settings")}
+          >
+            <FileJsonIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+            <span className={cn("truncate", !compactSearchOpen && "max-md:sr-only")}>
+              <T>Config Import &amp; Export</T>
+            </span>
           </SidebarMenuButton>
         </SidebarMenuItem>
         <SidebarMenuItem>
