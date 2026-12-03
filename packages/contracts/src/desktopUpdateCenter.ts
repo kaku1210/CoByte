@@ -95,12 +95,22 @@ export type DesktopUpdateSource = typeof DesktopUpdateSource.Type;
 export const QuickLocalUpdateLastResult = Schema.Struct({
   requestId: Schema.NullOr(Schema.String),
   source: Schema.Literals(["auto", "remote", "local"]),
-  status: Schema.Literals(["launching", "checked", "rejected", "error"]),
+  status: Schema.Literals(["launching", "checked", "configured", "rejected", "error"]),
   targetVersion: Schema.NullOr(Schema.String),
   message: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
 });
 export type QuickLocalUpdateLastResult = typeof QuickLocalUpdateLastResult.Type;
+
+export const QuickLocalUpdateBridgePreferencesPatch = Schema.Struct({
+  checkingEnabled: Schema.optionalKey(Schema.Boolean),
+  quickUpdateEnabled: Schema.optionalKey(Schema.Boolean),
+  autoInstallQuickUpdate: Schema.optionalKey(Schema.Boolean),
+  allowRemoteQuickUpdate: Schema.optionalKey(Schema.Boolean),
+  sourcePath: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type QuickLocalUpdateBridgePreferencesPatch =
+  typeof QuickLocalUpdateBridgePreferencesPatch.Type;
 
 export const QuickLocalUpdateBridgeStatus = Schema.Struct({
   schemaVersion: Schema.Literal(1),
@@ -125,10 +135,14 @@ export type QuickLocalUpdateBridgeStatus = typeof QuickLocalUpdateBridgeStatus.T
 export const QuickLocalUpdateBridgeRequest = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   requestId: Schema.String,
-  action: Schema.Literals(["check", "install"]),
+  action: Schema.Literals(["check", "install", "configure"]),
+  triggerOrigin: Schema.Literals(["local-ai", "remote"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("remote" as const)),
+  ),
   requestedAt: Schema.String,
   requestedBy: Schema.String,
   targetVersion: Schema.optionalKey(Schema.String),
+  preferences: Schema.optionalKey(QuickLocalUpdateBridgePreferencesPatch),
 });
 export type QuickLocalUpdateBridgeRequest = typeof QuickLocalUpdateBridgeRequest.Type;
 

@@ -795,7 +795,7 @@ export const make = Effect.gen(function* () {
       const next = yield* check(false);
       yield* recordLastResult({
         requestId: request.requestId,
-        source: "remote",
+        source: request.triggerOrigin === "local-ai" ? "local" : "remote",
         status: "checked",
         targetVersion: next.local.latest,
         message: next.local.message,
@@ -804,12 +804,148 @@ export const make = Effect.gen(function* () {
       return;
     }
 
+    if (request.action === "configure") {
+      if (request.triggerOrigin !== "local-ai") {
+        yield* recordLastResult({
+          requestId: request.requestId,
+          source: "remote",
+          status: "rejected",
+          targetVersion: null,
+          message:
+            "Configuring Quick Local Update switches requires an approved local host session.",
+          updatedAt: nowIso,
+        });
+        return;
+      }
+      const patch = request.preferences;
+      if (
+        !patch ||
+        (patch.checkingEnabled === undefined &&
+          patch.quickUpdateEnabled === undefined &&
+          patch.autoInstallQuickUpdate === undefined &&
+          patch.allowRemoteQuickUpdate === undefined &&
+          patch.sourcePath === undefined)
+      ) {
+        yield* recordLastResult({
+          requestId: request.requestId,
+          source: "local",
+          status: "rejected",
+          targetVersion: null,
+          message: "No Quick Local Update preferences were provided.",
+          updatedAt: nowIso,
+        });
+        return;
+      }
+      // Fork outside bridgeWatcher's fiber because `restart` calls `stop` which interrupts bridgeWatcher.
+      yield* Effect.forkIn(
+        actionGate.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(stateRef);
+            if (!current.localAllowed) {
+              yield* recordLastResult({
+                requestId: request.requestId,
+                source: "local",
+                status: "rejected",
+                targetVersion: null,
+                message: "Quick Local Update is available only for packaged Windows builds.",
+                updatedAt: DateTime.formatIso(yield* DateTime.now),
+              });
+              return;
+            }
+            let nextSourcePath = current.preferences.sourcePath;
+            if (patch.sourcePath !== undefined) {
+              if (patch.sourcePath === null) {
+                nextSourcePath = null;
+              } else {
+                const candidate = patch.sourcePath.trim();
+                if (!candidate || !(yield* fs.exists(candidate))) {
+                  yield* recordLastResult({
+                    requestId: request.requestId,
+                    source: "local",
+                    status: "rejected",
+                    targetVersion: null,
+                    message: `Quick Local Update sourcePath does not exist: ${patch.sourcePath}`,
+                    updatedAt: DateTime.formatIso(yield* DateTime.now),
+                  });
+                  return;
+                }
+                const root = yield* git(candidate, ["rev-parse", "--show-toplevel"]);
+                if (Option.isNone(root)) {
+                  yield* recordLastResult({
+                    requestId: request.requestId,
+                    source: "local",
+                    status: "rejected",
+                    targetVersion: null,
+                    message: `Quick Local Update sourcePath is not a Git repository: ${candidate}`,
+                    updatedAt: DateTime.formatIso(yield* DateTime.now),
+                  });
+                  return;
+                }
+                nextSourcePath = path.normalize(root.value);
+              }
+            }
+            const nextPreferences = {
+              ...current.preferences,
+              checkingEnabled: patch.checkingEnabled ?? current.preferences.checkingEnabled,
+              quickUpdateEnabled:
+                patch.quickUpdateEnabled ?? current.preferences.quickUpdateEnabled,
+              autoInstallQuickUpdate:
+                patch.autoInstallQuickUpdate ?? current.preferences.autoInstallQuickUpdate,
+              allowRemoteQuickUpdate:
+                patch.allowRemoteQuickUpdate ?? current.preferences.allowRemoteQuickUpdate,
+              sourcePath: nextSourcePath,
+            };
+            if (
+              nextPreferences.quickUpdateEnabled &&
+              (!nextPreferences.sourcePath || !(yield* fs.exists(nextPreferences.sourcePath)))
+            ) {
+              yield* recordLastResult({
+                requestId: request.requestId,
+                source: "local",
+                status: "rejected",
+                targetVersion: null,
+                message:
+                  "Provide a valid Git repository sourcePath when enabling Quick Local Update.",
+                updatedAt: DateTime.formatIso(yield* DateTime.now),
+              });
+              return;
+            }
+            yield* settings.setUpdateCenter(nextPreferences);
+            yield* publish({ preferences: nextPreferences });
+            yield* Ref.set(lastResultRef, {
+              requestId: request.requestId,
+              source: "local",
+              status: "configured",
+              targetVersion: null,
+              message: "Updated Quick Local Update preferences.",
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            });
+            yield* restartOnLaunchError;
+          }).pipe(
+            Effect.catch((err) =>
+              recordLastResult({
+                requestId: request.requestId,
+                source: "local",
+                status: "error",
+                targetVersion: null,
+                message: err instanceof Error ? err.message : String(err),
+                updatedAt: nowIso,
+              }),
+            ),
+          ),
+        ),
+        scope,
+      );
+      return;
+    }
+
+    const installSource = request.triggerOrigin === "local-ai" ? "local" : "remote";
     // Fork install outside bridgeWatcher's fiber so `stop` inside runInstall never self-interrupts.
     yield* Effect.forkIn(
       actionGate.withPermits(1)(
         runInstall({
           unattended: true,
-          source: "remote",
+          source: installSource,
           requestId: request.requestId,
           expectedVersion: request.targetVersion,
         }).pipe(
@@ -818,7 +954,7 @@ export const make = Effect.gen(function* () {
               const msg = err instanceof Error ? err.message : String(err);
               yield* recordLastResult({
                 requestId: request.requestId,
-                source: "remote",
+                source: installSource,
                 status: msg.includes("disabled") ? "rejected" : "error",
                 targetVersion: request.targetVersion ?? null,
                 message: msg,
@@ -836,16 +972,7 @@ export const make = Effect.gen(function* () {
     yield* stop;
     const state = yield* Ref.get(stateRef);
     yield* writeBridgeStatus(state).pipe(Effect.ignore);
-    if (!state.supported || !state.preferences.checkingEnabled) return;
-    const timer = yield* Effect.forkIn(
-      check(false).pipe(
-        Effect.asVoid,
-        Effect.repeat(Schedule.spaced(LOCAL_CHECK_INTERVAL)),
-        Effect.asVoid,
-      ),
-      scope,
-    );
-    yield* Ref.set(timerRef, timer);
+    if (!state.supported) return;
 
     if (state.localAllowed) {
       yield* fs.makeDirectory(environment.stateDir, { recursive: true }).pipe(Effect.ignore);
@@ -870,6 +997,17 @@ export const make = Effect.gen(function* () {
       yield* Deferred.await(bridgeReady);
       yield* handleBridgeRequest().pipe(Effect.ignore);
     }
+
+    if (!state.preferences.checkingEnabled) return;
+    const timer = yield* Effect.forkIn(
+      check(false).pipe(
+        Effect.asVoid,
+        Effect.repeat(Schedule.spaced(LOCAL_CHECK_INTERVAL)),
+        Effect.asVoid,
+      ),
+      scope,
+    );
+    yield* Ref.set(timerRef, timer);
 
     const source = state.preferences.sourcePath;
     if (!state.localAllowed || !state.preferences.quickUpdateEnabled || !source) return;

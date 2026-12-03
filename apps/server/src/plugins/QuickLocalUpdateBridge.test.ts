@@ -166,4 +166,55 @@ describe("QuickLocalUpdateBridge", () => {
       expect(reqObj.targetVersion).toBe("0.1.0-plus.20261203.4");
     }),
   );
+
+  it.effect(
+    "allows local-ai configure and direct local-ai install without allowRemoteQuickUpdate, while rejecting remote configure",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = mkTempDir("cobyte-qlu-local-ai-");
+        const statusPath = NodePath.join(stateDir, QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE);
+        const requestPath = NodePath.join(stateDir, QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE);
+        NodeFS.writeFileSync(
+          statusPath,
+          JSON.stringify(makeStatus({ allowRemoteQuickUpdate: false })),
+          "utf8",
+        );
+
+        const remoteConfigureDenied = yield* Effect.exit(
+          triggerQuickLocalUpdate(stateDir, {
+            action: "configure",
+            triggerOrigin: "remote",
+            requestedBy: "remote:user",
+            preferences: { allowRemoteQuickUpdate: true },
+            waitForAckMs: 0,
+          }),
+        );
+        expect(Exit.isFailure(remoteConfigureDenied)).toBe(true);
+
+        const localConfigure = yield* triggerQuickLocalUpdate(stateDir, {
+          action: "configure",
+          triggerOrigin: "local-ai",
+          requestedBy: "mcp:main",
+          preferences: { autoInstallQuickUpdate: false, allowRemoteQuickUpdate: true },
+          waitForAckMs: 0,
+        });
+        expect(localConfigure.action).toBe("configure");
+        expect(localConfigure.state).toBe("queued");
+
+        const localInstall = yield* triggerQuickLocalUpdate(stateDir, {
+          action: "install",
+          triggerOrigin: "local-ai",
+          requestedBy: "mcp:main",
+          targetVersion: "0.1.0-plus.20261203.4",
+          waitForAckMs: 0,
+        });
+        expect(localInstall.state).toBe("queued");
+        const parsedReq = JSON.parse(NodeFS.readFileSync(requestPath, "utf8")) as {
+          readonly action: string;
+          readonly triggerOrigin: string;
+        };
+        expect(parsedReq.action).toBe("install");
+        expect(parsedReq.triggerOrigin).toBe("local-ai");
+      }),
+  );
 });

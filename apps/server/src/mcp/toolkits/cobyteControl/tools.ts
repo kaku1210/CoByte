@@ -291,12 +291,13 @@ const CoByteUiControlTool = Tool.make("cobyte_ui_control", {
 const CoByteSystemControlTool = Tool.make("cobyte_system_control", {
   ...shared,
   description:
-    "Inspect and control CoByte host system capabilities: status (CPU/RAM, storage cleanup report, DB storage, external tunnel, editors, Quick Local Update bridge status), open_editor (low-risk direct launch), quick_local_update (operation: 'status' read-only, 'check' low-risk, or 'install' high-risk requiring main session + human approval + desktop 'Allow remote Quick Local Update' enabled), or high-risk actions requiring a live local main session and human approval (storage_cleanup, database_reclaim, tunnel_action, terminal_open, terminal_write, terminal_close).",
+    "Inspect and control CoByte host system capabilities: status (CPU/RAM, storage cleanup report, DB storage, external tunnel, editors, Quick Local Update & Electron desktop shell status), open_editor (low-risk direct launch), quick_local_update (operation: 'status' read-only, 'check' low-risk, 'configure' high-risk main-session + approval to toggle checkingEnabled/quickUpdateEnabled/autoInstallQuickUpdate/allowRemoteQuickUpdate/sourcePath, 'install' high-risk main-session + approval for silent install & relaunch), desktop_shell_control (operation: 'status' read-only, 'configure' or 'relaunch' high-risk main-session + approval for Electron shell settings such as updateChannel, serverExposureMode, tailscaleServe, wslBackend, localEnvironmentEnabled), or other high-risk host actions requiring a live local main session and human approval (storage_cleanup, database_reclaim, tunnel_action, terminal_open, terminal_write, terminal_close).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "status",
       "open_editor",
       "quick_local_update",
+      "desktop_shell_control",
       "storage_cleanup",
       "database_reclaim",
       "tunnel_action",

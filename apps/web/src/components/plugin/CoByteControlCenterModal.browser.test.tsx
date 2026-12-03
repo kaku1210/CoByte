@@ -39,6 +39,7 @@ const testState = vi.hoisted(() => {
   return {
     runCommand: vi.fn(),
     readThread: vi.fn(),
+    environments: [] as Array<unknown>,
     getNowMs: () => nowMs,
     setNowMs: (next: number) => {
       nowMs = next;
@@ -64,6 +65,10 @@ vi.mock("../../state/primaryEnvironment", () => {
     primaryEnvironmentIdAtom: atom,
   };
 });
+
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: testState.environments }),
+}));
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => testState.runCommand,
@@ -937,5 +942,132 @@ describe("CoByteControlCenterModal", () => {
     await expect
       .element(modal.getByText("No verified compatible release of Context X-Ray is available."))
       .toBeVisible();
+  });
+
+  it("displays and resolves pending approval cards for a connected remote environment", async () => {
+    resetPluginSlotStoreForTest();
+    testState.runCommand.mockReset();
+    const localEnv = EnvironmentId.make("env-local-laptop");
+    const remoteEnv = EnvironmentId.make("env-remote-home");
+    appAtomRegistry.set(testPrimaryEnvironmentIdAtom.atom!, localEnv);
+    testState.environments = [
+      {
+        environmentId: localEnv,
+        label: "Work Laptop",
+        connection: { phase: "connected" },
+        descriptor: {
+          environmentId: localEnv,
+          label: "Work Laptop",
+          platform: { os: "windows", arch: "x64" },
+          transport: { kind: "local" },
+        },
+        source: "local-desktop",
+      },
+      {
+        environmentId: remoteEnv,
+        label: "Home PC",
+        connection: { phase: "connected" },
+        descriptor: {
+          environmentId: remoteEnv,
+          label: "Home PC",
+          platform: { os: "windows", arch: "x64" },
+          transport: { kind: "remote" },
+        },
+        source: "remote",
+      },
+    ];
+
+    const resolvedCalls: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly requestId: string;
+    }> = [];
+    testState.runCommand.mockImplementation(
+      ({
+        environmentId,
+        input,
+      }: {
+        readonly environmentId: EnvironmentId;
+        readonly input: {
+          readonly pluginId?: string;
+          readonly method?: string;
+          readonly payload?: Record<string, unknown>;
+        };
+      }) => {
+        if (input.pluginId === "builtin.control-plane" && input.method === "getState") {
+          if (environmentId === remoteEnv) {
+            return Promise.resolve(
+              AsyncResult.success({
+                revision: 4,
+                result: {
+                  activeRevision: 4,
+                  plugins: [],
+                  approvals: [
+                    {
+                      requestId: "req-remote-shell-1",
+                      kind: "system-action",
+                      pluginId: "host.system:quick_local_update",
+                      riskLevel: "high",
+                      reasons: ["modifies-desktop-update-settings"],
+                      summary: "Update Quick Local Update switches (allowRemoteQuickUpdate)",
+                      diffPreview: {
+                        before: { allowRemoteQuickUpdate: false },
+                        after: { allowRemoteQuickUpdate: true },
+                      },
+                      status: "pending",
+                      createdAt: "2026-12-03T07:00:00.000Z",
+                      expiresAt: new Date(testState.getNowMs() + 300_000).toISOString(),
+                    },
+                  ],
+                },
+              }),
+            );
+          }
+          return Promise.resolve(
+            AsyncResult.success({
+              revision: 1,
+              result: { activeRevision: 1, plugins: [], approvals: [] },
+            }),
+          );
+        }
+        if (input.pluginId === "builtin.control-plane" && input.method === "resolveApproval") {
+          resolvedCalls.push({
+            environmentId,
+            requestId: String(input.payload?.requestId ?? ""),
+          });
+          return Promise.resolve(AsyncResult.success({ revision: 5, result: { ok: true } }));
+        }
+        return Promise.resolve(AsyncResult.success({ revision: 1, result: {} }));
+      },
+    );
+
+    try {
+      await using _screen = await render(
+        <AppAtomRegistryProvider>
+          <CoByteControlCenterModal host="chat" />
+        </AppAtomRegistryProvider>,
+      );
+
+      // Remote machine emits an approval-created event before modal opens.
+      await act(() => {
+        handleControlPlaneStreamPayload(
+          { kind: "approval-created", requestId: "req-remote-shell-1", pendingApprovals: 1 },
+          remoteEnv,
+        );
+        openCoByteModal("plugins", "chat");
+      });
+
+      const modal = page.getByRole("dialog", { name: MODAL_NAME });
+      // Modal auto-selects Home PC (the remote env with pending approvals) and shows the approval card.
+      await expect
+        .element(modal.getByText("Update Quick Local Update switches (allowRemoteQuickUpdate)"))
+        .toBeVisible();
+
+      await userEvent.click(modal.getByRole("button", { name: "Approve & Apply" }));
+      await expect
+        .poll(() => resolvedCalls)
+        .toEqual([{ environmentId: remoteEnv, requestId: "req-remote-shell-1" }]);
+    } finally {
+      testState.environments = [];
+    }
   });
 });

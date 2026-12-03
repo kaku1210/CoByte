@@ -13797,5 +13797,7 @@
     }
   ],
   "582df9b157f7bcb2": "Activación remota deshabilitada en este equipo.",
-  "163070bd02bfc81c": "El puente del cliente de escritorio está desconectado o desactualizado."
+  "163070bd02bfc81c": "El puente del cliente de escritorio está desconectado o desactualizado.",
+  "4d1326fad2b65d90": "Local",
+  "5e8b5f680d43ceb4": "Remoto"
 }

@@ -13809,5 +13809,7 @@
     }
   ],
   "582df9b157f7bcb2": "Fjärrutlösning är inaktiverad på denna dator.",
-  "163070bd02bfc81c": "Skrivbordsklientens brygga är offline eller kör en äldre version."
+  "163070bd02bfc81c": "Skrivbordsklientens brygga är offline eller kör en äldre version.",
+  "4d1326fad2b65d90": "Lokal",
+  "5e8b5f680d43ceb4": "Fjärr"
 }

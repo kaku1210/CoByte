@@ -23,8 +23,10 @@ import { useEffect, useRef, useState } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
 import { useNowSecond } from "~/hooks/useNowSecond";
+import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { useEnvironments } from "../../state/environments";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
@@ -45,6 +47,7 @@ import { TokenOptimizerXRayPanel } from "./TokenOptimizerXRayPanel";
 import {
   closeCoByteModal,
   registerCoByteModalHost,
+  setCoByteModalEnvironmentId,
   setCoByteModalTab,
   setPendingApprovalCount,
   usePluginSlotState,
@@ -351,7 +354,33 @@ interface ControlPlaneSnapshot {
 export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalHost }) {
   const gt = useGT();
   const slotState = usePluginSlotState();
-  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const { environments } = useEnvironments();
+  const connectedEnvironments = environments.filter((env) => env.connection.phase === "connected");
+  const connectedEnvIds = new Set(connectedEnvironments.map((env) => env.environmentId));
+  const pendingEnvWithWork = connectedEnvironments.find(
+    (env) => (slotState.pendingApprovalCountsByEnv[env.environmentId] ?? 0) > 0,
+  );
+  const primaryHasPending =
+    primaryEnvironmentId !== null &&
+    (slotState.pendingApprovalCountsByEnv[primaryEnvironmentId] ?? 0) > 0;
+  const environmentId: EnvironmentId | null = (() => {
+    if (
+      slotState.modalEnvironmentId &&
+      (connectedEnvIds.size === 0 || connectedEnvIds.has(slotState.modalEnvironmentId))
+    ) {
+      return slotState.modalEnvironmentId;
+    }
+    if (!primaryHasPending && pendingEnvWithWork) {
+      return pendingEnvWithWork.environmentId;
+    }
+    return primaryEnvironmentId ?? connectedEnvironments[0]?.environmentId ?? null;
+  })();
+  const selectedEnvironment = connectedEnvironments.find(
+    (env) => env.environmentId === environmentId,
+  );
+  const isRemoteSelected =
+    selectedEnvironment !== undefined && !isHostedByThisApp(selectedEnvironment);
   const runList = useAtomCommand(pluginsListCommand);
   const runReload = useAtomCommand(pluginsReloadCommand);
   const runInvoke = useAtomCommand(pluginsInvokeCommand);
@@ -488,7 +517,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
         reloadDiagnostic: nextReloadDiagnostic,
         egressStatus: nextEgressStatus,
       });
-      setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length);
+      setPendingApprovalCount(nextApprovals.filter((a) => a.status === "pending").length, envId);
     },
   );
 
@@ -719,7 +748,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
   };
 
   const handleRestartApp = () => {
-    if (window.desktopBridge?.relaunchApp) {
+    if (!isRemoteSelected && window.desktopBridge?.relaunchApp) {
       void window.desktopBridge.relaunchApp("plugin-restart-required");
       return;
     }
@@ -766,6 +795,43 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
             </span>
           </DialogTitle>
         </DialogHeader>
+
+        {connectedEnvironments.length > 1 || isRemoteSelected ? (
+          <div
+            data-cobyte-control-center-environments="true"
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-border bg-muted/20 px-6 py-1.5 text-2xs"
+          >
+            <span className="font-medium text-muted-foreground">{gt("Environment")}</span>
+            {connectedEnvironments.map((env) => {
+              const isActive = env.environmentId === environmentId;
+              const pendingForEnv = slotState.pendingApprovalCountsByEnv[env.environmentId] ?? 0;
+              const envLabel = env.label || env.environmentId;
+              return (
+                <Button
+                  key={env.environmentId}
+                  type="button"
+                  size="xs"
+                  variant={isActive ? "secondary" : "ghost"}
+                  data-cobyte-env-option={env.environmentId}
+                  onClick={() => setCoByteModalEnvironmentId(env.environmentId)}
+                >
+                  <span>{envLabel}</span>
+                  <span className="rounded bg-muted px-1 py-0.25 font-mono text-3xs text-muted-foreground">
+                    {isHostedByThisApp(env) ? gt("Local") : gt("Remote")}
+                  </span>
+                  {pendingForEnv > 0 ? (
+                    <span
+                      data-cobyte-env-pending={pendingForEnv}
+                      className="rounded-full bg-warning/20 px-1.5 font-mono text-3xs font-medium text-warning"
+                    >
+                      {pendingForEnv}
+                    </span>
+                  ) : null}
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
 
         <div className="flex shrink-0 items-center gap-2 border-y border-border bg-muted/30 px-6 py-2">
           <Button
