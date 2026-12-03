@@ -3706,6 +3706,7 @@
   "815ffddea40766e1": "Tu mensaje cambió, así que no se envió.",
   "16aa57835b1ee840": "Ya se está respondiendo a una aprobación, así que tu mensaje no se envió.",
   "cdfced17f0576311": "Llegó otra aprobación, así que tu mensaje no se envió.",
+  "000646e27e304b8b": "Abrir chat lateral",
   "89426e9b039148d7": "Falló la entrada de voz",
   "2220a0fbb5b6fa47": "Descargando el modelo {percent} %",
   "5c05b24be2880672": "Grabando",
@@ -4561,7 +4562,6 @@
   "5e7eb0f2952de1b2": "Reemplazado",
   "59bcb9db3f0f59ea": "Inactivo",
   "94124ad2133e3aed": "Desconocido",
-  "000646e27e304b8b": "Abrir chat lateral",
   "56567586cbe00c86": "Abrir la transferencia de contexto en este chat",
   "405e76cdd602bbcf": "Abrir subagente",
   "520c15dbd507b804": "Abrir el agente principal en este chat",
@@ -6305,6 +6305,7 @@
   "5a27775c5739f616": "Plugins y Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots y canales",
+  "30d9479cc9d2090e": "Sincronización Git",
   "cceeafb201bb183e": "Importar a CoByte",
   "61f73c3690a50df6": [
     "Revisión activa: ",
@@ -6488,6 +6489,224 @@
   "adde67815887c451": "Importar datos a CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "Importación de CoByte",
+  "e956772fd960fb0e": "Inicializado",
+  "4668d11aa0d2bd03": "Ruta del repositorio local",
+  "c412c433fd973a5f": "URL remota de Git",
+  "81a94cf65021640e": "Exportar y enviar",
+  "ed1b54f9f9a6331f": "Exportar y confirmar",
+  "0424c0ac78792981": "Mensaje de commit",
+  "3a63d8d89f929c7a": "Mensaje de commit opcional",
+  "ef5ea61e4975f951": "Destino para {provider}",
+  "8020bd6636684dbc": "Asignar a {target} ({driver})",
+  "6244328a541e7b8f": "Crear nuevo proveedor stub sin configurar",
+  "3523525f5ba7d1c3": "Omitir este proveedor",
+  "c0987c27d4c4517c": "Nuevo ID de proveedor local para {provider}",
+  "e02c8377b2c12e5c": "Nombre visible para {provider}",
+  "5568492e47b57061": "Sincronización Git de configuración portátil",
+  "42ffd99c716339fa": "Sincroniza plantillas de coordinador, perfiles de modelo, políticas de compactación, plugins, atajos y temas vía Git sin secretos en texto plano.",
+  "ea1caee999904d0b": "Repositorio de sincronización",
+  "9b426c39c93edcfc": "Sin inicializar",
+  "e75e176a4bddded0": "Ruta del repositorio local",
+  "8442520a76b08b92": "URL remota de Git (opcional, solo SSH o asistente de credenciales)",
+  "730b5e8ba3e7d707": [
+    "Último commit: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "889a36cbd9cc2af8": "Nunca se exportan credenciales, claves API, tokens OAuth ni bases de datos en ejecución.",
+  "23868ac8bc79112c": "Guardar repositorio",
+  "1b8a35052b763f23": "Exportar y enviar",
+  "3af19a33e2799dec": "Vista previa de exportación",
+  "f85d1621b79ce9d3": "Enviar al remoto",
+  "3e4f38a8832a6f3b": "Auditoría sin secretos aprobada",
+  "9cb29d5a392f013e": [
+    "Proveedores: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Plantillas: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Perfiles: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Atajos: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Temas: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Campos eliminados: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "7d3028191e00bf6a": [
+    "Exportado(s) ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " archivo(s) en la rama ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") y enviado(s) al remoto."
+  ],
+  "7d863107ad216db6": [
+    "Exportado(s) ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " archivo(s) en la rama ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") y guardado(s) localmente."
+  ],
+  "0226a0ed28d98745": "Descargar e importar con asignación de proveedores",
+  "55b23864504cce47": "Descargar primero del remoto",
+  "5768f25edd699d6a": "Descargar e inspeccionar",
+  "13e63b2c5b10a351": "Importación bloqueada por la puerta sin secretos",
+  "076a81cfa725c902": [
+    "Instantánea de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Sin secretos verificado",
+  "d6a9f979bb1d13fc": "Ajustes y coordinador",
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Atajos (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Temas (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Asignación de proveedores",
+  "d7ae02ebb1baf458": "Asigna cada proveedor exportado a una instancia local existente o crea un stub deshabilitado sin configurar para iniciar sesión o añadir tu clave API localmente.",
+  "ba629fe05dd5ebbe": "Nuevo ID de proveedor local",
+  "ee21fef822c4f18b": "Nombre visible",
+  "fc8cedd184f1cc1b": "Aplicar importación",
+  "42f545687a4827cb": "Configuración portátil importada",
+  "af111bbdc7b2dd3b": [
+    "Secciones: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Asignados: ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Stubs creados: ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Omitidos: ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins actualizados: ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Atajos: ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Temas: ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Los nuevos stubs de proveedor requieren inicio de sesión o clave API local",
+  "2f15ecbca27af017": "Abrir ajustes de proveedores",
   "23f5959bd4881607": "LAN directo",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -8687,7 +8906,6 @@
   "d4703b165d6e7c97": "Personalizado…",
   "a3ff891f04a7a07f": "Valores",
   "0eef76cf8ecee457": "Añadir valor",
-  "ee21fef822c4f18b": "Nombre visible",
   "7ea2b2ddea55aa92": "Opciones que se muestran en el cuadro de mensaje",
   "b1137657751dd7f0": "Copiar de…",
   "5bcce79726ce6ad8": "No hay opciones personalizadas. El cuadro de mensaje usa las opciones predeterminadas del proveedor.",
@@ -9787,6 +10005,19 @@
   "5090c39fdb0b2bce": "Restablecer el presupuesto del resumen de continuación al valor predeterminado",
   "4e6f278d5585bc4d": "Presupuesto del resumen de continuación en tokens",
   "86e30e80deefb764": "Introduce un número entero entre 2.000 y 120.000.",
+  "95709908b98881e7": "Corte de contexto a mitad de turno",
+  "c67bbfd45cb4c45d": "Pausa un turno largo y compacta en una nueva sesión cuando el contexto en vivo alcanza esta cantidad de tokens (10.000–1.000.000; predeterminado {defaultTokens}). Déjalo vacío para desactivar.",
+  "e029216a1978263f": "Restablecer corte de contexto a mitad de turno",
+  "779aa71c498a4d88": "Corte de contexto a mitad de turno en tokens",
+  "38acc79861aa8e91": "Desactivar corte de contexto a mitad de turno",
+  "0b236f40b2a852aa": "Desactivado",
+  "6d8f96cc13b814c5": "Introduce un número entero entre 10.000 y 1.000.000, o déjalo vacío para desactivar.",
+  "168e7b95c4e325f0": "Máx. llamadas de herramientas por turno",
+  "a1673bd77e1a5183": "Pausa un turno para compactación externa tras esta cantidad de llamadas de herramientas completadas (1–500; predeterminado {defaultToolCalls}). Déjalo vacío para desactivar.",
+  "21a9e532bd90396a": "Restablecer máx. llamadas de herramientas por turno",
+  "3ce1ca8fbd6cb219": "Desactivar límite de llamadas de herramientas",
+  "0296f86f9dc1a833": "llamadas",
+  "03cdbd0695389a77": "Introduce un número entero entre 1 y 500, o déjalo vacío para desactivar.",
   "c749e91a6fec5cf9": "Borrar {field}",
   "95e568730bdde867": "Variables",
   "134c2eb478dce8d9": "Claves de API, URL base y otros ajustes de la CLI por instancia.",
@@ -10114,7 +10345,6 @@
   "e07fa9933c316dab": "Batería",
   "cd03f1a6d9d79875": "Alimentación externa",
   "7918a964c1578170": "Modo de bajo consumo",
-  "0b236f40b2a852aa": "Desactivado",
   "6318d52001c1021f": "Inactivo",
   "a8b0545544a81b2d": "Activo",
   "51a1d52c0e4eb89a": "Sesión",

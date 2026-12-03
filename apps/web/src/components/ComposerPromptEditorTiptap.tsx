@@ -2064,7 +2064,7 @@ function ComposerPromptEditorTiptapInner(
                   placeholderClassName,
                 )}
               >
-                {placeholder}
+                <span>{placeholder}</span>
                 {placeholderSuffix}
               </div>
             ) : null}

@@ -1,4 +1,6 @@
 import {
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   DEFAULT_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
   DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
   DEFAULT_EXTERNAL_COMPACTION_TRIGGER_TOKENS,
@@ -32,11 +34,14 @@ import {
   buildExternalCompactionSettingsUpdate,
   canConfigureExternalCompactionModelTraits,
   evaluateExternalCompactionTargetStatus,
+  EXTERNAL_COMPACTION_MID_TURN_BREAK_BOUNDS,
+  EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS_BOUNDS,
   EXTERNAL_COMPACTION_RAW_TOOL_TURNS_BOUNDS,
   EXTERNAL_COMPACTION_SUMMARY_BUDGET_BOUNDS,
   EXTERNAL_COMPACTION_TRIGGER_BOUNDS,
   type ExternalCompactionIntegerBounds,
   parseExternalCompactionInteger,
+  parseOptionalExternalCompactionInteger,
   pickExternalCompactionModelSelection,
   pickInitialExternalCompactionAnchor,
   resolveExternalCompactionEffectiveModelOptions,
@@ -116,6 +121,113 @@ function ExternalCompactionNumberInput(props: {
         />
         {props.suffix ? (
           <span className="shrink-0 text-xs text-muted-foreground">{props.suffix}</span>
+        ) : null}
+      </div>
+      {error ? (
+        <p role="alert" className="text-right text-2xs font-medium text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function ExternalCompactionOptionalNumberInput(props: {
+  readonly id: string;
+  readonly ariaLabel: string;
+  readonly clearAriaLabel: string;
+  readonly testId: string;
+  readonly clearTestId: string;
+  readonly value: number | null;
+  readonly placeholder: string;
+  readonly bounds: ExternalCompactionIntegerBounds;
+  readonly invalidMessage: string;
+  readonly suffix?: string;
+  readonly disabled?: boolean;
+  readonly onCommit: (next: number | null) => void;
+}) {
+  const format = (val: number | null) => (val === null ? "" : String(val));
+  const [draft, setDraft] = useState(format(props.value));
+  const [previousValue, setPreviousValue] = useState(props.value);
+  const [error, setError] = useState<string | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
+
+  if (props.value !== previousValue) {
+    setPreviousValue(props.value);
+    setDraft(format(props.value));
+    setError(null);
+  }
+
+  const commit = () => {
+    if (skipNextBlurCommitRef.current) {
+      skipNextBlurCommitRef.current = false;
+      return;
+    }
+    const parsed = parseOptionalExternalCompactionInteger(draft, props.bounds);
+    if (!parsed.ok) {
+      setError(props.invalidMessage);
+      return;
+    }
+    setError(null);
+    setDraft(format(parsed.value));
+    if (parsed.value !== props.value) {
+      props.onCommit(parsed.value);
+    }
+  };
+
+  return (
+    <div className="flex w-full min-w-0 flex-col items-end gap-1 @min-[32rem]/settings-row:w-auto">
+      <div className="flex w-full min-w-0 items-center justify-end gap-2 @min-[32rem]/settings-row:w-auto">
+        <Input
+          id={props.id}
+          size="sm"
+          font="mono"
+          type="text"
+          inputMode="numeric"
+          placeholder={props.placeholder}
+          className="w-full @min-[32rem]/settings-row:w-32"
+          value={draft}
+          disabled={props.disabled}
+          aria-label={props.ariaLabel}
+          aria-invalid={error !== null || undefined}
+          data-testid={props.testId}
+          onChange={(event) => {
+            skipNextBlurCommitRef.current = false;
+            setDraft(event.target.value);
+            if (error !== null) setError(null);
+          }}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              skipNextBlurCommitRef.current = false;
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              skipNextBlurCommitRef.current = true;
+              setDraft(format(props.value));
+              setError(null);
+              event.currentTarget.blur();
+            }
+          }}
+        />
+        {props.suffix ? (
+          <span className="shrink-0 text-xs text-muted-foreground">{props.suffix}</span>
+        ) : null}
+        {props.value !== null ? (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost-muted"
+            disabled={props.disabled}
+            aria-label={props.clearAriaLabel}
+            data-testid={props.clearTestId}
+            onClick={() => {
+              setDraft("");
+              setError(null);
+              props.onCommit(null);
+            }}
+          >
+            <XIcon className="size-3.5" />
+          </Button>
         ) : null}
       </div>
       {error ? (
@@ -447,6 +559,94 @@ export function ProviderExternalCompactionSection(props: {
                 disabled={readOnly}
                 invalidMessage={gt("Enter a whole number between 2,000 and 120,000.")}
                 onCommit={(value) => applyPatch({ summaryMaxTokens: value })}
+              />
+            }
+          />
+
+          <SettingsRow
+            title={
+              <label htmlFor={`provider-instance-${props.instanceId}-compaction-midturn-break`}>
+                {gt("Mid-turn context break")}
+              </label>
+            }
+            description={gt(
+              "Pause a long single turn and compact into a fresh session once live context reaches this token count (10,000–1,000,000; default {defaultTokens}). Leave blank to disable.",
+              { defaultTokens: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS },
+            )}
+            resetAction={
+              current.midTurnBreakContextTokens !==
+              DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset mid-turn context break to default")}
+                  disabled={readOnly}
+                  onClick={() =>
+                    applyPatch({
+                      midTurnBreakContextTokens: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <ExternalCompactionOptionalNumberInput
+                id={`provider-instance-${props.instanceId}-compaction-midturn-break`}
+                ariaLabel={gt("Mid-turn context break in tokens")}
+                clearAriaLabel={gt("Disable mid-turn context break")}
+                testId="provider-external-compaction-midturn-break-input"
+                clearTestId="provider-external-compaction-midturn-break-clear"
+                value={current.midTurnBreakContextTokens}
+                placeholder={gt("Disabled")}
+                bounds={EXTERNAL_COMPACTION_MID_TURN_BREAK_BOUNDS}
+                suffix={gt("tokens")}
+                disabled={readOnly}
+                invalidMessage={gt(
+                  "Enter a whole number between 10,000 and 1,000,000, or leave blank to disable.",
+                )}
+                onCommit={(value) => applyPatch({ midTurnBreakContextTokens: value })}
+              />
+            }
+          />
+
+          <SettingsRow
+            title={
+              <label htmlFor={`provider-instance-${props.instanceId}-compaction-midturn-tools`}>
+                {gt("Mid-turn max tool calls")}
+              </label>
+            }
+            description={gt(
+              "Pause a single turn for external compaction after this many completed tool calls (1–500; default {defaultToolCalls}). Leave blank to disable.",
+              { defaultToolCalls: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS },
+            )}
+            resetAction={
+              current.midTurnMaxToolCalls !==
+              DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset mid-turn max tool calls to default")}
+                  disabled={readOnly}
+                  onClick={() =>
+                    applyPatch({
+                      midTurnMaxToolCalls: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <ExternalCompactionOptionalNumberInput
+                id={`provider-instance-${props.instanceId}-compaction-midturn-tools`}
+                ariaLabel={gt("Mid-turn max tool calls")}
+                clearAriaLabel={gt("Disable mid-turn tool-call limit")}
+                testId="provider-external-compaction-midturn-tools-input"
+                clearTestId="provider-external-compaction-midturn-tools-clear"
+                value={current.midTurnMaxToolCalls}
+                placeholder={gt("Disabled")}
+                bounds={EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS_BOUNDS}
+                suffix={gt("calls")}
+                disabled={readOnly}
+                invalidMessage={gt(
+                  "Enter a whole number between 1 and 500, or leave blank to disable.",
+                )}
+                onCommit={(value) => applyPatch({ midTurnMaxToolCalls: value })}
               />
             }
           />

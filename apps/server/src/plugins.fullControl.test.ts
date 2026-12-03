@@ -338,6 +338,9 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
               triggerContextTokens: 65000,
               rawToolOutputRecentTurns: 2,
               modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+              midTurnBreakContextTokens: 90000,
+              midTurnMaxToolCalls: 25,
+              midTurnMaxAutoContinuations: 3,
             },
           });
           expect(compactionRes.isError).toBeFalsy();
@@ -352,6 +355,27 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             triggerContextTokens: 65000,
             rawToolOutputRecentTurns: 2,
             modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+            midTurnBreakContextTokens: 90000,
+            midTurnMaxToolCalls: 25,
+            midTurnMaxAutoContinuations: 3,
+          });
+          // Clearing mid-turn triggers to null via set_external_compaction persists cleanly.
+          const disableMidTurnRes = yield* callAs(mainScope, "cobyte_settings_control", {
+            action: "set_external_compaction",
+            instanceId: "codex",
+            externalCompaction: {
+              midTurnBreakContextTokens: null,
+              midTurnMaxToolCalls: null,
+            },
+          });
+          expect(disableMidTurnRes.isError).toBeFalsy();
+          const afterMidTurnDisable = yield* settingsSvc.getSettings;
+          expect(
+            afterMidTurnDisable.providerInstances[providerInstanceId]?.externalCompaction,
+          ).toMatchObject({
+            midTurnBreakContextTokens: null,
+            midTurnMaxToolCalls: null,
+            midTurnMaxAutoContinuations: 3,
           });
           // Existing provider credentials must remain completely intact and never echoed.
           expect(afterCompaction.providerInstances[providerInstanceId]?.environment).toEqual([

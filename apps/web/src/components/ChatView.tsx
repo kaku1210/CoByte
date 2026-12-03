@@ -4093,6 +4093,9 @@ export default function ChatView(props: ChatViewProps) {
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}
                                 sideChatDisabledReason={sideChatDisabledReason}
+                                // cobyte-seam:ui-slots-v01
+                                onOpenSideChat={sideChatsOffered ? openSideChatStable : undefined}
+                                // end-cobyte-seam:ui-slots-v01
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }

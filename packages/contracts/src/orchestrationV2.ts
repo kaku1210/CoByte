@@ -906,6 +906,16 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+export const OrchestrationV2MidTurnCompactionContinuation = Schema.Struct({
+  sourceRunId: RunId,
+  continuationCount: PositiveInt,
+  trigger: Schema.Literals(["context_tokens", "tool_calls"]),
+  usedTokens: NonNegativeInt,
+  completedToolCalls: NonNegativeInt,
+});
+export type OrchestrationV2MidTurnCompactionContinuation =
+  typeof OrchestrationV2MidTurnCompactionContinuation.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -928,6 +938,7 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  midTurnCompactionContinuation: Schema.optional(OrchestrationV2MidTurnCompactionContinuation),
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
@@ -3777,6 +3788,7 @@ export const OrchestrationV2Command = Schema.Union([
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    midTurnCompactionContinuation: Schema.optional(OrchestrationV2MidTurnCompactionContinuation),
     steerFollowUpOfRunId: Schema.optional(RunId),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),

@@ -243,12 +243,6 @@ const messages = {
     `输入你的任务。${chineseComposerShortcutHints}`,
   ],
   "composer.acceptSuggestion": ["Use suggestion", "采用建议"],
-  "composer.suggestionPreference": ["Suggestion preference", "建议倾向"],
-  "composer.generateWithPreference": ["Generate with current preference", "按当前倾向生成建议"],
-  "composer.suggestionPreferenceHelp": [
-    "Click the suggestion button or press Enter to generate. Editing or clicking outside does not generate. Cleared after your next message is sent.",
-    "点击建议按钮或按 Enter 才生成；编辑或点击框外不会生成。下一条消息发送成功后清空。",
-  ],
   "composer.promptSuggestionEmpty": ["No suggestion", "暂无建议"],
   "composer.promptSuggestionEmpty.not-configured": [
     "No suggestion · Check the suggestion settings and select a model",

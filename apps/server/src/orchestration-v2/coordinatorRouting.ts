@@ -148,6 +148,7 @@ function resolveCoordinatorTaskIdForRun(input: {
     | "restartContinuationOfRunId"
     | "manualContinuationOfRunId"
     | "usageLimitContinuationOfRunId"
+    | "midTurnCompactionContinuation"
   >;
 }): string | undefined {
   const { thread, runs, runId, command } = input;
@@ -170,7 +171,8 @@ function resolveCoordinatorTaskIdForRun(input: {
       command.senderThreadId !== undefined ||
       command.restartContinuationOfRunId !== undefined ||
       command.manualContinuationOfRunId !== undefined ||
-      command.usageLimitContinuationOfRunId !== undefined;
+      command.usageLimitContinuationOfRunId !== undefined ||
+      command.midTurnCompactionContinuation !== undefined;
     const hasActiveRun = runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status));
     const isThreadSettled = thread.settledOverride === "settled" || thread.settledAt !== null;
     if (
@@ -214,6 +216,7 @@ export function buildCoordinatorRunMetadata(input: {
     | "restartContinuationOfRunId"
     | "manualContinuationOfRunId"
     | "usageLimitContinuationOfRunId"
+    | "midTurnCompactionContinuation"
   >;
 }): CoordinatorRunMetadata {
   const { thread, runs, runId, modelSelection, command } = input;

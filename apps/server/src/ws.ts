@@ -3997,6 +3997,8 @@ export const layerWsRpc = (
           const result = yield* BuiltinPluginRuntime.invokeBuiltinPluginMethod({
             kernel: pluginKernel,
             controlPlane,
+            serverSettings,
+            keybindings,
             targetStateDir: config.stateDir,
             pluginId: input.pluginId,
             method: input.method,

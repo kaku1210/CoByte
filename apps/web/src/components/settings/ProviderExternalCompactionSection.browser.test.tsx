@@ -1,4 +1,7 @@
 import {
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
+  DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   DEFAULT_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
   DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
   DEFAULT_EXTERNAL_COMPACTION_TRIGGER_TOKENS,
@@ -126,6 +129,9 @@ describe("ProviderExternalCompactionSection", () => {
       rawToolOutputRecentTurns: DEFAULT_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
       modelSelection: null,
       summaryMaxTokens: DEFAULT_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
+      midTurnBreakContextTokens: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+      midTurnMaxToolCalls: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+      midTurnMaxAutoContinuations: DEFAULT_EXTERNAL_COMPACTION_MID_TURN_MAX_AUTO_CONTINUATIONS,
     });
 
     // Missing model warning is shown until a summarizer model is selected.
@@ -169,6 +175,26 @@ describe("ProviderExternalCompactionSection", () => {
     await userEvent.type(summaryBudgetInput, "38000");
     await userEvent.tab();
     expect(savedChanges.at(-1)?.summaryMaxTokens).toBe(38_000);
+
+    // Mid-turn context break and max tool calls accept valid numbers and clear to null.
+    const midTurnBreakInput = page.getByTestId("provider-external-compaction-midturn-break-input");
+    await userEvent.clear(midTurnBreakInput);
+    await userEvent.type(midTurnBreakInput, "105000");
+    await userEvent.tab();
+    expect(savedChanges.at(-1)?.midTurnBreakContextTokens).toBe(105_000);
+
+    await userEvent.click(page.getByTestId("provider-external-compaction-midturn-break-clear"));
+    expect(savedChanges.at(-1)?.midTurnBreakContextTokens).toBeNull();
+
+    const midTurnToolsInput = page.getByTestId("provider-external-compaction-midturn-tools-input");
+    await userEvent.clear(midTurnToolsInput);
+    await userEvent.type(midTurnToolsInput, "18");
+    await userEvent.tab();
+    expect(savedChanges.at(-1)?.midTurnMaxToolCalls).toBe(18);
+
+    await userEvent.clear(midTurnToolsInput);
+    await userEvent.tab();
+    expect(savedChanges.at(-1)?.midTurnMaxToolCalls).toBeNull();
   });
 
   it("renders a model strength picker beside the summarizer model and persists strength changes", async () => {

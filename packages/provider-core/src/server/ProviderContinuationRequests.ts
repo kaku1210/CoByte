@@ -1,4 +1,5 @@
 import {
+  type OrchestrationV2MidTurnCompactionContinuation,
   type OrchestrationV2Notification,
   MessageId,
   ProviderDriverKind,
@@ -23,6 +24,8 @@ export interface ProviderContinuationRequest {
     readonly generation: number;
     readonly messageId: MessageId;
   };
+  /** Enqueued by RunExecutionService after CoByte's mid-turn external compaction guard pauses a turn. */
+  readonly midTurnCompaction?: OrchestrationV2MidTurnCompactionContinuation;
   /** adapter_buffered (default) ingests existing CLI output; message_text delivers app-owned wake text. */
   readonly delivery?: "adapter_buffered" | "message_text";
   readonly messageId?: MessageId;

@@ -3706,6 +3706,7 @@
   "815ffddea40766e1": "Your message changed, so it wasn't sent.",
   "16aa57835b1ee840": "An approval is already being answered, so your message wasn't sent.",
   "cdfced17f0576311": "Another approval arrived, so your message wasn't sent.",
+  "000646e27e304b8b": "Open side chat",
   "89426e9b039148d7": "Voice input failed",
   "2220a0fbb5b6fa47": "Downloading model {percent}%",
   "5c05b24be2880672": "Recording",
@@ -4563,7 +4564,6 @@
   "5e7eb0f2952de1b2": "Superseded",
   "59bcb9db3f0f59ea": "Idle",
   "94124ad2133e3aed": "Unknown",
-  "000646e27e304b8b": "Open side chat",
   "56567586cbe00c86": "Open context transfer in this chat",
   "405e76cdd602bbcf": "Open subagent",
   "520c15dbd507b804": "Open parent agent in this chat",
@@ -6307,6 +6307,7 @@
   "5a27775c5739f616": "Plugins & Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots & Channels",
+  "30d9479cc9d2090e": "Git Sync",
   "cceeafb201bb183e": "Import into CoByte",
   "61f73c3690a50df6": [
     "Active revision: ",
@@ -6492,6 +6493,239 @@
   "adde67815887c451": "Import Data to CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "CoByte Import",
+  "e956772fd960fb0e": "Initialized",
+  "4668d11aa0d2bd03": "Local repository path",
+  "c412c433fd973a5f": "Git remote URL",
+  "81a94cf65021640e": "Export & Push",
+  "ed1b54f9f9a6331f": "Export & Commit",
+  "0424c0ac78792981": "Commit message",
+  "3a63d8d89f929c7a": "Optional commit message",
+  "ef5ea61e4975f951": "Target for {provider}",
+  "8020bd6636684dbc": "Map to {target} ({driver})",
+  "6244328a541e7b8f": "Create new unconfigured provider stub",
+  "3523525f5ba7d1c3": "Skip this provider",
+  "c0987c27d4c4517c": "New local provider ID for {provider}",
+  "e02c8377b2c12e5c": "Display name for {provider}",
+  "5568492e47b57061": "Portable Git Config Sync",
+  "42ffd99c716339fa": "Sync coordinator templates, model profiles, compaction policies, plugins, keybindings, and themes via Git with zero plaintext secrets.",
+  "ea1caee999904d0b": "Sync Repository",
+  "9b426c39c93edcfc": "Not initialized",
+  "e75e176a4bddded0": "Local repository path",
+  "8442520a76b08b92": "Git remote URL (optional, SSH or credential helper only)",
+  "730b5e8ba3e7d707": [
+    "Latest commit: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "889a36cbd9cc2af8": "Credentials, API keys, OAuth tokens, and runtime databases are never exported.",
+  "23868ac8bc79112c": "Save Repository",
+  "1b8a35052b763f23": "Export & Push",
+  "3af19a33e2799dec": "Preview Export",
+  "f85d1621b79ce9d3": "Push to remote",
+  "3e4f38a8832a6f3b": "Zero-secret audit passed",
+  "9cb29d5a392f013e": [
+    "Providers: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Templates:",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profiles:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins:",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Keybindings:",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Themes:",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Stripped fields:",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "7d3028191e00bf6a": [
+    "Exported ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " file(s) on branch",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") and pushed to remote."
+  ],
+  "7d863107ad216db6": [
+    "Exported ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " file(s) on branch",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") and saved locally."
+  ],
+  "0226a0ed28d98745": "Pull & Import with Provider Mapping",
+  "55b23864504cce47": "Pull from remote first",
+  "5768f25edd699d6a": "Pull & Inspect",
+  "13e63b2c5b10a351": "Import blocked by zero-secret gate",
+  "076a81cfa725c902": [
+    "Snapshot from ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Zero-secret verified",
+  "d6a9f979bb1d13fc": "Settings & Coordinator",
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Keybindings (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Themes (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Provider Mapping",
+  "d7ae02ebb1baf458": "Map each exported provider to an existing local instance, or create a disabled unconfigured stub to set up login / API keys locally after import.",
+  "ba629fe05dd5ebbe": "New local provider ID",
+  "ee21fef822c4f18b": "Display name",
+  "fc8cedd184f1cc1b": "Apply Import",
+  "42f545687a4827cb": "Portable config imported",
+  "af111bbdc7b2dd3b": [
+    "Sections: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Mapped:",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Created stubs:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Skipped:",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins updated:",
+    " ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Keybindings:",
+    " ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Themes:",
+    " ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "New provider stubs require local login or API key setup",
+  "2f15ecbca27af017": "Open Provider Settings",
   "23f5959bd4881607": "LAN direct",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -8696,7 +8930,6 @@
   "d4703b165d6e7c97": "Custom…",
   "a3ff891f04a7a07f": "Choices",
   "0eef76cf8ecee457": "Add choice",
-  "ee21fef822c4f18b": "Display name",
   "7ea2b2ddea55aa92": "Options shown in the composer",
   "b1137657751dd7f0": "Copy from…",
   "5bcce79726ce6ad8": "No custom options. The composer uses the provider's default options.",
@@ -9798,6 +10031,19 @@
   "5090c39fdb0b2bce": "Reset continuation summary budget to default",
   "4e6f278d5585bc4d": "Continuation summary budget in tokens",
   "86e30e80deefb764": "Enter a whole number between 2,000 and 120,000.",
+  "95709908b98881e7": "Mid-turn context break",
+  "c67bbfd45cb4c45d": "Pause a long single turn and compact into a fresh session once live context reaches this token count (10,000–1,000,000; default {defaultTokens}). Leave blank to disable.",
+  "e029216a1978263f": "Reset mid-turn context break to default",
+  "779aa71c498a4d88": "Mid-turn context break in tokens",
+  "38acc79861aa8e91": "Disable mid-turn context break",
+  "0b236f40b2a852aa": "Disabled",
+  "6d8f96cc13b814c5": "Enter a whole number between 10,000 and 1,000,000, or leave blank to disable.",
+  "168e7b95c4e325f0": "Mid-turn max tool calls",
+  "a1673bd77e1a5183": "Pause a single turn for external compaction after this many completed tool calls (1–500; default {defaultToolCalls}). Leave blank to disable.",
+  "21a9e532bd90396a": "Reset mid-turn max tool calls to default",
+  "3ce1ca8fbd6cb219": "Disable mid-turn tool-call limit",
+  "0296f86f9dc1a833": "calls",
+  "03cdbd0695389a77": "Enter a whole number between 1 and 500, or leave blank to disable.",
   "c749e91a6fec5cf9": "Clear {field}",
   "95e568730bdde867": "Variables",
   "134c2eb478dce8d9": "API keys, base URLs, and other per-instance CLI settings.",
@@ -10125,7 +10371,6 @@
   "e07fa9933c316dab": "Battery",
   "cd03f1a6d9d79875": "External power",
   "7918a964c1578170": "Low power mode",
-  "0b236f40b2a852aa": "Disabled",
   "6318d52001c1021f": "Idle",
   "a8b0545544a81b2d": "Active",
   "51a1d52c0e4eb89a": "Session",

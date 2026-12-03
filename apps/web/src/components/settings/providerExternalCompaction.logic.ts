@@ -1,7 +1,11 @@
 import {
+  MAX_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  MAX_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   MAX_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
   MAX_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
   MAX_EXTERNAL_COMPACTION_TRIGGER_TOKENS,
+  MIN_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  MIN_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
   MIN_EXTERNAL_COMPACTION_RAW_TOOL_RECENT_TURNS,
   MIN_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
   MIN_EXTERNAL_COMPACTION_TRIGGER_TOKENS,
@@ -45,6 +49,16 @@ export const EXTERNAL_COMPACTION_SUMMARY_BUDGET_BOUNDS: ExternalCompactionIntege
   max: MAX_EXTERNAL_COMPACTION_SUMMARY_MAX_TOKENS,
 };
 
+export const EXTERNAL_COMPACTION_MID_TURN_BREAK_BOUNDS: ExternalCompactionIntegerBounds = {
+  min: MIN_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+  max: MAX_EXTERNAL_COMPACTION_MID_TURN_BREAK_TOKENS,
+};
+
+export const EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS_BOUNDS: ExternalCompactionIntegerBounds = {
+  min: MIN_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+  max: MAX_EXTERNAL_COMPACTION_MID_TURN_MAX_TOOL_CALLS,
+};
+
 export function parseExternalCompactionInteger(
   raw: string,
   bounds: ExternalCompactionIntegerBounds,
@@ -60,6 +74,16 @@ export function parseExternalCompactionInteger(
   return { ok: true, value };
 }
 
+export function parseOptionalExternalCompactionInteger(
+  raw: string,
+  bounds: ExternalCompactionIntegerBounds,
+): { readonly ok: true; readonly value: number | null } | { readonly ok: false } {
+  if (raw.trim().length === 0) {
+    return { ok: true, value: null };
+  }
+  return parseExternalCompactionInteger(raw, bounds);
+}
+
 export function buildExternalCompactionSettingsUpdate(
   instance: Pick<ProviderInstanceConfig, "externalCompaction"> | undefined,
   patch: Partial<ProviderExternalCompactionSettings>,
@@ -72,6 +96,16 @@ export function buildExternalCompactionSettingsUpdate(
     modelSelection:
       patch.modelSelection !== undefined ? patch.modelSelection : current.modelSelection,
     summaryMaxTokens: patch.summaryMaxTokens ?? current.summaryMaxTokens,
+    midTurnBreakContextTokens:
+      patch.midTurnBreakContextTokens !== undefined
+        ? patch.midTurnBreakContextTokens
+        : current.midTurnBreakContextTokens,
+    midTurnMaxToolCalls:
+      patch.midTurnMaxToolCalls !== undefined
+        ? patch.midTurnMaxToolCalls
+        : current.midTurnMaxToolCalls,
+    midTurnMaxAutoContinuations:
+      patch.midTurnMaxAutoContinuations ?? current.midTurnMaxAutoContinuations,
   };
 }
 

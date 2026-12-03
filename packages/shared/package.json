@@ -84,6 +84,10 @@
       "types": "./src/coordinator.ts",
       "import": "./src/coordinator.ts"
     },
+    "./portableConfigSync": {
+      "types": "./src/portableConfigSync.ts",
+      "import": "./src/portableConfigSync.ts"
+    },
     "./coordinatorEvidence": {
       "types": "./src/coordinatorEvidence.ts",
       "import": "./src/coordinatorEvidence.ts"

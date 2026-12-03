@@ -15,7 +15,11 @@ import {
   WECOM_PLUGIN_ID,
 } from "./channels/BotTransportPlugins.ts";
 import type { LegacyImportCategory, LegacySourceBrand } from "@cobyte/plugin-sdk/legacyImporter";
+import type { ProviderMappingDecision } from "@cobyte/shared/portableConfigSync";
+import type * as Keybindings from "../keybindings.ts";
+import type * as ServerSettingsModule from "../serverSettings.ts";
 import { loadLegacyImporter } from "./LegacyWorkspaceImporter.ts";
+import * as PortableConfigSyncService from "./PortableConfigSyncService.ts";
 import {
   CONTROL_PLANE_PLUGIN_ID,
   type ControlPlaneActor,
@@ -71,6 +75,8 @@ export const invokeBuiltinPluginMethod = Effect.fn(
 )(function* (input: {
   readonly kernel: PluginKernel.PluginKernelService;
   readonly controlPlane?: PluginControlPlaneService | undefined;
+  readonly serverSettings?: ServerSettingsModule.ServerSettingsService["Service"] | undefined;
+  readonly keybindings?: Keybindings.Keybindings["Service"] | undefined;
   readonly targetStateDir: string;
   readonly pluginId: string;
   readonly method: string;
@@ -106,6 +112,78 @@ export const invokeBuiltinPluginMethod = Effect.fn(
     }
     if (input.method === "listApprovals") {
       return yield* input.controlPlane.approvals.listApprovals();
+    }
+    if (
+      input.method === "configSyncStatus" ||
+      input.method === "configSyncConfigure" ||
+      input.method === "configSyncPreviewExport" ||
+      input.method === "configSyncPush" ||
+      input.method === "configSyncPullInspect" ||
+      input.method === "configSyncApplyImport"
+    ) {
+      const syncDeps: PortableConfigSyncService.PortableConfigSyncDependencies = {
+        stateDir: input.controlPlane.stateDir,
+        controlPlane: input.controlPlane,
+        serverSettings: input.serverSettings,
+        keybindings: input.keybindings,
+      };
+      const mapSyncError = Effect.mapError(
+        (err: { readonly message: string }) =>
+          new PluginRpcError({
+            code: "invoke_failed",
+            pluginId: input.pluginId,
+            message: err.message,
+          }),
+      );
+      if (input.method === "configSyncStatus") {
+        return yield* PortableConfigSyncService.getPortableConfigSyncStatus(syncDeps).pipe(
+          mapSyncError,
+        );
+      }
+      if (input.method === "configSyncConfigure") {
+        return yield* PortableConfigSyncService.configurePortableConfigSync(syncDeps, {
+          repoDir: typeof body.repoDir === "string" ? body.repoDir : undefined,
+          remoteUrl: typeof body.remoteUrl === "string" ? body.remoteUrl : undefined,
+          branch: typeof body.branch === "string" ? body.branch : undefined,
+        }).pipe(mapSyncError);
+      }
+      if (input.method === "configSyncPreviewExport") {
+        return yield* PortableConfigSyncService.previewPortableConfigExport(syncDeps).pipe(
+          mapSyncError,
+        );
+      }
+      if (input.method === "configSyncPush") {
+        return yield* PortableConfigSyncService.pushPortableConfigSync(syncDeps, {
+          commitMessage: typeof body.commitMessage === "string" ? body.commitMessage : undefined,
+          pushRemote: body.pushRemote === true,
+          actor: input.hostActorId ?? "host-session",
+        }).pipe(mapSyncError);
+      }
+      if (input.method === "configSyncPullInspect") {
+        return yield* PortableConfigSyncService.pullInspectPortableConfigSync(syncDeps, {
+          pullRemote: body.pullRemote === true,
+        }).pipe(mapSyncError);
+      }
+      const sections =
+        body.sections && typeof body.sections === "object" && !Array.isArray(body.sections)
+          ? (body.sections as {
+              readonly settings?: boolean | undefined;
+              readonly plugins?: boolean | undefined;
+              readonly keybindings?: boolean | undefined;
+              readonly themes?: boolean | undefined;
+            })
+          : undefined;
+      const providerMappings =
+        body.providerMappings &&
+        typeof body.providerMappings === "object" &&
+        !Array.isArray(body.providerMappings)
+          ? (body.providerMappings as Readonly<Record<string, ProviderMappingDecision>>)
+          : undefined;
+      return yield* PortableConfigSyncService.applyPortableConfigSyncImport(syncDeps, {
+        sections,
+        providerMappings,
+        actor: input.hostActorId ?? "host-session",
+      }).pipe(mapSyncError);
     }
     if (input.method === "setEnabled") {
       if (typeof body.pluginId !== "string" || typeof body.enabled !== "boolean") {

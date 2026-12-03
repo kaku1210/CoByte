@@ -3706,6 +3706,7 @@
   "815ffddea40766e1": "Votre message a changé, il n’a donc pas été envoyé.",
   "16aa57835b1ee840": "Une réponse à une approbation est déjà en cours, votre message n’a donc pas été envoyé.",
   "cdfced17f0576311": "Une autre approbation est arrivée, votre message n’a donc pas été envoyé.",
+  "000646e27e304b8b": "Ouvrir la discussion annexe",
   "89426e9b039148d7": "Échec de la saisie vocale",
   "2220a0fbb5b6fa47": "Téléchargement du modèle {percent} %",
   "5c05b24be2880672": "Enregistrement",
@@ -4562,7 +4563,6 @@
   "5e7eb0f2952de1b2": "Remplacé",
   "59bcb9db3f0f59ea": "Inactif",
   "94124ad2133e3aed": "Inconnu",
-  "000646e27e304b8b": "Ouvrir la discussion annexe",
   "56567586cbe00c86": "Ouvrir le transfert de contexte dans cette discussion",
   "405e76cdd602bbcf": "Ouvrir le sous-agent",
   "520c15dbd507b804": "Ouvrir l’agent parent dans cette discussion",
@@ -6306,6 +6306,7 @@
   "5a27775c5739f616": "Plugins et Egress Guard",
   "a0af7b967d2cbdf5": "Context X-Ray",
   "049481830ff29618": "Bots & Canaux",
+  "30d9479cc9d2090e": "Synchro Git",
   "cceeafb201bb183e": "Importer dans CoByte",
   "61f73c3690a50df6": [
     "Révision active : ",
@@ -6489,6 +6490,222 @@
   "adde67815887c451": "Importer les données vers CoByte",
   "445e6a244097cd06": "CoByte Guard",
   "bbe7504b35cbf720": "Importation CoByte",
+  "e956772fd960fb0e": "Initialisé",
+  "4668d11aa0d2bd03": "Chemin du dépôt local",
+  "c412c433fd973a5f": "URL distante Git",
+  "81a94cf65021640e": "Exporter et pousser",
+  "ed1b54f9f9a6331f": "Exporter et commiter",
+  "0424c0ac78792981": "Message de commit",
+  "3a63d8d89f929c7a": "Message de commit facultatif",
+  "ef5ea61e4975f951": "Cible pour {provider}",
+  "8020bd6636684dbc": "Associer à {target} ({driver})",
+  "6244328a541e7b8f": "Créer un nouveau fournisseur stub non configuré",
+  "3523525f5ba7d1c3": "Ignorer ce fournisseur",
+  "c0987c27d4c4517c": "Nouvel ID local de fournisseur pour {provider}",
+  "e02c8377b2c12e5c": "Nom d'affichage pour {provider}",
+  "5568492e47b57061": "Synchronisation Git de configuration portable",
+  "42ffd99c716339fa": "Synchronisez les modèles de coordinateur, profils de modèles, règles de compactage, plugins, raccourcis et thèmes via Git sans secret en clair.",
+  "ea1caee999904d0b": "Dépôt de synchronisation",
+  "9b426c39c93edcfc": "Non initialisé",
+  "e75e176a4bddded0": "Chemin du dépôt local",
+  "8442520a76b08b92": "URL distante Git (facultative, SSH ou gestionnaire d'identifiants uniquement)",
+  "730b5e8ba3e7d707": [
+    "Dernier commit : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "889a36cbd9cc2af8": "Les identifiants, clés API, jetons OAuth et bases d'exécution ne sont jamais exportés.",
+  "23868ac8bc79112c": "Enregistrer le dépôt",
+  "1b8a35052b763f23": "Exporter et pousser",
+  "3af19a33e2799dec": "Aperçu de l'export",
+  "f85d1621b79ce9d3": "Pousser vers le dépôt distant",
+  "3e4f38a8832a6f3b": "Audit zéro secret réussi",
+  "9cb29d5a392f013e": [
+    "Fournisseurs : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Modèles : ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Profils : ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Plugins : ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Raccourcis : ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Thèmes : ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Champs retirés : ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "7d3028191e00bf6a": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " fichier(s) exporté(s) sur la branche ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") et poussé(s)."
+  ],
+  "7d863107ad216db6": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " fichier(s) exporté(s) sur la branche ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ") et enregistré(s) localement."
+  ],
+  "0226a0ed28d98745": "Tirer et importer avec correspondance des fournisseurs",
+  "55b23864504cce47": "Tirer d'abord depuis le dépôt distant",
+  "5768f25edd699d6a": "Tirer et inspecter",
+  "13e63b2c5b10a351": "Import bloqué par le contrôle zéro secret",
+  "076a81cfa725c902": [
+    "Instantané de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "ec97be95ffa5ac81": "Zéro secret vérifié",
+  "d6a9f979bb1d13fc": "Paramètres et coordinateur",
+  "0e29237fd418298c": [
+    "Plugins (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e6cba31f125c4485": [
+    "Raccourcis (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4c169b727ee0b93b": [
+    "Thèmes (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "fa300f0fbb0d0468": "Correspondance des fournisseurs",
+  "d7ae02ebb1baf458": "Associez chaque fournisseur exporté à une instance locale existante ou créez un stub désactivé à configurer localement après l'import.",
+  "ba629fe05dd5ebbe": "Nouvel ID local de fournisseur",
+  "ee21fef822c4f18b": "Nom affiché",
+  "fc8cedd184f1cc1b": "Appliquer l'import",
+  "42f545687a4827cb": "Configuration portable importée",
+  "af111bbdc7b2dd3b": [
+    "Sections : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Associés : ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " · Stubs créés : ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " · Ignorés : ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " · Plugins mis à jour : ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " · Raccourcis : ",
+    {
+      "i": 6,
+      "k": "_gt_value_6",
+      "v": "v"
+    },
+    " · Thèmes : ",
+    {
+      "i": 7,
+      "k": "_gt_value_7",
+      "v": "v"
+    }
+  ],
+  "40bbf18ef034b075": "Les nouveaux stubs nécessitent une connexion ou une clé API locale",
+  "2f15ecbca27af017": "Ouvrir les paramètres des fournisseurs",
   "23f5959bd4881607": "LAN direct",
   "ef7729138ebb7dd7": "Go cobyte-relay",
   "b539b24f7abb34e7": "Cloudflare Workers Relay",
@@ -8688,7 +8905,6 @@
   "d4703b165d6e7c97": "Personnalisé…",
   "a3ff891f04a7a07f": "Choix",
   "0eef76cf8ecee457": "Ajouter un choix",
-  "ee21fef822c4f18b": "Nom affiché",
   "7ea2b2ddea55aa92": "Options affichées dans la zone de saisie",
   "b1137657751dd7f0": "Copier depuis…",
   "5bcce79726ce6ad8": "Aucune option personnalisée. La zone de saisie utilise les options par défaut du fournisseur.",
@@ -9789,6 +10005,19 @@
   "5090c39fdb0b2bce": "Réinitialiser le budget du résumé de continuation par défaut",
   "4e6f278d5585bc4d": "Budget du résumé de continuation en jetons",
   "86e30e80deefb764": "Saisissez un nombre entier entre 2 000 et 120 000.",
+  "95709908b98881e7": "Coupure de contexte en cours de tour",
+  "c67bbfd45cb4c45d": "Mettre en pause un long tour et compacter dans une nouvelle session dès que le contexte en direct atteint ce nombre de jetons (10 000–1 000 000 ; par défaut {defaultTokens}). Laisser vide pour désactiver.",
+  "e029216a1978263f": "Réinitialiser la coupure de contexte en cours de tour",
+  "779aa71c498a4d88": "Coupure de contexte en cours de tour en jetons",
+  "38acc79861aa8e91": "Désactiver la coupure de contexte en cours de tour",
+  "0b236f40b2a852aa": "Désactivé",
+  "6d8f96cc13b814c5": "Saisissez un nombre entier entre 10 000 et 1 000 000, ou laissez vide pour désactiver.",
+  "168e7b95c4e325f0": "Appels d’outils max par tour",
+  "a1673bd77e1a5183": "Mettre un tour en pause pour compression externe après ce nombre d’appels d’outils terminés (1–500 ; par défaut {defaultToolCalls}). Laisser vide pour désactiver.",
+  "21a9e532bd90396a": "Réinitialiser le nombre max d’appels d’outils par tour",
+  "3ce1ca8fbd6cb219": "Désactiver la limite d’appels d’outils en cours de tour",
+  "0296f86f9dc1a833": "appels",
+  "03cdbd0695389a77": "Saisissez un nombre entier entre 1 et 500, ou laissez vide pour désactiver.",
   "c749e91a6fec5cf9": "Effacer {field}",
   "95e568730bdde867": "Variables",
   "134c2eb478dce8d9": "Clés d’API, URL de base et autres paramètres CLI propres à chaque instance.",
@@ -10116,7 +10345,6 @@
   "e07fa9933c316dab": "Batterie",
   "cd03f1a6d9d79875": "Alimentation externe",
   "7918a964c1578170": "Mode économie d’énergie",
-  "0b236f40b2a852aa": "Désactivé",
   "6318d52001c1021f": "Inactif",
   "a8b0545544a81b2d": "Actif",
   "51a1d52c0e4eb89a": "Session",
