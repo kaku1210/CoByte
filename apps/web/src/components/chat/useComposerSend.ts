@@ -2,10 +2,6 @@ import { msg } from "gt-react";
 import { thrownErrorMessage } from "@cobyte/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { isClearComposerCommand, parseSideChatCommand } from "@cobyte/shared/composerTrigger";
-import {
-  clearPromptSuggestionPreference,
-  readPromptSuggestionPreference,
-} from "./promptSuggestionPreferences";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
@@ -436,7 +432,6 @@ export function useComposerSend(input: ComposerSendInput) {
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
-    const suggestionPreferenceAtSend = readPromptSuggestionPreference(routeThreadKey);
     if (
       usageLimitsOffered &&
       usageLimitsKey !== null &&
@@ -717,9 +712,6 @@ export function useComposerSend(input: ComposerSendInput) {
         sendInFlightRef.current = false;
       });
       const startedOk = started._tag === "Success" && started.value;
-      if (startedOk && suggestionPreferenceAtSend) {
-        clearPromptSuggestionPreference(routeThreadKey, suggestionPreferenceAtSend);
-      }
       if (started._tag === "Failure") {
         const error = squashAtomCommandFailure(started);
         setThreadError(
@@ -1318,9 +1310,6 @@ export function useComposerSend(input: ComposerSendInput) {
           messageTextForSend,
           onRespondToApprovalStable,
         ).catch(() => false);
-        if (sent && suggestionPreferenceAtSend) {
-          clearPromptSuggestionPreference(routeThreadKey, suggestionPreferenceAtSend);
-        }
         sendInFlightRef.current = false;
         if (
           sent &&
@@ -1646,9 +1635,6 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        if (suggestionPreferenceAtSend) {
-          clearPromptSuggestionPreference(routeThreadKey, suggestionPreferenceAtSend);
-        }
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),

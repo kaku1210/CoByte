@@ -230,11 +230,7 @@ import {
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { PromptSuggestionControl } from "./PromptSuggestionControl";
-import { PromptSuggestionPreference } from "./PromptSuggestionPreference";
-import {
-  applyPromptSuggestionPreference,
-  usePromptSuggestionPreference,
-} from "./promptSuggestionPreferences";
+import { ComposerSideChatControl } from "./ComposerSideChatControl";
 import type { PromptSuggestionUnavailableReason } from "@cobyte/client-runtime/state/prompt-suggestions";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
@@ -426,6 +422,7 @@ export interface ChatComposerProps {
   onUsageLimitsCommand?: (() => void) | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
+  onOpenSideChat?: (() => void) | undefined;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
   environmentUnavailable: {
@@ -2547,12 +2544,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
 
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
-  const suggestionPreference = usePromptSuggestionPreference(
-    scopedThreadKey(routeThreadRef),
-    activeThread?.latestRun?.runId ?? null,
-  );
-  const suggestionPreferenceChanged =
-    (suggestionPreference?.text.trim() ?? "") !== (suggestionPreference?.applied ?? "");
   const promptSuggestionUnavailableReason: PromptSuggestionUnavailableReason | null =
     phase === "running" || freshSessionArmed
       ? "running"
@@ -2581,18 +2572,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       routeThreadRef,
       promptSuggestionRunId ?? null,
       promptSuggestionUnavailableReason,
-      suggestionPreference?.applied ?? "",
     );
-  const generateWithPreference =
-    regeneratePromptSuggestion === null
-      ? null
-      : () => {
-          if (suggestionPreferenceChanged) {
-            applyPromptSuggestionPreference(scopedThreadKey(routeThreadRef));
-          } else {
-            regeneratePromptSuggestion();
-          }
-        };
   // Escape dismisses the suggestion so Tab moves focus again.
   const { suggestion: nativePromptSuggestion, dismiss: dismissNativePromptSuggestion } =
     usePromptSuggestion(environmentId, activeThread, activeThreadRuns);
@@ -2601,7 +2581,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     routeThreadRef.threadId,
     promptSuggestionRunId,
-    suggestionPreference?.applied ?? "",
     promptSuggestionState.status === "ready" ? promptSuggestionState.suggestion : null,
   ]);
   const customPromptSuggestion =
@@ -2620,10 +2599,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !isComposerApprovalState &&
     !activePendingProgress &&
     !projectSelectionRequired &&
-    !showProviderUnavailable &&
-    !suggestionPreferenceChanged
-      ? (customPromptSuggestion ??
-        (suggestionPreference?.text.trim() ? null : nativePromptSuggestion))
+    !showProviderUnavailable
+      ? (customPromptSuggestion ?? nativePromptSuggestion)
       : null;
 
   const dismissPromptSuggestion = () => {
@@ -2795,17 +2772,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           />
           <PromptSuggestionControl
             state={promptSuggestionState}
-            onRegenerate={generateWithPreference}
-            preferenceChanged={suggestionPreferenceChanged}
+            onRegenerate={regeneratePromptSuggestion}
           />
-          {routeKind === "server" &&
-          (promptSuggestionState.status !== "unavailable" ||
-            promptSuggestionState.reason !== "off") ? (
-            <PromptSuggestionPreference
-              threadKey={scopedThreadKey(routeThreadRef)}
-              runId={activeThread?.latestRun?.runId ?? null}
-              value={suggestionPreference?.text ?? ""}
-              onGenerate={generateWithPreference}
+          {props.onOpenSideChat ? (
+            <ComposerSideChatControl
+              available={props.sideChatAvailable === true && canOperateThread}
+              disabledReason={props.sideChatDisabledReason}
+              onOpen={props.onOpenSideChat}
             />
           ) : null}
         </div>
