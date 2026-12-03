@@ -1,6 +1,5 @@
 import { thrownErrorMessage } from "@cobyte/client-runtime/errors";
 import { scopeProjectRef } from "@cobyte/client-runtime/environment";
-import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -181,15 +180,12 @@ export function useThreadActionMenu(input: {
         return;
       }
       if (action.startsWith("snooze:")) {
-        const preset =
-          action === "snooze:custom"
-            ? await requestCustomSnooze()
-            : pickSnoozePreset(
-                snoozePresets,
-                action.slice("snooze:".length),
-                timestampFormat,
-                threadRef.environmentId,
-              );
+        const preset = pickSnoozePreset(
+          snoozePresets,
+          action.slice("snooze:".length),
+          timestampFormat,
+          threadRef.environmentId,
+        );
         if (!preset) return;
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {

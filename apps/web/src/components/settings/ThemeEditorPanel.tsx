@@ -5,7 +5,6 @@ import {
   PlusIcon,
   XIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
   ChevronUpIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -38,7 +37,6 @@ import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { getThemeRoleLabel, ThemeColorField } from "./ThemeColorPicker";
-import { ThemeCssEditor } from "./ThemeCssEditor";
 import {
   clearThemeInspectorHover,
   clearThemeInspectorHighlights,
@@ -361,7 +359,6 @@ export function ThemeEditorPanel({
   >({ light: false, dark: false });
   const [shouldRegenerateGuidedColors, setShouldRegenerateGuidedColors] = useState(false);
   const [css, setCss] = useState("");
-  const [cssOpen, setCssOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isMinimized, setIsMinimized] = useState(false);
   const [roleQuery, setRoleQuery] = useState("");
@@ -415,7 +412,6 @@ export function ThemeEditorPanel({
       setShouldRegenerateGuidedColors(sourceTheme !== null && sourceTheme.managed !== true);
       setColorsByAppearance(nextColors);
       setCss(sourceTheme?.css ?? "");
-      setCssOpen(Boolean(sourceTheme?.css));
       setSelectedRole(null);
       setUsageCount(null);
       setIsInspecting(false);
@@ -1291,28 +1287,6 @@ export function ThemeEditorPanel({
             <div className="space-y-3">
               {renderColorsHeader()}
               {renderColorFields()}
-            </div>
-            <div className="space-y-2">
-              <Button
-                aria-expanded={cssOpen}
-                size="xs"
-                variant="ghost"
-                onClick={() => setCssOpen(!cssOpen)}
-              >
-                {cssOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                <T>Custom CSS</T>
-              </Button>
-              {cssOpen ? (
-                <>
-                  <p className="text-xs text-muted-foreground">
-                    <T>
-                      Saved with this theme and included when you export it. Web and desktop only.
-                      Rules that load remote files are ignored.
-                    </T>
-                  </p>
-                  <ThemeCssEditor value={css} onChange={setCss} />
-                </>
-              ) : null}
             </div>
           </div>
           <div className="flex items-center justify-end gap-2 border-t border-border/70 px-3 py-2">

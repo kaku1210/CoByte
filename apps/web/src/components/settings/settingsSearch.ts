@@ -496,14 +496,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sort projects sidebar manual created recent")],
   },
   {
-    id: "snooze-options",
-    title: msg("Snooze options"),
-    to: "/settings/threads",
-    searchTerms: [msg("snooze presets times later tonight tomorrow next week remind")],
-    environmentOnly: true,
-    scope: "environment-defaults",
-  },
-  {
     id: "snooze-limited-threads",
     title: msg("Snooze until limits reset"),
     to: "/settings/threads",

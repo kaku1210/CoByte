@@ -12,7 +12,6 @@ import {
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
-import { requestCustomSnooze } from "./CustomSnoozeDialog";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -2646,20 +2645,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     id: "snooze",
                     label: gt("Snooze ({count})", { count }),
                     disabled: !canOperateThreads(selectedThreads, true),
-                    children: [
-                      ...snoozePresets.map((preset) => ({
-                        id: `snooze:${preset.id}`,
-                        label: preset.label,
-                        detail: preset.whenLabel,
-                        disabled: !canOperateThreads(selectedThreads, true),
-                      })),
-                      {
-                        id: "snooze:custom",
-                        label: gt("Custom…"),
-                        separatorBefore: snoozePresets.length > 0,
-                        disabled: !canOperateThreads(selectedThreads, true),
-                      },
-                    ],
+                    children: snoozePresets.map((preset) => ({
+                      id: `snooze:${preset.id}`,
+                      label: preset.label,
+                      detail: preset.whenLabel,
+                      disabled: !canOperateThreads(selectedThreads, true),
+                    })),
                   },
                 ]
               : []),
@@ -2706,15 +2697,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
         return;
       if (clicked.value?.startsWith("snooze:")) {
-        const preset =
-          clicked.value === "snooze:custom"
-            ? await requestCustomSnooze()
-            : pickSnoozePreset(
-                snoozePresets,
-                clicked.value.slice("snooze:".length),
-                timestampFormat,
-                selectedThreads[0]!.environmentId,
-              );
+        const preset = pickSnoozePreset(
+          snoozePresets,
+          clicked.value.slice("snooze:".length),
+          timestampFormat,
+          selectedThreads[0]!.environmentId,
+        );
         if (preset) {
           const coSnoozingKeys = new Set(threadKeys);
           clearSelection();
@@ -3016,15 +3004,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )
           return;
         if (clicked.value?.startsWith("snooze:")) {
-          const preset =
-            clicked.value === "snooze:custom"
-              ? await requestCustomSnooze()
-              : pickSnoozePreset(
-                  snoozePresets,
-                  clicked.value.slice("snooze:".length),
-                  timestampFormat,
-                  thread.environmentId,
-                );
+          const preset = pickSnoozePreset(
+            snoozePresets,
+            clicked.value.slice("snooze:".length),
+            timestampFormat,
+            thread.environmentId,
+          );
           if (preset) attemptSnooze(threadRef, preset);
           return;
         }

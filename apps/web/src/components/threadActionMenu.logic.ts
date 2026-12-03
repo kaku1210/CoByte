@@ -213,18 +213,11 @@ export function buildThreadActionMenuItems(
                 label: resolve(msg("Snooze", { $context: "verb, snooze the thread" })),
                 icon: "clock",
                 disabled: !state.canSnoozeNow,
-                children: [
-                  ...state.snoozePresets.map((preset) => ({
-                    id: `snooze:${preset.id}` as const,
-                    label: preset.label,
-                    detail: preset.whenLabel,
-                  })),
-                  {
-                    id: "snooze:custom" as const,
-                    label: resolve(msg("Custom…")),
-                    separatorBefore: state.snoozePresets.length > 0,
-                  },
-                ],
+                children: state.snoozePresets.map((preset) => ({
+                  id: `snooze:${preset.id}` as const,
+                  label: preset.label,
+                  detail: preset.whenLabel,
+                })),
               },
         ]
       : []),

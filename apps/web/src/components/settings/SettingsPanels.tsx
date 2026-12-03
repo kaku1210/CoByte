@@ -72,7 +72,6 @@ import { CoordinatorRoleTemplatesSettings } from "./CoordinatorRoleTemplatesSett
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { NextPromptSuggestionSettings } from "./NextPromptSuggestionSettings";
-import { SnoozePresetsRow } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useDesktopUpdateCenter } from "../../state/desktopUpdateCenter";
 import {
@@ -541,9 +540,6 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt("Snooze until limits reset")]
-      : []),
-    ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
-      ? [gt("Snooze options")]
       : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? [gt("Word wrap")] : []),
     ...(settings.persistComposerContextStrip !==
@@ -2124,12 +2120,6 @@ export function ThreadsSettingsPanel() {
       {!isProjectScope ? <AiReviewModelBindingsSettings /> : null}
 
       {!isProjectScope ? <CoordinatorRoleTemplatesSettings /> : null}
-
-      {!isProjectScope ? (
-        <SettingsSection id="snooze" title={gt("Snooze")}>
-          <SnoozePresetsRow />
-        </SettingsSection>
-      ) : null}
 
       <SettingsSection id="usage-limits" title={gt("Usage limits")}>
         <SettingsRow

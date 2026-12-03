@@ -34,7 +34,6 @@ function recordEffect(action: string) {
   state.completed.resolve();
 }
 
-vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("../i18n/useUiLanguage", async () => {
   const { translate } = await import("@cobyte/shared/i18n/messages");
   return { useUiLanguage: () => ({ language: "en", t: translate.bind(null, "en") }) };

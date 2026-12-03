@@ -369,7 +369,7 @@ function getEnvironmentThemes(): ReadonlyArray<ThemeDefinition> {
   return appAtomRegistry.get(environmentThemeDefinitionsAtom);
 }
 
-export function isReservedThemeId(themeId: string): boolean {
+function isReservedThemeId(themeId: string): boolean {
   return RESERVED_THEME_IDS.has(themeId);
 }
 
@@ -697,25 +697,6 @@ function solveOklchLightness(
     }
   }
   return { ...base, L: direction === "lighter" ? high : low };
-}
-
-/**
- * Moves only the lightness, so a color that is too dim on `surface` keeps its
- * hue instead of collapsing to black or white.
- */
-export function readableThemeColorOn(color: string, surface: string, minContrast: number): string {
-  const parsedColor = parseThemeColor(color);
-  const parsedSurface = parseThemeColor(surface);
-  if (!parsedColor || !parsedSurface) return color;
-  const surfaceRgb = themeOklchToRgb(parsedSurface.color);
-  if (themeContrastRatio(themeOklchToRgb(parsedColor.color), surfaceRgb) >= minContrast) {
-    return color;
-  }
-  const direction = themeRelativeLuminance(surfaceRgb) < 0.179 ? "lighter" : "darker";
-  const solved = solveOklchLightness(parsedColor.color, [surfaceRgb], minContrast, direction);
-  // Return the 8-bit color the solver measured: the unrounded OKLCH can round
-  // to a neighbor just under the target once it is stored and read back.
-  return themeRgbToHexColor(themeOklchToRgb(solved));
 }
 
 /** A chip kind's per-theme contrast-solved lightness with `color`'s hue and chroma. */
@@ -1619,19 +1600,6 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
     ...(value.managed === true ? { managed: true } : {}),
     ...(value.css ? { css: value.css } : {}),
   };
-}
-
-/** A copy of `theme` under `name` and the id it derives. The collection stays behind. */
-export function renameTheme(theme: ThemeDefinition, name: string): ThemeDefinition {
-  return parseThemeFile({
-    version: THEME_FILE_VERSION,
-    name,
-    appearance: theme.appearance,
-    colors: theme.colors,
-    ...(theme.variants ? { variants: theme.variants } : {}),
-    ...(theme.managed ? { managed: true } : {}),
-    ...(theme.css ? { css: theme.css } : {}),
-  });
 }
 
 export function serializeThemeFile(theme: ThemeDefinition): string {
