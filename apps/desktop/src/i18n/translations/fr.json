@@ -10,7 +10,6 @@
   "b57c6134d74c0848": "Télécharger {version}",
   "1eeed583c2254507": "Obtenez une autre version depuis la page des versions.",
   "4cd5b64eeb26e1ee": "Ouvrir les versions",
-  "e611a70bc3e5f4a5": "La politique gérée de votre organisation a empêché CoByte de démarrer. Envoyez les détails ci-dessous à votre administrateur informatique.",
   "4663f91b8bccf372": "CoByte n’a pas pu démarrer",
   "4825d2a18a5fc093": "Copier les détails",
   "3874c9f538653a6d": "Quitter",
@@ -132,14 +131,14 @@
   "4efe084caac396d1": "Accès distant CoByte",
   "6f08248f4b471fe4": "La demande d’accès distant a échoué.",
   "771d5f124de5697a": "Suspendre l’accès distant",
+  "8515eb78efad7624": "Relais connecté",
+  "6e9a919574a2009c": "Reconnexion du relais",
+  "4476fec01c5bc3ee": "Relais déconnecté",
   "353b08f4363dbb2c": "En attente",
   "0c0f9f9e43da4044": "Live stream",
   "0fe9d4496771d4e1": "Recently active",
   "74a9647a6bff53a1": "Déconnecter l’appareil",
   "bccdf13da0357729": "Aucun appareil distant",
   "9c1b20fbc881de5d": "Configuration du bureau",
-  "1b14230874f19eb9": "Images",
-  "8515eb78efad7624": "Relais connecté",
-  "6e9a919574a2009c": "Reconnexion du relais",
-  "4476fec01c5bc3ee": "Relais déconnecté"
+  "1b14230874f19eb9": "Images"
 }
