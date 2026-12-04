@@ -145,14 +145,23 @@ export function buildCoordinatorInstructions(
           ]
       : !isLegacy
         ? [
-            `- Active strategy: \`${strategy}\`${coordinatorMode.activeRoute ? ` (current route: \`${coordinatorMode.activeRoute}\`)` : ""}. Decide the execution route directly within this turn with zero extra routing calls:`,
-            "  1. `direct`: Complete in this main session (0 subagents, 0 model switches) for single-step, strongly coupled, or small tasks where handoff cost exceeds benefit.",
+            `- Active strategy: \`${strategy}\`${
+              coordinatorMode.activeRoute &&
+              !(strategy === "auto" && coordinatorMode.activeRoute === "direct")
+                ? ` (current route: \`${coordinatorMode.activeRoute}\`)`
+                : ""
+            }. Decide the execution route up front within this turn with zero extra routing calls:`,
+            "  1. `direct`: Complete in this main session (0 subagents, 0 model switches) ONLY for genuinely small, single-step, or quick Q&A/ideation turns (e.g. <= 2-3 quick reads or tiny localized edits).",
             "  2. `model_relay`: Hand off bounded sequential stages (plan -> execute -> verify/summarize) across tiers via `cobyte_coordinator_route` (`handoff_stage` / `return_to_main`) while keeping the resident main-chat model unchanged.",
-            "  3. `background_split`: Delegate independent parallel subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
+            sceneMode === "general"
+              ? "  3. `background_split`: Delegate independent recon, analysis, drafting, or external-tool execution subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria and concise structured output budgets."
+              : "  3. `background_split`: Delegate independent parallel subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
             "  4. `split_and_relay`: Combine parallel `delegate_task` workers with stage-boundary relays for large multi-stage tasks.",
             ...(strategy === "auto"
               ? [
-                  "- Auto rule: pick the lightest route meeting acceptance criteria, write-conflict safety, and budget/quota (ample quota + short task -> `direct`; tight quota + clear stage -> `model_relay`; independent branches -> `background_split`). Direct completion is valid. Re-evaluate only on new branch, invalidated assumption/failed check, stage end, or user switch.",
+                  template.preferDelegation
+                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; delegate up front to L2/L1 whenever the task involves multi-file or cross-thread recon (> 3 reads/searches or large docs), heavy implementation/tests/builds/external execution loops, or independent branches (`background_split` / `model_relay` / `split_and_relay`). Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
+                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; pick `background_split` for multi-file/cross-thread recon (> 3 reads/searches), independent branches, or heavy execution loops, and `model_relay` for bounded sequential stages.",
                 ]
               : strategy === "model_relay"
                 ? [
@@ -166,7 +175,7 @@ export function buildCoordinatorInstructions(
                       "- Strategy preference: use `split_and_relay` (stage relays + parallel `delegate_task` workers) when multiple stages and independent branches exist; avoid unnecessary splits for tiny steps.",
                     ]),
             "- Verify referenced files/cwd before `handoff_stage`. Return early with failure evidence + open decisions if an assumption breaks instead of burning rework loops. Direct parents request missing easy evidence from the original owner before invoking independent review, and escalate cross-module conflicts to the common parent.",
-            "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; omit `target` to follow pinned tier defaults or pass an explicit target. Never use review-only connections for routine execution, and never silently substitute if a pinned tier is unavailable.",
+            "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; if `orchestrator_capabilities`, `delegate_task`, or `cobyte_coordinator_route` are deferred tools, load them first (e.g. via `ToolSearch`) before starting multi-file or multi-step work. Omit `target` to follow pinned tier defaults or pass an explicit target. Never use review-only connections for routine execution, and never silently substitute if a pinned tier is unavailable.",
             ...(coordinatorMode.reviewSettings
               ? [
                   `- Independent AI Review policies: At design sign-off=\`${coordinatorMode.reviewSettings.planReview}\`, Before feature delivery=\`${coordinatorMode.reviewSettings.deliveryReview}\`${coordinatorMode.reviewSettings.oneTimeOverride && !coordinatorMode.reviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${coordinatorMode.reviewSettings.oneTimeOverride.stage})` : ""}. Dispatch/record via \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): return obtainable missing evidence before paying for a reviewer, pass \`reviewTrigger\` and \`reviewMethod\` separately from stored policy, keep single-pass isolated/tool-less, and reuse matching 8-tuple receipts without mutating stored policies.`,

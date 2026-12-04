@@ -5493,6 +5493,7 @@ interface ActiveClaudeTurnContext {
     {
       readonly messageId: MessageId;
       readonly text: string;
+      readonly requireReadConfirmation: boolean;
       readonly liveQuery: ClaudeLiveQueryContext;
       readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
@@ -9876,12 +9877,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
           // with a notice below. A steer whose process exited stays pending: nothing can read it now,
-          // so the orchestrator sends it as the next turn.
+          // so the orchestrator sends it as the next turn. Server-originated steers (delegated task
+          // completion wakes) require explicit read confirmation and stay pending if unconfirmed.
           const droppedSteers = [...input.context.pendingSteers];
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
-          for (const [, { messageId, liveQuery }] of droppedSteers) {
+          for (const [, { messageId, liveQuery, requireReadConfirmation }] of droppedSteers) {
             if (input.status !== "interrupted" && liveQuery !== currentQuery) continue;
+            if (input.status === "completed" && requireReadConfirmation) continue;
             yield* emitSteerStatus(
               input.context,
               messageId,
@@ -14708,6 +14711,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             currentTurn.pendingSteers.set(steerUuid, {
               messageId,
               text: turnInput.message.text,
+              requireReadConfirmation:
+                turnInput.message.createdBy === "agent" &&
+                turnInput.message.creationSource === "server",
               liveQuery: existing,
               pdfReservation,
               appContextOffered,

@@ -1637,3 +1637,286 @@ it.effect("wakes the agent when Claude empties its roster before stopping awaite
 it.effect("records but does not wake for an unawaited shell lost when Claude's process exits", () =>
   exitWhileIdle({ awaited: false, signal: "SIGKILL" }),
 );
+
+it.effect.each([
+  "ends without echoing the wake",
+  "cancels the steered wake",
+  "already acknowledged the task before ending",
+] as const)("handles an unconfirmed steered delegated completion when Claude %s", (scenario) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("claude-unread-delegated-wake");
+    const sdkMessages = yield* Queue.unbounded<SDKMessage>();
+    const offers: SDKUserMessage[] = [];
+    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+      instanceId: modelSelection.instanceId,
+      settings,
+      environment: {},
+      attachmentsDir: cwd,
+      fileSystem: yield* FileSystem.FileSystem,
+      path: yield* Path.Path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      queryRunner: {
+        allocateSessionId: Effect.succeed(sessionId),
+        open: () =>
+          Effect.succeed({
+            messages: Stream.fromQueue(sdkMessages),
+            offer: (message) => Effect.sync(() => void offers.push(message)),
+            setModel: () => Effect.void,
+            applyFlagSettings: () => Effect.void,
+            setPermissionMode: () => Effect.void,
+            renameSession: () => Effect.void,
+            backgroundTasks: () => Effect.succeed(false),
+            mcpServerStatus: Effect.succeed([]),
+            readMcpResource: () => Effect.die("unexpected MCP resource read"),
+            callMcpTool: () => Effect.die("unexpected MCP tool call"),
+            mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+            mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+            reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+            listPermissionRules: Effect.die("unexpected permission rules read"),
+            stopTask: () => Effect.void,
+            interrupt: Effect.void,
+            close: Effect.void,
+          }),
+        forkSession: () => Effect.die("unused"),
+        subagentLaunchToolUseId: () => Effect.succeed(null),
+        subagentModel: () => Effect.succeed(null),
+        assertComplete: Effect.void,
+      },
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:unread-delegated-wake");
+      const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("project:unread-delegated-wake"),
+        title: "Unread delegated wake",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const firstRunning = yield* watch(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("first"),
+        threadId,
+        messageId: MessageId.make("first"),
+        text: "Draft storyboard while L2 inspects the pipeline.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(firstRunning);
+      const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      if (parent.rootNodeId === null) return yield* Effect.die("parent has no root node");
+      const taskId = NodeId.make("completed-child");
+      const messageId = MessageId.make("delegated-wake-notice");
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("cohort"),
+            type: "run.updated",
+            threadId,
+            runId: parent.id,
+            occurredAt: now,
+            payload: {
+              ...parent,
+              delegatedCompletion: {
+                disposition: "open",
+                nextGeneration: 2,
+                delivery: { generation: 1, messageId, taskIds: [taskId] },
+              },
+            },
+          },
+          {
+            id: EventId.make("child"),
+            type: "subagent.updated",
+            threadId,
+            runId: parent.id,
+            nodeId: taskId,
+            occurredAt: now,
+            payload: {
+              id: taskId,
+              threadId,
+              runId: parent.id,
+              parentNodeId: parent.rootNodeId,
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Inspect pipeline schema",
+              title: "Pipeline recon",
+              model: null,
+              completionWake: "always",
+              completionDelivery: { state: "claimed", observedByRunId: null },
+              status: "completed",
+              result: "schema verified",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      const pendingNotice = yield* watch(
+        (event) =>
+          event.type === "turn-item.updated" &&
+          event.payload.type === "notification" &&
+          event.payload.status === "pending",
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("completion"),
+        threadId,
+        messageId,
+        text: "Child completed",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: [taskId] },
+      });
+      yield* worker.drain();
+      yield* Fiber.join(pendingNotice);
+      assert.lengthOf(offers, 2);
+      assert.equal(offers[1]?.priority, "next");
+      // Must remain claimed (not prematurely delivered) while Claude has not confirmed reading it.
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).subagents[0]?.completionDelivery?.state,
+        "claimed",
+      );
+
+      if (scenario === "already acknowledged the task before ending") {
+        yield* orchestrator.dispatch({
+          type: "delegated_task.completion-delivery.acknowledge",
+          commandId: CommandId.make("ack"),
+          parentThreadId: threadId,
+          taskId,
+          observedByRunId: parent.id,
+        });
+      }
+
+      const firstEnded = yield* watch(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === parent.id &&
+          event.payload.status === "completed",
+      );
+      const noticeSettled =
+        scenario === "already acknowledged the task before ending"
+          ? yield* watch(
+              (event) =>
+                event.type === "turn-item.updated" &&
+                event.payload.type === "notification" &&
+                event.payload.status === "completed",
+            )
+          : null;
+      const followUpStarting =
+        scenario === "already acknowledged the task before ending"
+          ? null
+          : yield* watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id !== parent.id &&
+                event.payload.userMessageId === messageId &&
+                event.payload.status === "starting",
+            );
+      if (scenario === "cancels the steered wake") {
+        yield* Queue.offer(
+          sdkMessages,
+          frame({ ...result("first-done", false), user_message_uuid: offers[0]!.uuid }),
+        );
+        yield* Queue.offer(
+          sdkMessages,
+          frame({
+            type: "command_lifecycle",
+            command_uuid: offers[1]!.uuid,
+            state: "cancelled",
+            uuid: "cancelled-wake",
+            session_id: sessionId,
+          }),
+        );
+      } else {
+        // Result carries no user_message_uuid echo (e.g. non-echoing Claude CLI / proxy).
+        yield* Queue.offer(sdkMessages, result("first-done", false));
+      }
+      yield* Fiber.join(firstEnded);
+      yield* worker.drain();
+
+      if (followUpStarting === null) {
+        if (noticeSettled !== null) yield* Fiber.join(noticeSettled);
+        yield* worker.drain();
+        const settled = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(settled.runs, 1);
+        assert.equal(settled.subagents[0]?.completionDelivery?.state, "acknowledged");
+        assert.equal(
+          settled.turnItems.find((item) => item.type === "notification")?.status,
+          "completed",
+        );
+        return;
+      }
+
+      yield* Fiber.join(followUpStarting);
+      yield* worker.drain();
+      assert.lengthOf(offers, 3);
+      assert.equal(offers[2]?.priority, undefined);
+      assert.include(JSON.stringify(offers[2]?.message.content), String(taskId));
+
+      const followUpRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.id !== parent.id,
+      )!;
+      const followUpEnded = yield* watch(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === followUpRun.id &&
+          event.payload.status === "completed",
+      );
+      yield* Queue.offer(sdkMessages, result("follow-up-done", false));
+      yield* Fiber.join(followUpEnded);
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(after.runs, 2);
+      assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "claude-unread-delegated-wake" },
+          ProviderAdapterRegistry.layerSingle(adapter),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  ),
+);
