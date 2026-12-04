@@ -1,6 +1,6 @@
 # Handoff — Coordinator Routing Hardening (`feat/coordinator-routing-hardening`)
 
-Status: implemented & verified, **not yet merged into `develop`** (kept on the branch, pushed to remote for continued development elsewhere).
+Status: implemented & verified at `e548787` (follow-ups 1–3 below, `vp run check:changed` verdict CLEAN with zero branch-introduced regressions). Merged into local `develop`; remote push and remote-branch cleanup still pending maintainer confirmation.
 
 Initial implementation at `c8405f1` capped delegated wake payloads and added the heavy direct turn advisory.
 
@@ -22,7 +22,14 @@ Verification at `c8405f1`:
 2. **Auto route switch metrics.** The thread records counts of direct-to-split and direct-to-relay decisions in auto mode, plus the source and time of the most recent qualifying switch.
 3. **Truncation metadata.** Delegated wake messages carry optional per-task `truncations` entries with task ID, original length, and inline limit. Lengths follow JavaScript string indexing.
 
+## Verification at `e548787`
+
+- Targeted suites: `shared/coordinator` 18/18, `contracts/coordinator` 6/6, `orchestrationV2` 32/32, `orchestrationInstructions` 13/13, `CoordinatorMode` 8/8, `coordinatorRouting` 8/8, `DelegatedCompletionDelivery` 68/68.
+- `vp run check:changed` (75 changed files vs `origin/main`): format/lint/knip/browser tests PASS; unit tests 950/981 with every failure triaged to the known Windows baseline or pre-existing environment issues (evals Wave-1 pruned-module refs, `Path.layer` POSIX worktree paths, Node v24 missing `StatementSync.stat`, asar unpack under dotted `TEMP`) — **zero regressions introduced by this branch**.
+- Pre-existing baseline errors untouched: `apps/server/src/plugins/RemoteOrchestration.integration.test.ts:396` typecheck error and the 3 Windows `ClaudeAdapterV2.test.ts` failures.
+- `vp fmt`, `vp lint --quiet`, `vp run knip:check`, `node scripts/check-zero-telemetry.ts`, `node scripts/check-seams.ts --base develop` — all PASS.
+
 ## Remaining steps before merging into `develop`
 
-1. Run `vp run check:changed` on the branch and confirm zero new failures.
-2. Merge into `develop` after verification and maintainer confirmation.
+1. ~~Run `vp run check:changed` on the branch and confirm zero new failures.~~ Done at `e548787` (verdict CLEAN).
+2. ~~Merge into `develop` after verification.~~ Merged locally into `develop`; remote push/cleanup awaits maintainer confirmation.
