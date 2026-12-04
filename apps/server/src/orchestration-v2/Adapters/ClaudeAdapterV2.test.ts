@@ -9023,6 +9023,260 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "does not duplicate a streamed text block onto an earlier skipped whitespace text block",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-text-whitespace-skip"),
+            text: "Inspect the local config.",
+            attachments: [],
+          }),
+        );
+        const stream = (event: Record<string, unknown>) =>
+          claudeSdkFrame({
+            type: "stream_event",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            event,
+          });
+        yield* harness.offerAndWait(
+          stream({ type: "message_start", message: { id: "msg-ws-skip" } }),
+        );
+        // Block 0: thinking
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "thinking", thinking: "" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: "ws-skip-thinking-0",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            message: {
+              id: "msg-ws-skip",
+              model: "claude-fable-5-2",
+              content: [{ type: "thinking", thinking: "", signature: "" }],
+            },
+          }),
+        );
+        yield* harness.offerAndWait(stream({ type: "content_block_stop", index: 0 }));
+        // Block 1: whitespace-only text block (SDK emits no assistant snapshot for it)
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "text", text: "" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "text_delta", text: "\n\n" },
+          }),
+        );
+        yield* harness.offerAndWait(stream({ type: "content_block_stop", index: 1 }));
+        // Block 2: second thinking block
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_start",
+            index: 2,
+            content_block: { type: "thinking", thinking: "" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: "ws-skip-thinking-1",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            message: {
+              id: "msg-ws-skip",
+              model: "claude-fable-5-2",
+              content: [{ type: "thinking", thinking: "", signature: "" }],
+            },
+          }),
+        );
+        yield* harness.offerAndWait(stream({ type: "content_block_stop", index: 2 }));
+        // Block 3: real text block whose snapshot arrives before content_block_stop
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_start",
+            index: 3,
+            content_block: { type: "text", text: "" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_delta",
+            index: 3,
+            delta: { type: "text_delta", text: "\n\nInspecting local config first.\n\n" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: "ws-skip-text-snapshot",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            message: {
+              id: "msg-ws-skip",
+              model: "claude-fable-5-2",
+              content: [{ type: "text", text: "\n\nInspecting local config first.\n\n" }],
+            },
+          }),
+        );
+        yield* harness.offerAndWait(stream({ type: "content_block_stop", index: 3 }));
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({ uuid: "ws-skip-result", result: "" }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+
+        const latestByNativeId = new Map<string, string>();
+        for (const event of harness.events) {
+          if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message") {
+            const nativeId = event.turnItem.nativeItemRef?.nativeId;
+            if (typeof nativeId === "string") {
+              latestByNativeId.set(nativeId, event.turnItem.text ?? "");
+            }
+          }
+        }
+        assert.equal(latestByNativeId.get("msg-ws-skip:text:0"), "\n\n");
+        assert.equal(
+          latestByNativeId.get("msg-ws-skip:text:1"),
+          "\n\nInspecting local config first.\n\n",
+        );
+        assert.equal(latestByNativeId.has("ws-skip-text-snapshot"), false);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("aligns multiple post-stop text snapshots past skipped whitespace text blocks", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-text-multi-whitespace-skip"),
+          text: "Reply in two blocks.",
+          attachments: [],
+        }),
+      );
+      const stream = (event: Record<string, unknown>) =>
+        claudeSdkFrame({
+          type: "stream_event",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          event,
+        });
+      yield* harness.offerAndWait(
+        stream({ type: "message_start", message: { id: "msg-ws-multi" } }),
+      );
+      const blocks = [
+        { index: 0, text: "\n\n" },
+        { index: 1, text: "First reply." },
+        { index: 2, text: "\n" },
+        { index: 3, text: "Second reply." },
+      ];
+      for (const block of blocks) {
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_start",
+            index: block.index,
+            content_block: { type: "text", text: "" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          stream({
+            type: "content_block_delta",
+            index: block.index,
+            delta: { type: "text_delta", text: block.text },
+          }),
+        );
+        yield* harness.offerAndWait(stream({ type: "content_block_stop", index: block.index }));
+      }
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "ws-multi-snapshot-1",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "msg-ws-multi",
+            model: "claude-fable-5-2",
+            content: [{ type: "text", text: "First reply." }],
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "ws-multi-snapshot-2",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "msg-ws-multi",
+            model: "claude-fable-5-2",
+            content: [{ type: "text", text: "Second reply." }],
+          },
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "ws-multi-result", result: "" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+
+      const latestByNativeId = new Map<string, string>();
+      for (const event of harness.events) {
+        if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message") {
+          const nativeId = event.turnItem.nativeItemRef?.nativeId;
+          if (typeof nativeId === "string") {
+            latestByNativeId.set(nativeId, event.turnItem.text ?? "");
+          }
+        }
+      }
+      assert.equal(latestByNativeId.get("msg-ws-multi:text:0"), "\n\n");
+      assert.equal(latestByNativeId.get("msg-ws-multi:text:1"), "First reply.");
+      assert.equal(latestByNativeId.get("msg-ws-multi:text:2"), "\n");
+      assert.equal(latestByNativeId.get("msg-ws-multi:text:3"), "Second reply.");
+      assert.equal(latestByNativeId.has("ws-multi-snapshot-1"), false);
+      assert.equal(latestByNativeId.has("ws-multi-snapshot-2"), false);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #15892 non-execution metadata is carried through, not guessed from result text
   it.effect.each(["cancelled", "interrupted", "denied", "permission_denied", undefined])(
     "preserves native tool non-execution metadata %s without inferring a denial from text",
