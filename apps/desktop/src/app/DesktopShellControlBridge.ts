@@ -1,8 +1,11 @@
 import {
+  ClientSettingsSchema,
+  DEFAULT_CLIENT_SETTINGS,
   DESKTOP_SHELL_BRIDGE_REQUEST_FILE,
   DESKTOP_SHELL_BRIDGE_STATUS_FILE,
   DesktopShellBridgeRequest,
   DesktopShellBridgeStatus,
+  type ClientSettingsPatch,
   type DesktopShellBridgeLastResult,
   type DesktopShellSettingsPatch,
 } from "@cobyte/contracts";
@@ -19,8 +22,11 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { applyLanguage } from "../i18n/messages.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
+import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -47,6 +53,13 @@ function hasAnyPatchKey(patch: DesktopShellSettingsPatch | undefined): boolean {
   );
 }
 
+const decodeClientSettings = Schema.decodeUnknownEffect(ClientSettingsSchema);
+
+function hasAnyClientSettingsPatchKey(patch: ClientSettingsPatch | undefined): boolean {
+  if (!patch) return false;
+  return Object.values(patch).some((value) => value !== undefined);
+}
+
 /**
  * Exposes live Electron desktop shell settings to the local CoByte server and executes
  * approved local main-session configuration or relaunch requests via atomic files in `stateDir`.
@@ -59,6 +72,10 @@ export const start = Effect.fn("desktop.shellControlBridge.start")(function* (
   const path = yield* Path.Path;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
+  const maybeClientSettings = yield* Effect.serviceOption(
+    DesktopClientSettings.DesktopClientSettings,
+  );
+  const maybeSnapShot = yield* Effect.serviceOption(DesktopSnapShot.DesktopSnapShot);
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
   const wslBackend = yield* DesktopWslBackend.DesktopWslBackend;
@@ -70,8 +87,19 @@ export const start = Effect.fn("desktop.shellControlBridge.start")(function* (
   const actionGate = yield* Semaphore.make(1);
   const processedRequestIds = new Set<string>();
 
+  const readEffectiveClientSettings = Effect.fn(
+    "desktop.shellControlBridge.readEffectiveClientSettings",
+  )(function* () {
+    if (Option.isNone(maybeClientSettings)) return undefined;
+    const stored = yield* maybeClientSettings.value.get.pipe(
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    return Option.getOrElse(stored, () => DEFAULT_CLIENT_SETTINGS);
+  });
+
   const writeStatus = Effect.fn("desktop.shellControlBridge.writeStatus")(function* () {
     const current = yield* appSettings.get;
+    const currentClientSettings = yield* readEffectiveClientSettings();
     const lastResult = yield* Ref.get(lastResultRef);
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const payload = yield* encodeBridgeStatus({
@@ -91,6 +119,7 @@ export const start = Effect.fn("desktop.shellControlBridge.start")(function* (
         wslOnly: Boolean(current.wslOnly),
         localEnvironmentEnabled: current.localEnvironmentEnabled ?? true,
       },
+      ...(currentClientSettings !== undefined ? { clientSettings: currentClientSettings } : {}),
       lastResult,
       updatedAt: nowIso,
     });
@@ -246,6 +275,19 @@ export const start = Effect.fn("desktop.shellControlBridge.start")(function* (
       return;
     }
 
+    if (
+      request.action === "patch_client_settings" &&
+      !hasAnyClientSettingsPatchKey(request.clientSettingsPatch)
+    ) {
+      yield* recordResult({
+        requestId: request.requestId,
+        status: "rejected",
+        message: "No desktop client settings were provided.",
+        updatedAt: nowIso,
+      });
+      return;
+    }
+
     yield* Effect.forkIn(
       actionGate.withPermits(1)(
         Effect.gen(function* () {
@@ -257,6 +299,41 @@ export const start = Effect.fn("desktop.shellControlBridge.start")(function* (
               updatedAt: DateTime.formatIso(yield* DateTime.now),
             });
             yield* lifecycle.relaunch("ai-approved-relaunch");
+            return;
+          }
+          if (request.action === "patch_client_settings" && request.clientSettingsPatch) {
+            if (Option.isNone(maybeClientSettings)) {
+              yield* recordResult({
+                requestId: request.requestId,
+                status: "error",
+                message: "DesktopClientSettings service is unavailable.",
+                updatedAt: DateTime.formatIso(yield* DateTime.now),
+              });
+              return;
+            }
+            const current = (yield* readEffectiveClientSettings()) ?? DEFAULT_CLIENT_SETTINGS;
+            const mergedRaw: Record<string, unknown> = { ...current };
+            const appliedKeys: Array<string> = [];
+            for (const [key, value] of Object.entries(request.clientSettingsPatch)) {
+              if (value !== undefined) {
+                mergedRaw[key] = value;
+                appliedKeys.push(key);
+              }
+            }
+            const next = yield* decodeClientSettings(mergedRaw);
+            yield* maybeClientSettings.value.set(next);
+            if (Option.isSome(maybeSnapShot)) {
+              yield* maybeSnapShot.value.configure(next).pipe(Effect.ignore);
+            }
+            if (request.clientSettingsPatch.language !== undefined) {
+              yield* applyLanguage(next.language).pipe(Effect.ignore);
+            }
+            yield* recordResult({
+              requestId: request.requestId,
+              status: "applied",
+              message: `Applied desktop client settings (${appliedKeys.join(", ")}).`,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+            });
             return;
           }
           if (request.patch) {

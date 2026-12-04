@@ -283,6 +283,26 @@ async function refreshThread(history = false) {
     messages: Array.from(byId.values()),
     cards: history ? thread.cards : (data.cards ?? thread.cards),
     historyCursor: (data.delta ? thread.historyCursor : data.historyCursor) ?? null,
+    ...(data.model !== undefined
+      ? { model: data.model }
+      : thread.model !== undefined
+        ? { model: thread.model }
+        : {}),
+    ...(data.coordinator !== undefined
+      ? { coordinator: data.coordinator }
+      : thread.coordinator !== undefined
+        ? { coordinator: thread.coordinator }
+        : {}),
+    ...(data.runtimeMode !== undefined
+      ? { runtimeMode: data.runtimeMode }
+      : thread.runtimeMode !== undefined
+        ? { runtimeMode: thread.runtimeMode }
+        : {}),
+    ...(data.interactionMode !== undefined
+      ? { interactionMode: data.interactionMode }
+      : thread.interactionMode !== undefined
+        ? { interactionMode: thread.interactionMode }
+        : {}),
   };
   // Keep the latest 1000 text messages in the incremental cache while preserving server cursors on screen.
   if (thread.messages.length <= 1000) await cacheValue("thread:" + id, thread);
@@ -298,18 +318,28 @@ async function refresh() {
   if (!visible || !paired) return;
   await flush();
   try {
-    const head = await rpc<{ seq: number }>("hb", {});
+    const head = await rpc<{ seq: number; av?: number }>("hb", {});
     consecutiveFailures = 0;
-    if (head.seq !== shell.seq || shell === emptyShell) {
+    const approvalChanged = (head.av ?? 0) !== (shell.approvalVersion ?? 0);
+    if (head.seq !== shell.seq || approvalChanged || shell === emptyShell) {
       const result = await rpc<
         Shell & { unchanged?: boolean; delta?: boolean; removedThreadIds?: string[] }
-      >("sync.shell", shell === emptyShell ? {} : { afterSequence: shell.seq });
+      >(
+        "sync.shell",
+        shell === emptyShell || approvalChanged
+          ? {}
+          : { afterSequence: shell.seq, afterApprovalVersion: shell.approvalVersion ?? 0 },
+      );
       if (!result.unchanged) {
         if (result.delta) {
           const rows = new Map(shell.threads.map((row) => [row.id, row]));
           for (const row of result.threads) rows.set(row.id, row);
           for (const id of result.removedThreadIds ?? []) rows.delete(id);
-          shell = { ...result, threads: Array.from(rows.values()) };
+          shell = {
+            ...shell,
+            ...result,
+            threads: Array.from(rows.values()),
+          };
         } else shell = result;
         post({ type: "shell", value: shell });
         await cacheValue("shell", shell);
@@ -727,7 +757,7 @@ async function handle(action: Action) {
         type: "outbox.enqueued",
         commandId,
         hostId: connection.hostId,
-        threadId: action.command.args.threadId,
+        threadId: action.command.args.threadId ?? "",
       });
       post({ type: "outbox", items: outbox.map((entry) => ({ ...entry })) });
       status();

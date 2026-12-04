@@ -4,6 +4,7 @@ import { RemoteGateway } from "@cobyte/plugin-remote-gateway";
 import { beginPair, openReply, sealRequest } from "@cobyte/surface-bridge/remote";
 import {
   CommandId,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   EventId,
   MessageId,
   NodeId,
@@ -320,5 +321,189 @@ it.effect(
           ["command", "pending"],
         ]),
       );
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "exposes model and coordinator tier status, supports one-click coordinator disable, and resolves host approvals atomically across remote surfaces",
+  () =>
+    Effect.gen(function* () {
+      const { threadId, orchestrator } = yield* createThread("thread:remote-status-and-approvals");
+      yield* orchestrator.dispatch({
+        type: "thread.coordinator-mode.set",
+        commandId: CommandId.make("pc:enable-collab"),
+        threadId,
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          source: "user_menu",
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        },
+      });
+
+      let pendingApprovals: Array<{
+        requestId: string;
+        kind: "host-settings-patch";
+        pluginId: string;
+        riskLevel: "high";
+        reasons: ReadonlyArray<string>;
+        summary: string;
+        diffPreview: { before: unknown; after: unknown };
+        requestedBy: { kind: "main-thread"; threadId: string };
+        expectedMtimeMs: number;
+        mutation: { kind: "host-settings-patch"; patch: Readonly<Record<string, unknown>> };
+        status: "pending" | "approved" | "rejected" | "expired";
+        createdAt: string;
+        createdAtMs: number;
+        expiresAt: string;
+        expiresAtMs: number;
+      }> = [
+        {
+          requestId: "req-host-1",
+          kind: "host-settings-patch",
+          pluginId: "host.settings",
+          riskLevel: "high",
+          reasons: ["high-risk-setting:defaultModelSelection"],
+          summary: "Update default model on PC",
+          diffPreview: {
+            before: { defaultModelSelection: null },
+            after: { defaultModelSelection: { instanceId: "fableai", model: "claude-opus" } },
+          },
+          requestedBy: { kind: "main-thread", threadId: "linked:a:thread-1" },
+          expectedMtimeMs: 0,
+          mutation: { kind: "host-settings-patch", patch: {} },
+          status: "pending",
+          createdAt: "2026-12-04T00:00:00.000Z",
+          createdAtMs: 1,
+          expiresAt: "2026-12-04T00:10:00.000Z",
+          expiresAtMs: 600_001,
+        },
+      ];
+
+      const resolvedActors: Array<string> = [];
+      const mockControlPlane = {
+        approvals: {
+          listApprovals: () => Effect.succeed(pendingApprovals),
+        },
+        resolveApproval: (input: {
+          readonly requestId: string;
+          readonly decision: "approve" | "reject";
+          readonly actor: { readonly kind: string; readonly actorId?: string };
+        }) =>
+          Effect.suspend(() => {
+            const target = pendingApprovals.find((item) => item.requestId === input.requestId);
+            if (!target || target.status !== "pending") {
+              return Effect.fail(new Error("Approval already resolved"));
+            }
+            target.status = input.decision === "approve" ? "approved" : "rejected";
+            resolvedActors.push(input.actor.actorId ?? input.actor.kind);
+            return Effect.succeed({ request: target });
+          }),
+      } as unknown as Parameters<typeof makeRemoteOrchestration>[5] extends {
+        readonly controlPlane?: infer C;
+      }
+        ? NonNullable<C>
+        : never;
+
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        yield* ProjectStore.ProjectStoreV2,
+        "unused-attachments",
+        undefined,
+        {
+          controlPlane: mockControlPlane,
+          getProviders: async () => [
+            {
+              instanceId,
+              provider: "codex",
+              displayName: "FableAI",
+              enabled: true,
+              status: "ready",
+              models: [],
+              supportsMultipleInstances: true,
+            } as unknown as import("@cobyte/contracts").ServerProvider,
+          ],
+        },
+      );
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+      const pairSurface = async () => {
+        const { hello, session, sas } = await beginPair(await gateway.invite());
+        await gateway.handle(hello);
+        await gateway.confirm(session.deviceId, sas);
+        const send = async (op: string, params: Record<string, unknown> = {}) => {
+          const wire = await sealRequest(session, op, { threadId, ...params });
+          return openReply(session, wire, await gateway.handle(wire));
+        };
+        await send("pair.confirm", { sas });
+        return send;
+      };
+      const ios = yield* Effect.promise(pairSurface);
+      const desktopA = yield* Effect.promise(pairSurface);
+
+      // 1. Heartbeat signals pending approval version and sync.shell exposes model + coordinator + hostApprovals.
+      const hb = (yield* Effect.promise(() => ios("hb"))) as {
+        seq: number;
+        av?: number;
+      };
+      expect(hb.av).toBeGreaterThan(0);
+
+      const shell = (yield* Effect.promise(() => ios("sync.shell"))) as {
+        threads: Array<{
+          id: string;
+          model?: { providerLabel: string; model: string };
+          coordinator?: { enabled: boolean; strategy: string };
+        }>;
+        hostApprovals?: Array<{ requestId: string; status: string }>;
+      };
+      const row = shell.threads.find((t) => t.id === threadId);
+      expect(row?.model?.providerLabel).toBe("FableAI");
+      expect(row?.coordinator?.enabled).toBe(true);
+      expect(row?.coordinator?.strategy).toBe("auto");
+      expect(shell.hostApprovals).toHaveLength(1);
+      expect(shell.hostApprovals?.[0]?.requestId).toBe("req-host-1");
+
+      // 2. One-click disable collaboration from iOS turns off coordinator mode immediately.
+      yield* Effect.promise(() =>
+        ios("thread.coordinator.set", {
+          commandId: "44444444-4444-4444-8444-444444444444",
+          enabled: false,
+        }),
+      );
+      const threadAfter = (yield* Effect.promise(() => desktopA("sync.thread"))) as {
+        model?: { providerLabel: string };
+        coordinator?: { enabled: boolean; strategy: string };
+      };
+      expect(threadAfter.model?.providerLabel).toBe("FableAI");
+      expect(threadAfter.coordinator?.enabled).toBe(false);
+      expect(threadAfter.coordinator?.strategy).toBe("off");
+
+      // 3. Resolving host approval from iOS succeeds once; second resolution from desktopA is rejected.
+      const resolved = (yield* Effect.promise(() =>
+        ios("host.approval.respond", {
+          commandId: "55555555-5555-4555-8555-555555555555",
+          requestId: "req-host-1",
+          decision: "approve",
+        }),
+      )) as { status: string };
+      expect(resolved.status).toBe("approved");
+      expect(resolvedActors).toHaveLength(1);
+      yield* Effect.promise(() =>
+        expect(
+          desktopA("host.approval.respond", {
+            commandId: "66666666-6666-4666-8666-666666666666",
+            requestId: "req-host-1",
+            decision: "approve",
+          }),
+        ).rejects.toThrow(),
+      );
+
+      // Heartbeat no longer carries `av` once all pending approvals are resolved.
+      const hbAfter = (yield* Effect.promise(() => desktopA("hb"))) as {
+        seq: number;
+        av?: number;
+      };
+      expect(hbAfter.av).toBeUndefined();
     }).pipe(Effect.provide(layer)),
 );

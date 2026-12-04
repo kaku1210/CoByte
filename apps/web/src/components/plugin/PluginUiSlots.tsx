@@ -15,35 +15,44 @@ import {
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
-import { T, useGT } from "gt-react";
+import { msg, T, useGT } from "gt-react";
 import {
   BotIcon,
+  CheckIcon,
   DownloadIcon,
   FileJsonIcon,
   PuzzleIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { syncClientSettingsFromControlPlane } from "../../hooks/useSettings";
+import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { useEnvironments } from "../../state/environments";
 import { environmentSummaries } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
 import { CoByteControlCenterModal } from "./CoByteControlCenterModal";
 import { PluginNodeRenderer } from "./PluginNodeRenderer";
 import {
   clearActivePluginDockPanel,
   clearEnvironmentPendingApprovals,
+  clearRelayPendingApprovalsForConnection,
   clearUiNotification,
+  dismissLatestPendingApproval,
   handleControlPlaneStreamPayload,
   openCoByteModal,
   registerUiNavigateHandler,
   setPendingApprovalCount,
   setPendingDecisionGateCount,
+  setRelayPendingApprovalsForConnection,
   usePluginSlotState,
 } from "./PluginSlotStore";
 import {
@@ -59,6 +68,35 @@ type SubscribePluginEventsFn = (
 
 const subscribePluginEvents = subscribe as unknown as SubscribePluginEventsFn;
 
+const toastedApprovalIds = new Set<string>();
+
+function notifyApprovalPopup(input: {
+  readonly requestId: string;
+  readonly hostLabel: string;
+  readonly summary: string;
+  readonly onReview?: () => void;
+}) {
+  if (toastedApprovalIds.has(input.requestId)) return;
+  toastedApprovalIds.add(input.requestId);
+  if (toastedApprovalIds.size > 128) {
+    const oldest = toastedApprovalIds.values().next().value;
+    if (oldest !== undefined) toastedApprovalIds.delete(oldest);
+  }
+  toastManager.add({
+    type: "warning",
+    title: m(msg("{host} · Approval required", { host: input.hostLabel })),
+    description: input.summary,
+    ...(input.onReview
+      ? {
+          actionProps: {
+            children: m(msg("Review")),
+            onClick: input.onReview,
+          },
+        }
+      : {}),
+  });
+}
+
 const controlPlaneEventsAtom = Atom.family((environmentId: EnvironmentId) =>
   connectionAtomRuntime
     .atom(
@@ -71,6 +109,28 @@ const controlPlaneEventsAtom = Atom.family((environmentId: EnvironmentId) =>
           Stream.tap((event) =>
             Effect.sync(() => {
               handleControlPlaneStreamPayload(event.payload, environmentId);
+              if (
+                event.payload &&
+                typeof event.payload === "object" &&
+                !Array.isArray(event.payload)
+              ) {
+                const rec = event.payload as Record<string, unknown>;
+                if (rec.kind === "client-settings-updated" && rec.settings !== undefined) {
+                  syncClientSettingsFromControlPlane(rec.settings);
+                }
+                if (rec.kind === "approval-created" && typeof rec.requestId === "string") {
+                  const summary =
+                    typeof rec.summary === "string" && rec.summary.trim().length > 0
+                      ? rec.summary
+                      : m(msg("High-risk CoByte change requires human approval"));
+                  notifyApprovalPopup({
+                    requestId: rec.requestId,
+                    hostLabel: m(msg("CoByte")),
+                    summary,
+                    onReview: () => openCoByteModal("plugins", undefined, undefined, environmentId),
+                  });
+                }
+              }
             }),
           ),
           Stream.catch(() => Stream.empty),
@@ -155,6 +215,76 @@ function PluginControlBusBridge() {
       void router.navigate({ href: safePath });
     });
   }, [router]);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- subscribes to connected Desktop Relay hosts so remote host approval requests pop up immediately on this machine
+  useEffect(() => {
+    const relayConnector = window.desktopBridge?.relayConnector;
+    if (!relayConnector) return;
+    const metaById = new Map<string, { label: string; access: "read" | "chat" | null }>();
+    let cancelled = false;
+    void relayConnector
+      .listConnections()
+      .then((list) => {
+        if (cancelled) return;
+        for (const conn of list) {
+          metaById.set(conn.connectionId, { label: conn.label, access: conn.access });
+          if (conn.phase === "connected" && (conn.pendingHostApprovalCount ?? 0) > 0) {
+            void relayConnector
+              .syncShell({ connectionId: conn.connectionId, force: true })
+              .then((shell) => {
+                if (cancelled) return;
+                setRelayPendingApprovalsForConnection(
+                  conn.connectionId,
+                  conn.label,
+                  conn.access,
+                  shell.hostApprovals ?? [],
+                );
+              })
+              .catch(() => undefined);
+          }
+        }
+      })
+      .catch(() => undefined);
+    const unsubscribe = relayConnector.onEvent((event) => {
+      if (event.type === "connection-updated") {
+        metaById.set(event.connection.connectionId, {
+          label: event.connection.label,
+          access: event.connection.access,
+        });
+        if (event.connection.phase !== "connected") {
+          clearRelayPendingApprovalsForConnection(event.connection.connectionId);
+        }
+      } else if (event.type === "connection-removed") {
+        metaById.delete(event.connectionId);
+        clearRelayPendingApprovalsForConnection(event.connectionId);
+      } else if (event.type === "shell-updated") {
+        const meta = metaById.get(event.connectionId) ?? {
+          label: m(msg("Remote host")),
+          access: "chat" as const,
+        };
+        const approvals = event.shell.hostApprovals ?? [];
+        setRelayPendingApprovalsForConnection(
+          event.connectionId,
+          meta.label,
+          meta.access,
+          approvals,
+        );
+        for (const item of approvals) {
+          if (item.status === "pending") {
+            notifyApprovalPopup({
+              requestId: `relay:${event.connectionId}:${item.requestId}`,
+              hostLabel: meta.label,
+              summary: item.summary,
+            });
+          }
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   return (
     <>
@@ -323,9 +453,44 @@ export function PluginTimelineCardHost({ rowId }: { readonly rowId: string }) {
  */
 export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
-  const { pendingApprovalCount, pendingDecisionGateCount, activeNotification } =
-    usePluginSlotState();
+  const { environments } = useEnvironments();
+  const {
+    pendingApprovalCount,
+    latestPendingApproval,
+    relayPendingApprovals,
+    pendingDecisionGateCount,
+    activeNotification,
+  } = usePluginSlotState();
+  const [busyRelayApprovalId, setBusyRelayApprovalId] = useState<string | null>(null);
   const { summary, config } = useTokenOptimizerObservability(threadRef);
+  const totalApprovals = pendingApprovalCount + relayPendingApprovals.length;
+
+  const latestApprovalHostLabel = latestPendingApproval?.environmentId
+    ? (environments.find((env) => env.environmentId === latestPendingApproval.environmentId)
+        ?.label ?? gt("CoByte"))
+    : gt("CoByte");
+
+  const handleResolveRelayApproval = async (
+    connectionId: string,
+    requestId: string,
+    decision: "approve" | "reject",
+  ) => {
+    const relayConnector = window.desktopBridge?.relayConnector;
+    if (!relayConnector) return;
+    setBusyRelayApprovalId(requestId);
+    try {
+      await relayConnector.respondHostApproval({ connectionId, requestId, decision });
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not resolve remote approval"),
+        description: error instanceof Error ? error.message : gt("Request failed"),
+      });
+    } finally {
+      setBusyRelayApprovalId((cur) => (cur === requestId ? null : cur));
+    }
+  };
+
   return (
     <div
       data-cobyte-slot="statusBarItem"
@@ -334,6 +499,96 @@ export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: Scoped
     >
       <PluginControlBusBridge />
       <TokenOptimizerWatchdogBanner threadRef={threadRef} summary={summary} />
+      {latestPendingApproval ? (
+        <div
+          data-cobyte-pending-approval-alert={latestPendingApproval.requestId}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-2 py-1.5 text-2xs text-foreground"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <ShieldAlertIcon className="size-3.5 shrink-0 text-warning" />
+            <span className="truncate font-medium">
+              {`${latestApprovalHostLabel}: ${latestPendingApproval.summary || gt("High-risk CoByte change requires human approval")}`}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              onClick={() =>
+                openCoByteModal(
+                  "plugins",
+                  "chat",
+                  threadRef,
+                  latestPendingApproval.environmentId ?? threadRef.environmentId,
+                )
+              }
+            >
+              <T>Review &amp; Approve</T>
+            </Button>
+            <button
+              type="button"
+              aria-label={gt("Dismiss approval alert")}
+              onClick={dismissLatestPendingApproval}
+              className="shrink-0 rounded p-0.5 hover:bg-background/60"
+            >
+              <XIcon className="size-3" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {relayPendingApprovals.map((entry) => {
+        const busy = busyRelayApprovalId === entry.approval.requestId;
+        return (
+          <div
+            key={`${entry.connectionId}:${entry.approval.requestId}`}
+            data-cobyte-relay-approval-alert={entry.approval.requestId}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-2 py-1.5 text-2xs text-foreground"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <ShieldAlertIcon className="size-3.5 shrink-0 text-warning" />
+              <span className="truncate font-medium">
+                {`${entry.hostLabel}: ${entry.approval.summary}`}
+              </span>
+            </div>
+            {entry.access !== "read" ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void handleResolveRelayApproval(
+                      entry.connectionId,
+                      entry.approval.requestId,
+                      "reject",
+                    )
+                  }
+                >
+                  <T>Reject</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  disabled={busy}
+                  onClick={() =>
+                    void handleResolveRelayApproval(
+                      entry.connectionId,
+                      entry.approval.requestId,
+                      "approve",
+                    )
+                  }
+                >
+                  <CheckIcon className="size-3" />
+                  <T>Approve &amp; Apply</T>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
       {activeNotification ? (
         <div
           data-cobyte-ui-notification="true"
@@ -374,12 +629,12 @@ export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: Scoped
             <span>
               <T>CoByte Guard</T>
             </span>
-            {pendingApprovalCount > 0 ? (
+            {totalApprovals > 0 ? (
               <span
-                data-cobyte-pending-approvals={pendingApprovalCount}
+                data-cobyte-pending-approvals={totalApprovals}
                 className="rounded-full bg-warning/20 px-1.5 py-0.5 font-mono text-3xs font-medium text-warning"
               >
-                {pendingApprovalCount}
+                {totalApprovals}
               </span>
             ) : null}
           </button>

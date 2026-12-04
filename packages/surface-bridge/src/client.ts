@@ -33,7 +33,9 @@ export type RelayWriteOp =
   | "message.send"
   | "thread.create"
   | "approval.respond"
-  | "question.respond";
+  | "question.respond"
+  | "thread.coordinator.set"
+  | "host.approval.respond";
 
 export interface RelayOutboxItem {
   readonly commandId: string;
@@ -64,6 +66,7 @@ export interface RelayClientSnapshot {
   readonly projectCount: number;
   readonly threadCount: number;
   readonly runningThreadCount: number;
+  readonly pendingHostApprovalCount: number;
 }
 
 export type RelayClientEvent =
@@ -219,6 +222,9 @@ export class RelayClientConnector {
       projectCount: this.shell.projects.length,
       threadCount: this.shell.threads.length,
       runningThreadCount: this.shell.threads.filter((thread) => thread.running).length,
+      pendingHostApprovalCount: (this.shell.hostApprovals ?? []).filter(
+        (item) => item.status === "pending",
+      ).length,
     };
   }
 
@@ -601,12 +607,32 @@ export class RelayClientConnector {
         seq: result.seq,
         projects: result.projects,
         threads: [...threadsById.values()],
+        ...(result.hostDefaults !== undefined
+          ? { hostDefaults: result.hostDefaults }
+          : this.shell.hostDefaults !== undefined
+            ? { hostDefaults: this.shell.hostDefaults }
+            : {}),
+        ...(result.hostApprovals !== undefined
+          ? { hostApprovals: result.hostApprovals }
+          : this.shell.hostApprovals !== undefined
+            ? { hostApprovals: this.shell.hostApprovals }
+            : {}),
+        ...(result.approvalVersion !== undefined
+          ? { approvalVersion: result.approvalVersion }
+          : this.shell.approvalVersion !== undefined
+            ? { approvalVersion: this.shell.approvalVersion }
+            : {}),
       };
     } else {
       this.shell = {
         seq: result.seq,
         projects: result.projects,
         threads: result.threads,
+        ...(result.hostDefaults !== undefined ? { hostDefaults: result.hostDefaults } : {}),
+        ...(result.hostApprovals !== undefined ? { hostApprovals: result.hostApprovals } : {}),
+        ...(result.approvalVersion !== undefined
+          ? { approvalVersion: result.approvalVersion }
+          : {}),
       };
     }
     this.emit({ type: "shell", connectionId: this.connectionId, shell: this.shell });
@@ -649,6 +675,26 @@ export class RelayClientConnector {
       historyCursor: (data.delta ? existing?.historyCursor : data.historyCursor) ?? null,
       messages: deduplicated,
       cards: isHistory ? (existing?.cards ?? []) : (data.cards ?? existing?.cards ?? []),
+      ...(data.model !== undefined
+        ? { model: data.model }
+        : existing?.model !== undefined
+          ? { model: existing.model }
+          : {}),
+      ...(data.coordinator !== undefined
+        ? { coordinator: data.coordinator }
+        : existing?.coordinator !== undefined
+          ? { coordinator: existing.coordinator }
+          : {}),
+      ...(data.runtimeMode !== undefined
+        ? { runtimeMode: data.runtimeMode }
+        : existing?.runtimeMode !== undefined
+          ? { runtimeMode: existing.runtimeMode }
+          : {}),
+      ...(data.interactionMode !== undefined
+        ? { interactionMode: data.interactionMode }
+        : existing?.interactionMode !== undefined
+          ? { interactionMode: existing.interactionMode }
+          : {}),
     };
     this.threads.set(threadId, next);
     this.emit({
@@ -754,6 +800,51 @@ export class RelayClientConnector {
       },
       { seq: fallbackSeq, queued: true, commandId },
     );
+  }
+
+  async setCoordinator(
+    threadId: string,
+    enabled: boolean,
+    commandId: string = crypto.randomUUID(),
+  ): Promise<RelayCommandReply> {
+    const fallbackSeq = this.threads.get(threadId)?.seq ?? this.shell.seq;
+    const reply = await this.dispatchWrite<RelayCommandReply>(
+      "thread.coordinator.set",
+      commandId,
+      {
+        threadId,
+        enabled,
+        commandId,
+      },
+      { seq: fallbackSeq, queued: true, commandId },
+    );
+    if (!reply.queued) {
+      await this.syncShell({ force: true }).catch(() => undefined);
+    }
+    return reply;
+  }
+
+  async respondHostApproval(
+    requestId: string,
+    decision: "approve" | "reject",
+    options?: { readonly note?: string; readonly commandId?: string },
+  ): Promise<RelayCommandReply> {
+    const commandId = options?.commandId ?? crypto.randomUUID();
+    const reply = await this.dispatchWrite<RelayCommandReply>(
+      "host.approval.respond",
+      commandId,
+      {
+        requestId,
+        decision,
+        ...(options?.note?.trim() ? { note: options.note.trim() } : {}),
+        commandId,
+      },
+      { seq: this.shell.seq, queued: true, commandId },
+    );
+    if (!reply.queued) {
+      await this.syncShell({ force: true }).catch(() => undefined);
+    }
+    return reply;
   }
 
   async fetchMediaThumb(attachmentId: string): Promise<RelayMediaChunk> {
@@ -999,8 +1090,9 @@ export class RelayClientConnector {
       if (generation !== this.sessionGeneration || this.phase !== "connected") return;
       const beat = await this.heartbeat();
       if (generation !== this.sessionGeneration || this.phase !== "connected") return;
-      if (beat.seq !== this.shell.seq) {
-        await this.syncShell();
+      const approvalChanged = (beat.av ?? 0) !== (this.shell.approvalVersion ?? 0);
+      if (beat.seq !== this.shell.seq || approvalChanged) {
+        await this.syncShell({ force: approvalChanged });
         const activeThread = this.streamingThreadId ?? this.desiredThreadId;
         if (activeThread && generation === this.sessionGeneration) {
           await this.syncThread(activeThread).catch(() => undefined);

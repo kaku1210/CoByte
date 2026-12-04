@@ -33,6 +33,8 @@ import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/Ser
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { PluginControlPlane } from "./PluginControlPlane.ts";
 import { checkLoopbackOriginAndProxy } from "./PluginWebhookHttp.ts";
@@ -172,6 +174,8 @@ const routes = Effect.gen(function* () {
   const secretStore = yield* Effect.serviceOption(ServerSecretStore);
   const directEndpoints = yield* Effect.serviceOption(DirectEndpoints);
   const childProcessSpawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
 
   const readSecretString = async (name: string): Promise<string | undefined> => {
@@ -280,6 +284,15 @@ const routes = Effect.gen(function* () {
     yield* ProjectStore.ProjectStoreV2,
     config.attachmentsDir,
     resolveHostInfo,
+    {
+      controlPlane: plane,
+      getServerSettings: Option.isSome(serverSettings)
+        ? () => run(serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null)))
+        : undefined,
+      getProviders: Option.isSome(providerRegistry)
+        ? () => run(providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => [])))
+        : undefined,
+    },
   );
   const thumbnails = new RemoteThumbnailCache(
     NodePath.join(config.providerStatusCacheDir, "thumbs"),

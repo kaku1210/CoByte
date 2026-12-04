@@ -3,14 +3,24 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   MessageId,
   ProjectId,
+  resolveThreadCoordinatorStrategy,
   RuntimeRequestId,
   ThreadId,
+  type ModelSelection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
+  type ServerProvider,
+  type ServerSettings,
+  type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import {
+  resolveCoordinatorModels,
+  resolveCoordinatorRoleTemplate,
+} from "@cobyte/shared/coordinator";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
@@ -24,6 +34,7 @@ import {
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "../orchestration-v2/threadHistoryPaging.ts";
+import type { PluginControlPlaneService } from "./PluginControlPlane.ts";
 
 function record(input: unknown): Record<string, unknown> {
   if (typeof input !== "object" || input === null || Array.isArray(input))
@@ -44,8 +55,153 @@ function sequence(input: unknown): number | undefined {
   return input;
 }
 
-function shellRow(t: OrchestrationV2ThreadShell) {
-  return { id: t.id, projectId: t.projectId, title: t.title, running: t.activeRunId !== null };
+export interface RemoteOrchestrationExtras {
+  readonly controlPlane?: PluginControlPlaneService | undefined;
+  readonly getServerSettings?: (() => Promise<ServerSettings | null>) | undefined;
+  readonly getProviders?: (() => Promise<ReadonlyArray<ServerProvider>>) | undefined;
+}
+
+function resolveProviderLabel(
+  instanceId: string,
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings | null,
+): string {
+  const live = providers.find((provider) => provider.instanceId === instanceId);
+  if (live?.displayName) return live.displayName;
+  const configured =
+    settings?.providerInstances[instanceId as keyof typeof settings.providerInstances];
+  if (configured?.displayName) return configured.displayName;
+  return instanceId;
+}
+
+function readReasoningEffort(selection: ModelSelection): string | undefined {
+  const options = selection.options as Readonly<Record<string, unknown>> | undefined;
+  if (!options) return undefined;
+  for (const key of ["reasoningEffort", "effort", "thinkingLevel"]) {
+    const val = options[key];
+    if (typeof val === "string" && val.trim().length > 0) return val.trim();
+  }
+  return undefined;
+}
+
+function summarizeModel(
+  selection: ModelSelection,
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings | null,
+) {
+  const effort = readReasoningEffort(selection);
+  return {
+    providerInstanceId: selection.instanceId,
+    providerLabel: resolveProviderLabel(selection.instanceId, providers, settings),
+    model: selection.model,
+    ...(effort ? { reasoningEffort: effort } : {}),
+  };
+}
+
+function summarizeCoordinator(
+  shell: OrchestrationV2ThreadShell,
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings | null,
+) {
+  const mode = shell.coordinatorMode ?? null;
+  const strategy = resolveThreadCoordinatorStrategy(mode);
+  const enabled = mode?.enabled === true && strategy !== "off";
+  const templateId = mode?.templateId ?? settings?.defaultCoordinatorRoleTemplateId;
+  const review = mode?.reviewSettings ?? settings?.coordinatorReviewDefaults;
+
+  let templateName: string | undefined;
+  let tiers:
+    | Array<{
+        readonly tier: "L0" | "L1" | "L2";
+        readonly providerLabel: string;
+        readonly model: string;
+        readonly source: string;
+      }>
+    | undefined;
+
+  if (settings) {
+    try {
+      const resolved = resolveCoordinatorModels({
+        settings,
+        providers,
+        projectId: shell.projectId,
+        templateId,
+        tierModelOverrides: mode?.tierModelOverrides,
+        rootModelSelection: shell.modelSelection,
+      });
+      templateName = resolved.template.name;
+      tiers = (["L0", "L1", "L2"] as const).map((tier) => {
+        const entry = resolved.tiers[tier];
+        return {
+          tier,
+          providerLabel: entry.modelSelection
+            ? resolveProviderLabel(entry.modelSelection.instanceId, providers, settings)
+            : "Unavailable",
+          model: entry.modelSelection?.model ?? "unavailable",
+          source: entry.source,
+        };
+      });
+    } catch {
+      const lookup = resolveCoordinatorRoleTemplate(settings, templateId);
+      templateName = lookup.template.name;
+    }
+  }
+
+  return {
+    enabled,
+    strategy,
+    ...(templateId ? { templateId } : {}),
+    ...(templateName ? { templateName } : {}),
+    ...(review?.planReview ? { planReview: review.planReview } : {}),
+    ...(review?.deliveryReview ? { deliveryReview: review.deliveryReview } : {}),
+    ...(tiers ? { tiers } : {}),
+  };
+}
+
+function summarizeHostDefaults(
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings | null,
+) {
+  if (!settings) return undefined;
+  const defaultTemplate = resolveCoordinatorRoleTemplate(
+    settings,
+    settings.defaultCoordinatorRoleTemplateId,
+  ).template;
+  return {
+    ...(settings.defaultModelSelection
+      ? { defaultModel: summarizeModel(settings.defaultModelSelection, providers, settings) }
+      : {}),
+    defaultCoordinatorTemplateName: defaultTemplate.name,
+    defaultRuntimeMode: settings.defaultRuntimeMode,
+  };
+}
+
+function computeApprovalVersion(requestIds: ReadonlyArray<string>): number {
+  if (requestIds.length === 0) return 0;
+  let hash = 5381;
+  for (const id of requestIds) {
+    for (let i = 0; i < id.length; i += 1) {
+      hash = ((hash << 5) + hash + id.charCodeAt(i)) | 0;
+    }
+  }
+  return 1 + (Math.abs(hash) % 999_999);
+}
+
+function shellRow(
+  t: OrchestrationV2ThreadShell,
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings | null,
+) {
+  return {
+    id: t.id,
+    projectId: t.projectId,
+    title: t.title,
+    running: t.activeRunId !== null,
+    model: summarizeModel(t.modelSelection, providers, settings),
+    coordinator: summarizeCoordinator(t, providers, settings),
+    runtimeMode: t.runtimeMode,
+    interactionMode: t.interactionMode,
+  };
 }
 
 function remoteMessage(message: OrchestrationV2ConversationMessage) {
@@ -113,12 +269,52 @@ export function makeRemoteOrchestration(
     readonly label: string;
     readonly serverVersion?: string;
   }>,
+  extras?: RemoteOrchestrationExtras,
 ) {
-  const dispatch = async (op: string, input: unknown, context: { signal: AbortSignal }) => {
+  const dispatch = async (
+    op: string,
+    input: unknown,
+    context: { deviceId?: string; signal: AbortSignal },
+  ) => {
     const params = record(input);
     const after = sequence(params.afterSequence);
     const run = <A, E>(task: Effect.Effect<A, E>) =>
       Effect.runPromise(task, { signal: context.signal });
+    const loadRuntimeMeta = async () => {
+      const [settings, providers] = await Promise.all([
+        extras?.getServerSettings
+          ? extras.getServerSettings().catch(() => null)
+          : Promise.resolve(null),
+        extras?.getProviders ? extras.getProviders().catch(() => []) : Promise.resolve([]),
+      ]);
+      return { settings, providers };
+    };
+    const loadPendingHostApprovals = async () => {
+      if (!extras?.controlPlane) {
+        return { hostApprovals: [], approvalVersion: 0 };
+      }
+      const list = await run(
+        extras.controlPlane.approvals.listApprovals().pipe(Effect.orElseSucceed(() => [])),
+      );
+      const pending = list
+        .filter((entry) => entry.status === "pending")
+        .map((entry) => ({
+          requestId: entry.requestId,
+          kind: entry.kind,
+          pluginId: entry.pluginId,
+          riskLevel: entry.riskLevel,
+          reasons: [...entry.reasons],
+          summary: entry.summary,
+          diffPreview: entry.diffPreview,
+          status: entry.status,
+          createdAt: entry.createdAt,
+          expiresAt: entry.expiresAt,
+        }));
+      return {
+        hostApprovals: pending,
+        approvalVersion: computeApprovalVersion(pending.map((entry) => entry.requestId)),
+      };
+    };
     const replay = async (seq: number) => {
       if (
         after === undefined ||
@@ -133,18 +329,44 @@ export function makeRemoteOrchestration(
         ),
       );
     };
-    if (op === "hb") return { seq: await run(events.latestApplicationSequence) };
+    if (op === "hb") {
+      const [seq, approvalMeta] = await Promise.all([
+        run(events.latestApplicationSequence),
+        loadPendingHostApprovals(),
+      ]);
+      return approvalMeta.approvalVersion > 0 ? { seq, av: approvalMeta.approvalVersion } : { seq };
+    }
     if (op === "sync.shell") {
-      const seq = await run(events.latestApplicationSequence);
-      if (seq === after) return { seq, unchanged: true };
-      const [changed, rows] = await Promise.all([replay(seq), run(projects.listShells())]);
+      const [seq, approvalMeta] = await Promise.all([
+        run(events.latestApplicationSequence),
+        loadPendingHostApprovals(),
+      ]);
+      const afterAv = sequence(params.afterApprovalVersion);
+      if (seq === after && (afterAv === undefined || afterAv === approvalMeta.approvalVersion)) {
+        return { seq, unchanged: true };
+      }
+      const [{ settings, providers }, changed, rows] = await Promise.all([
+        loadRuntimeMeta(),
+        replay(seq),
+        run(projects.listShells()),
+      ]);
+      const hostDefaults = summarizeHostDefaults(providers, settings);
       const catalog = rows.map((p) => ({ id: p.id, title: p.title }));
+      const approvalFields = {
+        ...(hostDefaults ? { hostDefaults } : {}),
+        ...(approvalMeta.hostApprovals.length > 0 || extras?.controlPlane
+          ? {
+              hostApprovals: approvalMeta.hostApprovals,
+              approvalVersion: approvalMeta.approvalVersion,
+            }
+          : {}),
+      };
       if (changed) {
         const ids = [...new Set(changed.flatMap((e) => ("event" in e ? [e.event.threadId] : [])))];
         const snapshot = ids.length
           ? await run(orchestrator.getShellSnapshot({ threadIds: ids }))
           : undefined;
-        const threads = (snapshot?.threads ?? []).map(shellRow);
+        const threads = (snapshot?.threads ?? []).map((t) => shellRow(t, providers, settings));
         const present = new Set(threads.map((t) => t.id));
         return {
           seq,
@@ -152,10 +374,41 @@ export function makeRemoteOrchestration(
           projects: catalog,
           threads,
           removedThreadIds: ids.filter((id) => !present.has(id)),
+          ...approvalFields,
         };
       }
       const snapshot = await run(orchestrator.getShellSnapshot());
-      return { seq, projects: catalog, threads: snapshot.threads.map(shellRow) };
+      return {
+        seq,
+        projects: catalog,
+        threads: snapshot.threads.map((t) => shellRow(t, providers, settings)),
+        ...approvalFields,
+      };
+    }
+
+    if (op === "host.approval.respond") {
+      if (!extras?.controlPlane) {
+        throw new Error("Host approval control plane is unavailable.");
+      }
+      const requestId = field(params.requestId);
+      const decision =
+        params.decision === "approve" || params.decision === "reject" ? params.decision : null;
+      if (!decision) throw new Error("Invalid approval decision.");
+      const note =
+        typeof params.note === "string" && params.note.trim().length > 0
+          ? field(params.note.trim(), 500)
+          : undefined;
+      const actorId = context.deviceId ? `remote-device:${context.deviceId}` : "remote-device";
+      const resolution = await run(
+        extras.controlPlane.resolveApproval({
+          requestId,
+          decision,
+          actor: { kind: "host-client", actorId },
+          ...(note ? { note } : {}),
+        }),
+      );
+      const seq = await run(events.latestApplicationSequence);
+      return { seq, status: resolution.request.status };
     }
 
     if (op === "thread.create") {
@@ -253,34 +506,54 @@ export function makeRemoteOrchestration(
               relevant.flatMap((e) => (e.type === "message.updated" ? [e.payload.id] : [])),
             ),
           ];
-          const [messages, shell] = await Promise.all([
+          const [messages, shell, meta] = await Promise.all([
             ids.length
               ? run(orchestrator.getMessagesById(threadId, ids))
               : new Map<MessageId, OrchestrationV2ConversationMessage>(),
             run(orchestrator.getThreadShell(threadId)),
+            loadRuntimeMeta(),
           ]);
           return {
             seq,
             delta: true,
             running: shell?.activeRunId != null,
             messages: [...messages.values()].map(remoteMessage),
+            ...(shell
+              ? {
+                  model: summarizeModel(shell.modelSelection, meta.providers, meta.settings),
+                  coordinator: summarizeCoordinator(shell, meta.providers, meta.settings),
+                  runtimeMode: shell.runtimeMode,
+                  interactionMode: shell.interactionMode,
+                }
+              : {}),
           };
         }
       }
-      const snapshot = await run(
-        orchestrator.getThreadSnapshotWindow(threadId, {
-          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-          userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-        }),
-      );
+      const [snapshot, shell, meta] = await Promise.all([
+        run(
+          orchestrator.getThreadSnapshotWindow(threadId, {
+            rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+            userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+          }),
+        ),
+        run(orchestrator.getThreadShell(threadId)),
+        loadRuntimeMeta(),
+      ]);
       const bounded = buildBoundedThreadProjection(snapshot);
-      const shell = await run(orchestrator.getThreadShell(threadId));
       return {
         seq,
         running: shell?.activeRunId != null,
         historyCursor: bounded.historyCursor,
         messages: bounded.projection.messages.map(remoteMessage),
         cards: pendingCards(bounded.projection),
+        ...(shell
+          ? {
+              model: summarizeModel(shell.modelSelection, meta.providers, meta.settings),
+              coordinator: summarizeCoordinator(shell, meta.providers, meta.settings),
+              runtimeMode: shell.runtimeMode,
+              interactionMode: shell.interactionMode,
+            }
+          : {}),
       };
     }
 
@@ -298,6 +571,37 @@ export function makeRemoteOrchestration(
           Effect.map((result) => ({ seq: result.sequence })),
         ),
       );
+    if (op === "thread.coordinator.set") {
+      if (typeof params.enabled !== "boolean") throw new Error("Invalid coordinator toggle.");
+      const [shell, meta] = await Promise.all([
+        run(orchestrator.getThreadShell(threadId)),
+        loadRuntimeMeta(),
+      ]);
+      if (!shell) throw new Error("Unknown thread.");
+      const prev = shell.coordinatorMode ?? null;
+      const nextEnabled = params.enabled;
+      const nextStrategy = nextEnabled
+        ? prev?.strategy && prev.strategy !== "off"
+          ? prev.strategy
+          : "auto"
+        : "off";
+      const nextMode: ThreadCoordinatorMode = {
+        ...prev,
+        enabled: nextEnabled,
+        strategy: nextStrategy,
+        source: "user_menu",
+        templateId:
+          prev?.templateId ??
+          meta.settings?.defaultCoordinatorRoleTemplateId ??
+          DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      };
+      return send({
+        type: "thread.coordinator-mode.set",
+        commandId,
+        threadId,
+        coordinatorMode: nextMode,
+      });
+    }
     if (op === "message.send")
       return send({
         type: "message.dispatch",

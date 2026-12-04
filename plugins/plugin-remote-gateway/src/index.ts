@@ -44,9 +44,11 @@ const operations = [
   "sync.shell",
   "sync.thread",
   "thread.create",
+  "thread.coordinator.set",
   "message.send",
   "approval.respond",
   "question.respond",
+  "host.approval.respond",
   "stream.thread",
   "media.thumb",
   "media.chunk",
@@ -400,7 +402,14 @@ export class RemoteGateway {
     }
     if (
       device.access === "read" &&
-      ["thread.create", "message.send", "approval.respond", "question.respond"].includes(req.op)
+      [
+        "thread.create",
+        "thread.coordinator.set",
+        "message.send",
+        "approval.respond",
+        "question.respond",
+        "host.approval.respond",
+      ].includes(req.op)
     ) {
       return this.deny(403, "Read-only device", "remote.operation.denied", wire.deviceId);
     }

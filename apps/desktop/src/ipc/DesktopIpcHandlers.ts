@@ -206,6 +206,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(RelayConnectorIpc.createThread);
   yield* ipc.handle(RelayConnectorIpc.respondApproval);
   yield* ipc.handle(RelayConnectorIpc.respondQuestion);
+  yield* ipc.handle(RelayConnectorIpc.setCoordinator);
+  yield* ipc.handle(RelayConnectorIpc.respondHostApproval);
   for (const previewMethod of PreviewIpc.methods) {
     // Explicit types preserve the error/service union of these heterogeneous preview methods.
     yield* ipc.handle<

@@ -6,10 +6,16 @@ import type {
 } from "@cobyte/contracts";
 import { T, useGT } from "gt-react";
 import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  LayersIcon,
   MessageSquarePlusIcon,
+  PowerOffIcon,
   RadioIcon,
   RefreshCwIcon,
   SendIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useState } from "react";
@@ -146,6 +152,8 @@ export function CoByteRelayWorkspaceDialog({
   const [refreshingShell, setRefreshingShell] = useState(false);
   const [refreshingThread, setRefreshingThread] = useState(false);
   const [sendingKey, setSendingKey] = useState<string | null>(null);
+  const [tiersExpanded, setTiersExpanded] = useState(false);
+  const [busyHostApprovalId, setBusyHostApprovalId] = useState<string | null>(null);
   const [actionErrorState, setActionErrorState] = useState<{
     readonly key: string;
     readonly message: string;
@@ -542,6 +550,71 @@ export function CoByteRelayWorkspaceDialog({
     if (nextThread) setThreadState({ key: targetThreadKey, thread: nextThread, error: null });
   };
 
+  const handleToggleCoordinator = async (enabled: boolean) => {
+    if (!threadKey || !connectionId || !effectiveThreadId || !relayConnector || isReadOnly) return;
+    const targetConnectionId = connectionId;
+    const targetThreadId = effectiveThreadId;
+    const targetThreadKey = threadKey;
+    setSendingKey(targetThreadKey);
+    setActionErrorState(null);
+    const result = await relayConnector
+      .setCoordinator({
+        connectionId: targetConnectionId,
+        threadId: targetThreadId,
+        enabled,
+      })
+      .then((value) => ({ ok: true as const, value }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setSendingKey((current) => (current === targetThreadKey ? null : current));
+    if (!result.ok) {
+      setActionErrorState({
+        key: targetThreadKey,
+        message: readErrorMessage(
+          result.error,
+          gt("Could not update collaboration mode on remote host."),
+        ),
+      });
+      return;
+    }
+    if (result.value.queued) return;
+    const [nextShell, nextThread] = await Promise.all([
+      relayConnector.syncShell({ connectionId: targetConnectionId, force: true }).catch(() => null),
+      relayConnector
+        .syncThread({ connectionId: targetConnectionId, threadId: targetThreadId, force: true })
+        .catch(() => null),
+    ]);
+    if (nextShell && shellKey) setShellState({ key: shellKey, shell: nextShell, error: null });
+    if (nextThread) setThreadState({ key: targetThreadKey, thread: nextThread, error: null });
+  };
+
+  const handleResolveHostApproval = async (requestId: string, decision: "approve" | "reject") => {
+    if (!connectionId || !relayConnector || isReadOnly) return;
+    const targetConnectionId = connectionId;
+    setBusyHostApprovalId(requestId);
+    setActionErrorState(null);
+    const result = await relayConnector
+      .respondHostApproval({
+        connectionId: targetConnectionId,
+        requestId,
+        decision,
+      })
+      .then((value) => ({ ok: true as const, value }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    setBusyHostApprovalId((current) => (current === requestId ? null : current));
+    if (!result.ok) {
+      setActionErrorState({
+        key: shellKey ?? targetConnectionId,
+        message: readErrorMessage(result.error, gt("Could not resolve remote host approval.")),
+      });
+      return;
+    }
+    if (result.value.queued) return;
+    const nextShell = await relayConnector
+      .syncShell({ connectionId: targetConnectionId, force: true })
+      .catch(() => null);
+    if (nextShell && shellKey) setShellState({ key: shellKey, shell: nextShell, error: null });
+  };
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && !event.shiftKey) {
@@ -557,6 +630,12 @@ export function CoByteRelayWorkspaceDialog({
       ? allThreads
       : allThreads.filter((item) => item.projectId === selectedProjectId);
   const selectedThreadMeta = allThreads.find((item) => item.id === effectiveThreadId) ?? null;
+  const activeModel = thread?.model ?? selectedThreadMeta?.model ?? null;
+  const activeCoordinator = thread?.coordinator ?? selectedThreadMeta?.coordinator ?? null;
+  const pendingHostApprovals = (shell?.hostApprovals ?? []).filter(
+    (item) => item.status === "pending",
+  );
+  const hostDefaultModel = shell?.hostDefaults?.defaultModel ?? null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -579,8 +658,16 @@ export function CoByteRelayWorkspaceDialog({
                 </span>
               </DialogTitle>
               <DialogDescription>
-                <span className="block truncate font-mono text-xs">
-                  {connection?.endpointOrigin ?? ""}
+                <span className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                  <span className="truncate">{connection?.endpointOrigin ?? ""}</span>
+                  {hostDefaultModel ? (
+                    <span className="text-2xs text-muted-foreground">
+                      {gt("Default: {provider} · {model}", {
+                        provider: hostDefaultModel.providerLabel,
+                        model: hostDefaultModel.model,
+                      })}
+                    </span>
+                  ) : null}
                 </span>
               </DialogDescription>
             </div>
@@ -601,6 +688,72 @@ export function CoByteRelayWorkspaceDialog({
               <p role="alert" className="text-xs text-destructive">
                 {errorMessage}
               </p>
+            ) : null}
+            {pendingHostApprovals.length > 0 ? (
+              <div
+                data-testid="relay-host-approvals"
+                className="flex flex-col gap-2 rounded-lg border border-warning/50 bg-warning/10 p-2.5 text-xs"
+              >
+                <div className="flex items-center gap-1.5 font-medium text-foreground">
+                  <ShieldAlertIcon className="size-3.5 text-warning" />
+                  <span>
+                    {gt("{count} pending host approval(s) on {host}", {
+                      count: pendingHostApprovals.length,
+                      host: connection?.label ?? gt("remote host"),
+                    })}
+                  </span>
+                </div>
+                {pendingHostApprovals.map((item) => {
+                  const approvalBusy = busyHostApprovalId === item.requestId;
+                  return (
+                    <div
+                      key={item.requestId}
+                      data-relay-host-approval-id={item.requestId}
+                      className="flex flex-col gap-1.5 rounded-md border border-warning/30 bg-background/85 p-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge size="sm" variant="warning">
+                            {item.kind}
+                          </Badge>
+                          <span className="font-medium text-foreground">{item.summary}</span>
+                        </div>
+                        {!isReadOnly ? (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={approvalBusy}
+                              onClick={() =>
+                                void handleResolveHostApproval(item.requestId, "reject")
+                              }
+                            >
+                              {gt("Reject")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              disabled={approvalBusy}
+                              onClick={() =>
+                                void handleResolveHostApproval(item.requestId, "approve")
+                              }
+                            >
+                              <CheckIcon className="size-3" />
+                              {gt("Approve & Apply")}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="font-mono text-2xs text-muted-foreground">
+                        {`${item.pluginId} · ${item.reasons.join(", ")}`}
+                      </div>
+                      <pre className="max-h-24 overflow-auto rounded bg-muted/40 p-1.5 font-mono text-3xs text-foreground">
+                        {JSON.stringify(item.diffPreview, null, 2)}
+                      </pre>
+                    </div>
+                  );
+                })}
+              </div>
             ) : null}
             <div className="grid min-h-[26rem] gap-3 sm:grid-cols-[15rem_minmax(0,1fr)]">
               <div className="flex min-h-0 flex-col gap-2 rounded-lg border border-border/70 p-2.5">
@@ -707,7 +860,25 @@ export function CoByteRelayWorkspaceDialog({
                               }
                             }}
                           >
-                            <span className="min-w-0 truncate">{item.title || item.id}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate">{item.title || item.id}</div>
+                              {item.model || item.coordinator?.enabled ? (
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-3xs text-muted-foreground">
+                                  {item.model ? (
+                                    <span className="truncate">
+                                      {`${item.model.providerLabel} · ${item.model.model}`}
+                                    </span>
+                                  ) : null}
+                                  {item.coordinator?.enabled ? (
+                                    <span className="rounded bg-warning/20 px-1 py-0.5 text-warning">
+                                      {gt("Collab: {strategy}", {
+                                        strategy: item.coordinator.strategy,
+                                      })}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </div>
                             {item.running ? (
                               <span
                                 role="status"
@@ -724,29 +895,114 @@ export function CoByteRelayWorkspaceDialog({
               </div>
 
               <div className="flex min-h-0 flex-col gap-2 rounded-lg border border-border/70 p-3">
-                <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2">
-                  <span className="min-w-0 truncate text-xs font-medium text-foreground">
-                    {selectedThreadMeta?.title ?? gt("Select a remote thread")}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {connection?.streamingThreadId &&
-                    connection.streamingThreadId === effectiveThreadId ? (
-                      <Badge size="sm" variant="info">
-                        <RadioIcon className="size-3" />
-                        {gt("Live stream")}
-                      </Badge>
-                    ) : null}
-                    {thread?.historyCursor ? (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        disabled={loadingThread}
-                        onClick={() => void handleLoadOlder()}
-                      >
-                        {gt("Load older")}
-                      </Button>
-                    ) : null}
+                <div className="flex flex-col gap-1.5 border-b border-border/60 pb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                      {selectedThreadMeta?.title ?? gt("Select a remote thread")}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {connection?.streamingThreadId &&
+                      connection.streamingThreadId === effectiveThreadId ? (
+                        <Badge size="sm" variant="info">
+                          <RadioIcon className="size-3" />
+                          {gt("Live stream")}
+                        </Badge>
+                      ) : null}
+                      {thread?.historyCursor ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={loadingThread}
+                          onClick={() => void handleLoadOlder()}
+                        >
+                          {gt("Load older")}
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
+                  {activeModel || activeCoordinator ? (
+                    <div
+                      data-testid="relay-thread-runtime-status"
+                      className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-muted/20 px-2 py-1.5 text-2xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {activeModel ? (
+                            <Badge size="sm" variant="outline">
+                              <span className="font-mono">
+                                {activeModel.reasoningEffort
+                                  ? `${activeModel.providerLabel} · ${activeModel.model} (${activeModel.reasoningEffort})`
+                                  : `${activeModel.providerLabel} · ${activeModel.model}`}
+                              </span>
+                            </Badge>
+                          ) : null}
+                          {activeCoordinator ? (
+                            <Badge
+                              size="sm"
+                              variant={activeCoordinator.enabled ? "warning" : "secondary"}
+                            >
+                              <LayersIcon className="size-3" />
+                              {activeCoordinator.enabled
+                                ? gt("Collaboration ON · {strategy}", {
+                                    strategy: activeCoordinator.strategy,
+                                  })
+                                : gt("Single model (Collaboration OFF)")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {activeCoordinator?.tiers && activeCoordinator.tiers.length > 0 ? (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => setTiersExpanded((prev) => !prev)}
+                            >
+                              {tiersExpanded ? (
+                                <ChevronUpIcon className="size-3" />
+                              ) : (
+                                <ChevronDownIcon className="size-3" />
+                              )}
+                              {gt("Tiers")}
+                            </Button>
+                          ) : null}
+                          {activeCoordinator?.enabled && !isReadOnly ? (
+                            <Button
+                              size="xs"
+                              variant="destructive-outline"
+                              disabled={sending}
+                              onClick={() => void handleToggleCoordinator(false)}
+                            >
+                              <PowerOffIcon className="size-3" />
+                              {gt("Turn off collaboration")}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      {tiersExpanded && activeCoordinator?.tiers ? (
+                        <div className="grid gap-1 border-t border-border/50 pt-1.5 sm:grid-cols-2">
+                          {activeCoordinator.tiers.map((tier) => (
+                            <div
+                              key={tier.tier}
+                              className="flex items-center justify-between gap-2 rounded bg-background/70 px-1.5 py-1 font-mono text-3xs"
+                            >
+                              <span className="uppercase text-muted-foreground">{tier.tier}</span>
+                              <span className="truncate text-foreground">
+                                {`${tier.providerLabel} · ${tier.model}`}
+                              </span>
+                            </div>
+                          ))}
+                          {activeCoordinator.planReview || activeCoordinator.deliveryReview ? (
+                            <div className="sm:col-span-2 text-3xs text-muted-foreground">
+                              {gt("AI Review · Plan: {plan} · Delivery: {delivery}", {
+                                plan: activeCoordinator.planReview ?? "off",
+                                delivery: activeCoordinator.deliveryReview ?? "off",
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
 
                 <ScrollArea className="max-h-[18rem] flex-1">

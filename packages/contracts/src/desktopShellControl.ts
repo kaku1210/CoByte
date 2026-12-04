@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { DesktopServerExposureModeSchema, DesktopUpdateChannelSchema } from "./ipc.ts";
+import { ClientSettingsPatch, ClientSettingsSchema } from "./settings.ts";
 
 export const DESKTOP_SHELL_BRIDGE_STATUS_FILE = "desktop-shell-status.json";
 export const DESKTOP_SHELL_BRIDGE_REQUEST_FILE = "desktop-shell-request.json";
@@ -46,6 +47,7 @@ export const DesktopShellBridgeStatus = Schema.Struct({
   appVersion: Schema.String,
   isPackaged: Schema.Boolean,
   settings: DesktopShellSettingsSnapshot,
+  clientSettings: Schema.optionalKey(ClientSettingsSchema),
   lastResult: Schema.NullOr(DesktopShellBridgeLastResult).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -56,9 +58,10 @@ export type DesktopShellBridgeStatus = typeof DesktopShellBridgeStatus.Type;
 export const DesktopShellBridgeRequest = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   requestId: Schema.String,
-  action: Schema.Literals(["configure", "relaunch"]),
+  action: Schema.Literals(["configure", "relaunch", "patch_client_settings"]),
   requestedAt: Schema.String,
   requestedBy: Schema.String,
   patch: Schema.optionalKey(DesktopShellSettingsPatch),
+  clientSettingsPatch: Schema.optionalKey(ClientSettingsPatch),
 });
 export type DesktopShellBridgeRequest = typeof DesktopShellBridgeRequest.Type;

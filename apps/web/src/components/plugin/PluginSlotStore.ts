@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef } from "@cobyte/contracts";
+import type { DesktopRelayHostApproval, EnvironmentId, ScopedThreadRef } from "@cobyte/contracts";
 import { useSyncExternalStore } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
@@ -58,6 +58,22 @@ export interface CoByteUiControlCommand {
   readonly issuedAt?: string | undefined;
 }
 
+export interface PendingApprovalAlert {
+  readonly requestId: string;
+  readonly environmentId: EnvironmentId | null;
+  readonly kind: string;
+  readonly pluginId: string;
+  readonly summary: string;
+  readonly expiresAt?: string | undefined;
+}
+
+export interface RelayPendingApprovalEntry {
+  readonly connectionId: string;
+  readonly hostLabel: string;
+  readonly access: "read" | "chat" | null;
+  readonly approval: DesktopRelayHostApproval;
+}
+
 export interface PluginSlotState {
   readonly modalOpen: boolean;
   readonly modalTab: CoByteModalTab;
@@ -69,6 +85,8 @@ export interface PluginSlotState {
   readonly timelineCards: Readonly<Record<string, PluginTimelineCardEntry>>;
   readonly pendingApprovalCount: number;
   readonly pendingApprovalCountsByEnv: Readonly<Record<string, number>>;
+  readonly latestPendingApproval: PendingApprovalAlert | null;
+  readonly relayPendingApprovals: ReadonlyArray<RelayPendingApprovalEntry>;
   readonly pendingDecisionGateCount: number;
   readonly activeNotification: CoByteUiNotification | null;
   readonly tokenOptimizerConfig: TokenOptimizerRuntimeConfig;
@@ -98,6 +116,8 @@ let state: PluginSlotState = {
   timelineCards: {},
   pendingApprovalCount: 0,
   pendingApprovalCountsByEnv: {},
+  latestPendingApproval: null,
+  relayPendingApprovals: [],
   pendingDecisionGateCount: 0,
   activeNotification: null,
   tokenOptimizerConfig: DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,
@@ -297,11 +317,42 @@ export function clearEnvironmentPendingApprovals(environmentId: EnvironmentId) {
   if (!(environmentId in state.pendingApprovalCountsByEnv)) return;
   const nextByEnv: Record<string, number> = { ...state.pendingApprovalCountsByEnv };
   delete nextByEnv[environmentId];
+  const clearAlert = state.latestPendingApproval?.environmentId === environmentId;
   state = {
     ...state,
     pendingApprovalCount: sumApprovalCounts(nextByEnv),
     pendingApprovalCountsByEnv: nextByEnv,
+    ...(clearAlert ? { latestPendingApproval: null } : {}),
   };
+  emit();
+}
+
+export function dismissLatestPendingApproval() {
+  if (state.latestPendingApproval === null) return;
+  state = { ...state, latestPendingApproval: null };
+  emit();
+}
+
+export function setRelayPendingApprovalsForConnection(
+  connectionId: string,
+  hostLabel: string,
+  access: "read" | "chat" | null,
+  approvals: ReadonlyArray<DesktopRelayHostApproval>,
+) {
+  const pending = approvals.filter((item) => item.status === "pending");
+  const others = state.relayPendingApprovals.filter((entry) => entry.connectionId !== connectionId);
+  const next: Array<RelayPendingApprovalEntry> = [
+    ...others,
+    ...pending.map((approval) => ({ connectionId, hostLabel, access, approval })),
+  ];
+  state = { ...state, relayPendingApprovals: next };
+  emit();
+}
+
+export function clearRelayPendingApprovalsForConnection(connectionId: string) {
+  const next = state.relayPendingApprovals.filter((entry) => entry.connectionId !== connectionId);
+  if (next.length === state.relayPendingApprovals.length) return;
+  state = { ...state, relayPendingApprovals: next };
   emit();
 }
 
@@ -440,10 +491,42 @@ export function handleControlPlaneStreamPayload(
     } else {
       nextByEnv[envKey] = nextForEnv;
     }
+    let nextAlert = state.latestPendingApproval;
+    if (record.kind === "approval-created" && typeof record.requestId === "string") {
+      nextAlert = {
+        requestId: record.requestId,
+        environmentId: environmentId ?? null,
+        kind:
+          typeof record.kind === "string" && typeof record.approvalKind === "string"
+            ? record.approvalKind
+            : typeof record.targetId === "string"
+              ? record.targetId
+              : "approval",
+        pluginId:
+          typeof record.pluginId === "string"
+            ? record.pluginId
+            : typeof record.targetId === "string"
+              ? record.targetId
+              : "builtin.control-plane",
+        summary: typeof record.summary === "string" ? record.summary.trim() : "",
+        ...(typeof record.expiresAt === "string" ? { expiresAt: record.expiresAt } : {}),
+      };
+    } else if (
+      record.kind === "approval-resolved" &&
+      nextAlert !== null &&
+      (record.requestId === nextAlert.requestId || nextForEnv === 0)
+    ) {
+      nextAlert = null;
+    } else if (record.kind === "approval-expired" && nextForEnv === 0) {
+      if (nextAlert?.environmentId === (environmentId ?? null)) {
+        nextAlert = null;
+      }
+    }
     state = {
       ...state,
       pendingApprovalCount: sumApprovalCounts(nextByEnv),
       pendingApprovalCountsByEnv: nextByEnv,
+      latestPendingApproval: nextAlert,
       approvalsRevision: state.approvalsRevision + 1,
     };
     emit();
@@ -523,6 +606,8 @@ export function resetPluginSlotStoreForTest() {
     timelineCards: {},
     pendingApprovalCount: 0,
     pendingApprovalCountsByEnv: {},
+    latestPendingApproval: null,
+    relayPendingApprovals: [],
     pendingDecisionGateCount: 0,
     activeNotification: null,
     tokenOptimizerConfig: DEFAULT_TOKEN_OPTIMIZER_RUNTIME_CONFIG,

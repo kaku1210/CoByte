@@ -293,18 +293,82 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           const rawJson = JSON.stringify(readData);
           expect(rawJson).not.toContain("sk-supersecretvalue1234567890");
 
-          // Read-only & linked callers cannot patch settings or edit keybindings.
+          // Read-only callers (local or linked) cannot patch settings; full-access linked caller can apply low-risk patches and queue high-risk approvals.
           const roPatch = yield* callAs(readOnlyScope, "cobyte_settings_control", {
             action: "patch_settings",
             patch: { promptSuggestionsEnabled: false },
           });
           expect(roPatch.isError).toBe(true);
 
-          const linkedPatch = yield* callAs(linkedScope, "cobyte_settings_control", {
+          const linkedRoScope: McpInvocationContext.McpInvocationScope = {
+            ...linkedScope,
+            client: {
+              sessionId: "link-ro-full",
+              label: "PeerRO",
+              access: "read-only",
+              linked: true,
+            },
+          };
+          const linkedRoPatch = yield* callAs(linkedRoScope, "cobyte_settings_control", {
             action: "patch_settings",
             patch: { promptSuggestionsEnabled: false },
           });
-          expect(linkedPatch.isError).toBe(true);
+          expect(linkedRoPatch.isError).toBe(true);
+
+          const linkedLowRiskPatch = yield* callAs(linkedScope, "cobyte_settings_control", {
+            action: "patch_settings",
+            patch: { promptSuggestionsEnabled: true },
+          });
+          expect(linkedLowRiskPatch.isError).toBeFalsy();
+          expect(
+            (linkedLowRiskPatch.structuredContent as { readonly applied: boolean }).applied,
+          ).toBe(true);
+
+          // ClientSettings read + low-risk direct patch + high-risk approval gate.
+          const clientRead = yield* callAs(readOnlyScope, "cobyte_settings_control", {
+            action: "read_client_settings",
+          });
+          expect(clientRead.isError).toBeFalsy();
+
+          const clientLowRisk = yield* callAs(linkedScope, "cobyte_settings_control", {
+            action: "patch_client_settings",
+            patch: { fontSizeInterface: 18, sendShortcut: "mod-enter" },
+          });
+          expect(clientLowRisk.isError).toBeFalsy();
+          expect((clientLowRisk.structuredContent as { readonly applied: boolean }).applied).toBe(
+            true,
+          );
+
+          const clientHighRisk = yield* callAs(linkedScope, "cobyte_settings_control", {
+            action: "patch_client_settings",
+            patch: { loadBalancingEnabled: true },
+          });
+          expect(clientHighRisk.isError).toBeFalsy();
+          const clientApproval = clientHighRisk.structuredContent as {
+            readonly status: string;
+            readonly applied: boolean;
+            readonly approval?: { readonly requestId: string };
+          };
+          expect(clientApproval.status).toBe("approval_required");
+          expect(clientApproval.applied).toBe(false);
+          expect(clientApproval.approval?.requestId).toBeTruthy();
+
+          const approvedClientRes = yield* cp.resolveApproval({
+            requestId: clientApproval.approval!.requestId,
+            decision: "approve",
+            actor: { kind: "host-client", actorId: "remote-device:ios-1" },
+          });
+          expect(approvedClientRes.request.status).toBe("approved");
+          const clientAfterApprove = yield* callAs(readOnlyScope, "cobyte_settings_control", {
+            action: "read_client_settings",
+          });
+          const afterClientData = (
+            clientAfterApprove.structuredContent as {
+              readonly data: { readonly clientSettings: Record<string, unknown> };
+            }
+          ).data.clientSettings;
+          expect(afterClientData.fontSizeInterface).toBe(18);
+          expect(afterClientData.loadBalancingEnabled).toBe(true);
 
           // 3. Plaintext secret in settings patch is rejected.
           const secretPatch = yield* callAs(mainScope, "cobyte_settings_control", {
@@ -427,7 +491,9 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
             patch: { enableAgentBrowserAccess: false },
           });
           expect(subHighRisk.isError).toBe(true);
-          expect((yield* cp.approvals.listApprovals()).length).toBe(0);
+          expect(
+            (yield* cp.approvals.listApprovals()).filter((a) => a.status === "pending").length,
+          ).toBe(0);
 
           // 7. High-risk settings patch from main thread -> approval_required -> human approve applies!
           const mainHighRisk = yield* callAs(mainScope, "cobyte_settings_control", {

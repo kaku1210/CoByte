@@ -36,9 +36,62 @@ export const DesktopRelayConnectionSummarySchema = Schema.Struct({
   projectCount: Schema.Number,
   threadCount: Schema.Number,
   runningThreadCount: Schema.Number,
+  pendingHostApprovalCount: Schema.optionalKey(Schema.Number),
   persisted: Schema.Boolean,
 });
 export type DesktopRelayConnectionSummary = typeof DesktopRelayConnectionSummarySchema.Type;
+
+export const DesktopRelayModelSummarySchema = Schema.Struct({
+  providerInstanceId: Schema.String,
+  providerLabel: Schema.String,
+  model: Schema.String,
+  reasoningEffort: Schema.optionalKey(Schema.String),
+});
+export type DesktopRelayModelSummary = typeof DesktopRelayModelSummarySchema.Type;
+
+export const DesktopRelayCoordinatorTierSummarySchema = Schema.Struct({
+  tier: Schema.Literals(["L0", "L1", "L2"]),
+  providerLabel: Schema.String,
+  model: Schema.String,
+  source: Schema.String,
+});
+export type DesktopRelayCoordinatorTierSummary =
+  typeof DesktopRelayCoordinatorTierSummarySchema.Type;
+
+export const DesktopRelayCoordinatorSummarySchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  strategy: Schema.String,
+  templateId: Schema.optionalKey(Schema.String),
+  templateName: Schema.optionalKey(Schema.String),
+  planReview: Schema.optionalKey(Schema.String),
+  deliveryReview: Schema.optionalKey(Schema.String),
+  tiers: Schema.optionalKey(Schema.Array(DesktopRelayCoordinatorTierSummarySchema)),
+});
+export type DesktopRelayCoordinatorSummary = typeof DesktopRelayCoordinatorSummarySchema.Type;
+
+export const DesktopRelayHostDefaultsSchema = Schema.Struct({
+  defaultModel: Schema.optionalKey(DesktopRelayModelSummarySchema),
+  defaultCoordinatorTemplateName: Schema.optionalKey(Schema.String),
+  defaultRuntimeMode: Schema.optionalKey(Schema.String),
+});
+export type DesktopRelayHostDefaults = typeof DesktopRelayHostDefaultsSchema.Type;
+
+export const DesktopRelayHostApprovalSchema = Schema.Struct({
+  requestId: Schema.String,
+  kind: Schema.String,
+  pluginId: Schema.String,
+  riskLevel: Schema.String,
+  reasons: Schema.Array(Schema.String),
+  summary: Schema.String,
+  diffPreview: Schema.Struct({
+    before: Schema.Unknown,
+    after: Schema.Unknown,
+  }),
+  status: Schema.Literals(["pending", "approved", "rejected", "expired"]),
+  createdAt: Schema.String,
+  expiresAt: Schema.String,
+});
+export type DesktopRelayHostApproval = typeof DesktopRelayHostApprovalSchema.Type;
 
 export const DesktopRelayProjectRowSchema = Schema.Struct({
   id: Schema.String,
@@ -51,6 +104,10 @@ export const DesktopRelayThreadRowSchema = Schema.Struct({
   projectId: Schema.String,
   title: Schema.String,
   running: Schema.Boolean,
+  model: Schema.optionalKey(DesktopRelayModelSummarySchema),
+  coordinator: Schema.optionalKey(DesktopRelayCoordinatorSummarySchema),
+  runtimeMode: Schema.optionalKey(Schema.String),
+  interactionMode: Schema.optionalKey(Schema.String),
 });
 export type DesktopRelayThreadRow = typeof DesktopRelayThreadRowSchema.Type;
 
@@ -58,6 +115,9 @@ export const DesktopRelayShellSnapshotSchema = Schema.Struct({
   seq: Schema.Number,
   projects: Schema.Array(DesktopRelayProjectRowSchema),
   threads: Schema.Array(DesktopRelayThreadRowSchema),
+  hostDefaults: Schema.optionalKey(DesktopRelayHostDefaultsSchema),
+  hostApprovals: Schema.optionalKey(Schema.Array(DesktopRelayHostApprovalSchema)),
+  approvalVersion: Schema.optionalKey(Schema.Number),
 });
 export type DesktopRelayShellSnapshot = typeof DesktopRelayShellSnapshotSchema.Type;
 
@@ -96,6 +156,10 @@ export const DesktopRelayThreadSnapshotSchema = Schema.Struct({
   historyCursor: Schema.NullOr(Schema.String),
   messages: Schema.Array(DesktopRelayMessageSchema),
   cards: Schema.Array(DesktopRelayCardSchema),
+  model: Schema.optionalKey(DesktopRelayModelSummarySchema),
+  coordinator: Schema.optionalKey(DesktopRelayCoordinatorSummarySchema),
+  runtimeMode: Schema.optionalKey(Schema.String),
+  interactionMode: Schema.optionalKey(Schema.String),
 });
 export type DesktopRelayThreadSnapshot = typeof DesktopRelayThreadSnapshotSchema.Type;
 
@@ -190,6 +254,24 @@ export const DesktopRelayRespondQuestionInputSchema = Schema.Struct({
 });
 export type DesktopRelayRespondQuestionInput = typeof DesktopRelayRespondQuestionInputSchema.Type;
 
+export const DesktopRelaySetCoordinatorInputSchema = Schema.Struct({
+  connectionId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
+  threadId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
+  enabled: Schema.Boolean,
+  commandId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+});
+export type DesktopRelaySetCoordinatorInput = typeof DesktopRelaySetCoordinatorInputSchema.Type;
+
+export const DesktopRelayRespondHostApprovalInputSchema = Schema.Struct({
+  connectionId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
+  requestId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
+  decision: Schema.Literals(["approve", "reject"]),
+  note: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  commandId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+});
+export type DesktopRelayRespondHostApprovalInput =
+  typeof DesktopRelayRespondHostApprovalInputSchema.Type;
+
 export const DesktopRelayCommandResultSchema = Schema.Struct({
   seq: Schema.Number,
   queued: Schema.optionalKey(Schema.Boolean),
@@ -236,5 +318,9 @@ export interface DesktopRelayBridge {
   createThread: (input: DesktopRelayCreateThreadInput) => Promise<DesktopRelayCreateThreadResult>;
   respondApproval: (input: DesktopRelayRespondApprovalInput) => Promise<DesktopRelayCommandResult>;
   respondQuestion: (input: DesktopRelayRespondQuestionInput) => Promise<DesktopRelayCommandResult>;
+  setCoordinator: (input: DesktopRelaySetCoordinatorInput) => Promise<DesktopRelayCommandResult>;
+  respondHostApproval: (
+    input: DesktopRelayRespondHostApprovalInput,
+  ) => Promise<DesktopRelayCommandResult>;
   onEvent: (listener: (event: DesktopRelayConnectorEvent) => void) => () => void;
 }

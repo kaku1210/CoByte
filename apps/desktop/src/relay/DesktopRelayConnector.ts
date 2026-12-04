@@ -8,8 +8,10 @@ import type {
   DesktopRelayPairBeginResult,
   DesktopRelayPairConfirmInput,
   DesktopRelayRespondApprovalInput,
+  DesktopRelayRespondHostApprovalInput,
   DesktopRelayRespondQuestionInput,
   DesktopRelaySendMessageInput,
+  DesktopRelaySetCoordinatorInput,
   DesktopRelayShellSnapshot,
   DesktopRelayStreamThreadInput,
   DesktopRelaySyncShellInput,
@@ -21,6 +23,8 @@ import {
   exportRemoteSession,
   importRemoteSession,
   parseRemoteInvitation,
+  type RelayShellSnapshot,
+  type RelayThreadSnapshot,
   type SerializedRemoteSession,
 } from "@cobyte/surface-bridge/remote";
 import { fromLenientJson } from "@cobyte/shared/schemaJson";
@@ -191,6 +195,12 @@ export class DesktopRelayConnector extends Context.Service<
     readonly respondQuestion: (
       input: DesktopRelayRespondQuestionInput,
     ) => Effect.Effect<DesktopRelayCommandResult, DesktopRelayConnectorError>;
+    readonly setCoordinator: (
+      input: DesktopRelaySetCoordinatorInput,
+    ) => Effect.Effect<DesktopRelayCommandResult, DesktopRelayConnectorError>;
+    readonly respondHostApproval: (
+      input: DesktopRelayRespondHostApprovalInput,
+    ) => Effect.Effect<DesktopRelayCommandResult, DesktopRelayConnectorError>;
   }
 >()("@cobyte/desktop/relay/DesktopRelayConnector") {}
 
@@ -206,16 +216,7 @@ function toSummary(entry: ManagedRelayConnection): DesktopRelayConnectionSummary
   };
 }
 
-function normalizeShellSnapshot(shell: {
-  readonly seq: number;
-  readonly projects: readonly { readonly id: string; readonly title: string }[];
-  readonly threads: readonly {
-    readonly id: string;
-    readonly projectId: string;
-    readonly title: string;
-    readonly running: boolean;
-  }[];
-}): DesktopRelayShellSnapshot {
+function normalizeShellSnapshot(shell: RelayShellSnapshot): DesktopRelayShellSnapshot {
   return {
     seq: shell.seq,
     projects: shell.projects.map((project) => ({ id: project.id, title: project.title })),
@@ -224,35 +225,18 @@ function normalizeShellSnapshot(shell: {
       projectId: thread.projectId,
       title: thread.title,
       running: thread.running,
+      ...(thread.model !== undefined ? { model: thread.model } : {}),
+      ...(thread.coordinator !== undefined ? { coordinator: thread.coordinator } : {}),
+      ...(thread.runtimeMode !== undefined ? { runtimeMode: thread.runtimeMode } : {}),
+      ...(thread.interactionMode !== undefined ? { interactionMode: thread.interactionMode } : {}),
     })),
+    ...(shell.hostDefaults !== undefined ? { hostDefaults: shell.hostDefaults } : {}),
+    ...(shell.hostApprovals !== undefined ? { hostApprovals: shell.hostApprovals } : {}),
+    ...(shell.approvalVersion !== undefined ? { approvalVersion: shell.approvalVersion } : {}),
   };
 }
 
-function normalizeThreadSnapshot(thread: {
-  readonly seq: number;
-  readonly running?: boolean;
-  readonly historyCursor?: string | null;
-  readonly messages: readonly {
-    readonly id: string;
-    readonly role: string;
-    readonly text: string;
-    readonly attachments?: readonly {
-      readonly id: string;
-      readonly name?: string;
-      readonly mimeType: string;
-    }[];
-  }[];
-  readonly cards?: readonly {
-    readonly id: string;
-    readonly kind: "approval" | "question";
-    readonly text: string;
-    readonly questions?: readonly {
-      readonly id: string;
-      readonly text: string;
-      readonly options: readonly string[];
-    }[];
-  }[];
-}): DesktopRelayThreadSnapshot {
+function normalizeThreadSnapshot(thread: RelayThreadSnapshot): DesktopRelayThreadSnapshot {
   return {
     seq: thread.seq,
     running: thread.running === true,
@@ -285,6 +269,10 @@ function normalizeThreadSnapshot(thread: {
           }
         : {}),
     })),
+    ...(thread.model !== undefined ? { model: thread.model } : {}),
+    ...(thread.coordinator !== undefined ? { coordinator: thread.coordinator } : {}),
+    ...(thread.runtimeMode !== undefined ? { runtimeMode: thread.runtimeMode } : {}),
+    ...(thread.interactionMode !== undefined ? { interactionMode: thread.interactionMode } : {}),
   };
 }
 
@@ -933,6 +921,34 @@ export const make = Effect.gen(function* () {
           new DesktopRelayConnectorError({
             operation: "respond-question",
             detail: toErrorDetail(cause, "Failed to submit answer to remote host."),
+            cause,
+          }),
+      });
+    }),
+    setCoordinator: Effect.fn("desktop.relayConnector.setCoordinator")(function* (input) {
+      const entry = yield* requireEntry(input.connectionId, "set-coordinator");
+      return yield* Effect.tryPromise({
+        try: () => entry.connector.setCoordinator(input.threadId, input.enabled, input.commandId),
+        catch: (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "set-coordinator",
+            detail: toErrorDetail(cause, "Failed to update collaboration mode on remote host."),
+            cause,
+          }),
+      });
+    }),
+    respondHostApproval: Effect.fn("desktop.relayConnector.respondHostApproval")(function* (input) {
+      const entry = yield* requireEntry(input.connectionId, "respond-host-approval");
+      return yield* Effect.tryPromise({
+        try: () =>
+          entry.connector.respondHostApproval(input.requestId, input.decision, {
+            ...(input.note !== undefined ? { note: input.note } : {}),
+            ...(input.commandId !== undefined ? { commandId: input.commandId } : {}),
+          }),
+        catch: (cause) =>
+          new DesktopRelayConnectorError({
+            operation: "respond-host-approval",
+            detail: toErrorDetail(cause, "Failed to resolve host approval on remote host."),
             cause,
           }),
       });

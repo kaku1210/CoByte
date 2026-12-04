@@ -36,11 +36,20 @@ function LinkedThreadComposer(props: {
   /** The environment that reads it. */
   readonly via: string;
   readonly working: boolean;
+  readonly modelLabel?: string | null;
+  readonly coordinatorLabel?: string | null;
   readonly action?: ReactNode;
   readonly notice?: ComposerBannerStackItem | null;
 }) {
   const { label, via } = props;
   const gt = useGT();
+  const detailParts = [
+    props.working
+      ? gt("On {label} via {via} · Working", { label, via })
+      : gt("On {label} via {via}", { label, via }),
+    ...(props.modelLabel ? [props.modelLabel] : []),
+    ...(props.coordinatorLabel ? [props.coordinatorLabel] : []),
+  ];
   return (
     <div className="chat-composer-lane flex shrink-0 flex-col gap-1 pt-1.5 pb-4 sm:pt-2 sm:pb-5">
       {props.notice ? <ComposerBannerStack items={[props.notice]} detached /> : null}
@@ -55,9 +64,7 @@ function LinkedThreadComposer(props: {
                 </span>
               </ReadOnlyComposerLead>
               <ReadOnlyComposerStatus role="status">
-                {props.working
-                  ? gt("On {label} via {via} · Working", { label, via })
-                  : gt("On {label} via {via}", { label, via })}
+                {detailParts.join(" · ")}
               </ReadOnlyComposerStatus>
             </ReadOnlyComposerBar>
           </div>
@@ -165,6 +172,16 @@ export function LinkedThread(props: {
     </p>
   ));
   const working = projection !== null && isLinkedThreadWorking(projection);
+  const linkedModelSelection = projection?.thread.modelSelection ?? null;
+  const linkedModelLabel = linkedModelSelection
+    ? `${linkedModelSelection.instanceId} / ${linkedModelSelection.model}`
+    : null;
+  const linkedCoordinator = projection?.thread.coordinatorMode ?? null;
+  const linkedCoordinatorLabel = linkedCoordinator?.enabled
+    ? gt("Collaboration ON ({strategy})", { strategy: linkedCoordinator.strategy ?? "auto" })
+    : projection !== null
+      ? gt("Single model")
+      : null;
   const historyControls: MessagesTimelineHistoryControls | undefined =
     view === null || view.thread.historyCursor === null
       ? undefined
@@ -245,6 +262,8 @@ export function LinkedThread(props: {
                 label={label}
                 via={via}
                 working={working}
+                modelLabel={linkedModelLabel}
+                coordinatorLabel={linkedCoordinatorLabel}
                 notice={connectNotice}
                 action={connectAction}
               />

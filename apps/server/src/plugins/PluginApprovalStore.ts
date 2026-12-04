@@ -21,6 +21,7 @@ export type ApprovalKind =
   | "plugin-config-patch"
   | "local-plugin-enable"
   | "host-settings-patch"
+  | "client-settings-patch"
   | "provider-mutation"
   | "legacy-import"
   | "config-sync"
@@ -39,6 +40,10 @@ export type HostSystemActionKind =
 export type HostApprovalMutation =
   | {
       readonly kind: "host-settings-patch";
+      readonly patch: Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly kind: "client-settings-patch";
       readonly patch: Readonly<Record<string, unknown>>;
     }
   | {

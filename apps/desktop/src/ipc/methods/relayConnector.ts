@@ -8,8 +8,10 @@ import {
   DesktopRelayPairBeginResultSchema,
   DesktopRelayPairConfirmInputSchema,
   DesktopRelayRespondApprovalInputSchema,
+  DesktopRelayRespondHostApprovalInputSchema,
   DesktopRelayRespondQuestionInputSchema,
   DesktopRelaySendMessageInputSchema,
+  DesktopRelaySetCoordinatorInputSchema,
   DesktopRelayShellSnapshotSchema,
   DesktopRelayStreamThreadInputSchema,
   DesktopRelaySyncShellInputSchema,
@@ -155,5 +157,23 @@ export const respondQuestion = DesktopIpc.makeIpcMethod({
   result: DesktopRelayCommandResultSchema,
   handler: Effect.fn("desktop.ipc.relayConnector.respondQuestion")(function* (input) {
     return yield* (yield* DesktopRelayConnector).respondQuestion(input);
+  }),
+});
+
+export const setCoordinator = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RELAY_CONNECTOR_SET_COORDINATOR_CHANNEL,
+  payload: DesktopRelaySetCoordinatorInputSchema,
+  result: DesktopRelayCommandResultSchema,
+  handler: Effect.fn("desktop.ipc.relayConnector.setCoordinator")(function* (input) {
+    return yield* (yield* DesktopRelayConnector).setCoordinator(input);
+  }),
+});
+
+export const respondHostApproval = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RELAY_CONNECTOR_RESPOND_HOST_APPROVAL_CHANNEL,
+  payload: DesktopRelayRespondHostApprovalInputSchema,
+  result: DesktopRelayCommandResultSchema,
+  handler: Effect.fn("desktop.ipc.relayConnector.respondHostApproval")(function* (input) {
+    return yield* (yield* DesktopRelayConnector).respondHostApproval(input);
   }),
 });

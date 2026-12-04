@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  ClientSettingsPatch,
   DEFAULT_PROVIDER_EXTERNAL_COMPACTION_SETTINGS,
   DesktopShellSettingsPatch,
   ExternalTunnelActionInput,
@@ -58,6 +59,7 @@ import {
 } from "./PluginControlPlane.ts";
 
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
+const decodeClientSettingsPatch = Schema.decodeUnknownSync(ClientSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettingsContract);
 const decodeProviderInstanceMutation = Schema.decodeUnknownSync(ProviderInstanceMutation);
 const decodeProviderInstanceId = Schema.decodeUnknownSync(ProviderInstanceId);
@@ -229,6 +231,41 @@ const FAIL_SAFE_HIGH_RISK_SUBSTRINGS = [
   "projectscript",
   "textgenerator",
 ] as const;
+
+/** High-risk ClientSettings keys requiring human approval (token routing, browser profiles/links, desktop capture). */
+const HIGH_RISK_CLIENT_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "loadBalancingEnabled",
+  "loadBalancingWeights",
+  "browserProfiles",
+  "browserDefaultProfileId",
+  "browserSearchEngine",
+  "browserCustomSearchUrl",
+  "browserLinkTarget",
+  "snapShotEnabled",
+  "snapShotIncludeAccessibility",
+]);
+
+function classifyClientSettingsPatchRisk(patch: Readonly<Record<string, unknown>>): {
+  readonly highRiskKeys: ReadonlyArray<string>;
+  readonly reasons: ReadonlyArray<string>;
+} {
+  const highRiskKeys: Array<string> = [];
+  const reasons: Array<string> = [];
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (HIGH_RISK_CLIENT_SETTINGS_KEYS.has(key)) {
+      highRiskKeys.push(key);
+      reasons.push(`high-risk-client-setting:${key}`);
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (FAIL_SAFE_HIGH_RISK_SUBSTRINGS.some((token) => lower.includes(token))) {
+      highRiskKeys.push(key);
+      reasons.push(`high-risk-client-setting:${key}`);
+    }
+  }
+  return { highRiskKeys, reasons };
+}
 
 function classifyServerSettingsPatchRisk(patch: Readonly<Record<string, unknown>>): {
   readonly highRiskKeys: ReadonlyArray<string>;
@@ -473,15 +510,31 @@ export interface HostControlServiceShape {
     {
       readonly settings: unknown;
       readonly settingsAvailable: boolean;
+      readonly clientSettings: unknown;
+      readonly clientSettingsSource: "desktop-bridge" | "state-file";
       readonly keybindings: unknown;
       readonly keybindingsAvailable: boolean;
       readonly availableEditors: ReadonlyArray<string>;
       readonly externalLauncherAvailable: boolean;
       readonly highRiskSettingsKeys: ReadonlyArray<string>;
+      readonly highRiskClientSettingsKeys: ReadonlyArray<string>;
+    },
+    ControlPlaneError
+  >;
+  readonly readClientSettings: () => Effect.Effect<
+    {
+      readonly clientSettings: unknown;
+      readonly source: "desktop-bridge" | "state-file";
+      readonly desktopRunning: boolean;
+      readonly highRiskClientSettingsKeys: ReadonlyArray<string>;
     },
     ControlPlaneError
   >;
   readonly patchServerSettings: (input: {
+    readonly patch: Readonly<Record<string, unknown>>;
+    readonly actor: ControlPlaneActor;
+  }) => Effect.Effect<HostControlOutcome, ControlPlaneError>;
+  readonly patchClientSettings: (input: {
     readonly patch: Readonly<Record<string, unknown>>;
     readonly actor: ControlPlaneActor;
   }) => Effect.Effect<HostControlOutcome, ControlPlaneError>;
@@ -632,6 +685,33 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         });
         return {
           settings: redactAndEncodeSettings(updated),
+        };
+      }
+
+      if (mutation.kind === "client-settings-patch") {
+        const decoded = yield* decodeOrFail(
+          decodeClientSettingsPatch,
+          mutation.patch,
+          "ClientSettingsPatch",
+        );
+        const applied = yield* DesktopShellBridge.applyClientSettingsPatch(controlPlane.stateDir, {
+          patch: decoded,
+          requestedBy: actorId,
+        });
+        yield* controlPlane.emitClientSettingsUpdated({
+          patch: mutation.patch,
+          settings: applied.settings,
+        });
+        yield* controlPlane.approvals.recordAudit({
+          event: "client_settings_applied",
+          requestId: request.requestId,
+          actorId,
+          keys: Object.keys(mutation.patch),
+          source: applied.source,
+        });
+        return {
+          clientSettings: applied.settings,
+          source: applied.source,
         };
       }
 
@@ -1113,13 +1193,25 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
               action: "read",
               risk: "read-only",
               description:
-                "Read redacted ServerSettings, resolved keybindings, and available editors.",
+                "Read redacted ServerSettings, ClientSettings, resolved keybindings, and available editors.",
+            },
+            {
+              action: "read_client_settings",
+              risk: "read-only",
+              description:
+                "Read desktop/web ClientSettings (UI, notifications, typography, diffs, composer, SnapShot, browser defaults, load balancing).",
             },
             {
               action: "patch_settings",
               risk: "conditional",
               description:
-                "Patch ServerSettings (low-risk keys apply directly; high-risk keys require main-session approval; plaintext secrets rejected).",
+                "Patch ServerSettings (low-risk keys apply directly; high-risk keys require human approval; plaintext secrets rejected).",
+            },
+            {
+              action: "patch_client_settings",
+              risk: "conditional",
+              description:
+                "Patch ClientSettings (UI/display/interaction preferences apply directly; load balancing, browser profiles/search, and SnapShot capture require human approval).",
             },
             {
               action: "upsert_keybinding",
@@ -1383,15 +1475,111 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       ? yield* deps.externalLauncher.resolveAvailableEditors()
       : [];
 
+    const clientSnap = yield* DesktopShellBridge.readClientSettingsSnapshot(controlPlane.stateDir);
+
     return {
       settings,
       settingsAvailable: deps.serverSettings !== undefined,
+      clientSettings: clientSnap.settings,
+      clientSettingsSource: clientSnap.source,
       keybindings,
       keybindingsAvailable: deps.keybindings !== undefined,
       availableEditors,
       externalLauncherAvailable: deps.externalLauncher !== undefined,
       highRiskSettingsKeys: [...HIGH_RISK_SETTINGS_KEYS].sort(),
+      highRiskClientSettingsKeys: [...HIGH_RISK_CLIENT_SETTINGS_KEYS].sort(),
     };
+  });
+
+  const readClientSettings: HostControlServiceShape["readClientSettings"] = Effect.fn(
+    "HostControlService.readClientSettings",
+  )(function* () {
+    const snap = yield* DesktopShellBridge.readClientSettingsSnapshot(controlPlane.stateDir);
+    return {
+      clientSettings: snap.settings,
+      source: snap.source,
+      desktopRunning: snap.desktopRunning,
+      highRiskClientSettingsKeys: [...HIGH_RISK_CLIENT_SETTINGS_KEYS].sort(),
+    };
+  });
+
+  const patchClientSettings: HostControlServiceShape["patchClientSettings"] = Effect.fn(
+    "HostControlService.patchClientSettings",
+  )(function* (input) {
+    const secretHit = PluginKernel.findPlaintextSecretViolation(input.patch, "clientSettings");
+    if (secretHit) {
+      return yield* new ControlPlaneError({
+        code: "invalid_config",
+        message: secretHit,
+      });
+    }
+    const decodedPatch = yield* decodeOrFail(
+      decodeClientSettingsPatch,
+      input.patch,
+      "ClientSettingsPatch",
+    );
+    const { highRiskKeys, reasons } = classifyClientSettingsPatchRisk(input.patch);
+
+    if (input.actor.kind !== "host-client" && reasons.length > 0) {
+      const requestedBy = yield* assertMainSessionForHighRisk(
+        input.actor,
+        "host.client-settings",
+        "patch_client_settings",
+        reasons,
+      );
+      if (requestedBy) {
+        const currentSnap = yield* DesktopShellBridge.readClientSettingsSnapshot(
+          controlPlane.stateDir,
+        );
+        const req = yield* controlPlane.createHostApproval({
+          kind: "client-settings-patch",
+          targetId: "host.client-settings",
+          reasons,
+          summary: `Update high-risk CoByte desktop client settings: ${(highRiskKeys.length > 0 ? highRiskKeys : reasons).join(", ")}`,
+          diffPreview: {
+            before: extractPatchPreviewBefore(
+              currentSnap.settings as unknown as Readonly<Record<string, unknown>>,
+              input.patch,
+            ),
+            after: input.patch,
+          },
+          requestedBy,
+          mutation: {
+            kind: "client-settings-patch",
+            patch: input.patch,
+          },
+        });
+        return {
+          status: "approval_required",
+          applied: false,
+          approval: req,
+          message: `High-risk CoByte desktop client settings change requires human approval (requestId: ${req.requestId}).`,
+        } satisfies HostControlOutcome;
+      }
+    }
+
+    const applied = yield* DesktopShellBridge.applyClientSettingsPatch(controlPlane.stateDir, {
+      patch: decodedPatch,
+      requestedBy: actorToLabel(input.actor),
+    });
+    yield* controlPlane.emitClientSettingsUpdated({
+      patch: input.patch,
+      settings: applied.settings,
+    });
+    yield* controlPlane.approvals.recordAudit({
+      event: "client_settings_applied",
+      actor: actorToLabel(input.actor),
+      keys: Object.keys(input.patch),
+      source: applied.source,
+    });
+    return {
+      status: "applied",
+      applied: true,
+      data: {
+        clientSettings: applied.settings,
+        source: applied.source,
+      },
+    } satisfies HostControlOutcome;
   });
 
   const patchServerSettings: HostControlServiceShape["patchServerSettings"] = Effect.fn(
@@ -2689,7 +2877,9 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
   return {
     getCapabilitiesCatalog,
     readSettingsBundle,
+    readClientSettings,
     patchServerSettings,
+    patchClientSettings,
     upsertKeybinding,
     removeKeybinding,
     updateProviderInstance,

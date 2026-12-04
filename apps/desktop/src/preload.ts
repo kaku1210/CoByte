@@ -596,6 +596,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_RESPOND_APPROVAL_CHANNEL, input),
     respondQuestion: (input) =>
       ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_RESPOND_QUESTION_CHANNEL, input),
+    setCoordinator: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_SET_COORDINATOR_CHANNEL, input),
+    respondHostApproval: (input) =>
+      ipcRenderer.invoke(IpcChannels.RELAY_CONNECTOR_RESPOND_HOST_APPROVAL_CHANNEL, input),
     onEvent: (listener) => {
       const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
         if (typeof payload !== "object" || payload === null) return;

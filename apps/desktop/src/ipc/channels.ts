@@ -177,4 +177,7 @@ export const RELAY_CONNECTOR_SEND_MESSAGE_CHANNEL = "desktop:relay-connector-sen
 export const RELAY_CONNECTOR_CREATE_THREAD_CHANNEL = "desktop:relay-connector-create-thread";
 export const RELAY_CONNECTOR_RESPOND_APPROVAL_CHANNEL = "desktop:relay-connector-respond-approval";
 export const RELAY_CONNECTOR_RESPOND_QUESTION_CHANNEL = "desktop:relay-connector-respond-question";
+export const RELAY_CONNECTOR_SET_COORDINATOR_CHANNEL = "desktop:relay-connector-set-coordinator";
+export const RELAY_CONNECTOR_RESPOND_HOST_APPROVAL_CHANNEL =
+  "desktop:relay-connector-respond-host-approval";
 export const RELAY_CONNECTOR_EVENT_CHANNEL = "desktop:relay-connector-event";

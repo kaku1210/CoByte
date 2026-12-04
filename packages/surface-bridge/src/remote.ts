@@ -96,11 +96,53 @@ export interface SerializedRemoteSession {
   readKeyJwk: RemoteJsonWebKey;
   identityJwk: RemoteJsonWebKey;
 }
+export interface RelayModelSummary {
+  providerInstanceId: string;
+  providerLabel: string;
+  model: string;
+  reasoningEffort?: string;
+}
+export interface RelayCoordinatorTierSummary {
+  tier: "L0" | "L1" | "L2";
+  providerLabel: string;
+  model: string;
+  source: string;
+}
+export interface RelayCoordinatorSummary {
+  enabled: boolean;
+  strategy: string;
+  templateId?: string;
+  templateName?: string;
+  planReview?: string;
+  deliveryReview?: string;
+  tiers?: RelayCoordinatorTierSummary[];
+}
+export interface RelayHostDefaults {
+  defaultModel?: RelayModelSummary;
+  defaultCoordinatorTemplateName?: string;
+  defaultRuntimeMode?: string;
+}
+export interface RelayHostApproval {
+  requestId: string;
+  kind: string;
+  pluginId: string;
+  riskLevel: string;
+  reasons: string[];
+  summary: string;
+  diffPreview: {
+    before: unknown;
+    after: unknown;
+  };
+  status: "pending" | "approved" | "rejected" | "expired";
+  createdAt: string;
+  expiresAt: string;
+}
 export interface RelayHostInfo {
   environmentId: string;
   label: string;
   serverVersion?: string;
   access?: RemoteAccessLevel;
+  hostDefaults?: RelayHostDefaults;
 }
 export interface RelayProjectRow {
   id: string;
@@ -111,6 +153,10 @@ export interface RelayThreadRow {
   projectId: string;
   title: string;
   running: boolean;
+  model?: RelayModelSummary;
+  coordinator?: RelayCoordinatorSummary;
+  runtimeMode?: string;
+  interactionMode?: string;
 }
 export interface RelayShellSnapshot {
   seq: number;
@@ -119,6 +165,9 @@ export interface RelayShellSnapshot {
   projects: RelayProjectRow[];
   threads: RelayThreadRow[];
   removedThreadIds?: string[];
+  hostDefaults?: RelayHostDefaults;
+  hostApprovals?: RelayHostApproval[];
+  approvalVersion?: number;
 }
 export interface RelayMessageAttachment {
   id: string;
@@ -145,9 +194,14 @@ export interface RelayThreadSnapshot {
   historyCursor?: string | null;
   messages: RelayThreadMessage[];
   cards?: RelayThreadCard[];
+  model?: RelayModelSummary;
+  coordinator?: RelayCoordinatorSummary;
+  runtimeMode?: string;
+  interactionMode?: string;
 }
 export interface RelayHeartbeatReply {
   seq: number;
+  av?: number;
 }
 export interface RelayCommandReply {
   seq: number;

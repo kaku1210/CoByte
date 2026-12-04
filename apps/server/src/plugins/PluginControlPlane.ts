@@ -360,6 +360,10 @@ export interface PluginControlPlaneService {
   readonly emitUiCommand: (
     command: Omit<UiControlCommand, "commandId" | "issuedAt">,
   ) => Effect.Effect<UiControlCommand>;
+  readonly emitClientSettingsUpdated: (input: {
+    readonly patch: Readonly<Record<string, unknown>>;
+    readonly settings: unknown;
+  }) => Effect.Effect<void>;
   readonly getLastUiCommand: () => Effect.Effect<UiControlCommand | undefined>;
   readonly resolveApproval: (input: {
     readonly requestId: string;
@@ -1724,6 +1728,11 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
             const pendingApprovals = yield* approvals.getPendingCount();
             yield* emitControlEvent("approval-created", {
               requestId: req.requestId,
+              approvalKind: req.kind,
+              pluginId: req.pluginId,
+              summary: req.summary,
+              reasons: req.reasons,
+              expiresAt: req.expiresAt,
               pendingApprovals,
             });
             yield* scheduleApprovalExpiration(req);
@@ -1886,6 +1895,11 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           const pendingApprovals = yield* approvals.getPendingCount();
           yield* emitControlEvent("approval-created", {
             requestId: req.requestId,
+            approvalKind: req.kind,
+            pluginId: req.pluginId,
+            summary: req.summary,
+            reasons: req.reasons,
+            expiresAt: req.expiresAt,
             pendingApprovals,
           });
           yield* scheduleApprovalExpiration(req);
@@ -2638,8 +2652,12 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     const pendingApprovals = yield* approvals.getPendingCount();
     yield* emitControlEvent("approval-created", {
       requestId: req.requestId,
-      kind: req.kind,
+      approvalKind: req.kind,
       targetId: req.pluginId,
+      pluginId: req.pluginId,
+      summary: req.summary,
+      reasons: req.reasons,
+      expiresAt: req.expiresAt,
       pendingApprovals,
     });
     yield* scheduleApprovalExpiration(req);
@@ -2667,6 +2685,14 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     yield* emitControlEvent("ui-command", { command: fullCommand });
     return fullCommand;
   });
+
+  const emitClientSettingsUpdated: PluginControlPlaneService["emitClientSettingsUpdated"] = (
+    input,
+  ) =>
+    emitControlEvent("client-settings-updated", {
+      patch: input.patch,
+      settings: input.settings,
+    });
 
   const getLastUiCommand: PluginControlPlaneService["getLastUiCommand"] = () =>
     Ref.get(lastUiCommandRef);
@@ -2793,6 +2819,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     setHostMutationExecutor,
     createHostApproval,
     emitUiCommand,
+    emitClientSettingsUpdated,
     getLastUiCommand,
     resolveApproval,
     reloadFromDisk,

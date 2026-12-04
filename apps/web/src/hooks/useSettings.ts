@@ -14,12 +14,14 @@ import {
   sessionGrantsScope,
 } from "@cobyte/contracts";
 import {
+  ClientSettingsSchema,
   type ClientSettingsPatch,
   type ClientSettings,
   DEFAULT_CLIENT_SETTINGS,
   type EnvironmentIdentificationMode,
   type UnifiedSettings,
 } from "@cobyte/contracts/settings";
+import * as Schema from "effect/Schema";
 import { safeErrorLogAttributes } from "@cobyte/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -97,9 +99,19 @@ function getClientSettingsSnapshot(): ClientSettings {
   return clientSettingsSnapshot;
 }
 
+const decodeClientSettingsOption = Schema.decodeUnknownOption(ClientSettingsSchema);
+
 function replaceClientSettingsSnapshot(settings: ClientSettings): void {
   clientSettingsSnapshot = settings;
   emitClientSettingsChange();
+}
+
+/** Applies a real-time ClientSettings snapshot pushed by the CoByte control plane. */
+export function syncClientSettingsFromControlPlane(raw: unknown): boolean {
+  const decoded = decodeClientSettingsOption(raw);
+  if (Option.isNone(decoded)) return false;
+  replaceClientSettingsSnapshot(decoded.value);
+  return true;
 }
 
 function setClientSettingsHydrationStatus(nextStatus: ClientSettingsHydrationStatus): void {

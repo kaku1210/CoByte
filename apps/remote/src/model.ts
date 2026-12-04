@@ -4,6 +4,12 @@ import type {
   RemoteUiModuleId,
   WebPushSubscriptionPayload,
 } from "@cobyte/surface-bridge";
+import type {
+  RelayCoordinatorSummary,
+  RelayHostApproval,
+  RelayHostDefaults,
+  RelayModelSummary,
+} from "@cobyte/surface-bridge/remote";
 
 export type Tier = 0 | 1 | 2;
 export type ConnectionStatus = "Idle" | "Sending" | "Live" | "Offline (cached)" | "Sleeping";
@@ -19,10 +25,24 @@ export interface HostSummary {
   addedAt: number;
 }
 
+export interface ShellThreadRow {
+  id: string;
+  title: string;
+  projectId: string;
+  running: boolean;
+  model?: RelayModelSummary;
+  coordinator?: RelayCoordinatorSummary;
+  runtimeMode?: string;
+  interactionMode?: string;
+}
+
 export interface Shell {
   seq: number;
   projects: { id: string; title: string }[];
-  threads: { id: string; title: string; projectId: string; running: boolean }[];
+  threads: ShellThreadRow[];
+  hostDefaults?: RelayHostDefaults;
+  hostApprovals?: RelayHostApproval[];
+  approvalVersion?: number;
   panel?: JsonNode;
 }
 
@@ -66,9 +86,18 @@ export interface Thread {
   cards: Card[];
   historyCursor?: string | null;
   running: boolean;
+  model?: RelayModelSummary;
+  coordinator?: RelayCoordinatorSummary;
+  runtimeMode?: string;
+  interactionMode?: string;
 }
 
-export type WriteOp = "message.send" | "approval.respond" | "question.respond";
+export type WriteOp =
+  | "message.send"
+  | "approval.respond"
+  | "question.respond"
+  | "thread.coordinator.set"
+  | "host.approval.respond";
 
 export interface Command {
   stopped?: boolean | undefined;
@@ -78,11 +107,13 @@ export interface Command {
   queuedAt?: number | undefined;
   op: WriteOp;
   args: {
-    threadId: string;
+    threadId?: string;
     commandId: string;
     text?: string;
     requestId?: string;
-    decision?: "allow" | "deny";
+    decision?: "allow" | "deny" | "approve" | "reject";
+    enabled?: boolean;
+    note?: string;
     answers?: Record<string, string>;
   };
 }

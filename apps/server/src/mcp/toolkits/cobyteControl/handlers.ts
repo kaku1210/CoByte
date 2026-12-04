@@ -88,10 +88,19 @@ function toApprovalSummary(req: ControlPlaneApprovalRequest) {
 function classifyMcpActor(caller: Caller): PluginControlPlane.ControlPlaneActor {
   const { scope } = caller;
   if (scope.client?.linked === true) {
+    if (scope.client.access === "read-only") {
+      return {
+        kind: "mcp-non-main",
+        reason: "linked-environment-read-only",
+        actorId: `linked:${scope.client.sessionId}`,
+      };
+    }
+    const sender = scope.client.senderThread;
     return {
-      kind: "mcp-non-main",
-      reason: "linked-environment-caller",
-      actorId: `linked:${scope.client.sessionId}`,
+      kind: "mcp-main-thread",
+      threadId: sender
+        ? `linked:${sender.environmentId}:${sender.threadId}`
+        : `linked:${scope.client.sessionId}`,
     };
   }
   if (scope.thread === undefined || caller.caller === undefined) {
@@ -176,11 +185,10 @@ const runAuthorizedMutation = Effect.fn("cobyteControl.runAuthorizedMutation")(f
 ) {
   const caller = yield* readCaller();
   yield* assertLiveCaller(caller);
-  if (caller.scope.client?.linked === true || caller.caller?.linkOrigin !== undefined) {
+  if (caller.scope.client?.linked === true && caller.scope.client.access === "read-only") {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message:
-        "Linked remote environments cannot modify local CoByte host or plugin configuration.",
+      message: "Read-only linked environments cannot modify CoByte host or plugin configuration.",
     });
   }
   return yield* work(classifyMcpActor(caller));
@@ -289,10 +297,20 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
     }),
   ),
   cobyte_settings_control: McpToolAccess.either(
-    (params) => params.action === "read",
-    McpToolAccess.reads(() =>
+    (params) => params.action === "read" || params.action === "read_client_settings",
+    McpToolAccess.reads((params) =>
       Effect.gen(function* () {
         const hostControl = yield* HostControlService.HostControlService;
+        if (params.action === "read_client_settings") {
+          const snap = yield* hostControl
+            .readClientSettings()
+            .pipe(Effect.mapError(mapControlPlaneError));
+          return {
+            status: "ok" as const,
+            applied: false,
+            data: snap,
+          };
+        }
         const bundle = yield* hostControl
           .readSettingsBundle()
           .pipe(Effect.mapError(mapControlPlaneError));
@@ -316,6 +334,19 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             }
             const outcome = yield* hostControl
               .patchServerSettings({ patch: params.patch, actor })
+              .pipe(Effect.mapError(mapControlPlaneError));
+            return formatHostOutcome(outcome);
+          }
+          if (params.action === "patch_client_settings") {
+            if (!params.patch) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  'cobyte_settings_control action "patch_client_settings" requires "patch" object.',
+              });
+            }
+            const outcome = yield* hostControl
+              .patchClientSettings({ patch: params.patch, actor })
               .pipe(Effect.mapError(mapControlPlaneError));
             return formatHostOutcome(outcome);
           }

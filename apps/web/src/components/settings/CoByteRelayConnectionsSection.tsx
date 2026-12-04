@@ -407,6 +407,13 @@ export function CoByteRelayConnectionsSection() {
                             {connection.access === "read" ? gt("Read only") : gt("Conversation")}
                           </Badge>
                         ) : null}
+                        {(connection.pendingHostApprovalCount ?? 0) > 0 ? (
+                          <Badge size="sm" variant="warning">
+                            {gt("{count} pending approval(s)", {
+                              count: connection.pendingHostApprovalCount ?? 0,
+                            })}
+                          </Badge>
+                        ) : null}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <span className="truncate font-mono">{connection.endpointOrigin}</span>

@@ -725,12 +725,25 @@ describe("CoByte AI Control Plane (OpenSpec cobyte-ai-control-plane)", () => {
           });
           expect(roToggle.isError).toBe(true);
 
-          // Linked caller cannot patch plugins (even with full-access link).
+          // Read-only linked caller is denied; full-access linked caller can apply low-risk plugin patches directly.
+          const readOnlyLinkedScope: McpInvocationContext.McpInvocationScope = {
+            ...linkedClientScope,
+            client: { sessionId: "link-ro", label: "PeerRO", access: "read-only", linked: true },
+          };
+          const linkedRoPatch = yield* callAs(readOnlyLinkedScope, "cobyte_plugin_config_patch", {
+            pluginId: "builtin.token-optimizer",
+            patch: { steadyStateTargetPct: 85 },
+          });
+          expect(linkedRoPatch.isError).toBe(true);
+
           const linkedPatch = yield* callAs(linkedClientScope, "cobyte_plugin_config_patch", {
             pluginId: "builtin.token-optimizer",
             patch: { steadyStateTargetPct: 85 },
           });
-          expect(linkedPatch.isError).toBe(true);
+          expect(linkedPatch.isError).toBeFalsy();
+          expect((linkedPatch.structuredContent as { readonly applied: boolean }).applied).toBe(
+            true,
+          );
 
           // Main thread toggles normal plugin immediately.
           const toggleRes = yield* callAs(mainScope, "cobyte_plugin_set_enabled", {

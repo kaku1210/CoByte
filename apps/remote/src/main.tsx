@@ -466,7 +466,7 @@ function send(command: Command, onAcceptedClearQuote?: () => void) {
   if (onAcceptedClearQuote) {
     pendingDraftClears.set(command.args.commandId, {
       hostId,
-      threadId: command.args.threadId,
+      threadId: command.args.threadId ?? "",
       clearQuote: onAcceptedClearQuote,
     });
   }
@@ -788,14 +788,99 @@ function RequestCard({ card, focused }: { card: Card; focused: boolean }) {
 
 const draftsByThread = new Map<string, string>();
 
+function HostApprovalsBanner() {
+  const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
+  const approvals = (shell.value.hostApprovals ?? []).filter((item) => item.status === "pending");
+  if (approvals.length === 0) return null;
+  const readOnly = hostAccess.value === "read";
+  const hostLabel = activeHost.value?.label ?? "Host";
+
+  function respond(requestId: string, decision: "approve" | "reject") {
+    if (readOnly || switchingHost.value) return;
+    send({
+      op: "host.approval.respond",
+      args: { commandId: crypto.randomUUID(), requestId, decision },
+    });
+  }
+
+  return (
+    <div class="host-approvals-banner" role="region" aria-label="Pending host approvals">
+      <div class="host-approvals-head">
+        <strong>
+          {hostLabel} · {approvals.length} pending{" "}
+          {approvals.length === 1 ? "approval" : "approvals"}
+        </strong>
+      </div>
+      {approvals.map((item) => {
+        const inFlight = outbox.value.some((c) => c.args.requestId === item.requestId);
+        const expanded = expandedDiffId === item.requestId;
+        return (
+          <section
+            class="host-approval-card"
+            key={item.requestId}
+            data-host-approval-id={item.requestId}
+          >
+            <div class="host-approval-title">
+              <span class="runtime-pill runtime-pill-warn">{item.kind}</span>
+              <strong>{item.summary}</strong>
+            </div>
+            <small class="host-approval-meta">
+              {item.pluginId} · {item.reasons.join(", ")}
+            </small>
+            <button
+              type="button"
+              class="runtime-toggle-btn"
+              onClick={() => setExpandedDiffId(expanded ? null : item.requestId)}
+            >
+              {expanded ? "Hide diff" : "View diff"}
+            </button>
+            {expanded && (
+              <pre class="host-approval-diff">{JSON.stringify(item.diffPreview, null, 2)}</pre>
+            )}
+            {!readOnly ? (
+              <div class="row">
+                <button
+                  type="button"
+                  class="primary"
+                  disabled={switchingHost.value || inFlight}
+                  onClick={() => respond(item.requestId, "approve")}
+                >
+                  Approve &amp; Apply
+                </button>
+                <button
+                  type="button"
+                  disabled={switchingHost.value || inFlight}
+                  onClick={() => respond(item.requestId, "reject")}
+                >
+                  Reject
+                </button>
+              </div>
+            ) : (
+              <small class="host-approval-meta">Read-only access: cannot resolve approval.</small>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 function Conversation() {
   const id = selected.value;
   const [quote, setQuote] = useState<string>("");
+  const [tiersOpen, setTiersOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   if (!id) return <div class="empty">Select a conversation</div>;
   const draft = composerDraft.value;
-  const title = shell.value.threads.find((t) => t.id === id)?.title;
+  const threadMeta = shell.value.threads.find((t) => t.id === id);
+  const title = threadMeta?.title;
+  const activeModel = thread.value.model ?? threadMeta?.model;
+  const activeCoordinator = thread.value.coordinator ?? threadMeta?.coordinator;
+  const readOnly = hostAccess.value === "read";
+  const disablingCollab = outbox.value.some(
+    (c) => c.op === "thread.coordinator.set" && c.args.threadId === id,
+  );
   const rawMessages = thread.value.messages;
   const lastAssistantIdx = rawMessages.reduce(
     (acc, item, index) => (item.role !== "user" ? index : acc),
@@ -873,6 +958,73 @@ function Conversation() {
           ☰
         </button>
       </header>
+      <HostApprovalsBanner />
+      {(activeModel || activeCoordinator) && (
+        <div class="runtime-strip" data-testid="remote-runtime-strip">
+          <div class="runtime-strip-main">
+            {activeModel && (
+              <span class="runtime-pill">
+                {activeModel.providerLabel} · {activeModel.model}
+                {activeModel.reasoningEffort ? ` (${activeModel.reasoningEffort})` : ""}
+              </span>
+            )}
+            {activeCoordinator && (
+              <span
+                class={
+                  "runtime-pill " +
+                  (activeCoordinator.enabled ? "runtime-pill-warn" : "runtime-pill-ok")
+                }
+              >
+                {activeCoordinator.enabled
+                  ? `Collab ON · ${activeCoordinator.strategy}`
+                  : "Single model"}
+              </span>
+            )}
+            {activeCoordinator?.tiers && activeCoordinator.tiers.length > 0 && (
+              <button
+                type="button"
+                class="runtime-toggle-btn"
+                onClick={() => setTiersOpen((prev) => !prev)}
+              >
+                {tiersOpen ? "Hide tiers" : "Tiers"}
+              </button>
+            )}
+            {activeCoordinator?.enabled && !readOnly && (
+              <button
+                type="button"
+                class="collab-stop-btn"
+                disabled={switchingHost.value || disablingCollab}
+                onClick={() =>
+                  send({
+                    op: "thread.coordinator.set",
+                    args: { commandId: crypto.randomUUID(), threadId: id, enabled: false },
+                  })
+                }
+              >
+                Turn off Collab
+              </button>
+            )}
+          </div>
+          {tiersOpen && activeCoordinator?.tiers && (
+            <div class="runtime-tiers">
+              {activeCoordinator.tiers.map((item) => (
+                <div class="runtime-tier-row" key={item.tier}>
+                  <span class="runtime-tier-name">{item.tier.toUpperCase()}</span>
+                  <span class="runtime-tier-val">
+                    {item.providerLabel} · {item.model}
+                  </span>
+                </div>
+              ))}
+              {(activeCoordinator.planReview || activeCoordinator.deliveryReview) && (
+                <small class="host-approval-meta">
+                  AI Review · Plan: {activeCoordinator.planReview ?? "off"} · Delivery:{" "}
+                  {activeCoordinator.deliveryReview ?? "off"}
+                </small>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div class="timeline-stage">
         {thread.value.cards.length > 0 && (
           <div class="pinned">
@@ -1221,6 +1373,16 @@ function DeviceSheet() {
             Active: <strong>{currentHost?.label ?? "CoByte Host"}</strong> ·{" "}
             {["Private tab (0 bytes)", "Light storage", "Offline storage"][tier.value]}
           </p>
+          {shell.value.hostDefaults && (
+            <p class="sheet-meta">
+              {shell.value.hostDefaults.defaultModel
+                ? `Default model: ${shell.value.hostDefaults.defaultModel.providerLabel} · ${shell.value.hostDefaults.defaultModel.model}`
+                : ""}
+              {shell.value.hostDefaults.defaultCoordinatorTemplateName
+                ? ` · Collab template: ${shell.value.hostDefaults.defaultCoordinatorTemplateName}`
+                : ""}
+            </p>
+          )}
           {hosts.value.length > 1 && tier.value > 0 && (
             <label>
               Switch host
@@ -1564,6 +1726,7 @@ function Workspace() {
             </option>
           ))}
         </select>
+        <HostApprovalsBanner />
         <div class="threads">
           {threads.map((t) => (
             <button
@@ -1572,8 +1735,24 @@ function Workspace() {
               aria-pressed={selected.value === t.id}
               onClick={() => select(t.id)}
             >
-              <span>{t.title}</span>
-              {t.running && <small>Running</small>}
+              <div class="thread-row-main">
+                <span>{t.title}</span>
+                {t.running && <small>Running</small>}
+              </div>
+              {(t.model || t.coordinator?.enabled) && (
+                <div class="thread-meta">
+                  {t.model && (
+                    <span>
+                      {t.model.providerLabel} · {t.model.model}
+                    </span>
+                  )}
+                  {t.coordinator?.enabled && (
+                    <span class="runtime-pill runtime-pill-warn">
+                      Collab · {t.coordinator.strategy}
+                    </span>
+                  )}
+                </div>
+              )}
             </button>
           ))}
           {!threads.length && <p>No conversations in this project.</p>}

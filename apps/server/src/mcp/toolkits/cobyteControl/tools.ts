@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@cobyte/contracts";
+import { OrchestratorMcpEnvironmentTarget, OrchestratorMcpFailure } from "@cobyte/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
@@ -14,6 +14,7 @@ const ApprovalSummarySchema = Schema.Struct({
     "plugin-config-patch",
     "local-plugin-enable",
     "host-settings-patch",
+    "client-settings-patch",
     "provider-mutation",
     "legacy-import",
     "config-sync",
@@ -86,8 +87,10 @@ const shared = {
 const CoByteConfigReadTool = Tool.make("cobyte_config_read", {
   ...shared,
   description:
-    "Read CoByte plugins.yml path, default ~/.cobyte/plugins path, active revision, every plugin's enabled/status/config, current Egress Guard firewall policy, recent hot-reload diagnostics, and pending human approval requests.",
-  parameters: Tool.EmptyParams,
+    "Read CoByte plugins.yml path, default ~/.cobyte/plugins path, active revision, every plugin's enabled/status/config, current Egress Guard firewall policy, recent hot-reload diagnostics, and pending human approval requests. Pass environmentId to target a linked machine.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+  }),
   success: Schema.Struct({
     pluginConfigPath: Schema.String,
     pluginsDir: Schema.String,
@@ -125,8 +128,9 @@ const MutationResultSchema = Schema.Struct({
 const CoBytePluginSetEnabledTool = Tool.make("cobyte_plugin_set_enabled", {
   ...shared,
   description:
-    "Enable or disable a CoByte plugin and hot-reload immediately via plugins.yml. Normal plugins apply right away. Disabling builtin.egress-guard or enabling an unapproved local plugin in ~/.cobyte/plugins requires a live local main session and human approval in CoByte Control Center.",
+    "Enable or disable a CoByte plugin and hot-reload immediately via plugins.yml. Normal plugins apply right away. Disabling builtin.egress-guard or enabling an unapproved local plugin requires human approval. Pass environmentId to target a linked machine.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     pluginId: Schema.String.check(Schema.isMinLength(1)),
     enabled: Schema.Boolean,
     expectedMtimeMs: Schema.optionalKey(Schema.Number),
@@ -137,8 +141,9 @@ const CoBytePluginSetEnabledTool = Tool.make("cobyte_plugin_set_enabled", {
 const CoBytePluginConfigPatchTool = Tool.make("cobyte_plugin_config_patch", {
   ...shared,
   description:
-    "Patch a CoByte plugin's declarative config in plugins.yml with schema validation and immediate hot-reload. Plaintext secrets are forbidden. Firewall (builtin.egress-guard) changes require a live local main session; firewall relaxations/mode changes and sensitive permission expansions return approval_required for human review.",
+    "Patch a CoByte plugin's declarative config in plugins.yml with schema validation and immediate hot-reload. Plaintext secrets are forbidden. Firewall relaxations/mode changes and sensitive permission expansions return approval_required for human review. Pass environmentId to target a linked machine.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     pluginId: Schema.String.check(Schema.isMinLength(1)),
     patch: Schema.Record(Schema.String, Schema.Unknown),
     expectedMtimeMs: Schema.optionalKey(Schema.Number),
@@ -149,8 +154,10 @@ const CoBytePluginConfigPatchTool = Tool.make("cobyte_plugin_config_patch", {
 const CoBytePluginsReloadTool = Tool.make("cobyte_plugins_reload", {
   ...shared,
   description:
-    "Re-read CoByte plugins.yml and scan default ~/.cobyte/plugins directory for immediate hot-reload, returning activeRevision or exact file/line/column diagnostics if compilation or config validation failed.",
-  parameters: Tool.EmptyParams,
+    "Re-read CoByte plugins.yml and scan default ~/.cobyte/plugins directory for immediate hot-reload, returning activeRevision or exact file/line/column diagnostics if compilation or config validation failed. Pass environmentId to target a linked machine.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+  }),
   success: Schema.Struct({
     status: Schema.Literals(["reloaded", "skipped-unchanged", "kept-previous-on-error"]),
     previousRevision: Schema.Int,
@@ -165,8 +172,10 @@ const CoBytePluginsReloadTool = Tool.make("cobyte_plugins_reload", {
 const CoByteCapabilitiesCatalogTool = Tool.make("cobyte_capabilities_catalog", {
   ...shared,
   description:
-    "List every CoByte AI control domain, MCP tool, action, risk tier (read-only/low-risk/high-risk), approval policy, live host service availability, active plugin revision, and pending approvals count.",
-  parameters: Tool.EmptyParams,
+    "List every CoByte AI control domain, MCP tool, action, risk tier (read-only/low-risk/high-risk), approval policy, live host service availability, active plugin revision, and pending approvals count. Pass environmentId to target a linked machine.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+  }),
   success: Schema.Struct({
     version: Schema.Literal("1.0"),
     policy: Schema.Struct({
@@ -209,11 +218,14 @@ const CoByteCapabilitiesCatalogTool = Tool.make("cobyte_capabilities_catalog", {
 const CoByteSettingsControlTool = Tool.make("cobyte_settings_control", {
   ...shared,
   description:
-    "Read redacted CoByte ServerSettings, keybindings, and available editors, or apply tiered updates: low-risk settings (including coordinator templates, model profiles, AI Review defaults, billing plans), set_external_compaction, and keybinding upserts/removals apply directly; high-risk settings (providers, models, tunnel, sharing, device, browser, runtime mode, scripts, observability) and update_provider require a live local main session and human approval. Plaintext secrets are always forbidden.",
+    "Read redacted CoByte ServerSettings, ClientSettings (desktop/web UI preferences), keybindings, and available editors, or apply tiered updates: low-risk server/client settings, set_external_compaction, and keybinding upserts/removals apply directly; high-risk server/client settings (providers, models, load balancing, tunnel, sharing, device, browser, runtime mode, scripts, observability, SnapShot capture) and update_provider require human approval across connected devices. Plaintext secrets are always forbidden. Pass environmentId to target a linked machine.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       "read",
+      "read_client_settings",
       "patch_settings",
+      "patch_client_settings",
       "upsert_keybinding",
       "remove_keybinding",
       "set_external_compaction",
@@ -231,8 +243,9 @@ const CoByteSettingsControlTool = Tool.make("cobyte_settings_control", {
 const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
   ...shared,
   description:
-    "Execute CoByte plugin and portable config import/export/sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_export_bundle (single-file JSON export), config_sync_inspect_bundle (inspect single-file JSON with suggested local provider mappings for conversational import), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (apply from filePath/bundle/bundleJson or Git repo with provider mappings; approval required), invoke, or scaffold_local_plugin.",
+    "Execute CoByte plugin and portable config import/export/sync actions: egress_audit, egress_proof, legacy_scan, legacy_import (approval required), config_sync_export_bundle (single-file JSON export), config_sync_inspect_bundle (inspect single-file JSON with suggested local provider mappings for conversational import), config_sync_status, config_sync_preview_export, config_sync_pull_inspect, config_sync_configure, config_sync_push (approval required), config_sync_apply_import (apply from filePath/bundle/bundleJson or Git repo with provider mappings; approval required), invoke, or scaffold_local_plugin. Pass environmentId to target a linked machine.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       "egress_proof",
       "egress_audit",
@@ -268,8 +281,9 @@ const CoBytePluginActionTool = Tool.make("cobyte_plugin_action", {
 const CoByteUiControlTool = Tool.make("cobyte_ui_control", {
   ...shared,
   description:
-    "Control CoByte Web/Desktop UI in real time via the control-plane event bus: open/close CoByte Control Center ('plugins', 'xray', 'bots', 'sync', or 'import' tab), open/close the right plugin dock panel with a validated 12-primitive JsonNode, navigate to a safe internal '/' route, or display a notification banner.",
+    "Control CoByte Web/Desktop UI in real time via the control-plane event bus: open/close CoByte Control Center ('plugins', 'xray', 'bots', 'sync', or 'import' tab), open/close the right plugin dock panel with a validated 12-primitive JsonNode, navigate to a safe internal '/' route, or display a notification banner. Pass environmentId to target a linked machine.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       "open_control_center",
       "close_control_center",
@@ -291,8 +305,9 @@ const CoByteUiControlTool = Tool.make("cobyte_ui_control", {
 const CoByteSystemControlTool = Tool.make("cobyte_system_control", {
   ...shared,
   description:
-    "Inspect and control CoByte host system capabilities: status (CPU/RAM, storage cleanup report, DB storage, external tunnel, editors, Quick Local Update & Electron desktop shell status), open_editor (low-risk direct launch), quick_local_update (operation: 'status' read-only, 'check' low-risk, 'configure' high-risk main-session + approval to toggle checkingEnabled/quickUpdateEnabled/autoInstallQuickUpdate/allowRemoteQuickUpdate/sourcePath, 'install' high-risk main-session + approval for silent install & relaunch), desktop_shell_control (operation: 'status' read-only, 'configure' or 'relaunch' high-risk main-session + approval for Electron shell settings such as updateChannel, serverExposureMode, tailscaleServe, wslBackend, localEnvironmentEnabled), or other high-risk host actions requiring a live local main session and human approval (storage_cleanup, database_reclaim, tunnel_action, terminal_open, terminal_write, terminal_close).",
+    "Inspect and control CoByte host system capabilities: status (CPU/RAM, storage cleanup report, DB storage, external tunnel, editors, Quick Local Update & Electron desktop shell status), open_editor (low-risk direct launch), quick_local_update (operation: 'status' read-only, 'check' low-risk, 'configure' / 'install' high-risk with human approval), desktop_shell_control (operation: 'status' read-only, 'configure' or 'relaunch' high-risk with human approval for Electron shell settings such as updateChannel, serverExposureMode, tailscaleServe, wslBackend, localEnvironmentEnabled), or other high-risk host actions requiring human approval (storage_cleanup, database_reclaim, tunnel_action, terminal_open, terminal_write, terminal_close). Pass environmentId to target a linked machine.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       "status",
       "open_editor",
