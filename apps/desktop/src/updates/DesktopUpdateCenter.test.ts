@@ -18,19 +18,23 @@ import {
   DesktopBuildInfo,
   DesktopLocalPackageInfo,
   LOCAL_PACKAGE_INFO_FILE,
+  LOCAL_UNPACKED_DIR_NAME,
   QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE,
   QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE,
   type DesktopUpdateCenterState,
   type QuickLocalUpdateBridgeStatus,
 } from "@cobyte/contracts";
+import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as Electron from "electron";
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
+import * as DesktopShutdown from "../app/DesktopShutdown.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import { LocalUpdateRequest, WindowsLocalUpdateError } from "../electron/WindowsLocalUpdate.ts";
 import { LocalUpdateCoordinatorLauncher, make } from "./DesktopUpdateCenter.ts";
 
 vi.mock("electron", () => ({ net: { fetch: vi.fn() }, app: {} }));
@@ -936,4 +940,154 @@ it.live(
       yield* Deferred.await(quitDeferred);
       assert.isTrue(launch.unattended === true);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);
+
+it.effect(
+  "pre-stages unpacked payload into request.json, registers shutdown ready marker, and cleans up on coordinator launch error",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const decodeRequest = Schema.decodeUnknownEffect(Schema.fromJsonString(LocalUpdateRequest));
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-stage-qlu-root-" });
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-stage-qlu-repo-" });
+      const installDir = `${root}/install`;
+      const executable = `${installDir}/CoByte.exe`;
+      yield* fs.makeDirectory(installDir, { recursive: true });
+      yield* fs.writeFileString(executable, "old-exe");
+      yield* fs.writeFileString(`${installDir}/shared.dll`, "unchanged-dll");
+      yield* fs.writeFileString(`${installDir}/Uninstall CoByte.exe`, "uninstaller");
+
+      yield* (yield* spawner.spawn(ChildProcess.make("git", ["init", "-q", repo]))).exitCode;
+      yield* fs.writeFileString(`${root}/local-update.ps1`, "# stub");
+      const build = buildInfo("develop");
+      yield* fs.writeFileString(
+        `${root}/package.json`,
+        yield* encodePackageInfo({ cobyteBuildInfo: build }),
+      );
+
+      const target = { ...build, artifactVersion: "0.1.7-plus.20261115.2" };
+      const installer = `CoByte-${target.artifactVersion}-x64.exe`;
+      const unpackedDir = `${repo}/release/${LOCAL_UNPACKED_DIR_NAME}`;
+      yield* fs.makeDirectory(unpackedDir, { recursive: true });
+      yield* fs.writeFileString(`${repo}/release/${installer}`, "installer-bytes");
+      yield* fs.writeFileString(`${unpackedDir}/CoByte.exe`, "new-exe-payload");
+      yield* fs.writeFileString(`${unpackedDir}/shared.dll`, "unchanged-dll");
+      yield* fs.writeFileString(
+        `${repo}/release/${LOCAL_PACKAGE_INFO_FILE}`,
+        yield* encodeLocalPackage({
+          version: target.artifactVersion,
+          installer,
+          unpackedDir: LOCAL_UNPACKED_DIR_NAME,
+          buildInfo: target,
+        }),
+      );
+
+      using _fetch = githubPages({});
+      const environment = DesktopEnvironment.layer({
+        dirname: root,
+        homeDirectory: root,
+        platform: "win32",
+        processArch: "x64",
+        appVersion: build.artifactVersion,
+        appPath: root,
+        isPackaged: true,
+        resourcesPath: root,
+        runningUnderArm64Translation: false,
+      }).pipe(Layer.provide(DesktopConfig.layerTest({ COBYTE_HOME: root })));
+
+      const makeCenter = (
+        launcher: (input: {
+          readonly script: string;
+          readonly requestPath: string;
+          readonly unattended?: boolean | undefined;
+        }) => Effect.Effect<void, WindowsLocalUpdateError>,
+        onQuit: Effect.Effect<void>,
+      ) =>
+        make.pipe(
+          Effect.provideService(LocalUpdateCoordinatorLauncher, launcher),
+          Effect.provideService(HostProcess.ExecutablePath, executable),
+          Effect.provide(
+            Layer.mergeAll(
+              DesktopAppSettings.layerTest(),
+              Layer.succeed(ElectronWindow.ElectronWindow, {
+                create: () => Effect.die("unexpected"),
+                main: Effect.succeedNone,
+                currentMainOrFirst: Effect.succeedNone,
+                focusedMainOrFirst: Effect.succeedNone,
+                setMain: () => Effect.void,
+                clearMain: () => Effect.void,
+                prepareReveal: () => Effect.die("unexpected"),
+                reveal: () => Effect.void,
+                sendAll: () => Effect.void,
+                destroyAll: Effect.void,
+                syncAllAppearance: () => Effect.void,
+              }),
+              Layer.succeed(ElectronApp.ElectronApp, {
+                ...ElectronApp.make,
+                quit: onQuit,
+              }),
+              Layer.succeed(ElectronDialog.ElectronDialog, {
+                ...ElectronDialog.make,
+                pickFolder: () => Effect.succeedSome(repo),
+                showMessageBox: () => Effect.succeed({ response: 1, checkboxChecked: false }),
+              }),
+              DesktopAssets.layer,
+            ).pipe(Layer.provideMerge(environment)),
+          ),
+        );
+
+      // 1. Successful launch writes stagedDirectory, parentPid, shutdownReadyPath and registers marker.
+      const shutdown = yield* DesktopShutdown.DesktopShutdown;
+      let capturedRequestPath: string | null = null;
+      let quitCalled = false;
+      const center = yield* makeCenter(
+        (input) =>
+          Effect.sync(() => {
+            capturedRequestPath = input.requestPath;
+          }),
+        Effect.sync(() => {
+          quitCalled = true;
+        }),
+      );
+      yield* center.configure({ quickUpdateEnabled: true });
+      const installed = yield* center.install;
+      assert.isTrue(installed);
+      assert.isTrue(quitCalled);
+      assert.isNotNull(capturedRequestPath);
+      const parsed = yield* decodeRequest(yield* fs.readFileString(capturedRequestPath!));
+      assert.isDefined(parsed.stagedDirectory);
+      assert.equal(parsed.parentPid, Math.trunc(process.pid));
+      assert.isDefined(parsed.shutdownReadyPath);
+      assert.equal(yield* shutdown.getReadyMarkerPath, parsed.shutdownReadyPath);
+      assert.isTrue(yield* fs.exists(`${parsed.stagedDirectory!}/CoByte.exe`));
+      assert.equal(
+        yield* fs.readFileString(`${parsed.stagedDirectory!}/CoByte.exe`),
+        "new-exe-payload",
+      );
+      assert.equal(
+        yield* fs.readFileString(`${parsed.stagedDirectory!}/Uninstall CoByte.exe`),
+        "uninstaller",
+      );
+      yield* fs.remove(parsed.stagedDirectory!, { recursive: true, force: true });
+      yield* shutdown.setReadyMarkerPath(null);
+
+      // 2. Failed coordinator launch removes the pre-staged directory and clears the ready marker.
+      let failedRequestPath: string | null = null;
+      const failingCenter = yield* makeCenter((input) => {
+        failedRequestPath = input.requestPath;
+        return Effect.fail(new WindowsLocalUpdateError({ detail: "boom" }));
+      }, Effect.die("quit should not run when coordinator launch fails"));
+      yield* failingCenter.configure({ quickUpdateEnabled: true });
+      const error = yield* Effect.flip(failingCenter.install);
+      assert.include(error.message, "boom");
+      assert.isNotNull(failedRequestPath);
+      const failedRequest = yield* decodeRequest(yield* fs.readFileString(failedRequestPath!));
+      assert.isDefined(failedRequest.stagedDirectory);
+      assert.isFalse(yield* fs.exists(failedRequest.stagedDirectory!));
+      assert.isNull(yield* shutdown.getReadyMarkerPath);
+    }).pipe(
+      Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer, NodeCrypto.layer)),
+      Effect.scoped,
+    ),
 );

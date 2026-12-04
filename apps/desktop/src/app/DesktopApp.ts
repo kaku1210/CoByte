@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -461,14 +462,24 @@ const scopedProgram = Effect.scoped(
     yield* Effect.annotateCurrentSpan({ scope: "desktop", runId });
 
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
+    const fileSystem = yield* FileSystem.FileSystem;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
     const relayConnector = yield* DesktopRelayConnector.DesktopRelayConnector;
+
+    const writeShutdownReadyMarker = shutdown.getReadyMarkerPath.pipe(
+      Effect.flatMap((markerPath) =>
+        markerPath === null
+          ? Effect.void
+          : fileSystem.writeFileString(markerPath, `${process.pid}\n`).pipe(Effect.ignore),
+      ),
+    );
 
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
       stopAllPoolInstances().pipe(
         Effect.ensuring(relayConnector.shutdown),
         Effect.ensuring(rendererHistory.shutdown),
+        Effect.ensuring(writeShutdownReadyMarker),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),
       ),

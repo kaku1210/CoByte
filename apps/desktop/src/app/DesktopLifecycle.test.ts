@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as HostProcess from "@cobyte/shared/HostProcess";
@@ -176,19 +178,6 @@ describe("DesktopLifecycle", () => {
       const allowShutdown = yield* Deferred.make<void>();
       const quitRequested = yield* Deferred.make<void>();
       const events: string[] = [];
-      const rendererStarted = Promise.withResolvers<void>();
-      const allowRenderer = Promise.withResolvers<void>();
-      const main = {
-        isDestroyed: () => false,
-        webContents: {
-          isDestroyed: () => false,
-          executeJavaScript: async () => {
-            rendererStarted.resolve();
-            await allowRenderer.promise;
-            events.push("renderer-cleanup");
-          },
-        },
-      } as unknown as Electron.BrowserWindow;
 
       const quit = Effect.sync(() => {
         events.push("quit");
@@ -208,6 +197,9 @@ describe("DesktopLifecycle", () => {
         markComplete: Deferred.succeed(allowShutdown, undefined).pipe(Effect.asVoid),
         awaitComplete: Deferred.await(allowShutdown),
         isComplete: Deferred.isDone(allowShutdown),
+        awaitFinalized: Effect.void,
+        setReadyMarkerPath: () => Effect.void,
+        getReadyMarkerPath: Effect.succeed(null),
       });
 
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
@@ -218,7 +210,7 @@ describe("DesktopLifecycle", () => {
       const layer = DesktopLifecycle.layer.pipe(
         Layer.provideMerge(layerElectronApp(appListeners, quit)),
         Layer.provideMerge(layerElectronTheme),
-        Layer.provideMerge(layerElectronWindow(destroyAll, Effect.succeedSome(main))),
+        Layer.provideMerge(layerElectronWindow(destroyAll)),
         Layer.provideMerge(layerDesktopWindow({ flushMainWindowBounds })),
         Layer.provideMerge(layerEnvironment),
         Layer.provideMerge(layerDesktopShutdown),
@@ -233,22 +225,119 @@ describe("DesktopLifecycle", () => {
           const event = { preventDefault: () => undefined } as Electron.Event;
           appListeners.get("before-quit")?.(event);
 
-          yield* Effect.promise(() => rendererStarted.promise);
-          assert.isFalse(yield* Deferred.isDone(shutdownRequested));
-          assert.deepEqual(events, []);
-          allowRenderer.resolve();
           yield* Deferred.await(shutdownRequested);
           const eventsBeforeCleanup = [...events];
           yield* Deferred.succeed(allowShutdown, undefined);
           yield* Deferred.await(quitRequested);
 
-          assert.deepEqual(eventsBeforeCleanup, [
-            "renderer-cleanup",
-            "flush",
-            "destroy",
-            "request",
-          ]);
-          assert.deepEqual(events, ["renderer-cleanup", "flush", "destroy", "request", "quit"]);
+          assert.deepEqual(eventsBeforeCleanup, ["flush", "destroy", "request"]);
+          assert.deepEqual(events, ["flush", "destroy", "request", "quit"]);
+        }),
+      ).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect(
+    "waits for runtime layer finalization before calling app.quit and falls back to exit",
+    () =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const quitRequested = yield* Deferred.make<void>();
+        const exitCodes: number[] = [];
+        let quitCount = 0;
+
+        const quit = Effect.sync(() => {
+          quitCount += 1;
+        }).pipe(Effect.andThen(Deferred.succeed(quitRequested, undefined)), Effect.asVoid);
+        const exit = (code: number) =>
+          Effect.sync(() => {
+            exitCodes.push(code);
+          });
+
+        const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          platform: "win32",
+          isDevelopment: false,
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+
+        const runtimeScope = yield* Scope.make();
+        const shutdownContext = yield* Layer.buildWithScope(DesktopShutdown.layer, runtimeScope);
+
+        const layer = DesktopLifecycle.layer.pipe(
+          Layer.provideMerge(layerElectronApp(appListeners, quit, exit)),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(layerElectronWindow()),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(layerEnvironment),
+          Layer.provideMerge(Layer.succeedContext(shutdownContext)),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            const shutdown = yield* DesktopShutdown.DesktopShutdown;
+            yield* lifecycle.register;
+
+            appListeners.get("before-quit")?.({
+              preventDefault: () => undefined,
+            } as Electron.Event);
+            yield* shutdown.awaitRequest;
+            yield* shutdown.markComplete;
+            yield* TestClock.adjust("500 millis");
+            assert.equal(
+              quitCount,
+              0,
+              "app.quit must wait for outer runtime layers (including trace flush) to finish",
+            );
+
+            yield* Scope.close(runtimeScope, Exit.void);
+            yield* Deferred.await(quitRequested);
+            assert.equal(quitCount, 1);
+            assert.deepEqual(exitCodes, []);
+
+            // If Electron.app.quit() hangs after clean shutdown, force exit after the fallback window.
+            yield* TestClock.adjust("3 seconds");
+            assert.deepEqual(exitCodes, [0]);
+          }),
+        ).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect("forces exit automatically when shutdown stalls during a windowless quit", () =>
+    Effect.gen(function* () {
+      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const exitCodes: number[] = [];
+      const exit = (code: number) =>
+        Effect.sync(() => {
+          exitCodes.push(code);
+        });
+
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "win32",
+        isDevelopment: false,
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+
+      const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(layerElectronApp(appListeners, Effect.void, exit)),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(layerElectronWindow()),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          yield* lifecycle.register;
+
+          appListeners.get("before-quit")?.({ preventDefault: () => undefined } as Electron.Event);
+          yield* TestClock.adjust("14999 millis");
+          assert.deepEqual(exitCodes, []);
+
+          yield* TestClock.adjust("1 millis");
+          assert.deepEqual(exitCodes, [0]);
         }),
       ).pipe(Effect.provide(layer));
     }),

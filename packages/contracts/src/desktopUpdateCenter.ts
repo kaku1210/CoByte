@@ -23,6 +23,8 @@ export function isReleaseBuild(build: Pick<DesktopBuildInfo, "sourceBranch">): b
 
 /** Name of the file a Windows installer build writes beside its NSIS installer in `release/`. */
 export const LOCAL_PACKAGE_INFO_FILE = "local-package.json";
+/** Name of the unpacked directory a local Windows build publishes beside the NSIS installer for fast swaps. */
+export const LOCAL_UNPACKED_DIR_NAME = "local-unpacked";
 /** Touching this file in `release/` asks a client watching the checkout to compare it again. */
 export const LOCAL_UPDATE_REFRESH_FILE = ".refresh-local-update";
 /** Desktop publishes its local Quick Update state here so the host server can inspect it safely. */
@@ -35,6 +37,8 @@ export const DesktopLocalPackageInfo = Schema.Struct({
   version: Schema.String,
   /** Installer file name inside the same `release/` directory. */
   installer: Schema.String,
+  /** Optional unpacked directory name inside the same `release/` directory for pre-staged swaps. */
+  unpackedDir: Schema.optionalKey(Schema.String),
   buildInfo: DesktopBuildInfo,
 });
 export type DesktopLocalPackageInfo = typeof DesktopLocalPackageInfo.Type;

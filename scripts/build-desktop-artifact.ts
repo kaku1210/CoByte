@@ -17,7 +17,11 @@ import {
 
 import { fromYaml } from "@cobyte/shared/schemaYaml";
 import * as HostProcess from "@cobyte/shared/HostProcess";
-import { type DesktopBuildInfo, LOCAL_PACKAGE_INFO_FILE } from "@cobyte/contracts";
+import {
+  type DesktopBuildInfo,
+  LOCAL_PACKAGE_INFO_FILE,
+  LOCAL_UNPACKED_DIR_NAME,
+} from "@cobyte/contracts";
 import * as DateTime from "effect/DateTime";
 import { identityFrontendApiHostnameFromPublishableKey } from "@cobyte/shared/relayAuth";
 import { resolveSpawnCommand } from "@cobyte/shared/shell";
@@ -4250,8 +4254,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         }
       : undefined;
 
+  let windowsPackagedAppDir: string | undefined;
   if (options.platform === "win") {
-    yield* validateWindowsPackagedPayload({
+    const validated = yield* validateWindowsPackagedPayload({
       stageDistDir,
       appExecutableName: `${resolveDesktopProductName(appVersion)}.exe`,
       targetArch: options.arch,
@@ -4265,6 +4270,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ...(trustedCatalogPublicKeys ? { trustedCatalogPublicKeys } : {}),
       verbose: options.verbose,
     });
+    windowsPackagedAppDir = validated.packagedAppDir;
   }
   // The probe runs on the host Node, so a cross-arch build skips it.
   if (
@@ -4312,7 +4318,19 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   }
 
   if (options.platform === "win" && options.target === "nsis") {
-    yield* writeLocalPackageInfo(options.outputDir, buildInfo);
+    const env = yield* HostProcess.Environment;
+    const unpackedDir =
+      env.CI !== "true" && windowsPackagedAppDir !== undefined
+        ? yield* publishLocalUnpackedPayload(windowsPackagedAppDir, options.outputDir).pipe(
+            Effect.as(LOCAL_UNPACKED_DIR_NAME),
+            Effect.catch((cause) =>
+              Effect.logWarning(
+                `[desktop-artifact] Could not stage ${LOCAL_UNPACKED_DIR_NAME}; quick local update will fall back to the NSIS installer.`,
+              ).pipe(Effect.annotateLogs({ cause }), Effect.as(undefined)),
+            ),
+          )
+        : undefined;
+    yield* writeLocalPackageInfo(options.outputDir, buildInfo, unpackedDir);
   }
 
   yield* Effect.log("[desktop-artifact] Done. Artifacts:").pipe(
@@ -4328,12 +4346,60 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 });
 
 /**
+ * Mirrors the validated `win-unpacked` directory into `release/local-unpacked` via an atomic swap
+ * so Quick Local Update can pre-stage and switch versions without decompressing the NSIS archive.
+ */
+export const publishLocalUnpackedPayload = Effect.fn("publishLocalUnpackedPayload")(function* (
+  sourceDir: string,
+  outputDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const targetDir = path.join(outputDir, LOCAL_UNPACKED_DIR_NAME);
+  const stagingDir = path.join(outputDir, `.${LOCAL_UNPACKED_DIR_NAME}.staging`);
+  const backupDir = path.join(outputDir, `.${LOCAL_UNPACKED_DIR_NAME}.old`);
+
+  yield* fs.makeDirectory(outputDir, { recursive: true });
+  yield* fs.remove(stagingDir, { recursive: true, force: true });
+  yield* fs.remove(backupDir, { recursive: true, force: true });
+  yield* Effect.tryPromise({
+    try: () =>
+      NodeFSP.cp(sourceDir, stagingDir, {
+        recursive: true,
+        force: true,
+        verbatimSymlinks: true,
+      }),
+    catch: (cause) => new DesktopBuildArtifactCopyError({ from: sourceDir, to: stagingDir, cause }),
+  });
+
+  const hadPrevious = yield* fs.exists(targetDir);
+  if (hadPrevious) {
+    yield* fs.rename(targetDir, backupDir);
+  }
+  yield* fs
+    .rename(stagingDir, targetDir)
+    .pipe(
+      Effect.tapError(() =>
+        (hadPrevious ? fs.rename(backupDir, targetDir) : Effect.void).pipe(
+          Effect.andThen(fs.remove(stagingDir, { recursive: true, force: true })),
+          Effect.ignore,
+        ),
+      ),
+    );
+  if (hadPrevious) {
+    yield* fs.remove(backupDir, { recursive: true, force: true }).pipe(Effect.ignore);
+  }
+  return targetDir;
+});
+
+/**
  * Points a checkout's quick local update at the installer this build produced. It is written after
  * every artifact is copied so a running client never offers a partially copied installer.
  */
 export const writeLocalPackageInfo = Effect.fn("writeLocalPackageInfo")(function* (
   outputDir: string,
   buildInfo: DesktopBuildInfo,
+  unpackedDir?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -4346,9 +4412,14 @@ export const writeLocalPackageInfo = Effect.fn("writeLocalPackageInfo")(function
     );
     return;
   }
+  const hasUnpacked =
+    unpackedDir !== undefined &&
+    path.basename(unpackedDir) === unpackedDir &&
+    (yield* fs.exists(path.join(outputDir, unpackedDir)));
   const info = yield* encodeJsonString({
     version: buildInfo.artifactVersion,
     installer,
+    ...(hasUnpacked ? { unpackedDir } : {}),
     buildInfo,
   });
   yield* fs.writeFileString(path.join(outputDir, LOCAL_PACKAGE_INFO_FILE), `${info}\n`);

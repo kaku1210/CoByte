@@ -45,8 +45,10 @@ import {
   resolveBuildOptions,
   stageWslRuntimeArchive,
   nextPlusBuildVersion,
+  publishLocalUnpackedPayload,
   ancestorNodeModulesPaths,
   copyDirectoryPreservingSymlinks,
+  writeLocalPackageInfo,
   LinuxBrowserSecretHostError,
   LinuxPackagedAppMissingError,
   MacPackagedAppMissingError,
@@ -71,6 +73,11 @@ import {
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
 import * as HostProcess from "@cobyte/shared/HostProcess";
+import {
+  DesktopLocalPackageInfo,
+  LOCAL_PACKAGE_INFO_FILE,
+  LOCAL_UNPACKED_DIR_NAME,
+} from "@cobyte/contracts";
 import { symlinksSupported } from "@cobyte/shared/testing/symlinks";
 
 const encodeModuleUrl = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
@@ -1997,5 +2004,66 @@ it.effect.skipIf(!symlinksSupported)("preserves relative links when replacing di
     yield* copyDesktopBuildArtifacts(stage, output, true);
     assert.equal(yield* fs.readLink(path.join(output, app, "Current")), "New.plist");
     assert.equal(yield* fs.readFileString(path.join(output, app, "Current")), "rebuilt-app");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("publishes local-unpacked atomically and records unpackedDir in local-package.json", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const decodeLocalPackage = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(DesktopLocalPackageInfo),
+    );
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-local-unpacked-" });
+    const sourceV1 = path.join(root, "win-unpacked-v1");
+    const sourceV2 = path.join(root, "win-unpacked-v2");
+    const output = path.join(root, "release");
+    yield* fs.makeDirectory(path.join(sourceV1, "resources"), { recursive: true });
+    yield* fs.writeFileString(path.join(sourceV1, "CoByte.exe"), "exe-v1");
+    yield* fs.writeFileString(path.join(sourceV1, "resources", "stale.txt"), "old");
+
+    yield* fs.makeDirectory(path.join(sourceV2, "resources"), { recursive: true });
+    yield* fs.writeFileString(path.join(sourceV2, "CoByte.exe"), "exe-v2");
+    yield* fs.writeFileString(path.join(sourceV2, "resources", "fresh.txt"), "new");
+
+    const published1 = yield* publishLocalUnpackedPayload(sourceV1, output);
+    assert.equal(published1, path.join(output, LOCAL_UNPACKED_DIR_NAME));
+    assert.equal(yield* fs.readFileString(path.join(published1, "CoByte.exe")), "exe-v1");
+
+    // Re-publishing replaces previous contents cleanly without leaving stale files or scratch dirs.
+    const published2 = yield* publishLocalUnpackedPayload(sourceV2, output);
+    assert.equal(yield* fs.readFileString(path.join(published2, "CoByte.exe")), "exe-v2");
+    assert.isFalse(yield* fs.exists(path.join(published2, "resources", "stale.txt")));
+    assert.equal(yield* fs.readFileString(path.join(published2, "resources", "fresh.txt")), "new");
+    assert.isFalse(yield* fs.exists(path.join(output, `.${LOCAL_UNPACKED_DIR_NAME}.staging`)));
+    assert.isFalse(yield* fs.exists(path.join(output, `.${LOCAL_UNPACKED_DIR_NAME}.old`)));
+
+    const buildInfo = {
+      artifactVersion: "0.1.7-plus.20261204.2",
+      upstreamVersion: "0.1.7",
+      repository: "kaku1210/CoByte",
+      sourceBranch: "develop",
+      sourceRevision: "b".repeat(40),
+      sourceDirty: false,
+      builtAt: "2026-12-04T00:00:00Z",
+      platform: "win32" as const,
+      arch: "x64",
+    };
+    yield* fs.writeFileString(
+      path.join(output, `CoByte-${buildInfo.artifactVersion}-x64.exe`),
+      "installer",
+    );
+    yield* writeLocalPackageInfo(output, buildInfo, LOCAL_UNPACKED_DIR_NAME);
+    const manifestWithUnpacked = yield* decodeLocalPackage(
+      yield* fs.readFileString(path.join(output, LOCAL_PACKAGE_INFO_FILE)),
+    );
+    assert.equal(manifestWithUnpacked.unpackedDir, LOCAL_UNPACKED_DIR_NAME);
+
+    // Omitting unpackedDir (or pointing at a missing dir) omits unpackedDir from local-package.json.
+    yield* writeLocalPackageInfo(output, buildInfo, "missing-dir");
+    const manifestWithoutUnpacked = yield* decodeLocalPackage(
+      yield* fs.readFileString(path.join(output, LOCAL_PACKAGE_INFO_FILE)),
+    );
+    assert.isUndefined(manifestWithoutUnpacked.unpackedDir);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

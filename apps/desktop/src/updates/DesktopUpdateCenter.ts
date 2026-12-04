@@ -33,6 +33,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Electron from "electron";
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopShutdown from "../app/DesktopShutdown.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -55,6 +56,7 @@ import {
   updateSource,
 } from "./updateCenterSources.ts";
 import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
+import { prepareStagedLocalUpdate } from "./localUpdateStaging.ts";
 
 export class UpdateCenterError extends Schema.TaggedError<UpdateCenterError>()(
   "UpdateCenterError",
@@ -129,6 +131,7 @@ export const make = Effect.gen(function* () {
   const assets = yield* DesktopAssets.DesktopAssets;
   const executable = yield* HostProcess.ExecutablePath;
   const launchCoordinator = yield* LocalUpdateCoordinatorLauncher;
+  const desktopShutdown = yield* Effect.serviceOption(DesktopShutdown.DesktopShutdown);
   const path = environment.path;
   const bridgeStatusPath = path.join(environment.stateDir, QUICK_LOCAL_UPDATE_BRIDGE_STATUS_FILE);
   const bridgeRequestPath = path.join(environment.stateDir, QUICK_LOCAL_UPDATE_BRIDGE_REQUEST_FILE);
@@ -355,6 +358,15 @@ export const make = Effect.gen(function* () {
       (path.basename(local.installer) !== local.installer || !(yield* fs.exists(installer)))
     )
       return yield* fail(`Installer ${local.installer} was not found. Please rebuild.`);
+    const unpackedCandidate =
+      local?.unpackedDir && path.basename(local.unpackedDir) === local.unpackedDir
+        ? path.join(releaseDirectory, local.unpackedDir)
+        : null;
+    const unpackedDir =
+      unpackedCandidate &&
+      (yield* fs.exists(path.join(unpackedCandidate, path.basename(executable))))
+        ? unpackedCandidate
+        : null;
     const [status, commitsSinceInstalled, commitsSincePackage] = yield* Effect.all(
       [
         git(source, ["status", "--porcelain"]),
@@ -377,6 +389,7 @@ export const make = Effect.gen(function* () {
       update: { ...update, ...(packageUpdatedAt ? { packageUpdatedAt } : {}) },
       local,
       installer,
+      unpackedDir,
     };
   });
 
@@ -559,7 +572,7 @@ export const make = Effect.gen(function* () {
     if (options.source === "auto" && !state.preferences.autoInstallQuickUpdate)
       return yield* fail("Auto-install Quick Local Update is disabled on this client.");
 
-    const { update, local, installer } = yield* readLocal();
+    const { update, local, installer, unpackedDir } = yield* readLocal();
     if (update.status !== "available" || !local || !installer)
       return yield* fail(update.message ?? "No installable local update is available.");
     if (options.expectedVersion && local.version !== options.expectedVersion)
@@ -579,12 +592,15 @@ export const make = Effect.gen(function* () {
     const handoff = Effect.gen(function* () {
       if (!options.unattended) {
         const owner = Option.getOrUndefined(yield* windows.focusedMainOrFirst);
+        const fastSwitchNote = unpackedDir
+          ? "CoByte will prepare the new files while staying open, then restart briefly to switch versions and relaunch automatically."
+          : "CoByte and locally managed tasks will exit cleanly, a separate window will show installer progress, and the updated app will relaunch automatically.";
         const answer = yield* dialog.showMessageBox(
           {
             type: "question",
             title: "Update CoByte",
             message: `Quit and update to ${local.version}?`,
-            detail: `Current version: ${build.artifactVersion}\nInstall directory: ${installDirectory}\nInstaller: ${installer}\n\nCoByte and locally managed tasks will exit cleanly, a separate window will show installer progress, and the updated app will relaunch automatically.`,
+            detail: `Current version: ${build.artifactVersion}\nInstall directory: ${installDirectory}\nInstaller: ${installer}\n\n${fastSwitchNote}`,
             buttons: ["Cancel", "Quit & Update"],
             defaultId: 0,
             cancelId: 0,
@@ -594,10 +610,22 @@ export const make = Effect.gen(function* () {
         );
         if (answer.response !== 1) return false;
       }
+      // Pre-stage unpacked files on the same volume while CoByte stays running so post-quit downtime is minimal.
+      const staged = unpackedDir
+        ? yield* prepareStagedLocalUpdate({
+            unpackedSourceDir: unpackedDir,
+            installDirectory,
+            executableName: path.basename(executable),
+            targetVersion: local.version,
+          })
+        : Option.none();
+      const stagedDirectory = Option.map(staged, (result) => result.stageDirectory);
+
       // The coordinator outlives this installation, so it runs from a temporary copy.
       const temporary = yield* fs.makeTempDirectory({ prefix: "cobyte-local-update-" });
       const script = path.join(temporary, "local-update.ps1");
       const requestPath = path.join(temporary, "request.json");
+      const shutdownReadyPath = path.join(temporary, "shutdown-ready");
       // Windows PowerShell 5 reads a UTF-8 script correctly only with a BOM.
       yield* fs.writeFileString(
         script,
@@ -610,6 +638,9 @@ export const make = Effect.gen(function* () {
           installDirectory,
           executable,
           targetVersion: local.version,
+          ...(Option.isSome(stagedDirectory) ? { stagedDirectory: stagedDirectory.value } : {}),
+          parentPid: Math.trunc(process.pid),
+          shutdownReadyPath,
         }),
       );
       yield* recordLastResult({
@@ -620,6 +651,9 @@ export const make = Effect.gen(function* () {
         message: `Launching Quick Local Update to ${local.version}.`,
         updatedAt: DateTime.formatIso(yield* DateTime.now),
       });
+      if (Option.isSome(desktopShutdown)) {
+        yield* desktopShutdown.value.setReadyMarkerPath(shutdownReadyPath);
+      }
       yield* stop;
       yield* launchCoordinator({
         script,
@@ -629,6 +663,14 @@ export const make = Effect.gen(function* () {
         Effect.mapError(asUpdateError),
         Effect.tapError((err) =>
           Effect.gen(function* () {
+            if (Option.isSome(desktopShutdown)) {
+              yield* desktopShutdown.value.setReadyMarkerPath(null);
+            }
+            if (Option.isSome(stagedDirectory)) {
+              yield* fs
+                .remove(stagedDirectory.value, { recursive: true, force: true })
+                .pipe(Effect.ignore);
+            }
             yield* recordLastResult({
               requestId: options.requestId ?? null,
               source: options.source,

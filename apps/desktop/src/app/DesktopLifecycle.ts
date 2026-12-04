@@ -114,6 +114,12 @@ interface QuitState {
 // so a double Cmd-Q at the start of a normal quit cannot cut the backend stop
 // short and orphan it.
 const SHUTDOWN_STALL_THRESHOLD = Duration.seconds(10);
+// Bound windowless quits (such as Quick Local Update) where the user cannot trigger a second Quit.
+const SHUTDOWN_AUTO_EXIT_TIMEOUT = Duration.seconds(15);
+// Wait briefly for outer runtime layers (including trace flush) to release before Electron app.quit().
+const LAYER_FINALIZATION_TIMEOUT = Duration.seconds(3);
+// Force process exit if Electron.app.quit() hangs after clean shutdown.
+const POST_QUIT_FORCE_EXIT_TIMEOUT = Duration.seconds(3);
 
 const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
   quit: QuitState,
@@ -164,27 +170,60 @@ function handleBeforeQuit(
     void runEffect(exitIfShutdownStalled(quit, "before-quit"));
     return;
   }
+  let forcedExit = false;
   void runEffect(
     Effect.gen(function* () {
       const state = yield* DesktopState.DesktopState;
+      const shutdown = yield* DesktopShutdown.DesktopShutdown;
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
+      const electronApp = yield* ElectronApp.ElectronApp;
       yield* startWaitingForShutdown(quit);
       yield* Ref.set(state.quitting, true);
       yield* logLifecycleInfo("before-quit received");
-      yield* requestDesktopShutdownAndWait(
-        electronWindow.destroyAll.pipe(
-          Effect.catchCause((cause) =>
-            logLifecycleError("failed to destroy windows before shutdown", { cause }),
-          ),
+      yield* desktopWindow.flushMainWindowBounds;
+      yield* electronWindow.destroyAll.pipe(
+        Effect.catchCause((cause) =>
+          logLifecycleError("failed to destroy windows before shutdown", { cause }),
         ),
       );
+      yield* shutdown.request;
+      const completed = yield* shutdown.awaitComplete.pipe(
+        Effect.timeoutOption(SHUTDOWN_AUTO_EXIT_TIMEOUT),
+      );
+      if (Option.isNone(completed)) {
+        forcedExit = true;
+        yield* logLifecycleError("desktop shutdown timed out; forcing exit", {
+          timeoutMs: Duration.toMillis(SHUTDOWN_AUTO_EXIT_TIMEOUT),
+        });
+        yield* electronApp.exit(0);
+        return;
+      }
+      const finalized = yield* shutdown.awaitFinalized.pipe(
+        Effect.timeoutOption(LAYER_FINALIZATION_TIMEOUT),
+      );
+      if (Option.isNone(finalized)) {
+        yield* logLifecycleError("runtime layer finalization timed out before quit", {
+          timeoutMs: Duration.toMillis(LAYER_FINALIZATION_TIMEOUT),
+        });
+      }
     }).pipe(Effect.withSpan("desktop.lifecycle.beforeQuit")),
   ).finally(() => {
     quit.phase = "allowed";
+    if (forcedExit) return;
     void runEffect(
       Effect.gen(function* () {
         const electronApp = yield* ElectronApp.ElectronApp;
         yield* electronApp.quit;
+        yield* Effect.sleep(POST_QUIT_FORCE_EXIT_TIMEOUT).pipe(
+          Effect.andThen(
+            logLifecycleError("electron app.quit did not exit in time; forcing exit", {
+              timeoutMs: Duration.toMillis(POST_QUIT_FORCE_EXIT_TIMEOUT),
+            }),
+          ),
+          Effect.andThen(electronApp.exit(0)),
+          Effect.forkDetach,
+        );
       }).pipe(Effect.withSpan("desktop.lifecycle.quitAfterShutdown")),
     );
   });

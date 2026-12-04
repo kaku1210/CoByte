@@ -19,6 +19,12 @@ export const LocalUpdateRequest = Schema.Struct({
   installDirectory: Schema.String,
   executable: Schema.String,
   targetVersion: Schema.String,
+  /** Pre-staged sibling directory for an instant directory swap; falls back to NSIS when omitted. */
+  stagedDirectory: Schema.optionalKey(Schema.String),
+  /** PID of the desktop main process that initiated this update. */
+  parentPid: Schema.optionalKey(Schema.Int),
+  /** Marker file created once CoByte finishes stopping its backend and flushing history. */
+  shutdownReadyPath: Schema.optionalKey(Schema.String),
 });
 
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;

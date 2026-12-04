@@ -37,6 +37,40 @@ const runCoordinator = Effect.fn("test.runCoordinator")(function* (requestPath: 
   return Number(yield* handle.exitCode);
 });
 
+const readWindowsFileVersion = Effect.fn("test.readWindowsFileVersion")(function* (
+  filePath: string,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* spawner.spawn(
+        ChildProcess.make("powershell.exe", [
+          "-NoProfile",
+          "-Command",
+          `(Get-Item -LiteralPath '${filePath.replaceAll("'", "''")}').VersionInfo.FileVersion`,
+        ]),
+      );
+      return (yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString)).trim();
+    }),
+  );
+});
+
+const resolvePowerShellExe = Effect.fn("test.resolvePowerShellExe")(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* spawner.spawn(
+        ChildProcess.make("powershell.exe", [
+          "-NoProfile",
+          "-Command",
+          "(Get-Process -Id $PID).Path",
+        ]),
+      );
+      return (yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString)).trim();
+    }),
+  );
+});
+
 // oxlint-disable-next-line cobyte/no-global-process-runtime -- Select the native Windows tests during collection, before an Effect runtime exists.
 describe.runIf(process.platform === "win32")("Windows local update", () => {
   it.live("installs into the current folder and verifies the installed version", () =>
@@ -116,5 +150,122 @@ describe.runIf(process.platform === "win32")("Windows local update", () => {
       yield* Fiber.join(started);
       assert.isTrue(yield* fs.exists(`${requestPath}.started`));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "performs an instant atomic directory swap from stagedDirectory without invoking NSIS and cleans up backup",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-fast-swap-" });
+        const installDirectory = path.join(directory, "CoByte App");
+        const stagedDirectory = path.join(directory, ".cobyte-update-stage-test");
+        yield* fs.makeDirectory(installDirectory, { recursive: true });
+        yield* fs.makeDirectory(stagedDirectory, { recursive: true });
+
+        // Copy powershell.exe into stagedDirectory and read its standalone PE FileVersion (without System32 .mui).
+        const psExe = yield* resolvePowerShellExe();
+        const exeName = "CoByte.exe";
+        const executable = path.join(installDirectory, exeName);
+        const stagedExe = path.join(stagedDirectory, exeName);
+        yield* fs.writeFileString(path.join(installDirectory, "marker.txt"), "old-version");
+        yield* fs.writeFileString(path.join(installDirectory, "Uninstall CoByte.exe"), "uninst");
+        yield* fs.copyFile(psExe, stagedExe);
+        yield* fs.writeFileString(path.join(stagedDirectory, "marker.txt"), "new-version");
+        const stagedVersion = yield* readWindowsFileVersion(stagedExe);
+
+        // Dummy NSIS installer that fails if fast swap unexpectedly falls back.
+        const installer = path.join(directory, "should-not-run.cmd");
+        const installerRanFlag = path.join(directory, "nsis-ran.txt");
+        yield* fs.writeFileString(
+          installer,
+          `@echo off\r\n> "${installerRanFlag}" echo ran\r\nexit /b 9\r\n`,
+        );
+
+        const requestPath = path.join(directory, "request.json");
+        yield* fs.writeFileString(
+          requestPath,
+          yield* encodeRequest({
+            installer,
+            installDirectory,
+            executable,
+            targetVersion: stagedVersion,
+            stagedDirectory,
+          }),
+        );
+
+        assert.equal(yield* runCoordinator(requestPath), 0);
+        assert.isFalse(yield* fs.exists(installerRanFlag));
+        assert.equal(
+          yield* fs.readFileString(path.join(installDirectory, "marker.txt")),
+          "new-version",
+        );
+        assert.equal(
+          yield* fs.readFileString(path.join(installDirectory, "Uninstall CoByte.exe")),
+          "uninst",
+        );
+        assert.isFalse(yield* fs.exists(stagedDirectory));
+        const siblings = yield* fs.readDirectory(directory);
+        assert.isFalse(siblings.some((name) => name.startsWith(".cobyte-update-backup-")));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "recovers when the parent process stalls after writing shutdownReadyPath instead of timing out",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-stuck-parent-" });
+        const installDirectory = path.join(directory, "CoByte");
+        const stagedDirectory = path.join(directory, ".cobyte-update-stage-stuck");
+        yield* fs.makeDirectory(installDirectory, { recursive: true });
+        yield* fs.makeDirectory(stagedDirectory, { recursive: true });
+
+        // Run a copy of powershell.exe from inside installDirectory to simulate a stuck CoByte.exe main process.
+        const psExe = yield* resolvePowerShellExe();
+        const stuckExe = path.join(installDirectory, "CoByte.exe");
+        const stagedExe = path.join(stagedDirectory, "CoByte.exe");
+        yield* fs.copyFile(psExe, stuckExe);
+        yield* fs.copyFile(psExe, stagedExe);
+        yield* fs.writeFileString(path.join(stagedDirectory, "swapped.txt"), "ok");
+        const stagedVersion = yield* readWindowsFileVersion(stagedExe);
+
+        const stuckProcess = yield* spawner.spawn(
+          ChildProcess.make(
+            stuckExe,
+            ["-NoLogo", "-NoProfile", "-Command", "Start-Sleep -Seconds 60"],
+            {
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "ignore",
+            },
+          ),
+        );
+
+        const shutdownReadyPath = path.join(directory, "shutdown-ready");
+        yield* fs.writeFileString(shutdownReadyPath, `${stuckProcess.pid}\n`);
+
+        const requestPath = path.join(directory, "request.json");
+        yield* fs.writeFileString(
+          requestPath,
+          yield* encodeRequest({
+            installer: path.join(directory, "unused.cmd"),
+            installDirectory,
+            executable: stuckExe,
+            targetVersion: stagedVersion,
+            stagedDirectory,
+            parentPid: Number(stuckProcess.pid),
+            shutdownReadyPath,
+          }),
+        );
+
+        assert.equal(yield* runCoordinator(requestPath), 0);
+        assert.equal(yield* fs.readFileString(path.join(installDirectory, "swapped.txt")), "ok");
+        const log = yield* fs.readFileString(path.join(directory, "update.log"));
+        assert.include(log, "滞留主进程");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

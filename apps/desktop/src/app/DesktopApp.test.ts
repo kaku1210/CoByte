@@ -397,3 +397,59 @@ it.effect(
       );
     }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
 );
+
+it.effect(
+  "writes the shutdown ready marker only after backend stop and history flush complete",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-shutdown-marker-" });
+      const markerPath = path.join(tempDir, "shutdown-ready");
+      const windowStarted = yield* Deferred.make<void>();
+      const stopStarted = yield* Deferred.make<void>();
+      const releaseStop = yield* Deferred.make<void>();
+      const historyStarted = yield* Deferred.make<void>();
+      const releaseHistory = yield* Deferred.make<void>();
+
+      const app = yield* runStubbedDesktop({
+        localEnvironmentEnabled: true,
+        environment: {},
+        fileSystem: Layer.succeed(FileSystem.FileSystem, fs),
+        record: () => Effect.void,
+        windowStarted,
+        registerLinuxUrlHandler: Effect.void,
+        backends: [
+          {
+            stop: () =>
+              Deferred.succeed(stopStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseStop)),
+              ),
+          },
+        ],
+        flushRendererHistory: Deferred.succeed(historyStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseHistory)),
+          Effect.asVoid,
+        ),
+      });
+
+      yield* Deferred.await(windowStarted);
+      const shutdown = yield* DesktopShutdown.DesktopShutdown;
+      yield* shutdown.setReadyMarkerPath(markerPath);
+      yield* shutdown.request;
+
+      yield* Deferred.await(stopStarted);
+      assert.isFalse(yield* fs.exists(markerPath));
+
+      yield* Deferred.succeed(releaseStop, undefined);
+      yield* Deferred.await(historyStarted);
+      assert.isFalse(yield* fs.exists(markerPath));
+
+      yield* Deferred.succeed(releaseHistory, undefined);
+      yield* Fiber.join(app);
+
+      assert.isTrue(yield* shutdown.isComplete);
+      assert.isTrue(yield* fs.exists(markerPath));
+      assert.equal((yield* fs.readFileString(markerPath)).trim(), String(process.pid));
+    }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
+);
