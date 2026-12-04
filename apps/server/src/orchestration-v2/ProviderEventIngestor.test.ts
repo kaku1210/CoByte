@@ -1709,6 +1709,57 @@ layer("ProviderEventIngestorV2", (it) => {
       assert.deepInclude(yield* projected, { status: "pending", completedAt: null });
       yield* steerUpdated("completed");
       assert.equal((yield* projected)?.status, "completed");
+
+      const noticeMessageId = MessageId.make("message:steered-delegated-notice");
+      const noticeItem: OrchestrationV2TurnItem = {
+        id: idAllocator.derive.userTurnItem({ messageId: noticeMessageId }),
+        threadId: threadEvent.threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("node:child-task")] },
+        outcome: "completed",
+        summary: 'Delegated task "Child" finished',
+      };
+      yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: noticeItem });
+      yield* ingest({
+        type: "steer.updated",
+        driver: CODEX_DRIVER,
+        threadId: threadEvent.threadId,
+        runId,
+        messageId: noticeMessageId,
+        status: "pending",
+      });
+      const projectedNotice = yield* projectionStore.getTurnItem({
+        threadId: threadEvent.threadId,
+        itemId: noticeItem.id,
+      });
+      assert.deepInclude(projectedNotice, { status: "pending", completedAt: null });
+      yield* ingest({
+        type: "steer.updated",
+        driver: CODEX_DRIVER,
+        threadId: threadEvent.threadId,
+        runId,
+        messageId: noticeMessageId,
+        status: "completed",
+      });
+      assert.equal(
+        (yield* projectionStore.getTurnItem({
+          threadId: threadEvent.threadId,
+          itemId: noticeItem.id,
+        }))?.status,
+        "completed",
+      );
     }),
   );
 

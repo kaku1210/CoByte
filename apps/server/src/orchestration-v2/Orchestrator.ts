@@ -4164,28 +4164,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runIds?: ReadonlyArray<RunId>,
   ) {
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-      turnItemTypes: ["user_message"],
+      turnItemTypes: ["user_message", "notification"],
       turnItemStatuses: ["pending"],
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
     const unread = turnItems.filter(
       (item) =>
-        item.type === "user_message" &&
-        (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
+        (item.type === "user_message" &&
+          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
+        (item.type === "notification" && item.runId !== null),
     );
     if (unread.length === 0) return;
-    const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
-      messageIds: unread.flatMap((item) => (item.type === "user_message" ? [item.messageId] : [])),
-    });
+    const unreadRunIds = [
+      ...new Set(unread.flatMap((item) => (item.runId === null ? [] : [item.runId]))),
+    ];
+    const hasUnreadNotifications = unread.some((item) => item.type === "notification");
+    const messageFilter = {
+      messageRoles: ["user"] as const,
+      ...(unreadRunIds.length === 0 ? {} : { messageRunIds: unreadRunIds }),
+    };
+    const projection = hasUnreadNotifications
+      ? yield* projectionStore.getThreadRecords(
+          threadId,
+          ["runs", "messages", "subagents"],
+          messageFilter,
+        )
+      : {
+          ...(yield* projectionStore.getThreadRecords(
+            threadId,
+            ["runs", "messages"],
+            messageFilter,
+          )),
+          subagents: [] as ReadonlyArray<OrchestrationV2Subagent>,
+        };
     const placed = [];
     for (const item of unread) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
-      const message = projection.messages.find(
-        (candidate) =>
-          item.type === "user_message" &&
-          candidate.id === item.messageId &&
-          candidate.runId === item.runId,
-      );
+      const message =
+        run === undefined
+          ? undefined
+          : projection.messages.find((candidate) =>
+              item.type === "user_message"
+                ? candidate.id === item.messageId && candidate.runId === item.runId
+                : candidate.runId === item.runId &&
+                  run.userMessageId !== candidate.id &&
+                  idAllocator.derive.userTurnItem({ messageId: candidate.id }) === item.id,
+            );
       if (
         run === undefined ||
         message === undefined ||
@@ -4194,7 +4218,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         continue;
       }
-      // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
+      // Stop drops a steer it reached; say so for user steers, as the adapter does for steers it still held.
       if (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)) {
         const now = yield* DateTime.now;
         yield* writeSystemEvents([
@@ -4207,37 +4231,81 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
           },
-          {
-            type: "turn-item.updated",
-            threadId,
-            runId: run.id,
-            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: now,
-            payload: {
-              id: idAllocator.derive.runSignalTurnItem({
-                runId: run.id,
-                signal: `unread-steer:${message.id}`,
-              }),
-              threadId,
-              runId: run.id,
-              nodeId: item.nodeId,
-              providerThreadId: item.providerThreadId ?? null,
-              providerTurnId: item.providerTurnId ?? null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: item.ordinal,
-              type: "system_notice" as const,
-              status: "completed" as const,
-              title: "Steer delivery not confirmed",
-              message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
-          },
+          ...(item.type === "user_message"
+            ? [
+                {
+                  type: "turn-item.updated" as const,
+                  threadId,
+                  runId: run.id,
+                  ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    id: idAllocator.derive.runSignalTurnItem({
+                      runId: run.id,
+                      signal: `unread-steer:${message.id}`,
+                    }),
+                    threadId,
+                    runId: run.id,
+                    nodeId: item.nodeId,
+                    providerThreadId: item.providerThreadId ?? null,
+                    providerTurnId: item.providerTurnId ?? null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: item.ordinal,
+                    type: "system_notice" as const,
+                    status: "completed" as const,
+                    title: "Steer delivery not confirmed",
+                    message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ]
+            : []),
         ]);
         continue;
+      }
+      if (message.delegatedCompletion !== undefined) {
+        const completion = message.delegatedCompletion;
+        const parentRun = projection.runs.find(
+          (candidate) => candidate.id === completion.parentRunId,
+        );
+        const cohort = parentRun?.delegatedCompletion;
+        const delivery = cohort?.delivery;
+        const hasPendingTask = completion.taskIds.some((taskId) => {
+          const task = projection.subagents.find((candidate) => candidate.id === taskId);
+          return (
+            task !== undefined &&
+            task.completionDelivery?.state !== "acknowledged" &&
+            task.completionDelivery?.state !== "disposed"
+          );
+        });
+        const deliveryOpen =
+          cohort?.disposition === "open" &&
+          delivery != null &&
+          delivery.messageId === message.id &&
+          delivery.generation === completion.generation;
+        if (!deliveryOpen || !hasPendingTask) {
+          const now = yield* DateTime.now;
+          const settledStatus =
+            cohort?.disposition === "stopped" || cohort?.disposition === "disposed"
+              ? ("cancelled" as const)
+              : ("completed" as const);
+          yield* writeSystemEvents([
+            {
+              type: "turn-item.updated",
+              threadId,
+              runId: run.id,
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: { ...item, status: settledStatus, completedAt: now, updatedAt: now },
+            },
+          ]);
+          continue;
+        }
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
       // queued message that was promoted also stays behind only the runs queued before its own.
@@ -18111,19 +18179,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const settleConfirmedSteeredDelegatedCompletion = Effect.fn(
+    "Orchestrator.settleConfirmedSteeredDelegatedCompletion",
+  )(function* (threadId: ThreadId, runId: RunId) {
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+      runIds: [runId],
+    });
+    const run = runs[0];
+    const delivery = run?.delegatedCompletion?.delivery;
+    if (run?.delegatedCompletion?.disposition !== "open" || delivery == null) {
+      return;
+    }
+    const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [delivery.messageId],
+    });
+    const message = messages[0];
+    if (message?.runId !== run.id || run.userMessageId === message.id) {
+      return;
+    }
+    const item = yield* projectionStore.getTurnItem({
+      threadId,
+      itemId: idAllocator.derive.userTurnItem({ messageId: delivery.messageId }),
+    });
+    if (item?.status !== "completed") {
+      return;
+    }
+    yield* dispatchWithReceiptEffect({
+      type: "notification.delivery.accept",
+      commandId: CommandId.make(
+        `command:steered-delivery-confirmed:${run.id}:${delivery.messageId}`,
+      ),
+      threadId,
+      messageId: delivery.messageId,
+    });
+  });
+
   const dispatchNotificationAccepted = Effect.fn("orchestrationV2.notificationAccepted")(function* (
     command: Extract<OrchestrationV2Command, { type: "notification.delivery.accept" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     const now = yield* DateTime.now;
-    const parentRunId = yield* acceptDelegatedCompletionDelivery({
-      command,
-      events,
-      projection,
-      messageId: command.messageId,
-      now,
-    });
+    const isOfferMailboxAcceptance = String(command.commandId).startsWith(
+      "command:mailbox-accepted:",
+    );
+    const acceptedMessage = isOfferMailboxAcceptance
+      ? projection.messages.find((row) => row.id === command.messageId)
+      : undefined;
+    const acceptedRun =
+      acceptedMessage?.runId == null
+        ? undefined
+        : projection.runs.find((row) => row.id === acceptedMessage.runId);
+    const acceptedProviderThread =
+      acceptedRun?.providerThreadId == null
+        ? undefined
+        : projection.providerThreads.find((row) => row.id === acceptedRun.providerThreadId);
+    // Claude queues priority:"next" steers asynchronously and confirms reads via
+    // steer.updated("completed"); wait for read confirmation before closing the delivery cohort.
+    const deferUntilReadConfirmed = acceptedProviderThread?.driver === "claudeAgent";
+    const parentRunId = deferUntilReadConfirmed
+      ? undefined
+      : yield* acceptDelegatedCompletionDelivery({
+          command,
+          events,
+          projection,
+          messageId: command.messageId,
+          now,
+        });
     if (parentRunId === undefined) {
       yield* emit(
         events,
@@ -19426,7 +19548,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .withLock(
             threadId,
             (run.status === "completed"
-              ? releaseUnattendedHolds(threadId, run.id)
+              ? settleConfirmedSteeredDelegatedCompletion(threadId, run.id).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to accept confirmed steered delegated completion", {
+                      threadId,
+                      runId: run.id,
+                      cause,
+                    }),
+                  ),
+                  Effect.andThen(releaseUnattendedHolds(threadId, run.id)),
+                )
               : Effect.void
             ).pipe(
               Effect.andThen(
@@ -19505,6 +19636,68 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.runForEach((stored) =>
         threadReactions.run(stored.event.threadId, handleRunUpdate(stored)),
       ),
+      Effect.forkScoped,
+    );
+
+  // Confirm steered delegated-completion wakes as soon as the provider marks the notification read.
+  yield* eventSink
+    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "turn-item.updated" })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.commandId === null &&
+          stored.event.type === "turn-item.updated" &&
+          stored.event.payload.type === "notification" &&
+          stored.event.payload.status === "completed" &&
+          stored.event.payload.source.kind === "delegated_task" &&
+          stored.event.payload.runId !== null,
+      ),
+      Stream.runForEach((stored) => {
+        if (stored.event.type !== "turn-item.updated" || stored.event.payload.runId === null) {
+          return Effect.void;
+        }
+        const threadId = stored.event.threadId;
+        const runId = stored.event.payload.runId;
+        const itemId = stored.event.payload.id;
+        return threadReactions.run(
+          threadId,
+          threadDispatch
+            .withLock(
+              threadId,
+              Effect.gen(function* () {
+                const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                  runIds: [runId],
+                });
+                const run = runs[0];
+                const delivery = run?.delegatedCompletion?.delivery;
+                if (
+                  run?.delegatedCompletion?.disposition !== "open" ||
+                  delivery == null ||
+                  idAllocator.derive.userTurnItem({ messageId: delivery.messageId }) !== itemId
+                ) {
+                  return;
+                }
+                yield* dispatchWithReceiptEffect({
+                  type: "notification.delivery.accept",
+                  commandId: CommandId.make(
+                    `command:steered-delivery-confirmed:${run.id}:${delivery.messageId}`,
+                  ),
+                  threadId,
+                  messageId: delivery.messageId,
+                });
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to accept provider-confirmed steered wake", {
+                  threadId,
+                  runId,
+                  cause,
+                }),
+              ),
+            ),
+        );
+      }),
       Effect.forkScoped,
     );
 

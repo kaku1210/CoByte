@@ -330,4 +330,41 @@ describe("coordinator instructions", () => {
     });
     assert.notInclude(paygL1, "Cost discipline (pay-as-you-go/premium L0");
   });
+
+  it("guides strategy=auto away from sticky direct inertia and reminds deferred-tool loading", () => {
+    const base = makeCoordinatorConfig();
+    const autoDirect = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        activeRoute: "direct",
+        templateId: base.template.id,
+      },
+      mainModelBillingMode: "pay_as_you_go",
+      mainModelTierClass: "premium",
+    });
+
+    assert.include(autoDirect, "- Active strategy: `auto`. Decide the execution route up front");
+    assert.notInclude(autoDirect, "(current route: `direct`)");
+    assert.include(autoDirect, "do NOT stay in `direct` by inertia");
+    assert.include(autoDirect, "> 3 reads/searches");
+    assert.include(autoDirect, "`ToolSearch`");
+    assert.include(autoDirect, "Prefer delegating recon and execution to L1/L2");
+    assert.isAtMost(
+      new TextEncoder().encode(autoDirect).length,
+      COORDINATOR_INSTRUCTIONS_MAX_BYTES,
+    );
+
+    const autoSplit = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        activeRoute: "background_split",
+        templateId: base.template.id,
+      },
+    });
+    assert.include(autoSplit, "(current route: `background_split`)");
+  });
 });
