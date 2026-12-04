@@ -1,4 +1,10 @@
-import { resolveCoordinatorModels, resolveReviewOnlyInstanceIds } from "@cobyte/shared/coordinator";
+import {
+  countReconReadItems,
+  evaluateAutoRoutingGuardrail,
+  resolveCoordinatorModels,
+  resolveReviewOnlyInstanceIds,
+  turnOutputTokens,
+} from "@cobyte/shared/coordinator";
 import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@cobyte/shared/model";
@@ -2801,6 +2807,30 @@ export const layer: Layer.Layer<
                 coordinatorMode.reviewSettings?.reviewOnlyInstanceIds ?? [],
               );
               const reviewOnlyIds = [...resolveReviewOnlyInstanceIds(settings, extraReviewOnly)];
+              const priorRuns = projection.runs.filter((candidate) => candidate.id !== run.id);
+              const lastCompletedRun = priorRuns.findLast(
+                (candidate) =>
+                  candidate.status === "completed" &&
+                  candidate.tokenUsage !== null &&
+                  candidate.tokenUsage !== undefined,
+              );
+              const autoRoutingAdvisory =
+                coordinatorTierView === "L0"
+                  ? evaluateAutoRoutingGuardrail({
+                      strategy: resolveThreadCoordinatorStrategy(coordinatorMode),
+                      activeRoute: coordinatorMode.activeRoute,
+                      explicitDirectOverride:
+                        coordinatorMode.activeRoute === "direct" &&
+                        coordinatorMode.activeRouteRationale !== null &&
+                        coordinatorMode.activeRouteRationale !== undefined,
+                      reconReads: countReconReadItems(
+                        projection.turnItems.filter((item) => item.runId === run.id),
+                      ),
+                      outputTokens: turnOutputTokens(
+                        lastCompletedRun ?? { turnTokenUsage: null, tokenUsage: null },
+                      ),
+                    })
+                  : null;
               return buildCoordinatorInstructions(
                 resolveCoordinatorModels({
                   settings,
@@ -2824,6 +2854,7 @@ export const layer: Layer.Layer<
                   reviewOnlyInstanceIds: reviewOnlyIds,
                   mainModelBillingMode: invocationSnapshot?.billingModeAtInvocation,
                   mainModelTierClass: invocationSnapshot?.tierClassAtInvocation,
+                  autoRoutingAdvisory,
                 },
               );
             }).pipe(

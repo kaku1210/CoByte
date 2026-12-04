@@ -974,13 +974,22 @@ function legacyPullRequestLink(
   );
 }
 
-const DELEGATED_RESULT_INLINE_BYTES = 16_000;
+const DELEGATED_RESULT_INLINE_CHARS = 1_600;
+
+function delegatedResultRecoveryPointer(task: OrchestrationV2Subagent): string {
+  if (task.childThreadId !== null) {
+    return `cobyte_thread_read({threadId:"${task.childThreadId}",view:"activity"})`;
+  }
+  if (task.remoteChild !== undefined) {
+    return `cobyte_thread_read({environmentId:"${task.remoteChild.environmentId}",threadId:"${task.remoteChild.threadId}",view:"activity"})`;
+  }
+  return `task_status({taskId:"${task.id}"})`;
+}
 
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
-  let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
   return taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
@@ -988,12 +997,11 @@ function delegatedCompletionWakeDetail(
       const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
       const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
       if (task?.result != null) {
-        const detail = `${label}:\n${task.result}`;
-        const bytes = Buffer.byteLength(detail);
-        if (bytes <= remainingBytes) {
-          remainingBytes -= bytes;
-          return detail;
+        if (task.result.length <= DELEGATED_RESULT_INLINE_CHARS) {
+          return `${label}:\n${task.result}`;
         }
+        // Bound the parent context: inline at most 1600 characters and point back at the child record.
+        return `${label}:\n${task.result.slice(0, DELEGATED_RESULT_INLINE_CHARS)}\n[result truncated to ${DELEGATED_RESULT_INLINE_CHARS} chars; full result: ${delegatedResultRecoveryPointer(task)}]`;
       }
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
