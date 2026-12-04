@@ -8,16 +8,22 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
+  RunId,
   ThreadCoordinatorMode,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
 } from "@cobyte/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildPayAsYouGoAntiFragmentationRules,
+  countReconReadItems,
+  evaluateAutoRoutingGuardrail,
+  shouldSuppressAutoRoutingAdvisory,
+  turnOutputTokens,
   buildThreadCoordinatorModeFromConfig,
   hasCoordinatorRoleTemplate,
   isPayAsYouGoOrPremiumMainModel,
@@ -1055,5 +1061,86 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
       modelSelection: { instanceId: subStdId, model: "gpt-std" },
       fallbackUsed: false,
     });
+  });
+});
+
+describe("auto routing guardrail (advisory auto-route nudge)", () => {
+  it("counts recon read items across searches and read-family tools", () => {
+    expect(
+      countReconReadItems([
+        { type: "file_search" },
+        { type: "web_search" },
+        { type: "dynamic_tool", toolName: "read" },
+        { type: "dynamic_tool", toolName: "mcp__cobyte__cobyte_thread_read" },
+        { type: "dynamic_tool", toolName: "Bash" },
+        { type: "dynamic_tool", toolName: "task_status" },
+        { type: "file_change" },
+      ]),
+    ).toBe(5);
+    // null tool names and unknown tools never count.
+    expect(countReconReadItems([{ type: "dynamic_tool", toolName: null }])).toBe(0);
+    expect(countReconReadItems([{ type: "dynamic_tool", toolName: "Edit" }])).toBe(0);
+  });
+
+  it("reads output tokens from complete turn usage, falling back to provider-reported", () => {
+    expect(
+      turnOutputTokens({
+        turnTokenUsage: { usageStatus: "complete", outputTokens: 4200 },
+        tokenUsage: { outputTokens: 999 },
+      }),
+    ).toBe(4200);
+    expect(
+      turnOutputTokens({
+        turnTokenUsage: { usageStatus: "partial" },
+        tokenUsage: { outputTokens: 13_000 },
+      }),
+    ).toBe(13_000);
+    expect(turnOutputTokens({})).toBe(0);
+  });
+
+  it("advises background_split only for heavy direct turns in auto mode", () => {
+    const base = {
+      strategy: "auto" as const,
+      activeRoute: "direct" as const,
+      explicitDirectOverride: false,
+      reconReads: 0,
+      outputTokens: 0,
+    };
+    expect(evaluateAutoRoutingGuardrail(base)).toBeNull();
+    expect(evaluateAutoRoutingGuardrail({ ...base, reconReads: 3 })).toMatchInlineSnapshot(
+      `"- Advisory: this turn is already heavy in direct mode (3 recon reads, 0k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly."`,
+    );
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 2, outputTokens: 12_000 }),
+    ).toContain("12k output tokens");
+    // Explicit user overrides and non-auto strategies are silent.
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 9, explicitDirectOverride: true }),
+    ).toBeNull();
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 9, strategy: "model_relay" }),
+    ).toBeNull();
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 9, activeRoute: "model_relay" }),
+    ).toBeNull();
+    // Custom thresholds stay honored.
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 1, reconReadThreshold: 1 }),
+    ).toContain("1 recon reads");
+  });
+
+  it("suppresses repeated advisories until reads increase or tokens reach 150% rounded up", () => {
+    const state = {
+      runId: RunId.make("run:advisory"),
+      reconReads: 3,
+      outputTokens: 12_001,
+      emittedAt: DateTime.makeUnsafe("2026-10-01T12:00:00.000Z"),
+    };
+    expect(shouldSuppressAutoRoutingAdvisory(undefined, 3, 12_001)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(null, 3, 12_001)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 12_001)).toBe(true);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_001)).toBe(true);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_002)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 4, 12_001)).toBe(false);
   });
 });

@@ -57,6 +57,7 @@ import {
   ModelTargetOrigin,
   ModelTierClass,
   ThreadCoordinatorMode,
+  ThreadCoordinatorModeJson,
 } from "./coordinator.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -847,6 +848,17 @@ export const OrchestrationV2DelegatedCompletionCohort = Schema.Struct({
 });
 export type OrchestrationV2DelegatedCompletionCohort =
   typeof OrchestrationV2DelegatedCompletionCohort.Type;
+
+const OrchestrationV2DelegatedCompletionWake = Schema.Struct({
+  parentRunId: RunId,
+  generation: PositiveInt,
+  taskIds: Schema.Array(NodeId),
+  truncations: Schema.optional(
+    Schema.Array(
+      Schema.Struct({ taskId: NodeId, originalLength: PositiveInt, truncatedTo: PositiveInt }),
+    ),
+  ),
+});
 
 export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   kind: Schema.Literals(["subagent", "shell", "monitor", "task"]),
@@ -1683,13 +1695,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   streaming: Schema.Boolean,
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
-  delegatedCompletion: Schema.optional(
-    Schema.Struct({
-      parentRunId: RunId,
-      generation: PositiveInt,
-      taskIds: Schema.Array(NodeId),
-    }),
-  ),
+  delegatedCompletion: Schema.optional(OrchestrationV2DelegatedCompletionWake),
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
@@ -2778,6 +2784,7 @@ export type OrchestrationV2StoredEvent = typeof OrchestrationV2StoredEvent.Type;
 
 export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((fields) => ({
   ...fields,
+  coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorModeJson)),
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -3235,6 +3242,7 @@ export type OrchestrationV2LatestVisibleMessageSummaryJson =
 
 export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFields((fields) => ({
   ...fields,
+  coordinatorMode: Schema.optional(Schema.NullOr(ThreadCoordinatorModeJson)),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3772,13 +3780,7 @@ export const OrchestrationV2Command = Schema.Union([
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
-    delegatedCompletion: Schema.optional(
-      Schema.Struct({
-        parentRunId: RunId,
-        generation: PositiveInt,
-        taskIds: Schema.Array(NodeId),
-      }),
-    ),
+    delegatedCompletion: Schema.optional(OrchestrationV2DelegatedCompletionWake),
     childReport: Schema.optional(OrchestrationV2ChildReport),
     causationChain: Schema.optional(Schema.Array(ThreadId)),
     coordinatorTaskId: Schema.optional(TrimmedNonEmptyString),

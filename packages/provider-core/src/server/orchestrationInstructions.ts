@@ -98,6 +98,8 @@ export interface BuildCoordinatorInstructionsOptions {
     | "unknown"
     | undefined;
   readonly mainModelTierClass?: CoordinatorModelProfile["tierClass"] | undefined;
+  /** Server-computed advisory for a heavy direct turn in auto mode; rendered as the last role line. */
+  readonly autoRoutingAdvisory?: string | null | undefined;
 }
 
 /**
@@ -185,6 +187,12 @@ export function buildCoordinatorInstructions(
               ? [
                   "- Interaction mode is `plan` (plan-only authorization): deliver and optionally review the plan, then stop without editing files or starting implementation.",
                 ]
+              : []),
+            ...(tierView === "L0" &&
+            strategy === "auto" &&
+            options?.autoRoutingAdvisory !== null &&
+            options?.autoRoutingAdvisory !== undefined
+              ? [options.autoRoutingAdvisory]
               : []),
           ]
         : sceneMode === "general"

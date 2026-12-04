@@ -8,6 +8,7 @@ import {
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProviderInstanceEnabled,
+  type CoordinatorAdvisoryState,
   type CoordinatorModelProfile,
   type CoordinatorReviewEnforcedAccessMode,
   type CoordinatorReviewMethod,
@@ -1536,6 +1537,104 @@ export function isPayAsYouGoOrPremiumMainModel(
 ): boolean {
   if (!input) return false;
   return input.billingMode === "pay_as_you_go" || input.tierClass === "premium";
+}
+
+/** Turn-item shapes the auto-routing guardrail counts as read-only recon work. */
+export const ReconReadTurnItem = {
+  isReconReadType: (type: string): boolean =>
+    type === "file_search" || type === "web_search" || type === "dynamic_tool",
+  /** Driver-agnostic read-family tool names; MCP-prefixed variants match on the bare suffix. */
+  isReconReadTool: (toolName: string | null | undefined): boolean => {
+    if (toolName === null || toolName === undefined) return false;
+    const bare = toolName.replace(/^mcp__[a-z0-9_]+__/iu, "");
+    return new Set([
+      "read",
+      "readfile",
+      "glob",
+      "grep",
+      "search",
+      "cobyte_thread_read",
+      "task_status",
+    ]).has(bare.toLowerCase());
+  },
+} as const;
+
+/** Counts completed read-only recon items in a turn (searches plus read-family tool calls). */
+export function countReconReadItems(
+  items: ReadonlyArray<{ readonly type: string; readonly toolName?: string | null }>,
+): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.type === "dynamic_tool") {
+      if (ReconReadTurnItem.isReconReadTool(item.toolName)) count += 1;
+    } else if (ReconReadTurnItem.isReconReadType(item.type)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** Output tokens of a completed turn from host usage records (turn-accumulated, else provider-reported). */
+export function turnOutputTokens(input: {
+  readonly turnTokenUsage?:
+    | { readonly usageStatus: string; readonly outputTokens?: number | undefined }
+    | null
+    | undefined;
+  readonly tokenUsage?: { readonly outputTokens?: number | undefined } | null | undefined;
+}): number {
+  const { turnTokenUsage, tokenUsage } = input;
+  if (turnTokenUsage !== null && turnTokenUsage !== undefined) {
+    if (turnTokenUsage.usageStatus === "complete") return turnTokenUsage.outputTokens ?? 0;
+  }
+  return tokenUsage?.outputTokens ?? 0;
+}
+
+export const AUTO_ROUTING_RECON_READ_THRESHOLD = 3;
+export const AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD = 12_000;
+
+/** Repeat the advisory when output reaches 150% of the last emitted reading. */
+const AUTO_ROUTING_ADVISORY_OUTPUT_MULTIPLIER = 1.5;
+
+export function shouldSuppressAutoRoutingAdvisory(
+  advisoryState: CoordinatorAdvisoryState | null | undefined,
+  reconReads: number,
+  outputTokens: number,
+): boolean {
+  return (
+    advisoryState != null &&
+    reconReads <= advisoryState.reconReads &&
+    outputTokens < Math.ceil(advisoryState.outputTokens * AUTO_ROUTING_ADVISORY_OUTPUT_MULTIPLIER)
+  );
+}
+
+export interface AutoRoutingGuardrailInput {
+  /** Resolved thread strategy; the advisory only fires on `auto`. */
+  readonly strategy: CoordinatorStrategy | "legacy" | "off";
+  readonly activeRoute: string | null | undefined;
+  /** True when the user explicitly pinned the `direct` route; suppresses the advisory. */
+  readonly explicitDirectOverride: boolean;
+  readonly reconReads: number;
+  readonly outputTokens: number;
+  readonly reconReadThreshold?: number;
+  readonly outputTokenThreshold?: number;
+}
+
+/**
+ * Advisory-only auto-routing guardrail: in `auto` mode stuck on the default `direct` route,
+ * a heavy single turn (>= 3 recon reads or >= 12k output tokens) asks L0 to consider
+ * `background_split`. Returns the compact advisory line, or `null` when no nudge applies.
+ */
+export function evaluateAutoRoutingGuardrail(input: AutoRoutingGuardrailInput): string | null {
+  if (input.strategy !== "auto" || input.activeRoute !== "direct" || input.explicitDirectOverride) {
+    return null;
+  }
+  const reconThreshold = input.reconReadThreshold ?? AUTO_ROUTING_RECON_READ_THRESHOLD;
+  const tokenThreshold = input.outputTokenThreshold ?? AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD;
+  if (input.reconReads < reconThreshold && input.outputTokens < tokenThreshold) return null;
+  return (
+    `- Advisory: this turn is already heavy in direct mode (${input.reconReads} recon reads, ` +
+    `${Math.round(input.outputTokens / 1000)}k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly.`
+  );
 }
 
 /**

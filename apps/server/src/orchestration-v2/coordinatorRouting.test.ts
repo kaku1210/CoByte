@@ -28,6 +28,48 @@ import {
 const INSTANCE_ID = ProviderInstanceId.make("codex-primary");
 const NOW = DateTime.makeUnsafe("2026-10-01T12:00:00.000Z");
 
+describe("auto route switch metrics", () => {
+  const mode = {
+    enabled: true,
+    templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+    strategy: "auto",
+    activeRoute: "direct",
+  } satisfies ThreadCoordinatorMode;
+  const decision = { taskId: "task:route", rationale: "Escalating work", now: NOW };
+
+  it("counts direct-to-split and direct-to-relay switches with their source", () => {
+    const split = appendCoordinatorRouteDecision({ ...decision, mode, route: "background_split" });
+    expect(split.routeSwitchMetrics).toEqual({
+      directToSplit: 1,
+      directToRelay: 0,
+      lastSwitch: { from: "direct", to: "background_split", source: "model_auto", at: NOW },
+    });
+    const direct = appendCoordinatorRouteDecision({ ...decision, mode: split, route: "direct" });
+    expect(direct.routeSwitchMetrics).toEqual(split.routeSwitchMetrics);
+    const relay = appendCoordinatorRouteDecision({
+      ...decision,
+      mode: direct,
+      route: "model_relay",
+      source: "user_menu",
+    });
+    expect(relay.routeSwitchMetrics).toEqual({
+      directToSplit: 1,
+      directToRelay: 1,
+      lastSwitch: { from: "direct", to: "model_relay", source: "user_menu", at: NOW },
+    });
+  });
+
+  it("does not count a direct-to-split decision under a non-auto strategy", () => {
+    const split = appendCoordinatorRouteDecision({
+      ...decision,
+      mode: { ...mode, strategy: "background_split" },
+      route: "background_split",
+    });
+    expect(split.activeRoute).toBe("background_split");
+    expect(split.routeSwitchMetrics).toBeUndefined();
+  });
+});
+
 describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
   it("B3: refuses to let a passing review from task A override a failing review for task B", () => {
     const mode: ThreadCoordinatorMode = {

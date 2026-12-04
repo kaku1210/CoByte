@@ -12,6 +12,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ThreadId,
   type OrchestrationV2AppThread,
@@ -822,6 +823,114 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
       const worked = yield* worker.runOnce();
       if (!worked) break;
     }
+  });
+
+  it.effect("persists an auto-routing advisory receipt and emits again on escalation", () => {
+    const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+    const { modelSelection, layer } = makeCoordinatorTestLayer("coordinator-advisory-receipt", {
+      supportsNativeCoordinatorInstructions: true,
+      capturedTurns,
+      providers: sampleProviders(ProviderInstanceId.make("codex")),
+    });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:advisory-receipt");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd:create-advisory-receipt"),
+        threadId,
+        projectId: ProjectId.make("proj:advisory-receipt"),
+        title: "Advisory receipt",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        coordinatorMode: {
+          enabled: true,
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          strategy: "auto",
+          activeRoute: "direct",
+        },
+        branch: "main",
+        worktreePath: NodeOS.tmpdir(),
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const cases = [
+        { priorTokens: undefined, outputTokens: 12_000, showAdvisory: false },
+        { priorTokens: 12_000, outputTokens: 12_000, showAdvisory: true },
+        { priorTokens: 12_000, outputTokens: 18_000, showAdvisory: false },
+        { priorTokens: 18_000, outputTokens: undefined, showAdvisory: true },
+      ];
+      let lastAdvisoryRunId: RunId | undefined;
+      for (const [index, { priorTokens, outputTokens, showAdvisory }] of cases.entries()) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`cmd:advisory:${index}`),
+          threadId,
+          messageId: MessageId.make(`msg:advisory:${index}`),
+          text: "Continue the task",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* drainWorker;
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const run = projection.runs.at(-1)!;
+        const captured = capturedTurns.find((turn) => turn.runId === run.id)!;
+        const state = projection.thread.coordinatorMode?.advisoryState;
+        assert.isDefined(
+          captured?.coordinatorInstructions,
+          `Instructions for turn ${index + 1} (${run.status}, captured: ${captured !== undefined}, receipt: ${state?.runId})`,
+        );
+        assert.equal(captured.coordinatorInstructions?.includes("- Advisory:"), showAdvisory);
+        if (showAdvisory) {
+          lastAdvisoryRunId = run.id;
+          assert.equal(state?.outputTokens, priorTokens);
+        }
+        assert.equal(state?.runId, lastAdvisoryRunId);
+        if (outputTokens === undefined) break;
+
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`event:advisory-provider-turn:${index}`),
+              type: "provider-turn.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                id: ProviderTurnId.make(`turn:advisory:${index}`),
+                providerThreadId: captured.providerThread.id,
+                nodeId: captured.rootNodeId,
+                runAttemptId: captured.attemptId,
+                nativeTurnRef: null,
+                ordinal: index + 1,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+                tokenUsage: {
+                  usedTokens: outputTokens,
+                  outputTokens,
+                  updatedAt: DateTime.formatIso(now),
+                },
+              },
+            },
+            {
+              id: EventId.make(`event:advisory-run:${index}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+      }
+    }).pipe(Effect.provide(layer));
   });
 
   it.effect(

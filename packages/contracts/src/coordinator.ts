@@ -4,6 +4,7 @@ import {
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
+  RunId,
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
@@ -608,6 +609,27 @@ export type AttemptModelEvidence = typeof AttemptModelEvidence.Type;
  * (for L0 root coordinators and L1 opt-in sub-coordinators).
  * Legacy records omitting `strategy` preserve existing template & override behavior until explicitly switched.
  */
+export const CoordinatorAdvisoryState = Schema.Struct({
+  runId: RunId,
+  reconReads: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  emittedAt: Schema.DateTimeUtc,
+});
+export type CoordinatorAdvisoryState = typeof CoordinatorAdvisoryState.Type;
+
+const CoordinatorRouteSwitchMetrics = Schema.Struct({
+  directToSplit: NonNegativeInt,
+  directToRelay: NonNegativeInt,
+  lastSwitch: Schema.NullOr(
+    Schema.Struct({
+      from: CoordinatorExecutionRoute,
+      to: CoordinatorExecutionRoute,
+      source: CoordinatorPolicySource,
+      at: Schema.DateTimeUtc,
+    }),
+  ),
+});
+
 export const ThreadCoordinatorMode = Schema.Struct({
   enabled: Schema.Boolean,
   templateId: CoordinatorRoleTemplateId.pipe(
@@ -639,8 +661,16 @@ export const ThreadCoordinatorMode = Schema.Struct({
   /** Host-observed request/usage records for isolated review calls fed into task accounting. */
   reviewAttempts: Schema.optional(Schema.Array(CoordinatorReviewAttemptAccountingRecord)),
   routeHistory: Schema.optional(Schema.Array(CoordinatorRouteDecision)),
+  routeSwitchMetrics: Schema.optional(CoordinatorRouteSwitchMetrics),
+  advisoryState: Schema.optional(Schema.NullOr(CoordinatorAdvisoryState)),
 });
 export type ThreadCoordinatorMode = typeof ThreadCoordinatorMode.Type;
+
+export const ThreadCoordinatorModeJson = ThreadCoordinatorMode.mapFields((fields) => ({
+  ...fields,
+  advisoryState: Schema.optional(Schema.NullOr(Schema.toCodecJson(CoordinatorAdvisoryState))),
+  routeSwitchMetrics: Schema.optional(Schema.toCodecJson(CoordinatorRouteSwitchMetrics)),
+}));
 
 /**
  * Ergonomic per-thread coordinator and AI Review configuration input for MCP tools
