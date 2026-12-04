@@ -828,7 +828,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
   it.effect.each([
     {
       name: "results within the limit",
-      first: "first result",
+      first: "界".repeat(1_600),
       second: "second result",
       expect: "full" as const,
     },
@@ -911,9 +911,13 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           assert.equal(message.text.includes(testCase.first), true);
           assert.equal(message.text.includes("result truncated to"), false);
           assert.equal(message.text.includes("Use task_status"), false);
+          assert.notProperty(message.delegatedCompletion!, "truncations");
         } else {
           assert.equal(message.text.includes(testCase.first.slice(0, 1_600)), true);
           assert.equal(message.text.includes(testCase.first.slice(0, 1_601)), false);
+          assert.deepEqual(message.delegatedCompletion?.truncations, [
+            { taskId: firstTaskId, originalLength: testCase.first.length, truncatedTo: 1_600 },
+          ]);
           assert.include(
             message.text,
             `[result truncated to 1600 chars; full result: cobyte_thread_read({threadId:"thread:inline-budget-child:${firstTaskId}",view:"activity"})]`,

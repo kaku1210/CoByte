@@ -8,6 +8,7 @@ import {
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProviderInstanceEnabled,
+  type CoordinatorAdvisoryState,
   type CoordinatorModelProfile,
   type CoordinatorReviewEnforcedAccessMode,
   type CoordinatorReviewMethod,
@@ -1590,6 +1591,21 @@ export function turnOutputTokens(input: {
 
 export const AUTO_ROUTING_RECON_READ_THRESHOLD = 3;
 export const AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD = 12_000;
+
+/** Repeat the advisory when output reaches 150% of the last emitted reading. */
+const AUTO_ROUTING_ADVISORY_OUTPUT_MULTIPLIER = 1.5;
+
+export function shouldSuppressAutoRoutingAdvisory(
+  advisoryState: CoordinatorAdvisoryState | null | undefined,
+  reconReads: number,
+  outputTokens: number,
+): boolean {
+  return (
+    advisoryState != null &&
+    reconReads <= advisoryState.reconReads &&
+    outputTokens < Math.ceil(advisoryState.outputTokens * AUTO_ROUTING_ADVISORY_OUTPUT_MULTIPLIER)
+  );
+}
 
 export interface AutoRoutingGuardrailInput {
   /** Resolved thread strategy; the advisory only fires on `auto`. */

@@ -987,10 +987,14 @@ function delegatedResultRecoveryPointer(task: OrchestrationV2Subagent): string {
 }
 
 function delegatedCompletionWakeDetail(
-  taskIds: ReadonlyArray<string>,
+  cohort: Omit<
+    NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
+    "truncations"
+  >,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
-): string {
-  return taskIds
+) {
+  const truncations: Array<{ taskId: NodeId; originalLength: number; truncatedTo: number }> = [];
+  const text = cohort.taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
@@ -1001,11 +1005,23 @@ function delegatedCompletionWakeDetail(
           return `${label}:\n${task.result}`;
         }
         // Bound the parent context: inline at most 1600 characters and point back at the child record.
+        truncations.push({
+          taskId,
+          originalLength: task.result.length,
+          truncatedTo: DELEGATED_RESULT_INLINE_CHARS,
+        });
         return `${label}:\n${task.result.slice(0, DELEGATED_RESULT_INLINE_CHARS)}\n[result truncated to ${DELEGATED_RESULT_INLINE_CHARS} chars; full result: ${delegatedResultRecoveryPointer(task)}]`;
       }
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
     .join("\n\n");
+  return {
+    text,
+    delegatedCompletion: {
+      ...cohort,
+      ...(truncations.length === 0 ? {} : { truncations }),
+    },
+  };
 }
 
 // Startup recovery settles whatever is still missed after this window.
@@ -4616,12 +4632,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...message,
-            text: delegatedCompletionWakeDetail(remainingTaskIds, remainingTasks),
-            delegatedCompletion: {
-              parentRunId: parentRun.id,
-              generation: delivery.generation,
-              taskIds: remainingTaskIds,
-            },
+            ...delegatedCompletionWakeDetail(
+              {
+                parentRunId: parentRun.id,
+                generation: delivery.generation,
+                taskIds: remainingTaskIds,
+              },
+              remainingTasks,
+            ),
             updatedAt: now,
           },
         });
@@ -8925,7 +8943,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Notifications must be server- or provider-created queued messages.",
       });
     }
-    let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;
+    let delegatedWake: ReturnType<typeof delegatedCompletionWakeDetail> | undefined;
     if (command.delegatedCompletion !== undefined) {
       const requestedCompletion = command.delegatedCompletion;
       if (
@@ -8959,12 +8977,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Delegated completion delivery is no longer dispatchable.",
         });
       }
-      delegatedCompletion = {
-        parentRunId: requestedCompletion.parentRunId,
-        generation: delivery.generation,
-        taskIds: delivery.taskIds,
-      };
+      delegatedWake = delegatedCompletionWakeDetail(
+        {
+          parentRunId: requestedCompletion.parentRunId,
+          generation: delivery.generation,
+          taskIds: delivery.taskIds,
+        },
+        projection.subagents,
+      );
     }
+    const delegatedCompletion = delegatedWake?.delegatedCompletion;
     // A steer that switches provider needs a new turn. A provider that cannot restart its
     // turn for new input takes it after the turn, like a provider that cannot steer at all.
     // An explicit steer that Stop reached still fails below.
@@ -9186,11 +9208,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             summary: "Resumed thread",
           };
     const rawDispatchText =
-      command.manualContinuationOfRunId !== undefined
-        ? ""
-        : delegatedCompletion === undefined
-          ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
+      command.manualContinuationOfRunId !== undefined ? "" : (delegatedWake?.text ?? command.text);
     const dispatchText =
       childReport?.reportKind === "interim" &&
       childReport.escalationRequestId === undefined &&
@@ -17288,17 +17306,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? undefined
               : {
                   ...message,
-                  text: delegatedCompletionWakeDetail(
-                    taskIds,
+                  ...delegatedCompletionWakeDetail(
+                    {
+                      parentRunId: input.parentRun.id,
+                      generation: delivery.generation,
+                      taskIds,
+                    },
                     input.parentProjection.subagents.map((task) =>
                       task.id === input.updatedTask.id ? input.updatedTask : task,
                     ),
                   ),
-                  delegatedCompletion: {
-                    parentRunId: input.parentRun.id,
-                    generation: delivery.generation,
-                    taskIds,
-                  },
                   updatedAt: input.now,
                 },
           offer: false,

@@ -810,6 +810,18 @@ export function appendCoordinatorRouteDecision(input: {
   };
   const history = [...(mode.routeHistory ?? []), decision].slice(-MAX_ROUTE_HISTORY);
   const adopted = markCoordinatorSwitchAdopted(mode, now, taskId) ?? mode;
+  const routeSwitchMetrics =
+    resolveThreadCoordinatorStrategy(mode) === "auto" &&
+    mode.activeRoute === "direct" &&
+    (route === "background_split" || route === "model_relay")
+      ? {
+          directToSplit:
+            (mode.routeSwitchMetrics?.directToSplit ?? 0) + Number(route === "background_split"),
+          directToRelay:
+            (mode.routeSwitchMetrics?.directToRelay ?? 0) + Number(route === "model_relay"),
+          lastSwitch: { from: mode.activeRoute, to: route, source: decision.source, at: now },
+        }
+      : mode.routeSwitchMetrics;
   return {
     ...adopted,
     activeTaskId: taskId,
@@ -817,6 +829,7 @@ export function appendCoordinatorRouteDecision(input: {
     activeRouteRationale: decision.rationale,
     ...(stageId === undefined ? {} : { activeStageId: stageId }),
     routeHistory: history,
+    ...(routeSwitchMetrics === undefined ? {} : { routeSwitchMetrics }),
   };
 }
 

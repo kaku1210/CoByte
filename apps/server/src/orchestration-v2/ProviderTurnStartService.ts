@@ -3,6 +3,7 @@ import {
   evaluateAutoRoutingGuardrail,
   resolveCoordinatorModels,
   resolveReviewOnlyInstanceIds,
+  shouldSuppressAutoRoutingAdvisory,
   turnOutputTokens,
 } from "@cobyte/shared/coordinator";
 import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
@@ -23,16 +24,19 @@ import {
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isDeliveredProviderTurn,
   parseGoalCommand,
+  resolveThreadCoordinatorStrategy,
   RunId,
   RunAttemptId,
   NodeId,
   ThreadId,
+  type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import {
   continuationSummaryDeliveryBudget,
@@ -2807,55 +2811,118 @@ export const layer: Layer.Layer<
                 coordinatorMode.reviewSettings?.reviewOnlyInstanceIds ?? [],
               );
               const reviewOnlyIds = [...resolveReviewOnlyInstanceIds(settings, extraReviewOnly)];
-              const priorRuns = projection.runs.filter((candidate) => candidate.id !== run.id);
-              const lastCompletedRun = priorRuns.findLast(
-                (candidate) =>
-                  candidate.status === "completed" &&
-                  candidate.tokenUsage !== null &&
-                  candidate.tokenUsage !== undefined,
+              const completedRunRoots = new Set(
+                projection.runs
+                  .filter(
+                    (candidate) => candidate.status === "completed" && candidate.id !== run.id,
+                  )
+                  .map((candidate) => candidate.rootNodeId),
               );
-              const autoRoutingAdvisory =
-                coordinatorTierView === "L0"
-                  ? evaluateAutoRoutingGuardrail({
-                      strategy: resolveThreadCoordinatorStrategy(coordinatorMode),
-                      activeRoute: coordinatorMode.activeRoute,
-                      explicitDirectOverride:
-                        coordinatorMode.activeRoute === "direct" &&
-                        coordinatorMode.activeRouteRationale !== null &&
-                        coordinatorMode.activeRouteRationale !== undefined,
-                      reconReads: countReconReadItems(
-                        projection.turnItems.filter((item) => item.runId === run.id),
-                      ),
-                      outputTokens: turnOutputTokens(
-                        lastCompletedRun ?? { turnTokenUsage: null, tokenUsage: null },
-                      ),
-                    })
-                  : null;
-              return buildCoordinatorInstructions(
-                resolveCoordinatorModels({
-                  settings,
-                  providers,
-                  projectId: projection.thread.projectId,
-                  templateId: coordinatorMode.templateId,
-                  tierModelOverrides: coordinatorMode.tierModelOverrides,
-                  rootModelSelection:
-                    coordinatorMode.residentMainModelSelection ?? run.modelSelection,
-                  callerTier: coordinatorTierView,
-                  allowReviewOnly: false,
-                  extraReviewOnlyInstanceIds: extraReviewOnly,
-                  ...(orchestrationCapableInstanceIds === undefined
-                    ? {}
-                    : { orchestrationCapableInstanceIds }),
+              let lastCompletedTurn: OrchestrationV2ProviderTurn | undefined;
+              for (const turn of projection.providerTurns) {
+                if (
+                  turn.status === "completed" &&
+                  turn.completedAt !== null &&
+                  completedRunRoots.has(turn.nodeId) &&
+                  (turn.turnTokenUsage !== undefined || turn.tokenUsage !== undefined) &&
+                  (lastCompletedTurn?.completedAt == null ||
+                    DateTime.toEpochMillis(turn.completedAt) >=
+                      DateTime.toEpochMillis(lastCompletedTurn.completedAt))
+                ) {
+                  lastCompletedTurn = turn;
+                }
+              }
+              const reconReads = countReconReadItems(
+                projection.turnItems.filter((item) => item.runId === run.id),
+              );
+              const outputTokens = turnOutputTokens(lastCompletedTurn ?? {});
+              const advisoryFor = (mode: ThreadCoordinatorMode) =>
+                evaluateAutoRoutingGuardrail({
+                  strategy: resolveThreadCoordinatorStrategy(mode),
+                  activeRoute: mode.activeRoute,
+                  explicitDirectOverride:
+                    mode.activeRoute === "direct" && mode.activeRouteRationale != null,
+                  reconReads,
+                  outputTokens,
+                });
+              const renderInstructions = (
+                coordinatorMode: ThreadCoordinatorMode,
+                autoRoutingAdvisory: string | null,
+              ) =>
+                buildCoordinatorInstructions(
+                  resolveCoordinatorModels({
+                    settings,
+                    providers,
+                    projectId: projection.thread.projectId,
+                    templateId: coordinatorMode.templateId,
+                    tierModelOverrides: coordinatorMode.tierModelOverrides,
+                    rootModelSelection:
+                      coordinatorMode.residentMainModelSelection ?? run.modelSelection,
+                    callerTier: coordinatorTierView,
+                    allowReviewOnly: false,
+                    extraReviewOnlyInstanceIds: extraReviewOnly,
+                    ...(orchestrationCapableInstanceIds === undefined
+                      ? {}
+                      : { orchestrationCapableInstanceIds }),
+                  }),
+                  {
+                    tierView: coordinatorTierView,
+                    coordinatorMode,
+                    interactionMode: projection.thread.interactionMode,
+                    reviewOnlyInstanceIds: reviewOnlyIds,
+                    mainModelBillingMode: invocationSnapshot?.billingModeAtInvocation,
+                    mainModelTierClass: invocationSnapshot?.tierClassAtInvocation,
+                    autoRoutingAdvisory,
+                  },
+                );
+              if (coordinatorTierView !== "L0" || advisoryFor(coordinatorMode) === null) {
+                return renderInstructions(coordinatorMode, null);
+              }
+              // Reload the thread in the receipt transaction before updating its mode.
+              return yield* eventSink.withProviderBatch(
+                Effect.gen(function* () {
+                  const thread = yield* projectionStore.getThread(projection.thread.id);
+                  const mode = thread.coordinatorMode;
+                  if (mode?.enabled !== true || !isCoordinatorEligibleThread(thread)) {
+                    return undefined;
+                  }
+                  const advisory = shouldSuppressAutoRoutingAdvisory(
+                    mode.advisoryState,
+                    reconReads,
+                    outputTokens,
+                  )
+                    ? null
+                    : advisoryFor(mode);
+                  const instructions = renderInstructions(mode, advisory);
+                  if (advisory === null || !instructions.includes(advisory)) {
+                    return instructions;
+                  }
+                  const emittedAt = yield* DateTime.now;
+                  const receipt = yield* eventSink.writeIfRunCurrent({
+                    threadId: thread.id,
+                    runId: run.id,
+                    activeAttemptId: attempt.id,
+                    expectedStatus: "running",
+                    events: [
+                      {
+                        id: yield* idAllocator.allocate.event({ threadId: thread.id }),
+                        type: "thread.coordinator-mode-updated",
+                        threadId: thread.id,
+                        providerInstanceId: thread.providerInstanceId,
+                        occurredAt: emittedAt,
+                        payload: {
+                          ...thread,
+                          coordinatorMode: {
+                            ...mode,
+                            advisoryState: { runId: run.id, reconReads, outputTokens, emittedAt },
+                          },
+                          updatedAt: emittedAt,
+                        },
+                      },
+                    ],
+                  });
+                  return receipt.committed ? instructions : renderInstructions(mode, null);
                 }),
-                {
-                  tierView: coordinatorTierView,
-                  coordinatorMode,
-                  interactionMode: projection.thread.interactionMode,
-                  reviewOnlyInstanceIds: reviewOnlyIds,
-                  mainModelBillingMode: invocationSnapshot?.billingModeAtInvocation,
-                  mainModelTierClass: invocationSnapshot?.tierClassAtInvocation,
-                  autoRoutingAdvisory,
-                },
               );
             }).pipe(
               Effect.catchCause((cause) =>

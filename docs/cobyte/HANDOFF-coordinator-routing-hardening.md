@@ -2,7 +2,7 @@
 
 Status: implemented & verified, **not yet merged into `develop`** (kept on the branch, pushed to remote for continued development elsewhere).
 
-Last local head: `c8405f1` feat(coordinator): cap delegated wake payloads at 1600 chars and add heavy-direct-turn advisory
+Initial implementation at `c8405f1` capped delegated wake payloads and added the heavy direct turn advisory.
 
 ## Done on this branch (committed, gates green)
 
@@ -16,15 +16,13 @@ Verification at `c8405f1`:
 - `vp fmt`, `vp lint --quiet`, `vp run knip:check`, `node scripts/check-zero-telemetry.ts`, `node scripts/check-seams.ts --base develop` — all PASS
 - No MCP registration or i18n touched by this diff.
 
-## Open items (deliberately NOT implemented — deferred to later development)
+## Follow-up implementation
 
-1. **Advisory acknowledgment loop.** The advisory is emitted but L0 has no ack/dismiss mechanism; consider a lightweight receipt so repeated advisories can be suppressed for a thread/run.
-2. **Relay state matrix for auto-mode route switches.** No branch changes yet for tracking direct → `background_split` / `model_relay` switches (state transitions + metrics attribution for auto-route changes).
-3. **Truncation metadata for wake payloads.** The 1600-char truncation currently appends a plain lookup pointer; structured metadata (truncation flag, original length, result id) is not yet attached to wake items.
-4. **Runtime regression baseline not verified.** Targeted tests/gates above are green, but a full `vp run check:changed` (or affected-suite run) has not been executed before merge.
+1. **Advisory receipt.** L0 turn start stores the last emitted advisory in coordinator mode. A qualifying advisory repeats when recon reads increase or output reaches 150% of the last receipt's token count, rounded up.
+2. **Auto route switch metrics.** The thread records counts of direct-to-split and direct-to-relay decisions in auto mode, plus the source and time of the most recent qualifying switch.
+3. **Truncation metadata.** Delegated wake messages carry optional per-task `truncations` entries with task ID, original length, and inline limit. Lengths follow JavaScript string indexing.
 
 ## Remaining steps before merging into `develop`
 
-1. Implement or consciously de-scope open items 1–3 (see `.agents/skills/cobyte-dev-workflow/SKILL.md` develop flow).
-2. Run `vp run check:changed` on the branch and confirm zero failures (skip i18n check unless copy changes).
-3. Merge into `develop` once verified; per repo policy no unasked push/merge/package — this branch itself is pushed for continued work, merge is still pending maintainer decision.
+1. Run `vp run check:changed` on the branch and confirm zero new failures.
+2. Merge into `develop` after verification and maintainer confirmation.

@@ -8,11 +8,13 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
+  RunId,
   ThreadCoordinatorMode,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
 } from "@cobyte/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -20,6 +22,7 @@ import {
   buildPayAsYouGoAntiFragmentationRules,
   countReconReadItems,
   evaluateAutoRoutingGuardrail,
+  shouldSuppressAutoRoutingAdvisory,
   turnOutputTokens,
   buildThreadCoordinatorModeFromConfig,
   hasCoordinatorRoleTemplate,
@@ -1124,5 +1127,20 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
     expect(
       evaluateAutoRoutingGuardrail({ ...base, reconReads: 1, reconReadThreshold: 1 }),
     ).toContain("1 recon reads");
+  });
+
+  it("suppresses repeated advisories until reads increase or tokens reach 150% rounded up", () => {
+    const state = {
+      runId: RunId.make("run:advisory"),
+      reconReads: 3,
+      outputTokens: 12_001,
+      emittedAt: DateTime.makeUnsafe("2026-10-01T12:00:00.000Z"),
+    };
+    expect(shouldSuppressAutoRoutingAdvisory(undefined, 3, 12_001)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(null, 3, 12_001)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 12_001)).toBe(true);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_001)).toBe(true);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_002)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 4, 12_001)).toBe(false);
   });
 });
