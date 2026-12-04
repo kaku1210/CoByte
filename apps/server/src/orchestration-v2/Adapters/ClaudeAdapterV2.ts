@@ -2904,6 +2904,29 @@ function textFromClaudeContent(content: SDKAssistantMessage["message"]["content"
   return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 }
 
+// Claude Code omits assistant snapshots for whitespace-only text blocks, so advance past
+// completed whitespace blocks when aligning a non-empty snapshot with its streamed item.
+function resolveClaudeSnapshotTextBlockIndex(input: {
+  readonly messageId: string;
+  readonly blockText: string;
+  readonly cursor: number;
+  readonly streamedCount: number;
+  readonly streamItems: ReadonlyMap<string, { readonly text: string | null }>;
+}): number {
+  let index = input.cursor;
+  if (input.blockText.trim().length === 0) {
+    return index;
+  }
+  while (index + 1 < input.streamedCount) {
+    const candidate = input.streamItems.get(`${input.messageId}:text:${index}`);
+    if (candidate === undefined || candidate.text === null || candidate.text.trim().length > 0) {
+      break;
+    }
+    index += 1;
+  }
+  return index;
+}
+
 // Claude 5.1+ emits pre-tool text as thinking; treat a second thinking block as text (the first may be empty in default display).
 function claudeWritesUpdatesAsThinking(model: string): boolean {
   const match = /claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/u.exec(model);
@@ -11449,11 +11472,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ? undefined
                   : context.assistant.streamItems.get(textItemId);
               if (textItemId !== undefined && textItem !== undefined) {
-                textItem.text = yield* assistantDeltas.complete({
-                  turnId: context.nativeTurnId,
-                  itemId: textItemId,
-                  emitEmpty: false,
-                });
+                if (textItem.text === null) {
+                  textItem.text = yield* assistantDeltas.complete({
+                    turnId: context.nativeTurnId,
+                    itemId: textItemId,
+                    emitEmpty: false,
+                  });
+                }
                 context.assistant.streamBlocks.delete(event.index);
               }
             }
@@ -11474,7 +11499,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             for (const block of message.message.content) {
               if (block.type === "text") {
                 const assistant = context.assistant;
-                const index = assistant.snapshotBlockIndex.get(message.message.id) ?? 0;
+                const index = resolveClaudeSnapshotTextBlockIndex({
+                  messageId: message.message.id,
+                  blockText: block.text,
+                  cursor: assistant.snapshotBlockIndex.get(message.message.id) ?? 0,
+                  streamedCount: assistant.nextBlockIndex.get(message.message.id) ?? 0,
+                  streamItems: assistant.streamItems,
+                });
                 assistant.snapshotBlockIndex.set(message.message.id, index + 1);
                 const itemId = `${message.message.id}:text:${index}`;
                 const streamed = assistant.streamItems.get(itemId);
