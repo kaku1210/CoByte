@@ -2093,8 +2093,9 @@ describe("Mid-turn external compaction circuit breaker", () => {
   function runExecutionMidTurnScenario(options: {
     readonly settings: ServerSettingsContract;
     readonly continuationCount?: number | undefined;
-    readonly manualInterruptRequested?: boolean | undefined;
+    readonly manualInterruptRequested?: boolean | (() => Effect.Effect<boolean, never>) | undefined;
     readonly manualInterruptReason?: string | undefined;
+    readonly hasInFlightStreamingRequest?: (() => Effect.Effect<boolean>) | undefined;
     readonly emitEvents: (input: {
       readonly queue: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
       readonly threadId: ThreadId;
@@ -2104,6 +2105,7 @@ describe("Mid-turn external compaction circuit breaker", () => {
       readonly providerTurnId: ProviderTurnId;
       readonly rootNodeId: NodeId;
       readonly interrupted: Deferred.Deferred<ProviderTurnId>;
+      readonly interruptCalls: ReadonlyArray<ProviderTurnId>;
     }) => Effect.Effect<void>;
   }) {
     return Effect.gen(function* () {
@@ -2260,6 +2262,9 @@ describe("Mid-turn external compaction circuit breaker", () => {
           driver,
           events: Stream.fromQueue(eventQueue),
           startTurn: () => Effect.void,
+          ...(options.hasInFlightStreamingRequest === undefined
+            ? {}
+            : { hasInFlightStreamingRequest: options.hasInFlightStreamingRequest }),
           interruptTurn: (req: { readonly providerTurnId: ProviderTurnId }) =>
             Effect.sync(() => {
               interruptCalls.push(req.providerTurnId);
@@ -2291,8 +2296,10 @@ describe("Mid-turn external compaction circuit breaker", () => {
           attempt,
           attemptId,
           providerTurnOrdinal: 2,
-          hasUnpairedRunInterruptRequest: () =>
-            Effect.succeed(options.manualInterruptRequested === true),
+          hasUnpairedRunInterruptRequest:
+            typeof options.manualInterruptRequested === "function"
+              ? options.manualInterruptRequested
+              : () => Effect.succeed(options.manualInterruptRequested === true),
           loadRunInterruptReason: () => Effect.succeed(options.manualInterruptReason),
           onMidTurnCompactionContinuation: (request) =>
             Effect.sync(() => {
@@ -2328,6 +2335,7 @@ describe("Mid-turn external compaction circuit breaker", () => {
           providerTurnId,
           rootNodeId,
           interrupted: interruptedDeferred,
+          interruptCalls,
         });
         yield* Deferred.await(finalizedDeferred);
       }).pipe(Effect.provide(layer));
@@ -2694,6 +2702,470 @@ describe("Mid-turn external compaction circuit breaker", () => {
         });
         expect(pendingApproval.interruptCalls).toEqual([]);
         expect(pendingApproval.enqueuedContinuations).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "defers mid-turn break while streaming is in flight and interrupts once after the stream naturally finishes",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const settings = makeFableSettings({
+          midTurnBreakContextTokens: 95_000,
+          midTurnMaxToolCalls: 30,
+          midTurnMaxAutoContinuations: 2,
+        });
+        let streaming = true;
+        let probeCount = 0;
+        const firstProbeSeen = yield* Deferred.make<void>();
+        const secondProbeSeen = yield* Deferred.make<void>();
+
+        const { interruptCalls, enqueuedContinuations } = yield* runExecutionMidTurnScenario({
+          settings,
+          hasInFlightStreamingRequest: () =>
+            Effect.sync(() => {
+              probeCount += 1;
+              return streaming;
+            }).pipe(
+              Effect.tap(() =>
+                probeCount === 1
+                  ? Deferred.succeed(firstProbeSeen, undefined)
+                  : probeCount === 2
+                    ? Deferred.succeed(secondProbeSeen, undefined)
+                    : Effect.void,
+              ),
+            ),
+          emitEvents: ({
+            queue,
+            threadId,
+            runId,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+            interrupted,
+            interruptCalls: liveInterruptCalls,
+          }) =>
+            Effect.gen(function* () {
+              // 1. Crosses threshold during active streaming -> deferred, no interrupt yet.
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 98_500,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Deferred.await(firstProbeSeen);
+              yield* Effect.yieldNow;
+              expect(liveInterruptCalls).toEqual([]);
+
+              // 2. Further streaming token growth stays deferred while streaming remains active.
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 100_200,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Deferred.await(secondProbeSeen);
+              yield* Effect.yieldNow;
+              expect(liveInterruptCalls).toEqual([]);
+
+              // 3. Stream naturally completes -> pending break fires once on the safe boundary.
+              streaming = false;
+              const completedReply: OrchestrationV2TurnItem = {
+                id: TurnItemId.make("item:assistant-stream-done"),
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerThreadId,
+                providerTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: at(),
+                completedAt: at(),
+                updatedAt: at(),
+                type: "assistant_message",
+                messageId: MessageId.make("msg:assistant-stream-done"),
+                text: "Finished step output.",
+                streaming: false,
+              };
+              yield* Queue.offer(queue, {
+                type: "turn_item.updated",
+                driver,
+                turnItem: completedReply,
+              });
+              yield* Deferred.await(interrupted);
+
+              // 4. Subsequent post-stream events must not trigger a duplicate interrupt.
+              yield* Queue.offer(queue, {
+                type: "turn_item.updated",
+                driver,
+                turnItem: {
+                  ...makeCommandItem({
+                    threadId,
+                    runId,
+                    ordinal: 2,
+                    command: "git status",
+                    output: "clean",
+                  }),
+                  providerThreadId,
+                  providerTurnId,
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+
+        expect(interruptCalls).toEqual([ProviderTurnId.make("turn:midturn-runtime")]);
+        expect(enqueuedContinuations).toHaveLength(1);
+        expect(enqueuedContinuations[0]!.midTurnCompaction).toEqual({
+          sourceRunId: RunId.make("run:midturn-runtime"),
+          continuationCount: 1,
+          trigger: "context_tokens",
+          usedTokens: 100_200,
+          completedToolCalls: 0,
+        });
+      }),
+  );
+
+  it.effect(
+    "preserves non-streaming immediate break, manual interrupt priority, pending user request protection, and continuation cap with streaming probe",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const settings = makeFableSettings({
+          midTurnBreakContextTokens: 95_000,
+          midTurnMaxToolCalls: 30,
+          midTurnMaxAutoContinuations: 2,
+        });
+
+        // 1. No active stream (probe returns false) -> immediate interrupt as before.
+        const nonStreaming = yield* runExecutionMidTurnScenario({
+          settings,
+          hasInFlightStreamingRequest: () => Effect.succeed(false),
+          emitEvents: ({
+            queue,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+            interrupted,
+          }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 97_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Deferred.await(interrupted);
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(nonStreaming.interruptCalls).toHaveLength(1);
+        expect(nonStreaming.enqueuedContinuations).toHaveLength(1);
+
+        // 2. Manual interrupt requested while break was deferred during streaming -> manual stop wins, no guard interrupt or continuation.
+        let manualStreaming = true;
+        let manualStopRequested = false;
+        const manualDeferredSeen = yield* Deferred.make<void>();
+        const manualOverride = yield* runExecutionMidTurnScenario({
+          settings,
+          manualInterruptRequested: () => Effect.succeed(manualStopRequested),
+          manualInterruptReason: "Stopped by user",
+          hasInFlightStreamingRequest: () =>
+            Effect.sync(() => manualStreaming).pipe(
+              Effect.tap(() => Deferred.succeed(manualDeferredSeen, undefined)),
+            ),
+          emitEvents: ({
+            queue,
+            threadId,
+            runId,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+          }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 105_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Deferred.await(manualDeferredSeen);
+              manualStopRequested = true;
+              manualStreaming = false;
+              yield* Queue.offer(queue, {
+                type: "turn_item.updated",
+                driver,
+                turnItem: {
+                  ...makeCommandItem({
+                    threadId,
+                    runId,
+                    ordinal: 1,
+                    command: "echo ok",
+                    output: "ok",
+                  }),
+                  providerThreadId,
+                  providerTurnId,
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "interrupted",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(manualOverride.interruptCalls).toEqual([]);
+        expect(manualOverride.enqueuedContinuations).toEqual([]);
+
+        // 3. Pending runtime/user request opened before streaming ends -> stays protected, no interrupt.
+        let approvalStreaming = true;
+        const approvalDeferredSeen = yield* Deferred.make<void>();
+        const pendingRuntimeGuard = yield* runExecutionMidTurnScenario({
+          settings,
+          hasInFlightStreamingRequest: () =>
+            Effect.sync(() => approvalStreaming).pipe(
+              Effect.tap(() => Deferred.succeed(approvalDeferredSeen, undefined)),
+            ),
+          emitEvents: ({
+            queue,
+            threadId,
+            runId,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+          }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 105_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              yield* Deferred.await(approvalDeferredSeen);
+              approvalStreaming = false;
+              yield* Queue.offer(queue, {
+                type: "runtime_request.updated",
+                driver,
+                runtimeRequest: {
+                  id: RuntimeRequestId.make("req:approval-stream"),
+                  nodeId: rootNodeId,
+                  providerTurnId,
+                  nativeRequestRef: null,
+                  kind: "command",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make("ps:midturn-runtime"),
+                  },
+                  createdAt: at(),
+                  resolvedAt: null,
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn_item.updated",
+                driver,
+                turnItem: {
+                  id: TurnItemId.make("item:assistant-before-approval"),
+                  threadId,
+                  runId,
+                  nodeId: rootNodeId,
+                  providerThreadId,
+                  providerTurnId,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "completed",
+                  title: null,
+                  startedAt: at(),
+                  completedAt: at(),
+                  updatedAt: at(),
+                  type: "assistant_message",
+                  messageId: MessageId.make("msg:assistant-before-approval"),
+                  text: "Need approval to proceed.",
+                  streaming: false,
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "completed",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(pendingRuntimeGuard.interruptCalls).toEqual([]);
+        expect(pendingRuntimeGuard.enqueuedContinuations).toEqual([]);
+
+        // 4. Continuation cap reached -> never interrupts during or after streaming.
+        let cappedStreaming = true;
+        const cappedScenario = yield* runExecutionMidTurnScenario({
+          settings,
+          continuationCount: 2,
+          hasInFlightStreamingRequest: () => Effect.sync(() => cappedStreaming),
+          emitEvents: ({
+            queue,
+            threadId,
+            runId,
+            attemptId,
+            providerThreadId,
+            providerTurnId,
+            rootNodeId,
+          }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(queue, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId,
+                  nodeId: rootNodeId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 2,
+                  status: "running",
+                  startedAt: at(),
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 130_000,
+                    maxTokens: 200_000,
+                    updatedAt: DateTime.formatIso(at()),
+                  },
+                },
+              });
+              cappedStreaming = false;
+              yield* Queue.offer(queue, {
+                type: "turn_item.updated",
+                driver,
+                turnItem: {
+                  ...makeCommandItem({
+                    threadId,
+                    runId,
+                    ordinal: 1,
+                    command: "git status",
+                    output: "clean",
+                  }),
+                  providerThreadId,
+                  providerTurnId,
+                },
+              });
+              yield* Queue.offer(queue, {
+                type: "turn.terminal",
+                driver,
+                providerThreadId,
+                providerTurnId,
+                runOrdinal: 2,
+                status: "completed",
+                failure: null,
+                threadDisposition: "reusable",
+              });
+            }),
+        });
+        expect(cappedScenario.interruptCalls).toEqual([]);
+        expect(cappedScenario.enqueuedContinuations).toEqual([]);
       }),
   );
 });
