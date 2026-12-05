@@ -125,6 +125,7 @@ vi.mock("./useSettings", () => ({
 vi.mock("./useThreadActions", () => ({
   canMoveThreadToNoProject: () => true,
   canTurnThreadIntoProject: () => false,
+  listMoveThreadInFamilyTargets: () => [],
   listMoveThreadToProjectTargets: () => [{ projectId: "target-project", label: "Target Project" }],
   useThreadActions: () =>
     Object.fromEntries(
@@ -136,8 +137,11 @@ vi.mock("./useThreadActions", () => ({
         "unsnoozeThread",
         "pinThread",
         "confirmAndUnpinThread",
+        "setThreadAutoSettle",
         "archiveThread",
         "deleteThread",
+        "turnThreadIntoProject",
+        "moveThreadWithinFamily",
         "moveThreadToProject",
         "moveThreadToNoProject",
       ].map((action) => [

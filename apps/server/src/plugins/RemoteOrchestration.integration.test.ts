@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -25,6 +26,13 @@ import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { makeRemoteOrchestration } from "./RemoteOrchestration.ts";
 
 import { adapter, createThread, instanceId, layer } from "./testkit/remoteSync.ts";
+
+class MockApprovalError extends Schema.TaggedError<
+  MockApprovalError,
+  { readonly brand: unique symbol }
+>()("MockApprovalError", {
+  message: Schema.String,
+}) {}
 
 const openThread = (id: string) =>
   Effect.gen(function* () {
@@ -393,7 +401,7 @@ it.effect(
           Effect.suspend(() => {
             const target = pendingApprovals.find((item) => item.requestId === input.requestId);
             if (!target || target.status !== "pending") {
-              return Effect.fail(new Error("Approval already resolved"));
+              return Effect.fail(new MockApprovalError({ message: "Approval already resolved" }));
             }
             target.status = input.decision === "approve" ? "approved" : "rejected";
             resolvedActors.push(input.actor.actorId ?? input.actor.kind);

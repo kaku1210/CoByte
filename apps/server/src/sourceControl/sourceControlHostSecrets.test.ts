@@ -15,17 +15,26 @@ const source = (reference: string) => ({
 });
 
 const secretsByReference = new Map([
-  ["bitbucket#token", "bb_from_provider"],
-  ["github#token", "ghp_from_provider"],
+  ["github#dotcom", "ghp_from_provider"],
+  ["github#ghe", "ghp_ghe_from_provider"],
 ]);
 
 const perHostHosts = {
-  github: { tokens: { "github.com": source("github#token"), "ghe.acme.test": "ghp_literal" } },
+  github: { tokens: { "github.com": source("github#dotcom"), "ghe.acme.test": "ghp_literal" } },
 };
 
 const hosts = {
-  bitbucket: { email: "me@example.test", accessToken: source("bitbucket#token") },
-  gitcafe: { token: source("missing#token") },
+  github: {
+    hosts: { "github.com": { account: "me" } },
+    tokens: { "github.com": source("github#dotcom"), "ghe.acme.test": "ghp_literal" },
+  },
+};
+
+const missingRefHosts = {
+  github: { tokens: { "github.com": source("missing#token") } },
+};
+
+const literalOnlyHosts = {
   github: { tokens: { "github.com": "ghp_literal" } },
 };
 
@@ -50,20 +59,23 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const { reads, resolver } = countingResolver();
-      const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "bitbucket");
+      const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "github");
       assert.deepEqual(resolved, {
         ...hosts,
-        bitbucket: { email: "me@example.test", accessToken: "bb_from_provider" },
+        github: {
+          hosts: { "github.com": { account: "me" } },
+          tokens: { "github.com": "ghp_from_provider", "ghe.acme.test": "ghp_literal" },
+        },
       });
-      assert.deepEqual(reads, ["bitbucket#token"]);
+      assert.deepEqual(reads, ["github#dotcom"]);
     }),
 );
 
 it.effect("keeps a reference the provider cannot read, so it never passes for an unset one", () =>
   Effect.gen(function* () {
     const { reads, resolver } = countingResolver();
-    const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "gitcafe");
-    assert.deepEqual(resolved.gitcafe, { token: source("missing#token") });
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, missingRefHosts, "github");
+    assert.deepEqual(resolved.github, { tokens: { "github.com": source("missing#token") } });
     assert.deepEqual(reads, ["missing#token"]);
   }),
 );
@@ -71,8 +83,8 @@ it.effect("keeps a reference the provider cannot read, so it never passes for an
 it.effect("leaves the resolver unused for a kind that holds no reference", () =>
   Effect.gen(function* () {
     const { reads, resolver } = countingResolver();
-    const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "github");
-    assert.strictEqual(resolved, hosts);
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, literalOnlyHosts, "github");
+    assert.strictEqual(resolved, literalOnlyHosts);
     assert.deepEqual(reads, []);
   }),
 );
@@ -84,25 +96,27 @@ it.effect("replaces a per-host token reference and keeps the literal beside it",
     assert.deepEqual(resolved, {
       github: { tokens: { "github.com": "ghp_from_provider", "ghe.acme.test": "ghp_literal" } },
     });
-    assert.deepEqual(reads, ["github#token"]);
+    assert.deepEqual(reads, ["github#dotcom"]);
   }),
 );
 
 it("collects the references held in credential fields and skips literal values", () => {
-  assert.deepEqual(collectSourceControlHostSecretReferences(hosts), [
-    source("missing#token"),
-    source("bitbucket#token"),
-  ]);
-  assert.deepEqual(collectSourceControlHostSecretReferences(perHostHosts), [
-    source("github#token"),
-  ]);
   assert.deepEqual(
     collectSourceControlHostSecretReferences({
-      bitbucket: { accessToken: "literal" },
-      github: { tokens: { "github.com": "ghp_literal" } },
+      github: {
+        tokens: {
+          "github.com": source("github#dotcom"),
+          "ghe.acme.test": source("github#ghe"),
+          "literal.test": "ghp_literal",
+        },
+      },
     }),
-    [],
+    [source("github#dotcom"), source("github#ghe")],
   );
+  assert.deepEqual(collectSourceControlHostSecretReferences(perHostHosts), [
+    source("github#dotcom"),
+  ]);
+  assert.deepEqual(collectSourceControlHostSecretReferences(literalOnlyHosts), []);
 });
 
 it.effect("reads a collected reference again once it is invalidated", () =>
@@ -126,7 +140,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           else for (const reference of references) cache.delete(reference.reference);
         }),
     });
-    const read = () => resolveSourceControlHostSecrets(resolver, hosts, "bitbucket");
+    const read = () => resolveSourceControlHostSecrets(resolver, hosts, "github");
     const usageLimitSources = {
       [UsageLimitSourceId.make("referenced")]: {
         kind: "cliproxy",
@@ -166,9 +180,9 @@ it.effect("reads a collected reference again once it is invalidated", () =>
     cache.set("cliproxy#key", "stale");
     cache.set("expo#token", "stale");
     cache.set("simlock#token", "stale");
-    assert.deepEqual((yield* read()).bitbucket, {
-      email: "me@example.test",
-      accessToken: "stale",
+    assert.deepEqual((yield* read()).github, {
+      hosts: { "github.com": { account: "me" } },
+      tokens: { "github.com": "stale", "ghe.acme.test": "ghp_literal" },
     });
     current = "rotated";
     yield* invalidateSettingsSecrets(
@@ -184,15 +198,15 @@ it.effect("reads a collected reference again once it is invalidated", () =>
     assert.isFalse(cache.has("cliproxy#key"));
     assert.isFalse(cache.has("expo#token"));
     assert.isFalse(cache.has("simlock#token"));
-    assert.deepEqual((yield* read()).bitbucket, {
-      email: "me@example.test",
-      accessToken: "rotated",
+    assert.deepEqual((yield* read()).github, {
+      hosts: { "github.com": { account: "me" } },
+      tokens: { "github.com": "rotated", "ghe.acme.test": "ghp_literal" },
     });
     current = "rotated again";
     yield* invalidateSettingsSecrets(resolver, Effect.fail("settings unreadable"));
-    assert.deepEqual((yield* read()).bitbucket, {
-      email: "me@example.test",
-      accessToken: "rotated again",
+    assert.deepEqual((yield* read()).github, {
+      hosts: { "github.com": { account: "me" } },
+      tokens: { "github.com": "rotated again", "ghe.acme.test": "ghp_literal" },
     });
   }),
 );
