@@ -1702,6 +1702,12 @@ export const layer: Layer.Layer<
             if ((yield* Ref.get(activeChildSubagents)).size > 0) return true;
             return yield* threadHasPendingBackgroundWork;
           }),
+          ...(input.session.hasInFlightStreamingRequest === undefined
+            ? {}
+            : {
+                hasInFlightStreamingRequest: () =>
+                  input.session.hasInFlightStreamingRequest?.() ?? Effect.succeed(false),
+              }),
           interruptRootTurn: (providerTurnId) =>
             Ref.get(latestProviderThread).pipe(
               Effect.flatMap((providerThread) =>

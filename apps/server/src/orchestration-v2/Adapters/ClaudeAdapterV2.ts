@@ -6342,6 +6342,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
+        const streamingFlags = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
+        const clearStreamingFlag = (providerTurnId: OrchestrationV2ProviderTurn["id"]) =>
+          Ref.update(streamingFlags, (current) => {
+            if (!current.has(providerTurnId)) return current;
+            const next = new Set(current);
+            next.delete(providerTurnId);
+            return next;
+          });
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
@@ -9885,6 +9893,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
+          yield* clearStreamingFlag(input.context.providerTurnId);
           if (connectingTurn === input.context) {
             connectingTurn = undefined;
             yield* reportStartupPhase(undefined);
@@ -10347,6 +10356,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ) {
           const context = closedQuery.lastTurn;
           if (context === null) return;
+          yield* clearStreamingFlag(context.providerTurnId);
           yield* endSubagentsOfClosedQuery({
             closedQuery,
             context,
@@ -10368,6 +10378,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // A replacement query can reuse the native thread id; only this query's turn is ours.
           const context = closedQuery.lastTurn;
           if (context === null) return;
+          yield* clearStreamingFlag(context.providerTurnId);
           const interrupted =
             closedQuery.stopping || (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
           // Finalization can yield to a replacement process; capture ownership and outcomes first.
@@ -11385,6 +11396,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const event = message.event;
             const reasoning = context.reasoning;
             if (event.type === "message_start") {
+              if (!context.steersClosed && context === (yield* Ref.get(activeTurn))) {
+                yield* Ref.update(streamingFlags, (current) =>
+                  current.has(context.providerTurnId)
+                    ? current
+                    : new Set(current).add(context.providerTurnId),
+                );
+              }
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
@@ -11481,8 +11499,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }
                 context.assistant.streamBlocks.delete(event.index);
               }
+            } else if (event.type === "message_stop") {
+              yield* clearStreamingFlag(context.providerTurnId);
             }
             return;
+          }
+          if (
+            (message.type === "assistant" &&
+              !message.parent_tool_use_id &&
+              message.message.stop_reason != null) ||
+            (message.type === "user" && !message.parent_tool_use_id)
+          ) {
+            yield* clearStreamingFlag(context.providerTurnId);
           }
           // Snapshot text the stream did not deliver, once any of it streamed.
           const unstreamedSnapshotText: Array<string> = [];
@@ -11812,6 +11840,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (message.type === "system" && message.subtype === "api_retry") {
+            yield* clearStreamingFlag(context.providerTurnId);
             const updatedAt = yield* DateTime.now;
             const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
             const retry: OrchestrationV2ProviderRetry = {
@@ -14784,6 +14813,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         );
 
         const closeSession = Effect.fnUntraced(function* () {
+          yield* Ref.set(streamingFlags, new Set());
           const existing = yield* Ref.get(queryContext);
           if (existing !== null) {
             // Marked first so a concurrent Stop skips or tolerates writes to the closing CLI;
@@ -14912,6 +14942,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
             }
             return false;
+          }),
+          hasInFlightStreamingRequest: Effect.fnUntraced(function* () {
+            const currentTurn = yield* Ref.get(activeTurn);
+            const liveQuery = yield* Ref.get(queryContext);
+            if (
+              currentTurn === null ||
+              currentTurn.steersClosed ||
+              liveQuery === null ||
+              liveQuery.stopping
+            ) {
+              return false;
+            }
+            return (yield* Ref.get(streamingFlags)).has(currentTurn.providerTurnId);
           }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread, options) {
