@@ -232,7 +232,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
       description:
-        "Omit unless supervised child requested. Narrow modes ask approval; above yours rejected.",
+        "Omit to inherit parent mode; auto and narrower modes ask approval; above yours rejected.",
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),

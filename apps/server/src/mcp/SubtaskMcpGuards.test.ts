@@ -1767,6 +1767,147 @@ describe("Subtask MCP guards, children scope, privilege-safe inbox, and causatio
   );
 
   it.effect(
+    "rejects delegate_task with out-of-checkout or non-relative worktree plannedPaths before creating any child thread",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-planned-precheck-" });
+          yield* fs.makeDirectory(path.join(tmpDir, "src"), { recursive: true });
+          yield* fs.writeFileString(path.join(tmpDir, "src", "shared.ts"), "base\n");
+          const outsidePath = path.join(path.dirname(tmpDir), "outside-output.txt");
+
+          const projectId = ProjectId.make("project:mcp-planned-precheck");
+          const capturedTurns: Array<CapturedTurn> = [];
+          const env = makeMcpHarness({ projectId, capturedTurns, workspaceRoot: tmpDir });
+
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            const rootId = ThreadId.make("thread:mcp-precheck-l0");
+
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("cmd:precheck:root"),
+              projectId,
+              threadId: rootId,
+              title: "L0 Precheck Coordinator",
+              modelSelection: env.modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              worktreePath: tmpDir,
+              branch: "develop",
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("cmd:precheck:root-run"),
+              threadId: rootId,
+              messageId: MessageId.make("msg:precheck:root-run"),
+              text: "Try delegating with invalid plannedPaths",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* worker.drain();
+            const turnsBefore = capturedTurns.length;
+
+            // Out-of-checkout absolute plannedPath must fail before creating any child thread.
+            const escapedAbsRaw = yield* callTool(rootId, "delegate_task", {
+              task: "Write summary outside checkout",
+              target: {
+                providerInstanceId: env.modelSelection.instanceId,
+                model: env.modelSelection.model,
+              },
+              mode: "async",
+              plannedPaths: [outsidePath],
+            });
+            assert.equal(escapedAbsRaw.isError, true);
+            assert.equal(declaredFailure(escapedAbsRaw)?.code, "invalid_request");
+            assert.include(
+              declaredFailure(escapedAbsRaw)?.message ?? "",
+              "escapes the shared checkout",
+            );
+
+            // Out-of-checkout relative plannedPath must also fail with zero leaked children.
+            const escapedRelRaw = yield* callTool(rootId, "delegate_task", {
+              task: "Write summary via parent traversal",
+              target: {
+                providerInstanceId: env.modelSelection.instanceId,
+                model: env.modelSelection.model,
+              },
+              mode: "async",
+              plannedPaths: ["../outside-output.txt"],
+            });
+            assert.equal(escapedRelRaw.isError, true);
+            assert.equal(declaredFailure(escapedRelRaw)?.code, "invalid_request");
+            assert.include(
+              declaredFailure(escapedRelRaw)?.message ?? "",
+              "escapes the shared checkout",
+            );
+
+            // Worktree isolation must reject absolute plannedPaths before dispatch.
+            const worktreeAbsRaw = yield* callTool(rootId, "delegate_task", {
+              task: "Edit src/shared.ts in isolated worktree",
+              target: {
+                providerInstanceId: env.modelSelection.instanceId,
+                model: env.modelSelection.model,
+              },
+              isolation: "worktree",
+              mode: "async",
+              plannedPaths: [path.join(tmpDir, "src", "shared.ts")],
+            });
+            assert.equal(worktreeAbsRaw.isError, true);
+            assert.equal(declaredFailure(worktreeAbsRaw)?.code, "invalid_request");
+            assert.include(
+              declaredFailure(worktreeAbsRaw)?.message ?? "",
+              "must be workspace-relative",
+            );
+
+            yield* worker.drain();
+            const childrenAfterInvalidRaw = yield* callTool(rootId, "cobyte_thread_list", {
+              scope: "children",
+            });
+            assert.notEqual(childrenAfterInvalidRaw.isError, true);
+            const childrenAfterInvalid = yield* decodeThreadListResult(
+              childrenAfterInvalidRaw.structuredContent,
+            );
+            assert.equal(
+              childrenAfterInvalid.total,
+              0,
+              "Invalid plannedPaths must not create or leak child threads",
+            );
+            assert.equal(capturedTurns.length, turnsBefore);
+
+            // Retrying with a valid workspace-relative path creates exactly one child thread.
+            const validRaw = yield* callTool(rootId, "delegate_task", {
+              task: "Edit src/shared.ts cleanly",
+              target: {
+                providerInstanceId: env.modelSelection.instanceId,
+                model: env.modelSelection.model,
+              },
+              mode: "async",
+              plannedPaths: ["src/shared.ts"],
+            });
+            assert.notEqual(validRaw.isError, true);
+            yield* worker.drain();
+            const childrenAfterValidRaw = yield* callTool(rootId, "cobyte_thread_list", {
+              scope: "children",
+            });
+            assert.notEqual(childrenAfterValidRaw.isError, true);
+            const childrenAfterValid = yield* decodeThreadListResult(
+              childrenAfterValidRaw.structuredContent,
+            );
+            assert.equal(childrenAfterValid.total, 1);
+          }).pipe(Effect.provide(env.layer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "allows AI-delegated L1 to delegate L2 via MCP delegate_task and hard-rejects L2 -> L3 delegation (Scenario 1)",
     () => {
       const projectId = ProjectId.make("project:mcp-depth-cap");

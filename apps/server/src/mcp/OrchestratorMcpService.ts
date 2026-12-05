@@ -3598,6 +3598,27 @@ const make = Effect.gen(function* () {
             parent.thread.interactionMode,
             input.interactionMode,
           );
+          // Validate plannedPaths before dispatching so invalid paths reject cleanly
+          // without creating or starting a leaked child thread.
+          if (
+            !isRetryOfAcceptedDelegation &&
+            Option.isSome(sharedWorktree) &&
+            input.plannedPaths !== undefined &&
+            input.plannedPaths.length > 0
+          ) {
+            yield* sharedWorktree.value
+              .validatePlannedPaths({
+                threadId: scope.thread.threadId,
+                paths: input.plannedPaths,
+                requireRelative: input.isolation === "worktree",
+              })
+              .pipe(
+                Effect.catchTags({
+                  SharedWorktreeCoordinationError: (error) =>
+                    Effect.fail(mapSharedWorktreeFailure(error)),
+                }),
+              );
+          }
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
           if (
             input.isolation === "worktree" &&

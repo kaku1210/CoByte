@@ -180,6 +180,7 @@ describe("coordinator instructions", () => {
     assert.include(rendered, "`cobyte_worktree_coordinate`");
     assert.include(rendered, "`escalationRequestId`");
     assert.include(rendered, "`cobyte_pending_request`");
+    assert.include(rendered, "Omit `runtimeMode` on `delegate_task`");
     assert.include(rendered, "`provider-alpha/custom-root-model` [root_thread]");
     assert.include(rendered, "`provider-beta/custom-lead-model` [template_configured]");
     assert.include(rendered, "- L2 (worker): unavailable (Configured provider is disabled.)");

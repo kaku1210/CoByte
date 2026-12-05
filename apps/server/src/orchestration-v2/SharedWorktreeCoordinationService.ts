@@ -237,6 +237,11 @@ export interface SharedWorktreeCoordinationServiceShape {
     readonly serializationMode: SharedWorktreeSerializationMode;
     readonly updatedBy?: OrchestrationV2Actor;
   }) => Effect.Effect<SharedWorktreeCheckoutPolicy, SharedWorktreeCoordinationError>;
+  readonly validatePlannedPaths: (input: {
+    readonly threadId: ThreadId;
+    readonly paths: ReadonlyArray<string>;
+    readonly requireRelative?: boolean;
+  }) => Effect.Effect<void, SharedWorktreeCoordinationError>;
   readonly setPlannedPaths: (input: {
     readonly threadId: ThreadId;
     readonly paths: ReadonlyArray<string>;
@@ -1454,17 +1459,27 @@ const make = Effect.gen(function* () {
     } satisfies SharedWorktreeCheckoutPolicy;
   });
 
-  const setPlannedPaths: SharedWorktreeCoordinationServiceShape["setPlannedPaths"] = Effect.fn(
-    "SharedWorktreeCoordinationService.setPlannedPaths",
-  )(function* (input) {
-    const { checkout } = yield* resolveThreadCheckout(input.threadId);
+  const normalizePlannedPaths = Effect.fn(
+    "SharedWorktreeCoordinationService.normalizePlannedPaths",
+  )(function* (checkoutPath: string, paths: ReadonlyArray<string>, requireRelative = false) {
+    const platform = yield* HostProcess.Platform;
     const normalizedEntries: Array<NormalizedCheckoutPath> = [];
     const seen = new Set<string>();
-    for (const rawPath of input.paths) {
+    for (const rawPath of paths) {
+      if (requireRelative) {
+        const trimmed = rawPath.trim();
+        const hostInput = platform === "win32" ? trimmed : trimmed.replaceAll("\\", "/");
+        if (trimmed.length > 0 && path.isAbsolute(hostInput)) {
+          return yield* new SharedWorktreeCoordinationError({
+            reason: "invalid_path",
+            detail: `Path '${trimmed}' must be workspace-relative when delegating with worktree isolation.`,
+          });
+        }
+      }
       const normalized = yield* normalizeCheckoutRelativePath(
         fileSystem,
         path,
-        checkout.checkoutPath,
+        checkoutPath,
         rawPath,
       );
       if (!seen.has(normalized.canonicalKey)) {
@@ -1472,6 +1487,24 @@ const make = Effect.gen(function* () {
         normalizedEntries.push(normalized);
       }
     }
+    return normalizedEntries;
+  });
+
+  const validatePlannedPaths: SharedWorktreeCoordinationServiceShape["validatePlannedPaths"] =
+    Effect.fn("SharedWorktreeCoordinationService.validatePlannedPaths")(function* (input) {
+      const { checkout } = yield* resolveThreadCheckout(input.threadId);
+      yield* normalizePlannedPaths(
+        checkout.checkoutPath,
+        input.paths,
+        input.requireRelative ?? false,
+      );
+    });
+
+  const setPlannedPaths: SharedWorktreeCoordinationServiceShape["setPlannedPaths"] = Effect.fn(
+    "SharedWorktreeCoordinationService.setPlannedPaths",
+  )(function* (input) {
+    const { checkout } = yield* resolveThreadCheckout(input.threadId);
+    const normalizedEntries = yield* normalizePlannedPaths(checkout.checkoutPath, input.paths);
 
     const declaredAt = yield* nowIso();
     const runId = input.runId ?? null;
@@ -2024,6 +2057,7 @@ const make = Effect.gen(function* () {
   return SharedWorktreeCoordinationService.of({
     getSnapshot,
     setPolicy,
+    validatePlannedPaths,
     setPlannedPaths,
     acquireWriteReservation,
     releaseWriteReservation,
