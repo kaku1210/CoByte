@@ -368,4 +368,37 @@ describe("coordinator instructions", () => {
     });
     assert.include(autoSplit, "(current route: `background_split`)");
   });
+
+  it("preserves full template guidance alongside auto strategy, cost discipline, review policy, and advisory", () => {
+    const templateGuidance =
+      "L0 runs on a no-cache pay-as-you-go channel. Keep ONLY pure discussion, planning, trade-offs, and tiny edits (<=3 tool calls with no tests/scripts) direct in L0. Any task requiring tests/regressions, packaging, shell scripts, large file reads, or >3 tool calls MUST be delegated to L2 or L1 via background_split or model_relay with concise briefs.";
+    const base = makeCoordinatorConfig({
+      template: {
+        ...makeCoordinatorConfig().template,
+        instructions: templateGuidance,
+      },
+    });
+    const rendered = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        activeRoute: "direct",
+        templateId: base.template.id,
+        reviewSettings: {
+          planReview: "auto",
+          deliveryReview: "single_turn",
+          reviewScope: "task",
+        },
+      },
+      mainModelBillingMode: "pay_as_you_go",
+      mainModelTierClass: "premium",
+      autoRoutingAdvisory:
+        "- Advisory: this turn is already heavy in direct mode (18 recon reads, 8k output tokens). Consider `background_split` via `delegate_task` for the remaining work instead of continuing directly.",
+    });
+
+    assert.include(rendered, "Template guidance:\n" + templateGuidance);
+    assert.include(rendered, "- Advisory: this turn is already heavy in direct mode");
+    assert.isAtMost(new TextEncoder().encode(rendered).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+  });
 });

@@ -104,6 +104,38 @@ describe("Codex coordinator context", () => {
       bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
       `cobyte_coordinator (${bytes} bytes) exceeded ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}-byte limit`,
     );
+    if (context.cobyte_coordinator_02 !== undefined) {
+      const part2Bytes = Buffer.byteLength(context.cobyte_coordinator_02.value, "utf8");
+      NodeAssert.ok(
+        part2Bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        `cobyte_coordinator_02 (${part2Bytes} bytes) exceeded ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}-byte limit`,
+      );
+    }
+  });
+
+  it("splits coordinator instructions above 4,000 bytes across entries without dropping template guidance", () => {
+    const body = `## CoByte Collaboration (auto)\n${"- Rule line for coordinator guidance.\n".repeat(110)}`;
+    const guidance = "Template guidance:\nMUST delegate heavy work to L2/L1.";
+    const combined = `${body}\n${guidance}`;
+    NodeAssert.ok(
+      Buffer.byteLength(combined, "utf8") > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+      "fixture should exceed a single Codex additionalContext entry",
+    );
+
+    const entries = buildCodexCoordinatorAdditionalContextEntry(combined);
+    NodeAssert.ok(entries.cobyte_coordinator !== undefined);
+    NodeAssert.ok(entries.cobyte_coordinator_02 !== undefined);
+    for (const [key, entry] of Object.entries(entries)) {
+      NodeAssert.equal(entry.kind, "application");
+      NodeAssert.ok(
+        Buffer.byteLength(entry.value, "utf8") <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        `${key} exceeded ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}-byte cap`,
+      );
+    }
+    const reassembled = Object.values(entries)
+      .map((entry) => entry.value)
+      .join("\n");
+    NodeAssert.ok(reassembled.includes(guidance));
   });
 });
 

@@ -41,6 +41,9 @@ export interface CodexRuntimeInfo {
 
 const utf8Encoder = new TextEncoder();
 
+/** Maximum number of split `cobyte_coordinator*` entries emitted into Codex additionalContext. */
+const CODEX_COORDINATOR_MAX_ENTRIES = 2;
+
 function clampCodexContextValue(text: string): string {
   const trimmed = text.trim();
   if (utf8Encoder.encode(trimmed).length <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
@@ -59,18 +62,57 @@ function clampCodexContextValue(text: string): string {
   return `${out.trimEnd()}${suffix}`;
 }
 
+function splitCodexContextChunks(text: string, maxEntries: number): ReadonlyArray<string> {
+  const trimmed = text.trim();
+  if (utf8Encoder.encode(trimmed).length <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+    return [trimmed];
+  }
+  const chunks: Array<string> = [];
+  let remaining = trimmed;
+  while (remaining.length > 0 && chunks.length < maxEntries - 1) {
+    if (utf8Encoder.encode(remaining).length <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+      chunks.push(remaining);
+      return chunks;
+    }
+    let used = 0;
+    let cutIndex = 0;
+    let lastNewlineIndex = -1;
+    for (const ch of remaining) {
+      const chBytes = utf8Encoder.encode(ch).length;
+      if (used + chBytes > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) break;
+      used += chBytes;
+      cutIndex += ch.length;
+      if (ch === "\n") {
+        lastNewlineIndex = cutIndex;
+      }
+    }
+    const splitAt = lastNewlineIndex > 0 ? lastNewlineIndex : cutIndex;
+    const head = remaining.slice(0, splitAt).trimEnd();
+    if (head.length === 0) break;
+    chunks.push(head);
+    remaining = remaining.slice(splitAt).trimStart();
+  }
+  if (remaining.length > 0) {
+    chunks.push(clampCodexContextValue(remaining));
+  }
+  return chunks;
+}
+
 export function buildCodexCoordinatorAdditionalContextEntry(
   coordinatorInstructions?: string,
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   if (coordinatorInstructions === undefined || coordinatorInstructions.trim() === "") {
     return {};
   }
-  return {
-    cobyte_coordinator: {
-      kind: "application",
-      value: clampCodexContextValue(coordinatorInstructions),
-    },
-  };
+  const chunks = splitCodexContextChunks(coordinatorInstructions, CODEX_COORDINATOR_MAX_ENTRIES);
+  return Object.fromEntries(
+    chunks.map((value, index) => [
+      index === 0
+        ? "cobyte_coordinator"
+        : `cobyte_coordinator_${String(index + 1).padStart(2, "0")}`,
+      { kind: "application" as const, value },
+    ]),
+  );
 }
 
 /** Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions. */

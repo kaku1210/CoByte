@@ -15,7 +15,9 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2Run,
   type ServerProvider,
 } from "@cobyte/contracts";
 import * as ProviderAdapter from "@cobyte/provider-core/server/ProviderAdapter";
@@ -932,6 +934,171 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
       }
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "counts recon reads from prior completed and interrupted direct coordinator runs for the auto-routing advisory",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const instanceId = ProviderInstanceId.make("codex");
+      const { modelSelection, layer } = makeCoordinatorTestLayer("advisory-recon-reads", {
+        supportsNativeCoordinatorInstructions: true,
+        capturedTurns,
+        providers: sampleProviders(instanceId),
+      });
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("thread:advisory-recon-reads");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-advisory-recon"),
+          threadId,
+          projectId: ProjectId.make("proj:advisory-recon"),
+          title: "Advisory recon reads",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+            activeRoute: "direct",
+          },
+          branch: "main",
+          worktreePath: NodeOS.tmpdir(),
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const dispatchTurn = (step: number) =>
+          Effect.gen(function* () {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`cmd:recon:${step}`),
+              threadId,
+              messageId: MessageId.make(`msg:recon:${step}`),
+              text: `Step ${step}`,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* drainWorker;
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            const run = projection.runs.at(-1)!;
+            const captured = capturedTurns.find((turn) => turn.runId === run.id)!;
+            return { projection, run, captured };
+          });
+
+        const finishTurnWithReads = (
+          step: number,
+          run: OrchestrationV2Run,
+          captured: ProviderAdapter.ProviderAdapterV2TurnInput,
+          toolNames: ReadonlyArray<string>,
+          status: "completed" | "interrupted",
+        ) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const turnId = ProviderTurnId.make(`turn:recon:${step}`);
+            yield* sink.write({
+              events: [
+                ...toolNames.map((toolName, toolIdx) => ({
+                  id: EventId.make(`event:recon-item:${step}:${toolIdx}`),
+                  type: "turn-item.updated" as const,
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: {
+                    id: TurnItemId.make(`item:recon:${step}:${toolIdx}`),
+                    threadId,
+                    runId: run.id,
+                    nodeId: captured.rootNodeId,
+                    providerThreadId: captured.providerThread.id,
+                    providerTurnId: turnId,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: toolIdx + 1,
+                    status: "completed" as const,
+                    title: `${toolName} file`,
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                    type: "dynamic_tool" as const,
+                    toolName,
+                    input: {},
+                  },
+                })),
+                {
+                  id: EventId.make(`event:recon-turn:${step}`),
+                  type: "provider-turn.updated" as const,
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: {
+                    id: turnId,
+                    providerThreadId: captured.providerThread.id,
+                    nodeId: captured.rootNodeId,
+                    runAttemptId: captured.attemptId,
+                    nativeTurnRef: null,
+                    ordinal: step + 1,
+                    status,
+                    startedAt: now,
+                    completedAt: now,
+                    tokenUsage: {
+                      usedTokens: 2_000,
+                      outputTokens: 2_000,
+                      updatedAt: DateTime.formatIso(now),
+                    },
+                  },
+                },
+                {
+                  id: EventId.make(`event:recon-run:${step}`),
+                  type: "run.updated" as const,
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: { ...run, status, completedAt: now },
+                },
+              ],
+            });
+          });
+
+        // Turn 1: no prior recon reads -> no advisory.
+        const turn1 = yield* dispatchTurn(0);
+        assert.isFalse(turn1.captured.coordinatorInstructions?.includes("- Advisory:"));
+        yield* finishTurnWithReads(
+          0,
+          turn1.run,
+          turn1.captured,
+          ["Read", "Grep", "Glob"],
+          "completed",
+        );
+
+        // Turn 2: 3 prior recon reads -> advisory fires even with low output tokens.
+        const turn2 = yield* dispatchTurn(1);
+        assert.include(
+          turn2.captured.coordinatorInstructions ?? "",
+          "- Advisory: this turn is already heavy in direct mode (3 recon reads, 2k output tokens).",
+        );
+        assert.equal(turn2.projection.thread.coordinatorMode?.advisoryState?.reconReads, 3);
+        yield* finishTurnWithReads(1, turn2.run, turn2.captured, [], "completed");
+
+        // Turn 3: no new recon reads -> suppressed.
+        const turn3 = yield* dispatchTurn(2);
+        assert.isFalse(turn3.captured.coordinatorInstructions?.includes("- Advisory:"));
+        yield* finishTurnWithReads(2, turn3.run, turn3.captured, ["Read", "Grep"], "interrupted");
+
+        // Turn 4: 2 additional recon reads from an interrupted run -> advisory fires again.
+        const turn4 = yield* dispatchTurn(3);
+        assert.include(
+          turn4.captured.coordinatorInstructions ?? "",
+          "- Advisory: this turn is already heavy in direct mode (5 recon reads, 2k output tokens).",
+        );
+        assert.equal(turn4.projection.thread.coordinatorMode?.advisoryState?.reconReads, 5);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect(
     "injects dynamic inline coordinator instructions on L0 and opt-in L1 turns, stops when disabled, skips slash commands, and keeps default L1 subtasks direct",

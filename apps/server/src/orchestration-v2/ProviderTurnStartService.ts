@@ -2811,19 +2811,29 @@ export const layer: Layer.Layer<
                 coordinatorMode.reviewSettings?.reviewOnlyInstanceIds ?? [],
               );
               const reviewOnlyIds = [...resolveReviewOnlyInstanceIds(settings, extraReviewOnly)];
-              const completedRunRoots = new Set(
-                projection.runs
-                  .filter(
-                    (candidate) => candidate.status === "completed" && candidate.id !== run.id,
+              const shouldEvaluateAutoRoutingAdvisory =
+                coordinatorTierView === "L0" &&
+                resolveThreadCoordinatorStrategy(coordinatorMode) === "auto" &&
+                coordinatorMode.activeRoute === "direct" &&
+                coordinatorMode.activeRouteRationale == null;
+              const priorDirectCoordinatorRuns = shouldEvaluateAutoRoutingAdvisory
+                ? projection.runs.filter(
+                    (candidate) =>
+                      candidate.id !== run.id &&
+                      candidate.coordinatorTaskId !== undefined &&
+                      (candidate.coordinatorRoute ?? "direct") === "direct" &&
+                      (candidate.status === "completed" || candidate.status === "interrupted"),
                   )
-                  .map((candidate) => candidate.rootNodeId),
+                : [];
+              const priorRunRoots = new Set(
+                priorDirectCoordinatorRuns.map((candidate) => candidate.rootNodeId),
               );
               let lastCompletedTurn: OrchestrationV2ProviderTurn | undefined;
               for (const turn of projection.providerTurns) {
                 if (
-                  turn.status === "completed" &&
+                  (turn.status === "completed" || turn.status === "interrupted") &&
                   turn.completedAt !== null &&
-                  completedRunRoots.has(turn.nodeId) &&
+                  priorRunRoots.has(turn.nodeId) &&
                   (turn.turnTokenUsage !== undefined || turn.tokenUsage !== undefined) &&
                   (lastCompletedTurn?.completedAt == null ||
                     DateTime.toEpochMillis(turn.completedAt) >=
@@ -2832,9 +2842,16 @@ export const layer: Layer.Layer<
                   lastCompletedTurn = turn;
                 }
               }
-              const reconReads = countReconReadItems(
-                projection.turnItems.filter((item) => item.runId === run.id),
-              );
+              const priorRunIds = priorDirectCoordinatorRuns.map((candidate) => candidate.id);
+              const priorTurnItems =
+                priorRunIds.length > 0
+                  ? yield* projectionStore.getTurnStartHistory(projection.thread.id, priorRunIds, {
+                      includeToolItems: true,
+                    })
+                  : [];
+              const reconReads =
+                countReconReadItems(priorTurnItems) +
+                countReconReadItems(projection.turnItems.filter((item) => item.runId === run.id));
               const outputTokens = turnOutputTokens(lastCompletedTurn ?? {});
               const advisoryFor = (mode: ThreadCoordinatorMode) =>
                 evaluateAutoRoutingGuardrail({

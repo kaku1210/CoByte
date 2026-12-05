@@ -42,8 +42,11 @@ export const COBYTE_ORCHESTRATION_INSTRUCTIONS = `
 ${COBYTE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
-/** Keep coordinator instructions safely under Codex's 4,000-byte per-entry cap. */
-export const COORDINATOR_INSTRUCTIONS_MAX_BYTES = 3_600;
+/**
+ * Cap rendered coordinator instructions while leaving room for user template guidance.
+ * Codex splits values above its 4,000-byte per-entry cap in CodexDeveloperInstructions.ts.
+ */
+export const COORDINATOR_INSTRUCTIONS_MAX_BYTES = 6_400;
 
 const utf8Encoder = new TextEncoder();
 
