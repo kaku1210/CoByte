@@ -780,6 +780,9 @@ export interface ProviderAdapterV2SessionRuntime {
     providerThread: OrchestrationV2ProviderThread,
     options?: { readonly includeSubagents?: boolean },
   ) => Effect.Effect<boolean>;
+  /** True when a root-turn streaming request is actively receiving model output; the mid-turn compaction
+   *  guard should defer breaks until the streaming window closes. */
+  readonly hasInFlightStreamingRequest?: () => Effect.Effect<boolean>;
   /**
    * Set only if all session background tasks and tool calls end with its process. Releasing the
    * session then clears its task roster and interrupts its open tool calls; otherwise threads
