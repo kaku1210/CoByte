@@ -51,19 +51,30 @@ function injectAppUpdateFeedUrls(resourcesDir, env = process.env) {
   return true;
 }
 
+function resolveResourcesDir(appOutDir, electronPlatformName, product) {
+  if (typeof appOutDir !== "string" || appOutDir.length === 0) {
+    return undefined;
+  }
+  if (electronPlatformName === "darwin") {
+    return typeof product === "string" && product.length > 0
+      ? path.join(appOutDir, `${product}.app`, "Contents", "Resources")
+      : undefined;
+  }
+  return path.join(appOutDir, "resources");
+}
+
 // Run against the final ASAR layout: after EXE editing on Windows, before signing on macOS.
 async function prepareServerCompileCache({ appOutDir, electronPlatformName, arch, packager }) {
   if (!["darwin", "win32", "linux"].includes(electronPlatformName)) {
     console.log(`[server-compile-cache] Skipping unsupported target ${electronPlatformName}`);
     return;
   }
-  const product = packager.appInfo.productFilename;
-  const resources =
-    electronPlatformName === "darwin"
-      ? path.join(appOutDir, `${product}.app`, "Contents", "Resources")
-      : path.join(appOutDir, "resources");
-  // Inject channel feed URLs before untrusted-bundle or cross-arch early returns so every target gets app-update.yml metadata.
-  injectAppUpdateFeedUrls(resources, process.env);
+  const product = packager?.appInfo?.productFilename;
+  const resources = resolveResourcesDir(appOutDir, electronPlatformName, product);
+  // Inject channel feed URLs before untrusted-bundle or cross-arch early returns when layout metadata is available.
+  if (resources) {
+    injectAppUpdateFeedUrls(resources, process.env);
+  }
   // Generating the cache runs the bundle, and a PR preview's bundle must never run next to signing secrets.
   if (process.env.COBYTE_DESKTOP_UNTRUSTED_BUNDLE === "true") {
     console.log("[server-compile-cache] Skipping untrusted bundle");
