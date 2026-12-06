@@ -287,6 +287,7 @@ export function makeMidTurnCompactionGuard(input: {
   readonly getSettings: () => Effect.Effect<ExternalCompactionSettingsSlice | null>;
   readonly hasManualInterruptRequest: () => Effect.Effect<boolean, never>;
   readonly hasPendingNativeBackgroundWork: () => Effect.Effect<boolean, never>;
+  readonly hasInFlightStreamingRequest?: () => Effect.Effect<boolean>;
   readonly interruptRootTurn: (providerTurnId: ProviderTurnId) => Effect.Effect<void>;
   readonly enqueueContinuation: (
     request: ProviderContinuationRequests.ProviderContinuationRequest,
@@ -296,10 +297,15 @@ export function makeMidTurnCompactionGuard(input: {
   const pendingRuntimeRequestIds = new Set<RuntimeRequestId>();
   const pendingUserItemIds = new Set<TurnItemId>();
   let latestUsedTokens = Math.max(0, input.providerThread.contextUsage?.usedTokens ?? 0);
+  let pendingBreak: Extract<
+    MidTurnExternalCompactionBreakDecision,
+    { readonly action: "break" }
+  > | null = null;
   let triggeredBreak: Extract<
     MidTurnExternalCompactionBreakDecision,
     { readonly action: "break" }
   > | null = null;
+  let rootTurnTerminalObserved = false;
   let continuationEnqueued = false;
   const autoContinuationCount = input.run.midTurnCompactionContinuation?.continuationCount ?? 0;
 
@@ -311,6 +317,12 @@ export function makeMidTurnCompactionGuard(input: {
 
   return {
     observeEvent: Effect.fnUntraced(function* (event, context) {
+      if (event.type === "turn.terminal" || context.rootTerminalSeen || rootTurnTerminalObserved) {
+        rootTurnTerminalObserved = true;
+        pendingBreak = null;
+        return;
+      }
+
       if (event.type === "runtime_request.updated") {
         if (
           event.runtimeRequest.kind !== "dynamic_tool_call" &&
@@ -330,9 +342,18 @@ export function makeMidTurnCompactionGuard(input: {
 
       if (
         event.type === "provider_turn.updated" &&
-        event.providerTurn.providerThreadId === input.providerThread.id &&
-        !isTerminalProviderTurn(event.providerTurn.status)
+        event.providerTurn.providerThreadId === input.providerThread.id
       ) {
+        if (isTerminalProviderTurn(event.providerTurn.status)) {
+          if (
+            context.rootProviderTurnId === null ||
+            event.providerTurn.id === context.rootProviderTurnId
+          ) {
+            rootTurnTerminalObserved = true;
+            pendingBreak = null;
+          }
+          return;
+        }
         candidateTurnId ??= event.providerTurn.id;
         const usedTokens = event.providerTurn.tokenUsage?.usedTokens;
         if (typeof usedTokens === "number" && Number.isFinite(usedTokens) && usedTokens > 0) {
@@ -340,6 +361,8 @@ export function makeMidTurnCompactionGuard(input: {
           if (floored > latestUsedTokens) {
             latestUsedTokens = floored;
           }
+          shouldEvaluate = true;
+        } else if (pendingBreak !== null) {
           shouldEvaluate = true;
         }
       } else if (
@@ -354,11 +377,15 @@ export function makeMidTurnCompactionGuard(input: {
             shouldEvaluate = true;
           }
         }
+        if (pendingBreak !== null) {
+          shouldEvaluate = true;
+        }
       } else if (
         event.type === "turn_item.updated" &&
         event.turnItem.threadId === input.run.threadId &&
         event.turnItem.runId === input.run.id
       ) {
+        candidateTurnId ??= event.turnItem.providerTurnId;
         if (MID_TURN_USER_BLOCKING_ITEM_TYPES.has(event.turnItem.type)) {
           if (isOrchestrationV2WorkActive(event.turnItem.status)) {
             pendingUserItemIds.add(event.turnItem.id);
@@ -367,21 +394,47 @@ export function makeMidTurnCompactionGuard(input: {
           }
           return;
         }
-        if (
-          MID_TURN_COMPACTION_COUNTED_TOOL_ITEM_TYPES.has(event.turnItem.type) &&
-          !isOrchestrationV2WorkActive(event.turnItem.status)
-        ) {
-          const prevSize = completedToolItemIds.size;
-          completedToolItemIds.add(event.turnItem.id);
-          if (completedToolItemIds.size > prevSize) {
+        if (!isOrchestrationV2WorkActive(event.turnItem.status)) {
+          if (MID_TURN_COMPACTION_COUNTED_TOOL_ITEM_TYPES.has(event.turnItem.type)) {
+            const prevSize = completedToolItemIds.size;
+            completedToolItemIds.add(event.turnItem.id);
+            if (completedToolItemIds.size > prevSize) {
+              shouldEvaluate = true;
+            }
+          }
+          if (pendingBreak !== null) {
             shouldEvaluate = true;
           }
         }
+      } else if (
+        event.type === "message.updated" &&
+        event.message.threadId === input.run.threadId &&
+        event.message.runId === input.run.id &&
+        event.message.role === "assistant" &&
+        !event.message.streaming &&
+        pendingBreak !== null
+      ) {
+        shouldEvaluate = true;
+      } else if (
+        event.type === "steer.updated" &&
+        event.threadId === input.run.threadId &&
+        event.runId === input.run.id &&
+        event.status !== "pending" &&
+        pendingBreak !== null
+      ) {
+        shouldEvaluate = true;
+      } else if (
+        event.type === "background_work.updated" &&
+        !event.pending &&
+        pendingBreak !== null
+      ) {
+        shouldEvaluate = true;
       }
 
       if (
         !shouldEvaluate ||
         triggeredBreak !== null ||
+        rootTurnTerminalObserved ||
         context.rootTerminalSeen ||
         candidateTurnId === null
       ) {
@@ -389,6 +442,7 @@ export function makeMidTurnCompactionGuard(input: {
       }
 
       if (yield* input.hasManualInterruptRequest()) {
+        pendingBreak = null;
         return;
       }
 
@@ -413,9 +467,49 @@ export function makeMidTurnCompactionGuard(input: {
       });
 
       if (decision.action !== "break") {
+        if (
+          decision.reason !== "pending_user_request" &&
+          decision.reason !== "pending_background_work"
+        ) {
+          pendingBreak = null;
+        }
         return;
       }
 
+      const inFlightStreaming =
+        input.hasInFlightStreamingRequest === undefined
+          ? false
+          : yield* input
+              .hasInFlightStreamingRequest()
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(false),
+                ),
+              );
+
+      if (inFlightStreaming) {
+        const wasPending = pendingBreak !== null;
+        pendingBreak = decision;
+        if (!wasPending) {
+          yield* Effect.logInfo("orchestration-v2.midturn-compaction-guard.deferred-streaming", {
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            providerTurnId: candidateTurnId,
+            trigger: decision.trigger,
+            usedTokens: decision.usedTokens,
+            completedToolCalls: decision.completedToolCalls,
+            autoContinuationCount: decision.autoContinuationCount,
+          });
+        }
+        return;
+      }
+
+      if (yield* input.hasManualInterruptRequest()) {
+        pendingBreak = null;
+        return;
+      }
+
+      pendingBreak = null;
       triggeredBreak = decision;
       yield* Effect.logInfo("orchestration-v2.midturn-compaction-guard.triggered", {
         threadId: input.run.threadId,

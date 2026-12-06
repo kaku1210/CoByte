@@ -11349,6 +11349,139 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "tracks root streaming flags synchronously before usage events and clears on message_stop, result, failure, and session close",
+    () =>
+      Effect.gen(function* () {
+        const sessionScope = yield* Scope.make();
+        const harness = yield* makeWakeHarness.pipe(
+          Effect.provideService(Scope.Scope, sessionScope),
+        );
+        const probe = () => harness.runtime.hasInFlightStreamingRequest!();
+        const usage = { ...zeroUsage, input_tokens: 98_500, output_tokens: 10 };
+
+        assert.strictEqual(yield* probe(), false);
+
+        // Turn 1: message_start -> message_stop -> message_start -> completed result.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-streaming-flag-1"),
+            providerTurnOrdinal: 1,
+            text: "Step 1",
+            attachments: [],
+          }),
+        );
+        assert.strictEqual(yield* probe(), false);
+
+        // Subagent stream_event must not set root streaming flag.
+        yield* harness.offerAndWait(
+          usageStreamFrame(
+            { type: "message_start", message: { id: "msg_child", usage } },
+            "child-tool",
+          ),
+        );
+        assert.strictEqual(yield* probe(), false);
+
+        yield* harness.offerAndWait(
+          usageStreamFrame({ type: "message_start", message: { id: "msg_step_1", usage } }),
+        );
+        assert.strictEqual(yield* probe(), true);
+
+        yield* harness.offerAndWait(usageStreamFrame({ type: "message_stop" }));
+        assert.strictEqual(yield* probe(), false);
+
+        // Second request in same turn cleared by normal completed result.
+        yield* harness.offerAndWait(
+          usageStreamFrame({ type: "message_start", message: { id: "msg_step_2", usage } }),
+        );
+        assert.strictEqual(yield* probe(), true);
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000695", result: "Done." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        assert.strictEqual(yield* probe(), false);
+
+        // Turn 2: api_retry clears mid-stream flag, and failed result clears turn flag.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-streaming-flag-2"),
+            providerTurnOrdinal: 2,
+            text: "Step 2",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(
+          usageStreamFrame({ type: "message_start", message: { id: "msg_retry", usage } }),
+        );
+        assert.strictEqual(yield* probe(), true);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 1,
+            max_retries: 3,
+            retry_delay_ms: 500,
+            error_status: 529,
+            error: "server_error",
+            uuid: "00000000-0000-4000-8000-000000000696",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        assert.strictEqual(yield* probe(), false);
+
+        yield* harness.offerAndWait(
+          usageStreamFrame({ type: "message_start", message: { id: "msg_fail", usage } }),
+        );
+        assert.strictEqual(yield* probe(), true);
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000697",
+            result: "API overloaded",
+            terminalReason: "api_error",
+            isError: true,
+            apiErrorStatus: 529,
+          }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "failed");
+        assert.strictEqual(yield* probe(), false);
+
+        // Turn 3: closing the session scope while streaming clears the flag immediately.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-streaming-flag-3"),
+            providerTurnOrdinal: 3,
+            text: "Step 3",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(
+          usageStreamFrame({ type: "message_start", message: { id: "msg_close", usage } }),
+        );
+        assert.strictEqual(yield* probe(), true);
+
+        yield* Scope.close(sessionScope, Exit.void);
+        assert.strictEqual(yield* probe(), false);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each(["root", "mcp", "subagent", "remote"] as const)(
     "asks Claude for suggestions only on threads a person drives (%s)",
     (lineage) =>
