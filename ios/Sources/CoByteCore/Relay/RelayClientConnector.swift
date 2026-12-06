@@ -1,0 +1,1965 @@
+import CryptoKit
+import Foundation
+
+// RemoteSession and PairResult only hold immutable value/CryptoKit properties.
+extension RemoteSession: @unchecked Sendable {}
+extension KeyDerivation.PairResult: @unchecked Sendable {}
+
+/// Sendable JSON value used to construct typed `RemoteRequest` operation parameter payloads.
+public enum RelayJSONValue: Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case uint(UInt64)
+    case double(Double)
+    case string(String)
+    case array([RelayJSONValue])
+    case object([String: RelayJSONValue])
+}
+
+extension RelayJSONValue: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let boolValue = try? container.decode(Bool.self) {
+            self = .bool(boolValue)
+        } else if let uintValue = try? container.decode(UInt64.self) {
+            self = .uint(uintValue)
+        } else if let intValue = try? container.decode(Int64.self) {
+            self = .int(intValue)
+        } else if let doubleValue = try? container.decode(Double.self) {
+            self = .double(doubleValue)
+        } else if let stringValue = try? container.decode(String.self) {
+            self = .string(stringValue)
+        } else if let arrayValue = try? container.decode([RelayJSONValue].self) {
+            self = .array(arrayValue)
+        } else if let objectValue = try? container.decode([String: RelayJSONValue].self) {
+            self = .object(objectValue)
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported JSON value in RelayJSONValue."
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null:
+            try container.encodeNil()
+        case .bool(let value):
+            try container.encode(value)
+        case .int(let value):
+            try container.encode(value)
+        case .uint(let value):
+            try container.encode(value)
+        case .double(let value):
+            try container.encode(value)
+        case .string(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
+        }
+    }
+}
+
+/// Decrypted incremental event emitted from `/v1/remote/events` keyed by monotonic `seq`.
+public struct RelayStreamEvent: Equatable, Sendable {
+    public let threadId: String
+    public let seq: UInt64
+    public let payload: Data
+
+    public init(threadId: String, seq: UInt64, payload: Data) {
+        self.threadId = threadId
+        self.seq = seq
+        self.payload = payload
+    }
+}
+
+/// Decrypted reply payload returned by the `hb` heartbeat operation.
+public struct RelayHeartbeatReply: Codable, Equatable, Sendable {
+    public let seq: UInt64
+    public let approvalVersion: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case seq
+        case approvalVersion = "av"
+    }
+
+    public init(seq: UInt64, approvalVersion: UInt64? = nil) {
+        self.seq = seq
+        self.approvalVersion = approvalVersion
+    }
+}
+
+/// Lifecycle state of the connector's paired session.
+public enum RelayConnectionState: Equatable, Sendable {
+    case unpaired
+    case pendingConfirmation(deviceId: String, sas: String)
+    case paired(deviceId: String)
+}
+
+/// Snapshot of the connector's in-memory command deduplication outbox.
+public struct RelayOutboxStats: Equatable, Sendable {
+    public let inFlightCount: Int
+    public let completedCount: Int
+
+    public init(inFlightCount: Int, completedCount: Int) {
+        self.inFlightCount = inFlightCount
+        self.completedCount = completedCount
+    }
+}
+
+/// Transport-level POST request sent to `/v1/remote/exchange` or `/v1/remote/events`.
+public struct RelayHTTPRequest: Equatable, Sendable {
+    public let url: URL
+    public let headers: [String: String]
+    public let body: Data
+    public let timeout: TimeInterval
+
+    public init(
+        url: URL,
+        headers: [String: String],
+        body: Data,
+        timeout: TimeInterval
+    ) {
+        self.url = url
+        self.headers = headers
+        self.body = body
+        self.timeout = timeout
+    }
+}
+
+/// Transport-level HTTP response returned from `/v1/remote/exchange`.
+public struct RelayHTTPResponse: Equatable, Sendable {
+    public let statusCode: Int
+    public let headers: [String: String]
+    public let body: Data
+
+    public init(statusCode: Int, headers: [String: String] = [:], body: Data) {
+        self.statusCode = statusCode
+        self.headers = headers
+        self.body = body
+    }
+}
+
+/// Abstraction over `URLSession` / `URLSessionStreamTask` so connectors can be tested deterministically.
+public protocol RelayTransport: Sendable {
+    func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse
+    func openEventStream(
+        _ request: RelayHTTPRequest,
+        idleTimeout: TimeInterval
+    ) async throws -> AsyncThrowingStream<Data, Swift.Error>
+}
+
+// MARK: - HTTP/1.1 & SSE Framing Helpers
+
+internal struct HTTPResponseHead: Equatable, Sendable {
+    let statusCode: Int
+    let headers: [String: String]
+    let initialBody: Data
+}
+
+internal struct HTTPResponseHeadParser: Sendable {
+    static let defaultMaxHeaderBytes = 16_384
+    private static let headerDelimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
+
+    private let maxHeaderBytes: Int
+    private var buffer = Data()
+
+    init(maxHeaderBytes: Int = defaultMaxHeaderBytes) {
+        self.maxHeaderBytes = maxHeaderBytes
+    }
+
+    mutating func append(_ chunk: Data) throws -> HTTPResponseHead? {
+        buffer.append(chunk)
+        if let delimiterRange = buffer.range(of: Self.headerDelimiter) {
+            let headerBytes = Data(buffer[buffer.startIndex..<delimiterRange.lowerBound])
+            guard headerBytes.count <= maxHeaderBytes else {
+                throw RelayClientConnectorError.malformedResponse("HTTP response headers exceed limit.")
+            }
+            let initialBody = Data(buffer[delimiterRange.upperBound..<buffer.endIndex])
+            buffer.removeAll(keepingCapacity: false)
+            return try Self.parseHead(headerBytes: headerBytes, initialBody: initialBody)
+        }
+        guard buffer.count <= maxHeaderBytes else {
+            throw RelayClientConnectorError.malformedResponse("HTTP response headers exceed limit.")
+        }
+        return nil
+    }
+
+    private static func parseHead(headerBytes: Data, initialBody: Data) throws -> HTTPResponseHead {
+        guard let headText = String(data: headerBytes, encoding: .utf8) else {
+            throw RelayClientConnectorError.malformedResponse("HTTP response headers are not valid UTF-8.")
+        }
+        let lines = headText.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first, !statusLine.isEmpty else {
+            throw RelayClientConnectorError.malformedResponse("Missing HTTP status line.")
+        }
+        let statusParts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard statusParts.count >= 2,
+              statusParts[0].hasPrefix("HTTP/1."),
+              let statusCode = Int(statusParts[1]),
+              (100...599).contains(statusCode)
+        else {
+            throw RelayClientConnectorError.malformedResponse("Invalid HTTP status line: \(statusLine)")
+        }
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colonIndex = line.firstIndex(of: ":") else {
+                throw RelayClientConnectorError.malformedResponse("Malformed HTTP header line.")
+            }
+            let name = line[..<colonIndex].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colonIndex)...].trimmingCharacters(in: .whitespaces)
+            if let existing = headers[name] {
+                headers[name] = "\(existing), \(value)"
+            } else {
+                headers[name] = value
+            }
+        }
+        return HTTPResponseHead(statusCode: statusCode, headers: headers, initialBody: initialBody)
+    }
+}
+
+internal struct HTTPChunkedBodyDecoder: Sendable {
+    private static let crlf = Data([0x0D, 0x0A])
+    private static let doubleCRLF = Data([0x0D, 0x0A, 0x0D, 0x0A])
+    private static let maxSizeLineBytes = 1024
+
+    private enum State: Sendable {
+        case readingSizeLine
+        case readingChunkData(remaining: Int)
+        case readingTrailers
+        case finished
+    }
+
+    private var state: State = .readingSizeLine
+    private var buffer = Data()
+
+    var isFinished: Bool {
+        if case .finished = state {
+            return true
+        }
+        return false
+    }
+
+    mutating func decode(_ input: Data) throws -> Data {
+        guard !isFinished else { return Data() }
+        if !input.isEmpty {
+            buffer.append(input)
+        }
+        var output = Data()
+
+        loop: while true {
+            switch state {
+            case .readingSizeLine:
+                guard let lineEnd = buffer.range(of: Self.crlf) else {
+                    if buffer.count > Self.maxSizeLineBytes {
+                        throw RelayClientConnectorError.malformedResponse("HTTP chunk size line too large.")
+                    }
+                    break loop
+                }
+                let lineData = Data(buffer[buffer.startIndex..<lineEnd.lowerBound])
+                buffer = Data(buffer[lineEnd.upperBound..<buffer.endIndex])
+                guard let lineText = String(data: lineData, encoding: .ascii) else {
+                    throw RelayClientConnectorError.malformedResponse("Invalid HTTP chunk size encoding.")
+                }
+                let sizeToken = lineText
+                    .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+                    .first?
+                    .trimmingCharacters(in: .whitespaces) ?? ""
+                guard !sizeToken.isEmpty, let chunkSize = Int(sizeToken, radix: 16), chunkSize >= 0 else {
+                    throw RelayClientConnectorError.malformedResponse("Invalid HTTP chunk size: \(sizeToken)")
+                }
+                if chunkSize == 0 {
+                    state = .readingTrailers
+                } else {
+                    state = .readingChunkData(remaining: chunkSize)
+                }
+
+            case .readingChunkData(let remaining):
+                guard buffer.count >= remaining + 2 else {
+                    break loop
+                }
+                let payloadEnd = buffer.index(buffer.startIndex, offsetBy: remaining)
+                let crlfEnd = buffer.index(payloadEnd, offsetBy: 2)
+                guard buffer[payloadEnd] == 0x0D, buffer[buffer.index(after: payloadEnd)] == 0x0A else {
+                    throw RelayClientConnectorError.malformedResponse("Missing CRLF after HTTP chunk payload.")
+                }
+                output.append(contentsOf: buffer[buffer.startIndex..<payloadEnd])
+                buffer = Data(buffer[crlfEnd..<buffer.endIndex])
+                state = .readingSizeLine
+
+            case .readingTrailers:
+                if buffer.count >= 2, buffer[buffer.startIndex] == 0x0D,
+                   buffer[buffer.index(after: buffer.startIndex)] == 0x0A
+                {
+                    let next = buffer.index(buffer.startIndex, offsetBy: 2)
+                    buffer = Data(buffer[next..<buffer.endIndex])
+                    state = .finished
+                    break loop
+                }
+                if let endOfTrailers = buffer.range(of: Self.doubleCRLF) {
+                    buffer = Data(buffer[endOfTrailers.upperBound..<buffer.endIndex])
+                    state = .finished
+                    break loop
+                }
+                if buffer.count > HTTPResponseHeadParser.defaultMaxHeaderBytes {
+                    throw RelayClientConnectorError.malformedResponse("HTTP chunk trailers exceed limit.")
+                }
+                break loop
+
+            case .finished:
+                break loop
+            }
+        }
+
+        return output
+    }
+}
+
+internal struct SSEEventParser: Sendable {
+    static let defaultMaxFrameBytes = 1_048_576
+
+    private let maxFrameBytes: Int
+    private var byteBuffer = Data()
+    private var dataLines: [String] = []
+    private var accumulatedDataBytes = 0
+
+    init(maxFrameBytes: Int = defaultMaxFrameBytes) {
+        self.maxFrameBytes = maxFrameBytes
+    }
+
+    mutating func push(_ chunk: Data) throws -> [Data] {
+        guard !chunk.isEmpty else { return [] }
+        byteBuffer.append(chunk)
+        guard byteBuffer.count <= maxFrameBytes else {
+            throw RelayClientConnectorError.streamFrameTooLarge(limit: maxFrameBytes)
+        }
+
+        var events: [Data] = []
+        var cursor = byteBuffer.startIndex
+        while let newlineIndex = byteBuffer[cursor..<byteBuffer.endIndex].firstIndex(of: 0x0A) {
+            var lineEnd = newlineIndex
+            if lineEnd > cursor, byteBuffer[byteBuffer.index(before: lineEnd)] == 0x0D {
+                lineEnd = byteBuffer.index(before: lineEnd)
+            }
+            let lineData = Data(byteBuffer[cursor..<lineEnd])
+            cursor = byteBuffer.index(after: newlineIndex)
+            if let event = try consumeLine(lineData) {
+                events.append(event)
+            }
+        }
+        if cursor > byteBuffer.startIndex {
+            byteBuffer = Data(byteBuffer[cursor..<byteBuffer.endIndex])
+        }
+        return events
+    }
+
+    mutating func finish() throws -> [Data] {
+        var events: [Data] = []
+        if !byteBuffer.isEmpty {
+            var lineEnd = byteBuffer.endIndex
+            if lineEnd > byteBuffer.startIndex, byteBuffer[byteBuffer.index(before: lineEnd)] == 0x0D {
+                lineEnd = byteBuffer.index(before: lineEnd)
+            }
+            let lineData = Data(byteBuffer[byteBuffer.startIndex..<lineEnd])
+            byteBuffer.removeAll(keepingCapacity: false)
+            if let event = try consumeLine(lineData) {
+                events.append(event)
+            }
+        }
+        if !dataLines.isEmpty {
+            let joined = dataLines.joined(separator: "\n")
+            dataLines.removeAll(keepingCapacity: false)
+            accumulatedDataBytes = 0
+            events.append(Data(joined.utf8))
+        }
+        return events
+    }
+
+    private mutating func consumeLine(_ lineData: Data) throws -> Data? {
+        guard let line = String(data: lineData, encoding: .utf8) else {
+            throw RelayClientConnectorError.invalidStreamEvent("SSE line is not valid UTF-8.")
+        }
+        if line.isEmpty {
+            guard !dataLines.isEmpty else { return nil }
+            let joined = dataLines.joined(separator: "\n")
+            dataLines.removeAll(keepingCapacity: true)
+            accumulatedDataBytes = 0
+            return Data(joined.utf8)
+        }
+        if line.hasPrefix(":") {
+            return nil
+        }
+        if line.hasPrefix("data:") {
+            var value = line.dropFirst(5)
+            if value.first == " " {
+                value = value.dropFirst()
+            }
+            let valueString = String(value)
+            accumulatedDataBytes += valueString.utf8.count
+            guard accumulatedDataBytes <= maxFrameBytes else {
+                throw RelayClientConnectorError.streamFrameTooLarge(limit: maxFrameBytes)
+            }
+            dataLines.append(valueString)
+        }
+        return nil
+    }
+}
+
+// MARK: - Default URLSession + URLSessionStreamTask Transport
+
+/// Delegate handling redirect blocking and `URLSessionStreamTask` lifecycle events.
+internal final class RelayStreamSessionDelegate: NSObject, URLSessionStreamDelegate, @unchecked Sendable {
+    private struct TaskState {
+        var readClosed = false
+        var writeClosed = false
+        var betterRouteDiscovered = false
+        var completionError: Swift.Error?
+    }
+
+    private let lock = NSLock()
+    private var states: [Int: TaskState] = [:]
+
+    func register(taskIdentifier: Int) {
+        lock.lock()
+        states[taskIdentifier] = TaskState()
+        lock.unlock()
+    }
+
+    func unregister(taskIdentifier: Int) {
+        lock.lock()
+        states.removeValue(forKey: taskIdentifier)
+        lock.unlock()
+    }
+
+    func completionError(for taskIdentifier: Int) -> Swift.Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return states[taskIdentifier]?.completionError
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Relay routes never follow HTTP redirects to protect bearer credentials.
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, readClosedFor streamTask: URLSessionStreamTask) {
+        lock.lock()
+        states[streamTask.taskIdentifier, default: TaskState()].readClosed = true
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, writeClosedFor streamTask: URLSessionStreamTask) {
+        lock.lock()
+        states[streamTask.taskIdentifier, default: TaskState()].writeClosed = true
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, betterRouteDiscoveredFor streamTask: URLSessionStreamTask) {
+        lock.lock()
+        states[streamTask.taskIdentifier, default: TaskState()].betterRouteDiscovered = true
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        if let error {
+            states[task.taskIdentifier, default: TaskState()].completionError = error
+        }
+        lock.unlock()
+    }
+}
+
+/// Default `RelayTransport` using `URLSession` for `/v1/remote/exchange` and
+/// `URLSessionStreamTask` + `URLSessionStreamDelegate` for `/v1/remote/events` SSE streaming.
+public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable {
+    private let session: URLSession
+    private let delegate: RelayStreamSessionDelegate?
+    private let ownsSession: Bool
+
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+            self.delegate = session.delegate as? RelayStreamSessionDelegate
+            self.ownsSession = false
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.waitsForConnectivity = false
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            configuration.urlCache = nil
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            let delegate = RelayStreamSessionDelegate()
+            self.delegate = delegate
+            self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.invalidateAndCancel()
+        }
+    }
+
+    public func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+        var urlRequest = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: request.timeout)
+        urlRequest.httpMethod = "POST"
+        urlRequest.httpBody = request.body
+        for (name, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: name)
+        }
+
+        let (data, response) = try await session.data(for: urlRequest)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw RelayClientConnectorError.malformedResponse("Expected HTTPURLResponse from URLSession.")
+        }
+        var normalizedHeaders: [String: String] = [:]
+        for (key, value) in httpResponse.allHeaderFields {
+            if let keyString = key as? String, let valueString = value as? String {
+                normalizedHeaders[keyString.lowercased()] = valueString
+            }
+        }
+        return RelayHTTPResponse(
+            statusCode: httpResponse.statusCode,
+            headers: normalizedHeaders,
+            body: data
+        )
+    }
+
+    public func openEventStream(
+        _ request: RelayHTTPRequest,
+        idleTimeout: TimeInterval
+    ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+        guard let components = URLComponents(url: request.url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host,
+              !host.isEmpty
+        else {
+            throw RelayClientConnectorError.invalidConfiguration("Invalid SSE stream URL.")
+        }
+
+        let isSecure = scheme == "https"
+        let defaultPort = isSecure ? 443 : 80
+        let port = components.port ?? defaultPort
+        let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+        let streamTask = session.streamTask(withHostName: host, port: port)
+        let taskId = streamTask.taskIdentifier
+        delegate?.register(taskIdentifier: taskId)
+
+        if isSecure {
+            streamTask.startSecureConnection()
+        }
+        streamTask.resume()
+
+        let rawRequest = Self.formatHTTP11PostRequest(
+            host: host,
+            port: port,
+            defaultPort: defaultPort,
+            path: path,
+            headers: request.headers,
+            body: request.body
+        )
+
+        let head: HTTPResponseHead
+        do {
+            head = try await withTaskCancellationHandler {
+                try await Self.writeAll(rawRequest, to: streamTask, timeout: request.timeout)
+                var headParser = HTTPResponseHeadParser()
+                while true {
+                    let (chunk, atEOF) = try await Self.readChunk(from: streamTask, timeout: request.timeout)
+                    if let chunk, !chunk.isEmpty {
+                        if let parsed = try headParser.append(chunk) {
+                            return parsed
+                        }
+                    }
+                    if atEOF {
+                        throw RelayClientConnectorError.streamDisconnected("EOF before SSE response headers completed.")
+                    }
+                }
+            } onCancel: {
+                streamTask.closeWrite()
+                streamTask.closeRead()
+                streamTask.cancel()
+            }
+        } catch {
+            Self.teardown(streamTask: streamTask, delegate: delegate, taskIdentifier: taskId)
+            throw error
+        }
+
+        guard head.statusCode == 200 else {
+            let errorBody = await Self.readErrorBody(
+                head: head,
+                from: streamTask,
+                timeout: min(request.timeout, 2.0)
+            )
+            Self.teardown(streamTask: streamTask, delegate: delegate, taskIdentifier: taskId)
+            throw RelayClientConnector.mapHTTPStatusError(
+                statusCode: head.statusCode,
+                headers: head.headers,
+                body: errorBody
+            )
+        }
+
+        if let contentType = head.headers["content-type"],
+           !contentType.lowercased().hasPrefix("text/event-stream")
+        {
+            Self.teardown(streamTask: streamTask, delegate: delegate, taskIdentifier: taskId)
+            throw RelayClientConnectorError.malformedResponse("Expected text/event-stream, got \(contentType).")
+        }
+
+        let isChunked = head.headers["transfer-encoding"]?.lowercased().contains("chunked") == true
+        let expectedContentLength = head.headers["content-length"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let delegateRef = self.delegate
+
+        return AsyncThrowingStream { continuation in
+            let readerTask = Task {
+                defer {
+                    Self.teardown(streamTask: streamTask, delegate: delegateRef, taskIdentifier: taskId)
+                }
+                var chunkDecoder = HTTPChunkedBodyDecoder()
+                var rawBytesRead = 0
+                do {
+                    if !head.initialBody.isEmpty {
+                        if isChunked {
+                            let decoded = try chunkDecoder.decode(head.initialBody)
+                            if !decoded.isEmpty {
+                                continuation.yield(decoded)
+                            }
+                            if chunkDecoder.isFinished {
+                                continuation.finish()
+                                return
+                            }
+                        } else {
+                            rawBytesRead += head.initialBody.count
+                            continuation.yield(head.initialBody)
+                            if let expectedContentLength, rawBytesRead >= expectedContentLength {
+                                continuation.finish()
+                                return
+                            }
+                        }
+                    }
+
+                    while !Task.isCancelled {
+                        let (chunk, atEOF) = try await Self.readChunk(from: streamTask, timeout: idleTimeout)
+                        if let chunk, !chunk.isEmpty {
+                            if isChunked {
+                                let decoded = try chunkDecoder.decode(chunk)
+                                if !decoded.isEmpty {
+                                    continuation.yield(decoded)
+                                }
+                                if chunkDecoder.isFinished {
+                                    continuation.finish()
+                                    return
+                                }
+                            } else {
+                                rawBytesRead += chunk.count
+                                continuation.yield(chunk)
+                                if let expectedContentLength, rawBytesRead >= expectedContentLength {
+                                    continuation.finish()
+                                    return
+                                }
+                            }
+                        }
+                        if atEOF {
+                            if isChunked && !chunkDecoder.isFinished {
+                                throw RelayClientConnectorError.streamDisconnected("Chunked SSE stream closed before terminal chunk.")
+                            }
+                            if let expectedContentLength, rawBytesRead < expectedContentLength {
+                                throw RelayClientConnectorError.streamDisconnected("SSE stream closed before Content-Length completed.")
+                            }
+                            if let completionError = delegateRef?.completionError(for: taskId) {
+                                throw RelayClientConnectorError.streamDisconnected(completionError.localizedDescription)
+                            }
+                            continuation.finish()
+                            return
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if Task.isCancelled {
+                        continuation.finish()
+                    } else if let connectorError = error as? RelayClientConnectorError {
+                        continuation.finish(throwing: connectorError)
+                    } else {
+                        continuation.finish(throwing: RelayClientConnectorError.streamDisconnected(error.localizedDescription))
+                    }
+                }
+            }
+
+            continuation.onTermination = { _ in
+                readerTask.cancel()
+                streamTask.closeWrite()
+                streamTask.closeRead()
+                streamTask.cancel()
+            }
+        }
+    }
+
+    internal static func formatHTTP11PostRequest(
+        host: String,
+        port: Int,
+        defaultPort: Int,
+        path: String,
+        headers: [String: String],
+        body: Data
+    ) -> Data {
+        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let hostHeader = port == defaultPort ? formattedHost : "\(formattedHost):\(port)"
+        var head = "POST \(path) HTTP/1.1\r\n"
+        head.append("Host: \(hostHeader)\r\n")
+        for key in headers.keys.sorted() {
+            let lower = key.lowercased()
+            if lower == "host" || lower == "content-length" || lower == "connection" {
+                continue
+            }
+            if let value = headers[key] {
+                head.append("\(key): \(value)\r\n")
+            }
+        }
+        head.append("Content-Length: \(body.count)\r\n")
+        head.append("Connection: close\r\n\r\n")
+
+        var bytes = Data(head.utf8)
+        bytes.append(body)
+        return bytes
+    }
+
+    private static func writeAll(
+        _ data: Data,
+        to streamTask: URLSessionStreamTask,
+        timeout: TimeInterval
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
+            streamTask.write(data, timeout: timeout) { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    private static func readChunk(
+        from streamTask: URLSessionStreamTask,
+        maxLength: Int = 65_536,
+        timeout: TimeInterval
+    ) async throws -> (data: Data?, atEOF: Bool) {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data?, Bool), Swift.Error>) in
+            streamTask.readData(ofMinLength: 1, maxLength: maxLength, timeout: timeout) { data, atEOF, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: (data, atEOF))
+                }
+            }
+        }
+    }
+
+    private static func readErrorBody(
+        head: HTTPResponseHead,
+        from streamTask: URLSessionStreamTask,
+        timeout: TimeInterval,
+        maxBytes: Int = 4096
+    ) async -> Data {
+        let isChunked = head.headers["transfer-encoding"]?.lowercased().contains("chunked") == true
+        if isChunked {
+            var decoder = HTTPChunkedBodyDecoder()
+            var decoded = (try? decoder.decode(head.initialBody)) ?? Data()
+            while !decoder.isFinished && decoded.count < maxBytes && !Task.isCancelled {
+                guard let (chunk, atEOF) = try? await readChunk(
+                    from: streamTask,
+                    maxLength: maxBytes - decoded.count,
+                    timeout: timeout
+                ) else {
+                    break
+                }
+                if let chunk, !chunk.isEmpty {
+                    guard let next = try? decoder.decode(chunk) else { break }
+                    decoded.append(next)
+                }
+                if atEOF { break }
+            }
+            return Data(decoded.prefix(maxBytes))
+        }
+
+        if let contentLength = head.headers["content-length"].flatMap({
+            Int($0.trimmingCharacters(in: .whitespaces))
+        }), contentLength > 0 {
+            let target = min(contentLength, maxBytes)
+            var body = Data(head.initialBody.prefix(target))
+            while body.count < target && !Task.isCancelled {
+                guard let (chunk, atEOF) = try? await readChunk(
+                    from: streamTask,
+                    maxLength: target - body.count,
+                    timeout: timeout
+                ) else {
+                    break
+                }
+                if let chunk, !chunk.isEmpty {
+                    body.append(chunk.prefix(target - body.count))
+                }
+                if atEOF { break }
+            }
+            return body
+        }
+
+        return Data(head.initialBody.prefix(maxBytes))
+    }
+
+    private static func teardown(
+        streamTask: URLSessionStreamTask,
+        delegate: RelayStreamSessionDelegate?,
+        taskIdentifier: Int
+    ) {
+        streamTask.closeWrite()
+        streamTask.closeRead()
+        streamTask.cancel()
+        delegate?.unregister(taskIdentifier: taskIdentifier)
+    }
+}
+
+// MARK: - RelayClientConnector
+
+/// Authenticated E2EE client connector for CoByte Relay (`/v1/remote/exchange` and `/v1/remote/events`).
+public actor RelayClientConnector {
+    private enum OutboxEntry {
+        case inFlight(Task<Data, Swift.Error>)
+        case completed(Data)
+    }
+
+    private struct PairAckResponse: Decodable {
+        let ok: Bool
+    }
+
+    private struct WireOperationPayload: Encodable {
+        let op: String
+        let params: [String: RelayJSONValue]
+    }
+
+    private struct StreamSequenceEnvelope: Decodable {
+        let seq: UInt64
+    }
+
+    private final class IdleDrainCoordinator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var idleTriggered = false
+        private var timerTask: Task<Void, Never>?
+        private var targetTask: Task<Void, Swift.Error>?
+
+        func bindTarget(_ task: Task<Void, Swift.Error>) {
+            lock.lock()
+            let alreadyIdle = idleTriggered
+            targetTask = task
+            lock.unlock()
+            if alreadyIdle {
+                task.cancel()
+            }
+        }
+
+        func triggerIdle() {
+            lock.lock()
+            idleTriggered = true
+            let target = targetTask
+            lock.unlock()
+            target?.cancel()
+        }
+
+        var isIdleTriggered: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return idleTriggered
+        }
+
+        func replaceTimer(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = timerTask
+            timerTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+    }
+
+    public let configuration: RelayClientConfiguration
+
+    private let transport: any RelayTransport
+    private let nowMs: @Sendable () -> UInt64
+    private let nonceProvider: @Sendable () -> Nonce
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+    private let jitterProvider: @Sendable () -> Double
+
+    private var session: RemoteSession?
+    private var pairingConfirmed: Bool
+    private var pendingSAS: String?
+    private var outbox: [String: OutboxEntry] = [:]
+    private var outboxOrder: [String] = []
+    private var lastSequenceByThread: [String: UInt64] = [:]
+
+    public init(
+        configuration: RelayClientConfiguration,
+        session: RemoteSession? = nil,
+        transport: (any RelayTransport)? = nil,
+        nowMs: @escaping @Sendable () -> UInt64 = {
+            UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        },
+        nonceProvider: @escaping @Sendable () -> Nonce = { .random() },
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
+            guard seconds > 0 else { return }
+            let clamped = min(seconds, 3600.0)
+            try await Task.sleep(nanoseconds: UInt64(clamped * 1_000_000_000.0))
+        },
+        jitterProvider: @escaping @Sendable () -> Double = { Double.random(in: 0.0...1.0) }
+    ) throws {
+        try configuration.validate()
+        self.configuration = configuration
+        self.session = session
+        self.pairingConfirmed = session != nil
+        self.transport = transport ?? URLSessionRelayTransport()
+        self.nowMs = nowMs
+        self.nonceProvider = nonceProvider
+        self.sleep = sleep
+        self.jitterProvider = jitterProvider
+    }
+
+    // MARK: - Session & Cursor State
+
+    public func currentSession() -> RemoteSession? {
+        session
+    }
+
+    public func connectionState() -> RelayConnectionState {
+        guard let session else { return .unpaired }
+        if pairingConfirmed {
+            return .paired(deviceId: session.deviceId)
+        }
+        return .pendingConfirmation(deviceId: session.deviceId, sas: pendingSAS ?? "")
+    }
+
+    public func setSession(_ newSession: RemoteSession?, confirmed: Bool = true) {
+        self.session = newSession
+        self.pairingConfirmed = newSession != nil && confirmed
+        if newSession == nil || confirmed {
+            self.pendingSAS = nil
+        }
+    }
+
+    public func lastSeenSequence(for threadId: String) -> UInt64 {
+        lastSequenceByThread[threadId] ?? 0
+    }
+
+    public func setLastSeenSequence(_ sequence: UInt64, for threadId: String) {
+        lastSequenceByThread[threadId] = sequence
+    }
+
+    public func outboxStats() -> RelayOutboxStats {
+        var inFlight = 0
+        var completed = 0
+        for entry in outbox.values {
+            switch entry {
+            case .inFlight:
+                inFlight += 1
+            case .completed:
+                completed += 1
+            }
+        }
+        return RelayOutboxStats(inFlightCount: inFlight, completedCount: completed)
+    }
+
+    public func clearOutbox() {
+        for entry in outbox.values {
+            if case .inFlight(let task) = entry {
+                task.cancel()
+            }
+        }
+        outbox.removeAll(keepingCapacity: false)
+        outboxOrder.removeAll(keepingCapacity: false)
+    }
+
+    // MARK: - Pairing Handshake
+
+    /// Derives directional session keys from an invite and sends `PairHello` via JSON transport.
+    public func pair(
+        invite: RemoteInvite,
+        deviceId: DeviceUUID = DeviceUUID(),
+        exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
+        identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey(),
+        proofNonce: Nonce = .random()
+    ) async throws -> KeyDerivation.PairResult {
+        let pairResult = try KeyDerivation.beginPair(
+            invite: invite,
+            deviceId: deviceId,
+            exchangeKey: exchangeKey,
+            identityKey: identityKey,
+            proofNonce: proofNonce
+        )
+        let body = try JSONEncoder().encode(pairResult.hello)
+        let request = RelayHTTPRequest(
+            url: configuration.exchangeURL,
+            headers: configuration.authorizationHeaders(contentType: "application/json"),
+            body: body,
+            timeout: configuration.requestTimeout
+        )
+        let response = try await transport.send(request)
+        guard (200...299).contains(response.statusCode) else {
+            throw Self.mapHTTPStatusError(
+                statusCode: response.statusCode,
+                headers: response.headers,
+                body: response.body
+            )
+        }
+        let ack: PairAckResponse
+        do {
+            ack = try JSONDecoder().decode(PairAckResponse.self, from: response.body)
+        } catch {
+            throw RelayClientConnectorError.pairingRejected("Host did not return a valid PairHello acknowledgment.")
+        }
+        guard ack.ok else {
+            throw RelayClientConnectorError.pairingRejected("Host returned ok=false for PairHello.")
+        }
+
+        self.session = pairResult.session
+        self.pairingConfirmed = false
+        self.pendingSAS = pairResult.sas
+        return pairResult
+    }
+
+    /// Confirms the 6-digit SAS on the host using an authenticated `pair.confirm` `RemoteRequest`.
+    public func confirmPairing(
+        sas: String? = nil,
+        transport mode: RelayTransportMode? = nil,
+        timestampMs: UInt64? = nil,
+        nonce: Nonce? = nil
+    ) async throws {
+        guard session != nil else {
+            throw RelayClientConnectorError.notPaired
+        }
+        guard let resolvedSAS = sas ?? pendingSAS, !resolvedSAS.isEmpty else {
+            throw RelayClientConnectorError.pairingRejected("SAS code is required to confirm pairing.")
+        }
+        let replyData = try await sendRequest(
+            op: "pair.confirm",
+            params: ["sas": .string(resolvedSAS)],
+            transport: mode,
+            timestampMs: timestampMs,
+            nonce: nonce
+        )
+        let ack: PairAckResponse
+        do {
+            ack = try JSONDecoder().decode(PairAckResponse.self, from: replyData)
+        } catch {
+            throw RelayClientConnectorError.pairingRejected("Invalid pair.confirm reply payload.")
+        }
+        guard ack.ok else {
+            throw RelayClientConnectorError.pairingRejected("Host rejected pair.confirm.")
+        }
+        self.pairingConfirmed = true
+        self.pendingSAS = nil
+    }
+
+    // MARK: - Authenticated Requests & Outbox Deduplication
+
+    /// Sends a heartbeat (`hb`) request and returns the host's latest event sequence.
+    public func heartbeat(
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> RelayHeartbeatReply {
+        try await sendRequest(op: "hb", params: [:], transport: mode, as: RelayHeartbeatReply.self)
+    }
+
+    /// Fetches project and thread summaries (`sync.shell`), optionally incrementally from `afterSequence`.
+    public func fetchShellSnapshot(
+        afterSequence: UInt64? = nil,
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> RelayShellSnapshotReply {
+        try await sendRequest(
+            op: "sync.shell",
+            params: [:],
+            afterSequence: afterSequence,
+            transport: mode,
+            as: RelayShellSnapshotReply.self
+        )
+    }
+
+    /// Fetches messages and pending approval cards for a thread (`sync.thread`).
+    public func fetchThreadSnapshot(
+        threadId: String,
+        afterSequence: UInt64? = nil,
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> RelayThreadSnapshotReply {
+        try await sendRequest(
+            op: "sync.thread",
+            params: ["threadId": .string(threadId)],
+            afterSequence: afterSequence,
+            transport: mode,
+            as: RelayThreadSnapshotReply.self
+        )
+    }
+
+    /// Dispatches a user message (`message.send`) via idempotent Outbox `sendCommand`.
+    @discardableResult
+    public func sendMessage(
+        threadId: String,
+        text: String,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        try await sendCommand(
+            op: "message.send",
+            params: [
+                "threadId": .string(threadId),
+                "text": .string(text),
+                "source": .string("mobile"),
+            ],
+            commandId: commandId,
+            transport: mode
+        )
+    }
+
+    /// Responds to a thread runtime approval prompt (`approval.respond`) via idempotent `sendCommand`.
+    @discardableResult
+    public func respondToApproval(
+        threadId: String,
+        requestId: String,
+        allow: Bool,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        try await sendCommand(
+            op: "approval.respond",
+            params: [
+                "threadId": .string(threadId),
+                "requestId": .string(requestId),
+                "decision": .string(allow ? "allow" : "deny"),
+            ],
+            commandId: commandId,
+            transport: mode
+        )
+    }
+
+    /// Responds to a host control-plane approval (`host.approval.respond`) via idempotent `sendCommand`.
+    @discardableResult
+    public func respondToHostApproval(
+        requestId: String,
+        approve: Bool,
+        note: String? = nil,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        var params: [String: RelayJSONValue] = [
+            "requestId": .string(requestId),
+            "decision": .string(approve ? "approve" : "reject"),
+        ]
+        if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            params["note"] = .string(note)
+        }
+        return try await sendCommand(
+            op: "host.approval.respond",
+            params: params,
+            commandId: commandId,
+            transport: mode
+        )
+    }
+
+    /// Sends an idempotent command guaranteed to carry a UUIDv4 `commandId` deduplicated in the in-memory Outbox.
+    public func sendCommand(
+        op: String,
+        params: [String: RelayJSONValue] = [:],
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        afterSequence: UInt64? = nil,
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        try await sendRequest(
+            op: op,
+            params: params,
+            commandId: commandId,
+            afterSequence: afterSequence,
+            transport: mode
+        )
+    }
+
+    /// Sends an encrypted, PoP-signed `RemoteRequest` carrying `op` and `params`.
+    /// When `commandId` is provided, duplicate calls share the in-memory Outbox completion future.
+    public func sendRequest(
+        op: String,
+        params: [String: RelayJSONValue] = [:],
+        commandId: String? = nil,
+        afterSequence: UInt64? = nil,
+        transport mode: RelayTransportMode? = nil,
+        timestampMs: UInt64? = nil,
+        nonce: Nonce? = nil
+    ) async throws -> Data {
+        var mergedParams = params
+        var normalizedCommandId: String?
+        if let commandId {
+            let candidate = commandId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard Self.isValidUUIDv4(candidate) else {
+                throw RelayClientConnectorError.invalidCommandId(commandId)
+            }
+            normalizedCommandId = candidate
+            mergedParams["commandId"] = .string(candidate)
+        }
+        if let afterSequence {
+            mergedParams["afterSequence"] = .uint(afterSequence)
+        }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let plaintext = try encoder.encode(WireOperationPayload(op: op, params: mergedParams))
+        return try await sendPlaintext(
+            plaintext,
+            commandId: normalizedCommandId,
+            transport: mode,
+            timestampMs: timestampMs,
+            nonce: nonce
+        )
+    }
+
+    /// Typed convenience overload decoding the decrypted JSON reply into `Response`.
+    public func sendRequest<Response: Decodable & Sendable>(
+        op: String,
+        params: [String: RelayJSONValue] = [:],
+        commandId: String? = nil,
+        afterSequence: UInt64? = nil,
+        transport mode: RelayTransportMode? = nil,
+        timestampMs: UInt64? = nil,
+        nonce: Nonce? = nil,
+        as responseType: Response.Type = Response.self
+    ) async throws -> Response {
+        let data = try await sendRequest(
+            op: op,
+            params: params,
+            commandId: commandId,
+            afterSequence: afterSequence,
+            transport: mode,
+            timestampMs: timestampMs,
+            nonce: nonce
+        )
+        do {
+            return try JSONDecoder().decode(responseType, from: data)
+        } catch {
+            throw RelayClientConnectorError.malformedResponse("Failed to decode \(responseType): \(error.localizedDescription)")
+        }
+    }
+
+    /// Seals and sends raw plaintext bytes as a `RemoteRequest` (binary `0xc1` by default, or JSON).
+    public func sendPlaintext(
+        _ plaintext: Data,
+        commandId: String? = nil,
+        transport mode: RelayTransportMode? = nil,
+        timestampMs: UInt64? = nil,
+        nonce: Nonce? = nil
+    ) async throws -> Data {
+        guard session != nil else {
+            throw RelayClientConnectorError.notPaired
+        }
+        let resolvedMode = mode ?? (configuration.preferBinaryTransport ? .binary : .json)
+
+        guard let rawCommandId = commandId else {
+            return try await executeSealedExchangeWithRetry(
+                plaintext: plaintext,
+                transportMode: resolvedMode,
+                timestampMs: timestampMs,
+                nonce: nonce
+            )
+        }
+
+        let normalizedId = rawCommandId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.isValidUUIDv4(normalizedId) else {
+            throw RelayClientConnectorError.invalidCommandId(rawCommandId)
+        }
+
+        if let existing = outbox[normalizedId] {
+            switch existing {
+            case .completed(let cached):
+                return cached
+            case .inFlight(let existingTask):
+                return try await existingTask.value
+            }
+        }
+
+        try ensureOutboxCapacity()
+
+        let task = Task<Data, Swift.Error> {
+            do {
+                let result = try await self.executeSealedExchangeWithRetry(
+                    plaintext: plaintext,
+                    transportMode: resolvedMode,
+                    timestampMs: timestampMs,
+                    nonce: nonce
+                )
+                self.markOutboxCompleted(commandId: normalizedId, result: result)
+                return result
+            } catch {
+                self.removeOutboxEntry(commandId: normalizedId)
+                throw error
+            }
+        }
+        outbox[normalizedId] = .inFlight(task)
+        outboxOrder.append(normalizedId)
+        return try await task.value
+    }
+
+    // MARK: - SSE Event Stream & Incremental Recovery
+
+    /// Opens an encrypted SSE stream on `/v1/remote/events` (`stream.thread`) with bounded buffering,
+    /// opening-stream AAD decryption, exponential backoff + jitter reconnect, and `afterSequence` recovery.
+    public func streamThreadEvents(
+        threadId: String,
+        afterSequence: UInt64? = nil,
+        transport mode: RelayTransportMode? = nil,
+        reconnectOnCleanEOF: Bool = false
+    ) throws -> AsyncThrowingStream<RelayStreamEvent, Swift.Error> {
+        guard session != nil else {
+            throw RelayClientConnectorError.notPaired
+        }
+        let trimmedThreadId = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedThreadId.isEmpty else {
+            throw RelayClientConnectorError.invalidConfiguration("threadId must not be empty.")
+        }
+
+        let resolvedMode = mode ?? (configuration.preferBinaryTransport ? .binary : .json)
+        let initialCursor = afterSequence ?? lastSequenceByThread[trimmedThreadId] ?? 0
+        let bufferLimit = configuration.maxEventBufferSize
+        let idleTimeout = configuration.streamIdleTimeout
+        let reconnectPolicy = configuration.reconnectPolicy
+        let transportRef = self.transport
+        let sleepFn = self.sleep
+        let jitterFn = self.jitterProvider
+
+        return AsyncThrowingStream(bufferingPolicy: .bufferingOldest(bufferLimit)) { continuation in
+            let producerTask = Task.detached { [weak self] in
+                var cursor = initialCursor
+                var reconnectAttempt = 0
+
+                while !Task.isCancelled {
+                    guard let self else {
+                        continuation.finish()
+                        return
+                    }
+                    do {
+                        let opening = try await self.buildStreamOpeningRequest(
+                            threadId: trimmedThreadId,
+                            afterSequence: cursor,
+                            transportMode: resolvedMode
+                        )
+                        let rawChunks = try await transportRef.openEventStream(
+                            opening.httpRequest,
+                            idleTimeout: idleTimeout
+                        )
+                        var parser = SSEEventParser()
+
+                        for try await chunk in rawChunks {
+                            if Task.isCancelled {
+                                continuation.finish()
+                                return
+                            }
+                            let frames = try parser.push(chunk)
+                            for frame in frames {
+                                let event = try Self.decryptStreamFrame(
+                                    frame,
+                                    threadId: trimmedThreadId,
+                                    session: opening.session,
+                                    openingRequest: opening.wireRequest
+                                )
+                                reconnectAttempt = 0
+                                if event.seq > cursor {
+                                    cursor = event.seq
+                                    await self.recordLastSeenSequence(event.seq, for: trimmedThreadId)
+                                    continuation.yield(event)
+                                }
+                            }
+                        }
+
+                        let trailingFrames = try parser.finish()
+                        for frame in trailingFrames {
+                            let event = try Self.decryptStreamFrame(
+                                frame,
+                                threadId: trimmedThreadId,
+                                session: opening.session,
+                                openingRequest: opening.wireRequest
+                            )
+                            reconnectAttempt = 0
+                            if event.seq > cursor {
+                                cursor = event.seq
+                                await self.recordLastSeenSequence(event.seq, for: trimmedThreadId)
+                                continuation.yield(event)
+                            }
+                        }
+
+                        if !reconnectOnCleanEOF {
+                            continuation.finish()
+                            return
+                        }
+                    } catch {
+                        if Task.isCancelled || error is CancellationError {
+                            continuation.finish()
+                            return
+                        }
+                        // Non-retryable 401 PoP security errors (nonce_expired, invalid_signature,
+                        // pop_nonce_expired) fail immediately; transient 401s backoff and reconnect.
+                        if !Self.shouldRetry(error: error) {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                        if let maxAttempts = reconnectPolicy.maxAttempts, reconnectAttempt >= maxAttempts {
+                            continuation.finish(
+                                throwing: RelayClientConnectorError.reconnectExhausted(
+                                    attempts: reconnectAttempt,
+                                    lastReason: error.localizedDescription
+                                )
+                            )
+                            return
+                        }
+
+                        let baseDelay = reconnectPolicy.delay(
+                            forAttempt: reconnectAttempt,
+                            randomUnit: jitterFn()
+                        )
+                        let delay = Self.effectiveRetryDelay(baseDelay: baseDelay, error: error)
+                        reconnectAttempt += 1
+                        do {
+                            try await sleepFn(delay)
+                        } catch {
+                            continuation.finish()
+                            return
+                        }
+                        continue
+                    }
+
+                    // Reconnect path when `reconnectOnCleanEOF == true`.
+                    if let maxAttempts = reconnectPolicy.maxAttempts, reconnectAttempt >= maxAttempts {
+                        continuation.finish()
+                        return
+                    }
+                    let delay = reconnectPolicy.delay(
+                        forAttempt: reconnectAttempt,
+                        randomUnit: jitterFn()
+                    )
+                    reconnectAttempt += 1
+                    do {
+                        try await sleepFn(delay)
+                    } catch {
+                        continuation.finish()
+                        return
+                    }
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                producerTask.cancel()
+            }
+        }
+    }
+
+    /// Replays incremental events from `afterSequence` (or last seen sequence) into a bounded buffer
+    /// until the stream drains cleanly to idle or `idleTimeout` elapses with no new events.
+    public func drainThreadEventsUntilIdle(
+        threadId: String,
+        afterSequence: UInt64? = nil,
+        maxEvents: Int? = nil,
+        idleTimeout: TimeInterval? = nil,
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> [RelayStreamEvent] {
+        let limit = min(maxEvents ?? configuration.maxEventBufferSize, configuration.maxEventBufferSize)
+        guard limit > 0 else { return [] }
+
+        let stream = try streamThreadEvents(
+            threadId: threadId,
+            afterSequence: afterSequence,
+            transport: mode,
+            reconnectOnCleanEOF: false
+        )
+
+        guard let idleTimeout, idleTimeout > 0 else {
+            var collected: [RelayStreamEvent] = []
+            collected.reserveCapacity(min(limit, 64))
+            for try await event in stream {
+                collected.append(event)
+                if collected.count >= limit {
+                    break
+                }
+            }
+            return collected
+        }
+
+        let coordinator = IdleDrainCoordinator()
+        let sleepFn = self.sleep
+        let collectedBox = LockedEventBuffer(capacity: limit)
+
+        let consumerTask: Task<Void, Swift.Error> = Task.detached {
+            for try await event in stream {
+                let reachedLimit = collectedBox.append(event)
+                if reachedLimit {
+                    break
+                }
+                let nextTimer: Task<Void, Never> = Task.detached {
+                    do {
+                        try await sleepFn(idleTimeout)
+                        coordinator.triggerIdle()
+                    } catch {
+                        return
+                    }
+                }
+                coordinator.replaceTimer(nextTimer)
+            }
+        }
+        coordinator.bindTarget(consumerTask)
+
+        let initialTimer: Task<Void, Never> = Task.detached {
+            do {
+                try await sleepFn(idleTimeout)
+                coordinator.triggerIdle()
+            } catch {
+                return
+            }
+        }
+        coordinator.replaceTimer(initialTimer)
+
+        defer {
+            coordinator.replaceTimer(nil)
+            consumerTask.cancel()
+        }
+
+        do {
+            try await consumerTask.value
+        } catch {
+            if !coordinator.isIdleTriggered {
+                throw error
+            }
+        }
+        return collectedBox.snapshot()
+    }
+
+    // MARK: - Internal Helpers
+
+    private struct StreamOpeningContext: Sendable {
+        let session: RemoteSession
+        let wireRequest: RemoteRequest
+        let httpRequest: RelayHTTPRequest
+    }
+
+    private final class LockedEventBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private let capacity: Int
+        private var events: [RelayStreamEvent] = []
+
+        init(capacity: Int) {
+            self.capacity = capacity
+        }
+
+        func append(_ event: RelayStreamEvent) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if events.count < capacity {
+                events.append(event)
+            }
+            return events.count >= capacity
+        }
+
+        func snapshot() -> [RelayStreamEvent] {
+            lock.lock()
+            defer { lock.unlock() }
+            return events
+        }
+    }
+
+    private func buildStreamOpeningRequest(
+        threadId: String,
+        afterSequence: UInt64,
+        transportMode: RelayTransportMode
+    ) throws -> StreamOpeningContext {
+        guard let activeSession = session else {
+            throw RelayClientConnectorError.notPaired
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let payload = try encoder.encode(
+            WireOperationPayload(
+                op: "stream.thread",
+                params: [
+                    "threadId": .string(threadId),
+                    "afterSequence": .uint(afterSequence),
+                ]
+            )
+        )
+        let wireRequest = try Envelope.sealRequest(
+            session: activeSession,
+            plaintext: payload,
+            timestampMs: nowMs(),
+            nonce: nonceProvider()
+        )
+        let (body, contentType) = try Self.encodeWireRequest(wireRequest, mode: transportMode)
+        let httpRequest = RelayHTTPRequest(
+            url: configuration.eventsURL,
+            headers: configuration.authorizationHeaders(
+                contentType: contentType,
+                accept: "text/event-stream"
+            ),
+            body: body,
+            timeout: configuration.streamConnectTimeout
+        )
+        return StreamOpeningContext(
+            session: activeSession,
+            wireRequest: wireRequest,
+            httpRequest: httpRequest
+        )
+    }
+
+    private func recordLastSeenSequence(_ sequence: UInt64, for threadId: String) {
+        let current = lastSequenceByThread[threadId] ?? 0
+        if sequence > current {
+            lastSequenceByThread[threadId] = sequence
+        }
+    }
+
+    private func executeSealedExchangeWithRetry(
+        plaintext: Data,
+        transportMode: RelayTransportMode,
+        timestampMs: UInt64?,
+        nonce: Nonce?
+    ) async throws -> Data {
+        var attempt = 0
+        while true {
+            do {
+                return try await executeSingleSealedExchange(
+                    plaintext: plaintext,
+                    transportMode: transportMode,
+                    timestampMs: attempt == 0 ? timestampMs : nil,
+                    nonce: attempt == 0 ? nonce : nil
+                )
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    throw RelayClientConnectorError.cancelled
+                }
+                // Stop retrying immediately on non-retryable 401 PoP security rejections;
+                // retry transient 401 route/session errors with exponential backoff and fresh PoP.
+                guard Self.shouldRetry(error: error), attempt < configuration.maxRequestRetries else {
+                    throw error
+                }
+                let baseDelay = configuration.reconnectPolicy.delay(
+                    forAttempt: attempt,
+                    randomUnit: jitterProvider()
+                )
+                let delay = Self.effectiveRetryDelay(baseDelay: baseDelay, error: error)
+                attempt += 1
+                try await sleep(delay)
+            }
+        }
+    }
+
+    private func executeSingleSealedExchange(
+        plaintext: Data,
+        transportMode: RelayTransportMode,
+        timestampMs: UInt64?,
+        nonce: Nonce?
+    ) async throws -> Data {
+        guard let activeSession = session else {
+            throw RelayClientConnectorError.notPaired
+        }
+        let wireRequest = try Envelope.sealRequest(
+            session: activeSession,
+            plaintext: plaintext,
+            timestampMs: timestampMs ?? nowMs(),
+            nonce: nonce ?? nonceProvider()
+        )
+        let (encodedBody, contentType) = try Self.encodeWireRequest(wireRequest, mode: transportMode)
+        let httpRequest = RelayHTTPRequest(
+            url: configuration.exchangeURL,
+            headers: configuration.authorizationHeaders(contentType: contentType),
+            body: encodedBody,
+            timeout: configuration.requestTimeout
+        )
+        let response = try await transport.send(httpRequest)
+        guard (200...299).contains(response.statusCode) else {
+            throw Self.mapHTTPStatusError(
+                statusCode: response.statusCode,
+                headers: response.headers,
+                body: response.body
+            )
+        }
+        let remoteReply = try Self.decodeRemoteReply(from: response.body)
+        do {
+            return try Envelope.openReply(
+                session: activeSession,
+                request: wireRequest,
+                reply: remoteReply
+            )
+        } catch {
+            throw RelayClientConnectorError.invalidReplyEnvelope
+        }
+    }
+
+    private func ensureOutboxCapacity() throws {
+        while outbox.count >= configuration.maxOutboxEntries {
+            guard let evictIndex = outboxOrder.firstIndex(where: { key in
+                if case .completed = outbox[key] {
+                    return true
+                }
+                return false
+            }) else {
+                throw RelayClientConnectorError.outboxFull(limit: configuration.maxOutboxEntries)
+            }
+            let evictedKey = outboxOrder.remove(at: evictIndex)
+            outbox.removeValue(forKey: evictedKey)
+        }
+    }
+
+    private func markOutboxCompleted(commandId: String, result: Data) {
+        guard outbox[commandId] != nil else { return }
+        outbox[commandId] = .completed(result)
+    }
+
+    private func removeOutboxEntry(commandId: String) {
+        outbox.removeValue(forKey: commandId)
+        outboxOrder.removeAll { $0 == commandId }
+    }
+
+    private static func encodeWireRequest(
+        _ request: RemoteRequest,
+        mode: RelayTransportMode
+    ) throws -> (body: Data, contentType: String) {
+        switch mode {
+        case .binary:
+            let frame = try RequestFrame(request: request)
+            return (FrameEncoder.encode(frame), "application/octet-stream")
+        case .json:
+            return (try JSONEncoder().encode(request), "application/json")
+        }
+    }
+
+    private static func decodeRemoteReply(from data: Data) throws -> RemoteReply {
+        if data.first == ReplyFrame.tag.rawValue {
+            do {
+                let frame = try FrameDecoder.decodeReplyFrame(from: data)
+                return frame.toRemoteReply()
+            } catch {
+                throw RelayClientConnectorError.invalidReplyEnvelope
+            }
+        }
+        do {
+            return try JSONDecoder().decode(RemoteReply.self, from: data)
+        } catch {
+            throw RelayClientConnectorError.invalidReplyEnvelope
+        }
+    }
+
+    private static func decryptStreamFrame(
+        _ frameData: Data,
+        threadId: String,
+        session: RemoteSession,
+        openingRequest: RemoteRequest
+    ) throws -> RelayStreamEvent {
+        let reply: RemoteReply
+        do {
+            reply = try JSONDecoder().decode(RemoteReply.self, from: frameData)
+        } catch {
+            throw RelayClientConnectorError.invalidStreamEvent("SSE frame is not a valid {iv,body} envelope.")
+        }
+        let plaintext: Data
+        do {
+            plaintext = try Envelope.openReply(
+                session: session,
+                request: openingRequest,
+                reply: reply
+            )
+        } catch {
+            throw RelayClientConnectorError.invalidReplyEnvelope
+        }
+        let envelope: StreamSequenceEnvelope
+        do {
+            envelope = try JSONDecoder().decode(StreamSequenceEnvelope.self, from: plaintext)
+        } catch {
+            throw RelayClientConnectorError.invalidStreamEvent("Decrypted SSE payload is missing integer seq.")
+        }
+        return RelayStreamEvent(threadId: threadId, seq: envelope.seq, payload: plaintext)
+    }
+
+    private static let popSecuritySignalCodes: [String] = [
+        "pop_nonce_expired",
+        "nonce_expired",
+        "nonce_replayed",
+        "invalid_signature",
+        "invalid_pop",
+        "pop_invalid",
+        "invalid_proof",
+        "proof_expired",
+        "clock_skew",
+    ]
+
+    private static let popSecuritySignalPhrases: [(phrase: String, code: String)] = [
+        ("invalid device signature", "invalid_signature"),
+        ("invalid proof", "invalid_proof"),
+        ("nonce expired", "nonce_expired"),
+        ("nonce replayed", "nonce_replayed"),
+    ]
+
+    /// Inspects HTTP 401 headers and body for non-retryable PoP security rejections.
+    /// Returns `nil` when the 401 appears to be a transient route/session failure safe to retry.
+    internal static func detectPoPSecurityRejection(
+        headers: [String: String],
+        body: Data
+    ) -> (code: String, detail: String?)? {
+        var normalizedHeaders: [String: String] = [:]
+        for (key, value) in headers {
+            normalizedHeaders[key.lowercased()] = value
+        }
+
+        let priorityHeaderKeys = [
+            "x-cobyte-error",
+            "x-cobyte-auth-error",
+            "x-error-code",
+            "www-authenticate",
+        ]
+        for key in priorityHeaderKeys {
+            if let value = normalizedHeaders[key],
+               let matchedCode = matchPoPSecuritySignal(in: value)
+            {
+                return (matchedCode, value.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        for (key, value) in normalizedHeaders where !priorityHeaderKeys.contains(key) {
+            if let matchedCode = matchPoPSecuritySignal(in: value) {
+                return (matchedCode, value.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+
+        if !body.isEmpty,
+           let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        {
+            if let errorObject = json["error"] as? [String: Any] {
+                if let rawCode = errorObject["code"] as? String {
+                    let normalized = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if let matched = matchPoPSecuritySignal(in: normalized) ?? (normalized.hasPrefix("pop_") ? normalized : nil) {
+                        let detail = (errorObject["message"] as? String)
+                            ?? (errorObject["detail"] as? String)
+                            ?? (json["message"] as? String)
+                        return (matched, detail?.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+                for key in ["message", "reason", "detail"] {
+                    if let text = errorObject[key] as? String,
+                       let matched = matchPoPSecuritySignal(in: text)
+                    {
+                        return (matched, text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+            }
+            if let rawCode = json["code"] as? String {
+                let normalized = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let matched = matchPoPSecuritySignal(in: normalized) ?? (normalized.hasPrefix("pop_") ? normalized : nil) {
+                    let detail = (json["message"] as? String)
+                        ?? (json["error"] as? String)
+                        ?? (json["detail"] as? String)
+                    return (matched, detail?.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            }
+            for key in ["error", "reason", "message", "detail"] {
+                if let text = json[key] as? String,
+                   let matched = matchPoPSecuritySignal(in: text)
+                {
+                    return (matched, text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            }
+        }
+
+        if let bodyText = String(data: body, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bodyText.isEmpty,
+           let matched = matchPoPSecuritySignal(in: bodyText)
+        {
+            return (matched, bodyText)
+        }
+
+        return nil
+    }
+
+    private static func matchPoPSecuritySignal(in text: String) -> String? {
+        let lowercased = text.lowercased()
+        for code in popSecuritySignalCodes where lowercased.contains(code) {
+            return code
+        }
+        for entry in popSecuritySignalPhrases where lowercased.contains(entry.phrase) {
+            return entry.code
+        }
+        return nil
+    }
+
+    internal static func mapHTTPStatusError(
+        statusCode: Int,
+        headers: [String: String],
+        body: Data
+    ) -> RelayClientConnectorError {
+        let bodyText = String(data: body, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch statusCode {
+        case 401:
+            if let rejection = detectPoPSecurityRejection(headers: headers, body: body) {
+                return .popSecurityRejection(code: rejection.code, detail: rejection.detail)
+            }
+            return .unauthorized
+        case 403:
+            return .forbidden
+        case 409:
+            return .conflict(bodyText?.isEmpty == false ? bodyText! : "Host confirmation required.")
+        case 429:
+            let retryAfter = headers["retry-after"].flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+            return .rateLimited(retryAfterSeconds: retryAfter)
+        default:
+            return .httpError(statusCode: statusCode, message: bodyText?.isEmpty == false ? bodyText : nil)
+        }
+    }
+
+    private static func shouldRetry(error: Swift.Error) -> Bool {
+        if let connectorError = error as? RelayClientConnectorError {
+            return connectorError.isRetryable
+        }
+        if let urlError = error as? URLError {
+            return urlError.code != .cancelled
+        }
+        return false
+    }
+
+    private static func effectiveRetryDelay(baseDelay: TimeInterval, error: Swift.Error) -> TimeInterval {
+        if case RelayClientConnectorError.rateLimited(let retryAfter?) = error, retryAfter > baseDelay {
+            return retryAfter
+        }
+        return baseDelay
+    }
+
+    /// Validates RFC 4122 UUIDv4 format matching `RemoteOrchestration.ts`.
+    internal static func isValidUUIDv4(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        guard bytes.count == 36 else { return false }
+        for (index, byte) in bytes.enumerated() {
+            switch index {
+            case 8, 13, 18, 23:
+                guard byte == 0x2D else { return false }
+            case 14:
+                guard byte == 0x34 else { return false }
+            case 19:
+                let isVariant = byte == 0x38 || byte == 0x39
+                    || byte == 0x61 || byte == 0x62
+                    || byte == 0x41 || byte == 0x42
+                guard isVariant else { return false }
+            default:
+                let isHex = (byte >= 0x30 && byte <= 0x39)
+                    || (byte >= 0x61 && byte <= 0x66)
+                    || (byte >= 0x41 && byte <= 0x46)
+                guard isHex else { return false }
+            }
+        }
+        return true
+    }
+}

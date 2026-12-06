@@ -13,9 +13,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "CoByteCore"),
-        .target(name: "CoByteUI"),
+        .target(name: "CoByteUI", dependencies: ["CoByteCore"]),
         .target(name: "CoBytePluginUI"),
-        .executableTarget(name: "CoByteApp", dependencies: ["CoByteUI"]),
+        .executableTarget(name: "CoByteApp", dependencies: ["CoByteCore", "CoByteUI"]),
         .testTarget(name: "CoByteCoreTests", dependencies: ["CoByteCore"]),
     ]
 )

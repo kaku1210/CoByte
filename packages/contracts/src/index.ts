@@ -87,3 +87,6 @@ export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 export * from "./plugins.ts";
+export * from "./remoteSession.ts";
+export * from "./remotePush.ts";
+export * from "./lanDirect.ts";

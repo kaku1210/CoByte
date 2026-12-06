@@ -26,4 +26,89 @@ final class KeyDerivationTests: XCTestCase {
         XCTAssertEqual(key.bitCount, 256)
         XCTAssertEqual(key.withUnsafeBytes { Data($0) }, expected)
     }
+
+    func testTrack0GoldenPairDerivationAndSAS() throws {
+        let hostPrivate = try P256.KeyAgreement.PrivateKey(rawRepresentation: GoldenVector.hostPrivateScalar)
+        let clientPrivate = try P256.KeyAgreement.PrivateKey(rawRepresentation: GoldenVector.clientPrivateScalar)
+        let identityPrivate = try P256.Signing.PrivateKey(rawRepresentation: GoldenVector.identityPrivateScalar)
+
+        XCTAssertEqual(KeyDerivation.spkiBase64URL(for: hostPrivate.publicKey), GoldenVector.hostKey)
+        XCTAssertEqual(KeyDerivation.spkiBase64URL(for: clientPrivate.publicKey), GoldenVector.clientKey)
+        XCTAssertEqual(KeyDerivation.spkiBase64URL(for: identityPrivate.publicKey), GoldenVector.deviceKey)
+
+        let secret = try KeyDerivation.sharedSecret(
+            privateKey: clientPrivate,
+            remoteSPKIBase64URL: GoldenVector.hostKey
+        )
+        let secretBytes = secret.withUnsafeBytes { Data($0) }
+        XCTAssertEqual(GoldenVector.dataToHex(secretBytes), GoldenVector.sharedSecretHex)
+
+        let transcript = KeyDerivation.pairTranscript(
+            hostKey: GoldenVector.hostKey,
+            signingKey: GoldenVector.signingKey,
+            clientKey: GoldenVector.clientKey,
+            deviceKey: GoldenVector.deviceKey,
+            deviceId: GoldenVector.deviceId
+        )
+        let transcriptDigest = Data(SHA256.hash(data: transcript))
+        XCTAssertEqual(GoldenVector.dataToHex(transcriptDigest), GoldenVector.transcriptDigestHex)
+
+        let salt = KeyDerivation.pairSalt(inviteCode: GoldenVector.inviteCode, transcript: transcript)
+        XCTAssertEqual(GoldenVector.dataToHex(salt), GoldenVector.saltHex)
+
+        let requestKey = KeyDerivation.deriveRequestKey(from: secret, salt: salt)
+        let replyKey = KeyDerivation.deriveReplyKey(from: secret, salt: salt)
+        let sasBytes = KeyDerivation.deriveSASBytes(from: secret, salt: salt)
+        let sas = KeyDerivation.deriveSAS(from: secret, salt: salt)
+
+        XCTAssertEqual(requestKey.bitCount, 256)
+        XCTAssertEqual(replyKey.bitCount, 256)
+        XCTAssertEqual(sasBytes.count, 4)
+        XCTAssertEqual(GoldenVector.dataToHex(requestKey.withUnsafeBytes { Data($0) }), GoldenVector.toHostHex)
+        XCTAssertEqual(GoldenVector.dataToHex(replyKey.withUnsafeBytes { Data($0) }), GoldenVector.toClientHex)
+        XCTAssertEqual(GoldenVector.dataToHex(sasBytes), GoldenVector.sasBitsHex)
+        XCTAssertEqual(sas, GoldenVector.sas)
+
+        let pairResult = try KeyDerivation.beginPair(
+            invite: GoldenVector.invite,
+            deviceId: try XCTUnwrap(DeviceUUID(rawValue: GoldenVector.deviceId)),
+            exchangeKey: clientPrivate,
+            identityKey: identityPrivate,
+            proofNonce: try XCTUnwrap(Nonce(rawValue: GoldenVector.pairProofIv))
+        )
+        XCTAssertEqual(pairResult.sas, GoldenVector.sas)
+        XCTAssertEqual(pairResult.hello.clientKey, GoldenVector.clientKey)
+        XCTAssertEqual(pairResult.hello.deviceKey, GoldenVector.deviceKey)
+        XCTAssertEqual(pairResult.hello.deviceId, GoldenVector.deviceId)
+        XCTAssertEqual(pairResult.hello.proof, GoldenVector.pairProof)
+
+        let hostDerived = try KeyDerivation.derivePairKeys(
+            invite: GoldenVector.invite,
+            clientKey: pairResult.hello.clientKey,
+            deviceKey: pairResult.hello.deviceKey,
+            deviceId: pairResult.hello.deviceId,
+            localPrivateKey: hostPrivate,
+            remotePublicKeySPKI: pairResult.hello.clientKey
+        )
+        XCTAssertEqual(hostDerived.sas, GoldenVector.sas)
+        XCTAssertNoThrow(
+            try KeyDerivation.verifyPairProof(
+                pairResult.hello.proof,
+                using: hostDerived.requestKey,
+                transcript: hostDerived.transcript
+            )
+        )
+        XCTAssertThrowsError(
+            try KeyDerivation.verifyPairProof(
+                "AAAA",
+                using: hostDerived.requestKey,
+                transcript: hostDerived.transcript
+            )
+        )
+    }
+
+    func testFormatSASZeroPadsShortValues() {
+        XCTAssertEqual(KeyDerivation.formatSAS(from: Data([0x00, 0x00, 0x00, 0x07])), "000007")
+        XCTAssertEqual(KeyDerivation.formatSAS(from: Data([0x00, 0x00, 0x00, 0x00])), "000000")
+    }
 }
