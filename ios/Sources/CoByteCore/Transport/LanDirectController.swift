@@ -1,0 +1,350 @@
+import CryptoKit
+import Foundation
+
+/// Address family reported in LAN direct candidate offers (`plugins/plugin-remote-gateway/src/lan.ts`).
+public enum LanAddressFamily: String, Codable, Equatable, Hashable, Sendable {
+    case ipv4
+    case ipv6
+}
+
+/// Transport URL scheme for LAN direct candidate endpoints.
+public enum LanScheme: String, Codable, Equatable, Hashable, Sendable {
+    case https
+    case http
+}
+
+/// Single sanitized private LAN endpoint offered by the PC host during the bounded 60s window.
+public struct LanCandidateEndpoint: Codable, Equatable, Hashable, Sendable {
+    public let hostId: String
+    public let family: LanAddressFamily
+    public let address: String
+    public let port: Int
+    public let scheme: LanScheme
+    public let fingerprint: String
+    public let nonce: String
+    public let expiresAt: UInt64
+
+    public init(
+        hostId: String,
+        family: LanAddressFamily,
+        address: String,
+        port: Int,
+        scheme: LanScheme,
+        fingerprint: String,
+        nonce: String,
+        expiresAt: UInt64
+    ) {
+        self.hostId = hostId
+        self.family = family
+        self.address = address
+        self.port = port
+        self.scheme = scheme
+        self.fingerprint = fingerprint
+        self.nonce = nonce
+        self.expiresAt = expiresAt
+    }
+}
+
+/// Bounded 60-second LAN candidate offer returned by `lan.candidates`.
+public struct LanCandidateExchangePayload: Codable, Equatable, Sendable {
+    public let enabled: Bool
+    public let hostId: String
+    public let windowSeconds: Int
+    public let issuedAt: UInt64
+    public let expiresAt: UInt64
+    public let nonce: String
+    public let fingerprint: String
+    public let candidates: [LanCandidateEndpoint]
+
+    public init(
+        enabled: Bool,
+        hostId: String,
+        windowSeconds: Int = LanDirectController.exchangeWindowSeconds,
+        issuedAt: UInt64,
+        expiresAt: UInt64,
+        nonce: String,
+        fingerprint: String,
+        candidates: [LanCandidateEndpoint]
+    ) {
+        self.enabled = enabled
+        self.hostId = hostId
+        self.windowSeconds = windowSeconds
+        self.issuedAt = issuedAt
+        self.expiresAt = expiresAt
+        self.nonce = nonce
+        self.fingerprint = fingerprint
+        self.candidates = candidates
+    }
+}
+
+/// Authenticated E2EE reply returned by `lan.probe` on a LAN candidate endpoint.
+public struct LanProbeReply: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let hostId: String
+    public let fingerprint: String
+    public let nonce: String
+    public let echoedAt: UInt64
+
+    public init(
+        ok: Bool,
+        hostId: String,
+        fingerprint: String,
+        nonce: String,
+        echoedAt: UInt64
+    ) {
+        self.ok = ok
+        self.hostId = hostId
+        self.fingerprint = fingerprint
+        self.nonce = nonce
+        self.echoedAt = echoedAt
+    }
+}
+
+/// Active transport route chosen by `LanDirectController`.
+public enum TransportRouteMode: Equatable, Sendable {
+    case relay
+    case lanDirect(origin: URL, hostId: String)
+}
+
+/// Manages bounded 60s LAN direct candidate validation, SHA-256 fingerprint pinning,
+/// max-3 probe attempts, automatic <=5s fallback to Relay, and immediate cleanup on disable.
+public actor LanDirectController {
+    public static let exchangeWindowSeconds: Int = 60
+    public static let exchangeWindowMs: UInt64 = 60_000
+    public static let maxProbeRetries: Int = 3
+    public static let fallbackBudgetMs: UInt64 = 5_000
+
+    public typealias ProbeHandler = @Sendable (
+        _ candidate: LanCandidateEndpoint,
+        _ origin: URL
+    ) async throws -> LanProbeReply
+
+    private let probeHandler: ProbeHandler
+    private var enabled: Bool = false
+    private var route: TransportRouteMode = .relay
+    private var cachedOffer: LanCandidateExchangePayload?
+    private var probeAttemptCount: Int = 0
+    private var fallbackReason: String?
+
+    public init(probeHandler: @escaping ProbeHandler) {
+        self.probeHandler = probeHandler
+    }
+
+    public func isEnabled() -> Bool {
+        enabled
+    }
+
+    public func activeRoute() -> TransportRouteMode {
+        route
+    }
+
+    public func activeOffer() -> LanCandidateExchangePayload? {
+        cachedOffer
+    }
+
+    public func lastProbeAttemptCount() -> Int {
+        probeAttemptCount
+    }
+
+    public func lastFallbackReason() -> String? {
+        fallbackReason
+    }
+
+    /// Toggles LAN direct support; disabling immediately tears down any active LAN route and clears cached offers.
+    public func setEnabled(_ isEnabled: Bool) {
+        enabled = isEnabled
+        if !isEnabled {
+            route = .relay
+            cachedOffer = nil
+            probeAttemptCount = 0
+            fallbackReason = "lan_direct_disabled"
+        }
+    }
+
+    /// Computes `sha256:<base64url(SHA256(UTF8(signingKey)))>`, matching `deriveHostKeyFingerprint` in `lan.ts`.
+    public static func deriveHostKeyFingerprint(signingKeyBase64URL: String) -> String {
+        let digest = Data(SHA256.hash(data: Data(signingKeyBase64URL.utf8)))
+        return "sha256:\(digest.base64URLEncodedString())"
+    }
+
+    /// Accepts strictly RFC1918 IPv4, IPv4 loopback, IPv6 ULA (`fc00::/7`), `::1`, or `localhost`.
+    /// Blocks public internet IPs and link-local / cloud metadata addresses (`169.254.169.254`, `fe80::/10`).
+    public static func isPrivateLanAddress(_ raw: String) -> Bool {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        guard !host.isEmpty else { return false }
+        if host == "localhost" || host == "::1" {
+            return true
+        }
+        let v4Candidate = host.hasPrefix("::ffff:") ? String(host.dropFirst(7)) : host
+        let octets = v4Candidate.split(separator: ".", omittingEmptySubsequences: false)
+        if octets.count == 4, let parsed = parseIPv4Octets(octets) {
+            let a = parsed[0]
+            let b = parsed[1]
+            if a == 127 || a == 10 { return true }
+            if a == 172 && b >= 16 && b <= 31 { return true }
+            if a == 192 && b == 168 { return true }
+            return false
+        }
+        if host.contains(":"), isValidIPv6Syntax(host) {
+            return host.hasPrefix("fc") || host.hasPrefix("fd")
+        }
+        return false
+    }
+
+    /// Builds a validated private LAN origin URL (`<scheme>://<host>:<port>`) or returns `nil` if rejected.
+    public static func candidateOriginURL(_ candidate: LanCandidateEndpoint) -> URL? {
+        guard candidate.port >= 1 && candidate.port <= 65_535 else {
+            return nil
+        }
+        var bare = candidate.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if bare.hasPrefix("[") && bare.hasSuffix("]") {
+            bare = String(bare.dropFirst().dropLast())
+        }
+        guard isPrivateLanAddress(bare) else {
+            return nil
+        }
+        let hostPart = bare.contains(":") ? "[\(bare)]" : bare
+        return URL(string: "\(candidate.scheme.rawValue)://\(hostPart):\(candidate.port)")
+    }
+
+    /// Validates a bounded 60s LAN candidate offer, pins the host signing-key SHA-256 fingerprint,
+    /// probes at most `maxProbeRetries` (3) endpoints, and falls back cleanly to Relay on any failure.
+    public func acceptOffer(
+        _ offer: LanCandidateExchangePayload,
+        expectedSigningKey: String,
+        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)
+    ) async -> TransportRouteMode {
+        probeAttemptCount = 0
+        guard enabled else {
+            return fallbackToRelay(reason: "lan_direct_disabled")
+        }
+        guard offer.enabled else {
+            return fallbackToRelay(reason: "offer_disabled")
+        }
+        guard offer.expiresAt > nowMs else {
+            return fallbackToRelay(reason: "offer_expired")
+        }
+        guard offer.expiresAt <= offer.issuedAt &+ Self.exchangeWindowMs else {
+            return fallbackToRelay(reason: "offer_window_exceeded")
+        }
+
+        let expectedFingerprint = Self.deriveHostKeyFingerprint(signingKeyBase64URL: expectedSigningKey)
+        guard offer.fingerprint == expectedFingerprint else {
+            return fallbackToRelay(reason: "fingerprint_mismatch")
+        }
+
+        let validCandidates = offer.candidates.filter { candidate in
+            candidate.hostId == offer.hostId
+                && candidate.fingerprint == expectedFingerprint
+                && candidate.nonce == offer.nonce
+                && candidate.expiresAt > nowMs
+                && Self.candidateOriginURL(candidate) != nil
+        }
+        guard !validCandidates.isEmpty else {
+            return fallbackToRelay(reason: "no_valid_private_candidates")
+        }
+
+        cachedOffer = offer
+        for candidate in validCandidates.prefix(Self.maxProbeRetries) {
+            guard enabled else {
+                return fallbackToRelay(reason: "lan_direct_disabled")
+            }
+            guard let origin = Self.candidateOriginURL(candidate) else {
+                continue
+            }
+            probeAttemptCount += 1
+            do {
+                let reply = try await probeHandler(candidate, origin)
+                guard enabled else {
+                    return fallbackToRelay(reason: "lan_direct_disabled")
+                }
+                if reply.ok
+                    && reply.hostId == offer.hostId
+                    && reply.fingerprint == expectedFingerprint
+                    && reply.nonce == offer.nonce
+                {
+                    route = .lanDirect(origin: origin, hostId: offer.hostId)
+                    fallbackReason = nil
+                    return route
+                }
+            } catch {
+                // Probe failure falls through to next candidate or Relay fallback.
+            }
+        }
+
+        return fallbackToRelay(reason: "probe_failed")
+    }
+
+    /// Immediately switches transport routing back to Relay without resetting Outbox or `afterSequence`.
+    @discardableResult
+    public func fallbackToRelay(reason: String) -> TransportRouteMode {
+        route = .relay
+        cachedOffer = nil
+        fallbackReason = reason
+        return .relay
+    }
+
+    /// Resolves the active `/exchange` endpoint URL (direct LAN origin or Relay URL).
+    public func effectiveExchangeURL(relayExchangeURL: URL) -> URL {
+        switch route {
+        case .relay:
+            return relayExchangeURL
+        case .lanDirect(let origin, _):
+            return origin
+                .appendingPathComponent("api")
+                .appendingPathComponent("remote")
+                .appendingPathComponent("exchange")
+        }
+    }
+
+    private static func parseIPv4Octets(_ octets: [Substring]) -> [Int]? {
+        var result: [Int] = []
+        result.reserveCapacity(4)
+        for part in octets {
+            guard !part.isEmpty, part.count <= 3, let value = Int(part), value >= 0, value <= 255 else {
+                return nil
+            }
+            result.append(value)
+        }
+        return result
+    }
+
+    private static func isValidIPv6Syntax(_ value: String) -> Bool {
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            let valid = (v >= 0x30 && v <= 0x39)
+                || (v >= 0x61 && v <= 0x66)
+                || v == 0x3A
+            if !valid {
+                return false
+            }
+        }
+        return value.count >= 3 && value.count <= 45
+    }
+}
+
+public extension RelayClientConnector {
+    /// Requests a bounded 60-second LAN direct candidate offer over the E2EE channel (`lan.candidates`).
+    func fetchLanCandidates() async throws -> LanCandidateExchangePayload {
+        try await sendRequest(
+            op: "lan.candidates",
+            params: [:],
+            as: LanCandidateExchangePayload.self
+        )
+    }
+
+    /// Sends an authenticated E2EE `lan.probe` verification request against an offered nonce and fingerprint.
+    func probeLanCandidate(nonce: String, fingerprint: String) async throws -> LanProbeReply {
+        try await sendRequest(
+            op: "lan.probe",
+            params: [
+                "nonce": .string(nonce),
+                "fingerprint": .string(fingerprint),
+            ],
+            as: LanProbeReply.self
+        )
+    }
+}
