@@ -9693,10 +9693,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       );
                     if (!holdStillCurrent()) return;
                     if (hasSilentActivity) {
-                      const wakeCheckAt = yield* Clock.currentTimeMillis;
-                      holdQuietSince = wakeCheckAt;
-                      lastReconcileAt = wakeCheckAt;
-                      stalledSince = wakeCheckAt;
+                      const extendedAt = yield* Clock.currentTimeMillis;
+                      holdQuietSince = extendedAt;
+                      lastReconcileAt = now;
+                      stalledSince = stalledSince ?? now;
                       continue;
                     }
                   }
@@ -9719,7 +9719,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       if (nativeActive) {
                         const extendedAt = yield* Clock.currentTimeMillis;
                         holdQuietSince = extendedAt;
-                        lastReconcileAt = extendedAt;
+                        lastReconcileAt = now;
                         continue;
                       }
                     }

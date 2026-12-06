@@ -1503,6 +1503,12 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const settledWithBackgroundWork = yield* Queue.unbounded<void>();
   const activeCommandChecks = yield* Queue.unbounded<boolean>();
   const silentProgressChecks = yield* Queue.unbounded<boolean>();
+  const reconcileCommandChecks = yield* Queue.unbounded<
+    ReadonlyArray<{
+      readonly toolCallId: string;
+      readonly status: "completed" | "failed";
+    }>
+  >();
   const instanceId = ProviderInstanceId.make("antigravity-wake-test");
   const threadId = ThreadId.make("thread-antigravity-wake");
   const selfInvocation = yield* resolveSelfInvocation();
@@ -1636,6 +1642,17 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                         Effect.tap((active) => Queue.offer(activeCommandChecks, active)),
                       ),
                   }),
+              ...(baseHold.reconcileFinishedCommands === undefined
+                ? {}
+                : {
+                    reconcileFinishedCommands: (input: {
+                      readonly sessionId: string;
+                      readonly toolCallIds: ReadonlyArray<string>;
+                    }) =>
+                      baseHold.reconcileFinishedCommands!(input).pipe(
+                        Effect.tap((finished) => Queue.offer(reconcileCommandChecks, finished)),
+                      ),
+                  }),
               ...(baseHold.watchSilentProgress === undefined
                 ? {}
                 : {
@@ -1755,6 +1772,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     scheduledFinalizes,
     activeCommandChecks,
     silentProgressChecks,
+    reconcileCommandChecks,
     send,
     startTurn,
     events,
@@ -2582,6 +2600,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           offers,
           activeCommandChecks,
           silentProgressChecks,
+          reconcileCommandChecks,
           send,
           startTurn,
           events,
@@ -2600,13 +2619,20 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
 
         // Command stays silently RUNNING in native DB across the 5-minute hold boundary up to 8m.
         yield* TestClock.adjust("4 minutes");
+        assert.isFalse(yield* Queue.take(silentProgressChecks));
+        assert.deepEqual(yield* Queue.take(reconcileCommandChecks), []);
         yield* TestClock.adjust("55 seconds");
+        assert.isFalse(yield* Queue.take(silentProgressChecks));
+        assert.deepEqual(yield* Queue.take(reconcileCommandChecks), []);
         yield* TestClock.adjust("5 seconds");
+        assert.isFalse(yield* Queue.take(silentProgressChecks));
         assert.isTrue(
           yield* Queue.take(activeCommandChecks),
           "expiry check must see the command still RUNNING in native DB",
         );
         yield* TestClock.adjust("3 minutes");
+        assert.isFalse(yield* Queue.take(silentProgressChecks));
+        assert.deepEqual(yield* Queue.take(reconcileCommandChecks), []);
         const intermediate = yield* Queue.clear(events);
         assert.isFalse(
           intermediate.some((event) => event.type === "turn.terminal"),
@@ -2615,7 +2641,6 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         assert.lengthOf(prompts, 1);
 
         // At minute 8, the long command finishes and agy wakes silently on the detached stream.
-        yield* Queue.clear(silentProgressChecks);
         writeSteps((db) => {
           db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(3, 1);
           const insert = db.prepare(
@@ -2626,9 +2651,8 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         });
 
         yield* TestClock.adjust("5 seconds");
-        while (!(yield* Queue.take(silentProgressChecks))) {
-          // Wait until the post-completion silent-progress check resolves.
-        }
+        assert.isTrue(yield* Queue.take(silentProgressChecks));
+        yield* Queue.take(reconcileCommandChecks);
         yield* TestClock.adjust("2 seconds");
         yield* steered;
         assert.lengthOf(prompts, 2);
@@ -2709,6 +2733,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           releaseSteer,
           usage,
           silentProgressChecks,
+          reconcileCommandChecks,
           send,
           startTurn,
           until,
@@ -2726,8 +2751,11 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
 
         // Advance right up to 4m55s while still RUNNING, then complete right before 5m00s.
         yield* TestClock.adjust("4 minutes");
+        assert.isFalse(yield* Queue.take(silentProgressChecks));
+        assert.deepEqual(yield* Queue.take(reconcileCommandChecks), []);
         yield* TestClock.adjust("55 seconds");
-        yield* Queue.clear(silentProgressChecks);
+        assert.isFalse(yield* Queue.take(silentProgressChecks));
+        assert.deepEqual(yield* Queue.take(reconcileCommandChecks), []);
         writeSteps((db) => {
           db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(3, 1);
           const insert = db.prepare(
@@ -2739,9 +2767,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
 
         // Crossing 5m00s must detect the silent activity and enter the 2s wake grace, not expire.
         yield* TestClock.adjust("5 seconds");
-        while (!(yield* Queue.take(silentProgressChecks))) {
-          // Wait until the 5m00s boundary check observes silent activity.
-        }
+        assert.isTrue(yield* Queue.take(silentProgressChecks));
         yield* TestClock.adjust("2 seconds");
         yield* steered;
         assert.lengthOf(prompts, 2);
