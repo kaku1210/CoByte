@@ -254,8 +254,11 @@ function codexAccountEmail(account: CodexSchema.V2GetAccountResponse["account"])
   return account.email;
 }
 
-export function codexDefaultReasoningEffortOverride(model: string): "medium" | undefined {
-  return codexModelFamily(model) === "gpt-6-astra" ? "medium" : undefined;
+export function codexDefaultReasoningEffortOverride(model: string): "medium" | "high" | undefined {
+  const family = codexModelFamily(model);
+  if (family === "gpt-6-astra") return "medium";
+  if (family === "gpt-6.2-sol") return "high";
+  return undefined;
 }
 
 export function mapCodexModelCapabilities(

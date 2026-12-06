@@ -14,6 +14,7 @@ import * as HostProcess from "@cobyte/shared/HostProcess";
 import {
   applyPreferredCodexDefaultModel,
   codexCustomEndpoint,
+  codexDefaultReasoningEffortOverride,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
@@ -273,6 +274,40 @@ it("uses standard routing when the catalog has no default service tier", () => {
       currentValue: "default",
     },
   ]);
+});
+
+it("overrides default reasoning effort to high for gpt-6.2-sol without changing other models", () => {
+  assert.strictEqual(codexDefaultReasoningEffortOverride("gpt-6.2-sol"), "high");
+  assert.strictEqual(codexDefaultReasoningEffortOverride("openai.gpt-6.2-sol"), "high");
+  assert.strictEqual(codexDefaultReasoningEffortOverride("gpt-6-astra"), "medium");
+  assert.strictEqual(codexDefaultReasoningEffortOverride("gpt-6-luna"), undefined);
+
+  const capabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "low",
+    defaultServiceTier: "default",
+    description: "GPT-6.2 Sol",
+    displayName: "GPT-6.2 Sol",
+    hidden: false,
+    id: "gpt-6.2-sol",
+    isDefault: false,
+    model: "gpt-6.2-sol",
+    serviceTiers: [],
+    supportedReasoningEfforts: [
+      { description: "Low", reasoningEffort: "low" },
+      { description: "Medium", reasoningEffort: "medium" },
+      { description: "High", reasoningEffort: "high" },
+    ],
+  });
+  const reasoning = capabilities.optionDescriptors?.find(
+    (descriptor) => descriptor.id === "reasoningEffort",
+  );
+  assert.isDefined(reasoning);
+  assert.strictEqual(reasoning.type, "select");
+  if (reasoning.type === "select") {
+    assert.strictEqual(reasoning.currentValue, "high");
+    assert.strictEqual(reasoning.options.find((option) => option.isDefault)?.id, "high");
+  }
 });
 
 it("marks the most preferred available model as default", () => {

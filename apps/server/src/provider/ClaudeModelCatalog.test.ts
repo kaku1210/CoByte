@@ -169,6 +169,10 @@ describe("Claude model catalog", () => {
       ),
       "claude-fable-5-2",
     );
+    assert.strictEqual(
+      resolveClaudeCatalogEffort(BUNDLED_CLAUDE_MODEL_CATALOG, "claude-fable-5-2", undefined),
+      "high",
+    );
   });
 
   it("resolves aliases and declarative adapter mappings", () => {
