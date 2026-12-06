@@ -1101,6 +1101,177 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
   );
 
   it.effect(
+    "fires the 2-op PAYG stop advisory on newly created auto threads omitting activeRoute and tracks directExecutionOps",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const instanceId = ProviderInstanceId.make("codex");
+      const { modelSelection, layer } = makeCoordinatorTestLayer("advisory-payg-undefined-route", {
+        supportsNativeCoordinatorInstructions: true,
+        capturedTurns,
+        providers: sampleProviders(instanceId),
+        serverSettings: {
+          coordinatorModelProfiles: {
+            "codex:model-alpha": {
+              providerInstanceId: instanceId,
+              model: "model-alpha",
+              tierClass: "premium",
+              allowedRoles: ["plan", "execute"],
+              reviewOnly: false,
+              billingMode: "pay_as_you_go",
+            },
+          },
+        },
+      });
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("thread:advisory-payg-undefined-route");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-advisory-payg"),
+          threadId,
+          projectId: ProjectId.make("proj:advisory-payg"),
+          title: "PAYG auto undefined activeRoute",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          // Deliberately omit activeRoute to match newly created web/MCP auto threads.
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+          },
+          branch: "main",
+          worktreePath: NodeOS.tmpdir(),
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const dispatchTurn = (step: number) =>
+          Effect.gen(function* () {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`cmd:payg-step:${step}`),
+              threadId,
+              messageId: MessageId.make(`msg:payg-step:${step}`),
+              text: `PAYG step ${step}`,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* drainWorker;
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            const run = projection.runs.at(-1)!;
+            const captured = capturedTurns.find((turn) => turn.runId === run.id)!;
+            return { projection, run, captured };
+          });
+
+        const turn1 = yield* dispatchTurn(0);
+        assert.isFalse(turn1.captured.coordinatorInstructions?.includes("- Advisory"));
+        const now = yield* DateTime.now;
+        const turn1Id = ProviderTurnId.make("turn:payg-step:0");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:payg-read:0"),
+              type: "turn-item.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:payg-read:0"),
+                threadId,
+                runId: turn1.run.id,
+                nodeId: turn1.captured.rootNodeId,
+                providerThreadId: turn1.captured.providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Read file",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "dynamic_tool",
+                toolName: "Read",
+                input: {},
+              },
+            },
+            {
+              id: EventId.make("event:payg-cmd:0"),
+              type: "turn-item.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:payg-cmd:0"),
+                threadId,
+                runId: turn1.run.id,
+                nodeId: turn1.captured.rootNodeId,
+                providerThreadId: turn1.captured.providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: "Run tests",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "command_execution",
+                input: "vp test run",
+              },
+            },
+            {
+              id: EventId.make("event:payg-turn:0"),
+              type: "provider-turn.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: {
+                id: turn1Id,
+                providerThreadId: turn1.captured.providerThread.id,
+                nodeId: turn1.captured.rootNodeId,
+                runAttemptId: turn1.captured.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+                tokenUsage: {
+                  usedTokens: 2_000,
+                  outputTokens: 2_000,
+                  updatedAt: DateTime.formatIso(now),
+                },
+              },
+            },
+            {
+              id: EventId.make("event:payg-run:0"),
+              type: "run.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: { ...turn1.run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+
+        // Turn 2: 1 recon read + 1 direct command op >= 2 PAYG threshold -> STOP advisory fires even with undefined activeRoute.
+        const turn2 = yield* dispatchTurn(1);
+        assert.include(
+          turn2.captured.coordinatorInstructions ?? "",
+          "STOP continuing in direct mode (1 recon reads, 1 direct shell/edit ops, 2k output tokens)",
+        );
+        assert.equal(turn2.projection.thread.coordinatorMode?.advisoryState?.reconReads, 1);
+        assert.equal(turn2.projection.thread.coordinatorMode?.advisoryState?.directExecutionOps, 1);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
     "injects dynamic inline coordinator instructions on L0 and opt-in L1 turns, stops when disabled, skips slash commands, and keeps default L1 subtasks direct",
     () => {
       const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];

@@ -7,6 +7,85 @@ function finiteNonNegativeInteger(value: unknown): number | undefined {
     : undefined;
 }
 
+export interface ClaudeInputTokenBreakdownOptions {
+  /** Session already confirmed OpenAI-style inclusive `input_tokens` (containing `cache_read`). */
+  readonly forceInclusiveCacheRead?: boolean | undefined;
+  /** Previous measured prompt input tokens in the same session to detect 2x double-count spikes. */
+  readonly previousInputTokens?: number | undefined;
+}
+
+export interface ClaudeInputTokenBreakdown {
+  readonly totalInputTokens: number;
+  readonly uncachedInputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly inclusiveCacheReadDetected: boolean;
+  readonly exclusiveCacheSemanticsObserved: boolean;
+}
+
+/**
+ * Normalizes Claude-shaped usage fields against relays that map OpenAI's inclusive `prompt_tokens`
+ * directly into Anthropic's `input_tokens` without subtracting `cache_read_input_tokens`.
+ */
+export function resolveClaudeInputTokenBreakdown(
+  input: {
+    readonly inputTokens: number;
+    readonly cacheReadInputTokens: number;
+    readonly cacheCreationInputTokens: number;
+  },
+  options?: ClaudeInputTokenBreakdownOptions,
+): ClaudeInputTokenBreakdown {
+  const rawInput = Math.max(0, Math.round(input.inputTokens));
+  const cacheRead = Math.max(0, Math.round(input.cacheReadInputTokens));
+  const cacheCreation = Math.max(0, Math.round(input.cacheCreationInputTokens));
+
+  const exclusiveCacheSemanticsObserved = cacheCreation > 0 || cacheRead > rawInput;
+  if (exclusiveCacheSemanticsObserved) {
+    return {
+      totalInputTokens: rawInput + cacheRead + cacheCreation,
+      uncachedInputTokens: rawInput,
+      cachedInputTokens: cacheRead,
+      cacheCreationTokens: cacheCreation,
+      inclusiveCacheReadDetected: false,
+      exclusiveCacheSemanticsObserved: true,
+    };
+  }
+
+  const nearFullOverlap =
+    cacheRead >= 1_000 && rawInput - cacheRead <= Math.max(256, Math.round(cacheRead * 0.05));
+  const previous = options?.previousInputTokens;
+  const anomalousDoubleJump =
+    previous !== undefined &&
+    previous >= 1_000 &&
+    cacheRead >= 1_000 &&
+    rawInput >= previous &&
+    rawInput + cacheRead >= Math.round(previous * 1.65) &&
+    rawInput <= Math.round(previous * 1.45);
+  const inclusiveCacheReadDetected = nearFullOverlap || anomalousDoubleJump;
+  const isInclusive =
+    inclusiveCacheReadDetected || (options?.forceInclusiveCacheRead === true && cacheRead > 0);
+
+  if (isInclusive) {
+    return {
+      totalInputTokens: rawInput,
+      uncachedInputTokens: rawInput - cacheRead,
+      cachedInputTokens: cacheRead,
+      cacheCreationTokens: 0,
+      inclusiveCacheReadDetected,
+      exclusiveCacheSemanticsObserved: false,
+    };
+  }
+
+  return {
+    totalInputTokens: rawInput + cacheRead,
+    uncachedInputTokens: rawInput,
+    cachedInputTokens: cacheRead,
+    cacheCreationTokens: 0,
+    inclusiveCacheReadDetected: false,
+    exclusiveCacheSemanticsObserved: false,
+  };
+}
+
 const BILLED_USAGE_FIELDS = [
   "input_tokens",
   "cache_read_input_tokens",
@@ -61,7 +140,10 @@ export interface ClaudeLedgerUsage {
 }
 
 /** Unknown when absent or empty: a process that did model work never reports an empty ledger. */
-export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | undefined {
+export function claudeModelLedger(
+  modelUsage: unknown,
+  options?: { readonly inputIncludesCacheRead?: boolean | undefined },
+): ClaudeModelLedger | undefined {
   if (typeof modelUsage !== "object" || modelUsage === null) return undefined;
   if (Object.keys(modelUsage).length === 0) return undefined;
   const ledger = new Map<string, { readonly input: number; readonly output: number }>();
@@ -72,7 +154,15 @@ export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | unde
     if (input === undefined || output === undefined) return undefined;
     const cacheRead = finiteNonNegativeInteger(fields.cacheReadInputTokens) ?? 0;
     const cacheWrite = finiteNonNegativeInteger(fields.cacheCreationInputTokens) ?? 0;
-    ledger.set(model, { input: input + cacheRead + cacheWrite, output });
+    const breakdown = resolveClaudeInputTokenBreakdown(
+      {
+        inputTokens: input,
+        cacheReadInputTokens: cacheRead,
+        cacheCreationInputTokens: cacheWrite,
+      },
+      { forceInclusiveCacheRead: options?.inputIncludesCacheRead },
+    );
+    ledger.set(model, { input: breakdown.totalInputTokens, output });
   }
   return ledger;
 }
@@ -129,6 +219,8 @@ export interface ClaudeTurnObservations {
   readonly rootModels?: ReadonlySet<string>;
   // Ledger growth across every result this turn consumed, including steered segments.
   readonly ledger?: ClaudeLedgerUsage | undefined;
+  // Session confirmed OpenAI-style inclusive input_tokens (already containing cache_read_input_tokens).
+  readonly inputIncludesCacheRead?: boolean | undefined;
 }
 
 export function normalizeClaudeTurnTokenUsage(
@@ -167,7 +259,14 @@ export function normalizeClaudeTurnTokenUsage(
     uncachedInputTokens !== undefined &&
     cachedInputContribution !== undefined &&
     cacheCreationContribution !== undefined
-      ? uncachedInputTokens + cachedInputContribution + cacheCreationContribution
+      ? resolveClaudeInputTokenBreakdown(
+          {
+            inputTokens: uncachedInputTokens,
+            cacheReadInputTokens: cachedInputContribution,
+            cacheCreationInputTokens: cacheCreationContribution,
+          },
+          { forceInclusiveCacheRead: observed.inputIncludesCacheRead },
+        ).totalInputTokens
       : undefined;
   const hasKnownUsage =
     uncachedInputTokens !== undefined ||

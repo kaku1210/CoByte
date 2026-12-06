@@ -249,6 +249,7 @@ export function buildCoordinatorInstructions(
     heading,
     ...(description ? [description] : []),
     ...roleLines,
+    "- Never invoke native provider subagent tools (`Agent` / `spawn_agent`) in CoByte collaboration mode; always delegate subtasks through CoByte `delegate_task` so they run on configured L1/L2 tiers instead of the parent model.",
     ...costDisciplineLines,
     '- Handle child questions directly via `cobyte_pending_request` (`action: "respond"`) or `cobyte_thread_send` for interim questions whenever resolvable from context; only ask the user when a genuine user decision is missing.',
     "- Omit `runtimeMode` on `delegate_task` to inherit this session's permission mode; passing `auto` or narrower modes pauses subtasks for human approval unless the user explicitly asked for a restricted child.",

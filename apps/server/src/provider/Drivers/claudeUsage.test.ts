@@ -259,4 +259,32 @@ describe("Claude cache write pricing", () => {
     // 0.4M x $6.25/M + 0.6M x $10/M
     expect(priceUsage(rates, record).costUsd).toBeCloseTo(8.5, 9);
   });
+
+  it("avoids double-billing inclusive relay input_tokens that already include cache_read_input_tokens", () => {
+    const [record] = parseClaudeLine(
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-06T03:00:00.000Z",
+        sessionId: "fable-session",
+        message: {
+          id: "msg_fable_inclusive",
+          model: "claude-fable-5-2",
+          usage: {
+            input_tokens: 69_473,
+            cache_read_input_tokens: 69_470,
+            cache_creation_input_tokens: 0,
+            output_tokens: 210,
+          },
+        },
+      }),
+    );
+
+    expect(record?.totals).toEqual({
+      uncachedInputTokens: 3,
+      cachedInputTokens: 69_470,
+      cacheCreationTokens: 0,
+      outputTokens: 210,
+      reasoningTokens: 0,
+    });
+  });
 });

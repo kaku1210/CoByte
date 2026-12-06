@@ -33,6 +33,8 @@ import {
   claudeModelLedger,
   claudeReportedContextWindows,
   normalizeClaudeTurnTokenUsage,
+  resolveClaudeInputTokenBreakdown,
+  type ClaudeInputTokenBreakdownOptions,
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
@@ -136,6 +138,7 @@ import {
   type RunId,
   type ThreadId,
   resolveIdleCompaction,
+  resolveThreadCoordinatorStrategy,
   isDelegatedAppThread,
 } from "@cobyte/contracts";
 
@@ -301,16 +304,23 @@ function optionalClaudeUsageTokenCount(value: unknown): number | undefined {
     : undefined;
 }
 
-function claudeMessageInputTokens(usage: {
-  readonly input_tokens?: number | null | undefined;
-  readonly cache_creation_input_tokens?: number | null | undefined;
-  readonly cache_read_input_tokens?: number | null | undefined;
-}): number {
-  return (
-    (optionalClaudeUsageTokenCount(usage.input_tokens) ?? 0) +
-    (optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens) ?? 0) +
-    (optionalClaudeUsageTokenCount(usage.cache_read_input_tokens) ?? 0)
-  );
+function claudeMessageInputTokens(
+  usage: {
+    readonly input_tokens?: number | null | undefined;
+    readonly cache_creation_input_tokens?: number | null | undefined;
+    readonly cache_read_input_tokens?: number | null | undefined;
+  },
+  options?: ClaudeInputTokenBreakdownOptions,
+): number {
+  return resolveClaudeInputTokenBreakdown(
+    {
+      inputTokens: optionalClaudeUsageTokenCount(usage.input_tokens) ?? 0,
+      cacheReadInputTokens: optionalClaudeUsageTokenCount(usage.cache_read_input_tokens) ?? 0,
+      cacheCreationInputTokens:
+        optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens) ?? 0,
+    },
+    options,
+  ).totalInputTokens;
 }
 
 export function claudeProviderTurnTokenUsage(
@@ -326,10 +336,11 @@ export function claudeProviderTurnTokenUsage(
   updatedAt: string,
   autoCompactWindow = "",
   requestedAt?: DateTime.Utc,
+  inputOptions?: ClaudeInputTokenBreakdownOptions,
 ) {
   // After an advisor call, the response totals can count the same context twice.
   const sample = usage.iterations?.findLast((iteration) => iteration.type === "message") ?? usage;
-  const inputTokens = claudeMessageInputTokens(sample);
+  const inputTokens = claudeMessageInputTokens(sample, inputOptions);
   const outputTokens = optionalClaudeUsageTokenCount(sample.output_tokens) ?? 0;
   const cachedInputTokens = optionalClaudeUsageTokenCount(sample.cache_read_input_tokens) ?? 0;
   const promptCacheTtlMs = claudePromptCacheTtlMs(usage.cache_creation);
@@ -3775,10 +3786,30 @@ function permissionModeForClaudeRuntimePolicy(
   }
 }
 
+const CLAUDE_COLLABORATION_DISALLOWED_TOOLS: ReadonlyArray<string> = ["Agent"];
+
+/**
+ * Disables Claude Code's native `Agent` tool while CoByte collaboration mode is active with
+ * CoByte MCP attached so subtasks route through `delegate_task` to configured L1/L2 tiers
+ * instead of silently spawning uncompacted subagents on the resident L0 model.
+ */
+export function claudeCoordinatorDisallowedTools(input: {
+  readonly coordinatorMode: OrchestrationV2AppThread["coordinatorMode"];
+  readonly hasCoByteMcp: boolean;
+}): ReadonlyArray<string> | undefined {
+  if (!input.hasCoByteMcp) return undefined;
+  const mode = input.coordinatorMode;
+  if (mode?.enabled !== true) return undefined;
+  return resolveThreadCoordinatorStrategy(mode) === "off"
+    ? undefined
+    : CLAUDE_COLLABORATION_DISALLOWED_TOOLS;
+}
+
 export interface ClaudeRuntimeQueryPolicy {
   readonly permissionMode: PermissionMode;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: true;
   readonly installPermissionCallback: boolean;
 }
@@ -3943,6 +3974,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     permissionMode: policy.permissionMode,
     tools: policy.tools,
     allowedTools: policy.allowedTools,
+    disallowedTools: policy.disallowedTools,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
     installPermissionCallback: policy.installPermissionCallback,
   });
@@ -5592,6 +5624,10 @@ interface ClaudeLiveQueryContext {
   handedOffSubagents: ReadonlySet<ActiveClaudeSubagent>;
   // The SDK's per-process model ledger at the last result; a new process starts at zero.
   modelLedger: ClaudeModelLedger | undefined;
+  // Tracks whether this relay emits OpenAI-style inclusive `input_tokens` containing `cache_read`.
+  usageInputIncludesCacheRead: boolean;
+  usageConfirmedExclusive: boolean;
+  lastMeasuredInputTokens: number | undefined;
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
@@ -6359,25 +6395,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
+          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const disallowedTools = claudeCoordinatorDisallowedTools({
+            coordinatorMode: turnInput.appThread.coordinatorMode,
+            hasCoByteMcp: mcpSession !== undefined,
+          });
+          const withDisallowed = (policy: ClaudeRuntimeQueryPolicy): ClaudeRuntimeQueryPolicy =>
+            disallowedTools === undefined ? policy : { ...policy, disallowedTools };
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
           ) {
-            return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy);
+            return withDisallowed(
+              claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy),
+            );
           }
           const cwd = turnInput.runtimePolicy.cwd;
           if (bypassCache === null || bypassCache.cwd !== cwd) {
             const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
             if (Option.isNone(resolved)) {
-              return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
-                bypassDisabled: true,
-                autoDisabled: false,
-              });
+              return withDisallowed(
+                claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
+                  bypassDisabled: true,
+                  autoDisabled: false,
+                }),
+              );
             }
             bypassCache = { cwd, availability: resolved.value };
           }
-          return claudeRuntimeQueryPolicyForRuntimePolicy(
-            turnInput.runtimePolicy,
-            bypassCache.availability,
+          return withDisallowed(
+            claudeRuntimeQueryPolicyForRuntimePolicy(
+              turnInput.runtimePolicy,
+              bypassCache.availability,
+            ),
           );
         });
         const openedNativeThreads = yield* Ref.make(new Set<string>());
@@ -6824,21 +6873,69 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // arrives after generation, so it leaves the cache expiry unknown.
           if (requestStarted && context.streamUsage !== null) context.streamUsage.requestedAt = now;
           const maxTokens = claudeContextWindow(context.input.modelSelection);
-          const tokenUsage =
-            typeof usage === "number"
-              ? {
-                  usedTokens: usage,
-                  maxTokens,
-                  ...claudeAutoCompactThreshold(context.autoCompactWindow, maxTokens),
-                  updatedAt: DateTime.formatIso(now),
-                }
-              : claudeProviderTurnTokenUsage(
-                  usage,
-                  maxTokens,
-                  DateTime.formatIso(now),
-                  context.autoCompactWindow,
-                  context.streamUsage?.requestedAt,
-                );
+          const liveQuery = yield* Ref.get(queryContext);
+          let tokenUsage:
+            | ReturnType<typeof claudeProviderTurnTokenUsage>
+            | {
+                readonly usedTokens: number;
+                readonly maxTokens: number | null;
+                readonly autoCompactThreshold?: number;
+                readonly updatedAt: string;
+              };
+          if (typeof usage === "number") {
+            if (liveQuery !== null) {
+              liveQuery.lastMeasuredInputTokens = usage > 0 ? usage : undefined;
+            }
+            tokenUsage = {
+              usedTokens: usage,
+              maxTokens,
+              ...claudeAutoCompactThreshold(context.autoCompactWindow, maxTokens),
+              updatedAt: DateTime.formatIso(now),
+            };
+          } else {
+            const sample =
+              usage.iterations?.findLast((iteration) => iteration.type === "message") ?? usage;
+            const previousInputTokens = liveQuery?.lastMeasuredInputTokens;
+            const inputOptions: ClaudeInputTokenBreakdownOptions = {
+              forceInclusiveCacheRead:
+                liveQuery !== null && !liveQuery.usageConfirmedExclusive
+                  ? liveQuery.usageInputIncludesCacheRead
+                  : undefined,
+              previousInputTokens,
+            };
+            const breakdown = resolveClaudeInputTokenBreakdown(
+              {
+                inputTokens: optionalClaudeUsageTokenCount(sample.input_tokens) ?? 0,
+                cacheReadInputTokens:
+                  optionalClaudeUsageTokenCount(sample.cache_read_input_tokens) ?? 0,
+                cacheCreationInputTokens:
+                  optionalClaudeUsageTokenCount(sample.cache_creation_input_tokens) ?? 0,
+              },
+              inputOptions,
+            );
+            if (liveQuery !== null) {
+              if (breakdown.exclusiveCacheSemanticsObserved) {
+                liveQuery.usageConfirmedExclusive = true;
+                liveQuery.usageInputIncludesCacheRead = false;
+              } else if (
+                breakdown.inclusiveCacheReadDetected &&
+                !liveQuery.usageConfirmedExclusive
+              ) {
+                liveQuery.usageInputIncludesCacheRead = true;
+              }
+              if (breakdown.totalInputTokens > 0) {
+                liveQuery.lastMeasuredInputTokens = breakdown.totalInputTokens;
+              }
+            }
+            tokenUsage = claudeProviderTurnTokenUsage(
+              usage,
+              maxTokens,
+              DateTime.formatIso(now),
+              context.autoCompactWindow,
+              context.streamUsage?.requestedAt,
+              inputOptions,
+            );
+          }
           if ("inputTokens" in tokenUsage) {
             if (tokenUsage.inputTokens <= 0) return;
             context.compactionTokens = undefined;
@@ -10137,6 +10234,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   failure: null,
                   threadDisposition,
                 };
+          const liveQueryForUsage = yield* Ref.get(queryContext);
           yield* Effect.all(
             [
               emitProviderEvent({
@@ -10156,6 +10254,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     input.context.steeredSegmentUsage,
                     {
                       rootModels: input.context.rootModels,
+                      ...(liveQueryForUsage?.usageInputIncludesCacheRead === true
+                        ? { inputIncludesCacheRead: true }
+                        : {}),
                       ...(input.result === undefined
                         ? {}
                         : {
@@ -12963,6 +13064,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           const nativeRequestId = callbackOptions.toolUseID;
+          if (context.queryPolicy.disallowedTools?.includes(toolName)) {
+            return {
+              behavior: "deny",
+              message:
+                toolName === "Agent"
+                  ? "Native Claude `Agent` tool is disabled in CoByte collaboration mode. Call `orchestrator_capabilities` once (if not yet called) and use CoByte MCP `delegate_task` so subtasks route to the configured L1/L2 tier models."
+                  : `Tool \`${toolName}\` is disabled by CoByte runtime policy for this session.`,
+              toolUseID: nativeRequestId,
+            } satisfies PermissionResult;
+          }
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
           const heldForEcho = context.heldRootFrames.length > 0;
           const startToolCall = toolName !== "Agent" && options?.startToolCall !== false;
@@ -13793,6 +13904,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
+            ...(queryPolicy.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: queryPolicy.disallowedTools }),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
@@ -13894,6 +14008,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
             ),
             modelLedger: new Map(),
+            usageInputIncludesCacheRead: false,
+            usageConfirmedExclusive: false,
+            lastMeasuredInputTokens: undefined,
             taskOutputRoot: claudeTaskOutputRoot(
               adapterOptions.environment,
               path,
@@ -13970,7 +14087,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     context.permissionMode = message.permissionMode;
                   }
                   if (message.type === "result") {
-                    const ledger = claudeModelLedger(message.modelUsage);
+                    const ledger = claudeModelLedger(message.modelUsage, {
+                      inputIncludesCacheRead: context.usageInputIncludesCacheRead,
+                    });
                     const growth = claudeLedgerDelta(context.modelLedger, ledger);
                     if (growth !== undefined) resultLedgerUsage.set(message, growth);
                     // A ledger that went backwards cannot anchor the next turn's growth.

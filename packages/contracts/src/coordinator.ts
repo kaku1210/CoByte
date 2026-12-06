@@ -612,6 +612,7 @@ export type AttemptModelEvidence = typeof AttemptModelEvidence.Type;
 export const CoordinatorAdvisoryState = Schema.Struct({
   runId: RunId,
   reconReads: NonNegativeInt,
+  directExecutionOps: Schema.optional(NonNegativeInt),
   outputTokens: NonNegativeInt,
   emittedAt: Schema.DateTimeUtc,
 });

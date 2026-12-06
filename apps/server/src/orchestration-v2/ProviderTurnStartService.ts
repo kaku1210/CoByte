@@ -1,6 +1,8 @@
 import {
+  countDirectExecutionOps,
   countReconReadItems,
   evaluateAutoRoutingGuardrail,
+  isPayAsYouGoOrPremiumMainModel,
   resolveCoordinatorModels,
   resolveReviewOnlyInstanceIds,
   shouldSuppressAutoRoutingAdvisory,
@@ -2814,7 +2816,7 @@ export const layer: Layer.Layer<
               const shouldEvaluateAutoRoutingAdvisory =
                 coordinatorTierView === "L0" &&
                 resolveThreadCoordinatorStrategy(coordinatorMode) === "auto" &&
-                coordinatorMode.activeRoute === "direct" &&
+                (coordinatorMode.activeRoute ?? "direct") === "direct" &&
                 coordinatorMode.activeRouteRationale == null;
               const priorDirectCoordinatorRuns = shouldEvaluateAutoRoutingAdvisory
                 ? projection.runs.filter(
@@ -2849,18 +2851,27 @@ export const layer: Layer.Layer<
                       includeToolItems: true,
                     })
                   : [];
+              const currentRunItems = projection.turnItems.filter((item) => item.runId === run.id);
               const reconReads =
-                countReconReadItems(priorTurnItems) +
-                countReconReadItems(projection.turnItems.filter((item) => item.runId === run.id));
+                countReconReadItems(priorTurnItems) + countReconReadItems(currentRunItems);
+              const directExecutionOps =
+                countDirectExecutionOps(priorTurnItems) + countDirectExecutionOps(currentRunItems);
               const outputTokens = turnOutputTokens(lastCompletedTurn ?? {});
+              const payAsYouGoOrPremiumMainModel = isPayAsYouGoOrPremiumMainModel({
+                billingMode: invocationSnapshot?.billingModeAtInvocation,
+                tierClass: invocationSnapshot?.tierClassAtInvocation,
+              });
               const advisoryFor = (mode: ThreadCoordinatorMode) =>
                 evaluateAutoRoutingGuardrail({
                   strategy: resolveThreadCoordinatorStrategy(mode),
-                  activeRoute: mode.activeRoute,
+                  activeRoute: mode.activeRoute ?? "direct",
                   explicitDirectOverride:
-                    mode.activeRoute === "direct" && mode.activeRouteRationale != null,
+                    (mode.activeRoute ?? "direct") === "direct" &&
+                    mode.activeRouteRationale != null,
                   reconReads,
+                  directExecutionOps,
                   outputTokens,
+                  payAsYouGoOrPremiumMainModel,
                 });
               const renderInstructions = (
                 coordinatorMode: ThreadCoordinatorMode,
@@ -2907,6 +2918,7 @@ export const layer: Layer.Layer<
                     mode.advisoryState,
                     reconReads,
                     outputTokens,
+                    directExecutionOps,
                   )
                     ? null
                     : advisoryFor(mode);
@@ -2931,7 +2943,13 @@ export const layer: Layer.Layer<
                           ...thread,
                           coordinatorMode: {
                             ...mode,
-                            advisoryState: { runId: run.id, reconReads, outputTokens, emittedAt },
+                            advisoryState: {
+                              runId: run.id,
+                              reconReads,
+                              ...(directExecutionOps > 0 ? { directExecutionOps } : {}),
+                              outputTokens,
+                              emittedAt,
+                            },
                           },
                           updatedAt: emittedAt,
                         },

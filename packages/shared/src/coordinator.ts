@@ -1574,6 +1574,17 @@ export function countReconReadItems(
   return count;
 }
 
+/** Counts completed direct shell/edit execution items in a turn. */
+export function countDirectExecutionOps(items: ReadonlyArray<{ readonly type: string }>): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.type === "command_execution" || item.type === "file_change") {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /** Output tokens of a completed turn from host usage records (turn-accumulated, else provider-reported). */
 export function turnOutputTokens(input: {
   readonly turnTokenUsage?:
@@ -1590,6 +1601,7 @@ export function turnOutputTokens(input: {
 }
 
 export const AUTO_ROUTING_RECON_READ_THRESHOLD = 3;
+export const AUTO_ROUTING_PAYG_DIRECT_TOOL_THRESHOLD = 2;
 export const AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD = 12_000;
 
 /** Repeat the advisory when output reaches 150% of the last emitted reading. */
@@ -1599,10 +1611,12 @@ export function shouldSuppressAutoRoutingAdvisory(
   advisoryState: CoordinatorAdvisoryState | null | undefined,
   reconReads: number,
   outputTokens: number,
+  directExecutionOps = 0,
 ): boolean {
   return (
     advisoryState != null &&
     reconReads <= advisoryState.reconReads &&
+    directExecutionOps <= (advisoryState.directExecutionOps ?? 0) &&
     outputTokens < Math.ceil(advisoryState.outputTokens * AUTO_ROUTING_ADVISORY_OUTPUT_MULTIPLIER)
   );
 }
@@ -1614,26 +1628,52 @@ export interface AutoRoutingGuardrailInput {
   /** True when the user explicitly pinned the `direct` route; suppresses the advisory. */
   readonly explicitDirectOverride: boolean;
   readonly reconReads: number;
+  readonly directExecutionOps?: number;
   readonly outputTokens: number;
+  readonly payAsYouGoOrPremiumMainModel?: boolean;
   readonly reconReadThreshold?: number;
   readonly outputTokenThreshold?: number;
 }
 
 /**
  * Advisory-only auto-routing guardrail: in `auto` mode stuck on the default `direct` route,
- * a heavy single turn (>= 3 recon reads or >= 12k output tokens) asks L0 to consider
- * `background_split`. Returns the compact advisory line, or `null` when no nudge applies.
+ * a heavy single turn (>= 3 recon reads/ops, >= 2 for pay-as-you-go/premium L0, or >= 12k
+ * output tokens) asks L0 to switch to `background_split` / `model_relay`. Returns the compact
+ * advisory line, or `null` when no nudge applies.
  */
 export function evaluateAutoRoutingGuardrail(input: AutoRoutingGuardrailInput): string | null {
-  if (input.strategy !== "auto" || input.activeRoute !== "direct" || input.explicitDirectOverride) {
+  const effectiveRoute = input.activeRoute ?? "direct";
+  if (input.strategy !== "auto" || effectiveRoute !== "direct" || input.explicitDirectOverride) {
     return null;
   }
-  const reconThreshold = input.reconReadThreshold ?? AUTO_ROUTING_RECON_READ_THRESHOLD;
+  const directOps = Math.max(0, Math.floor(input.directExecutionOps ?? 0));
+  const totalDirectOps = input.reconReads + directOps;
+  const isPaygOrPremium = input.payAsYouGoOrPremiumMainModel === true;
+  const opThreshold =
+    input.reconReadThreshold ??
+    (isPaygOrPremium ? AUTO_ROUTING_PAYG_DIRECT_TOOL_THRESHOLD : AUTO_ROUTING_RECON_READ_THRESHOLD);
   const tokenThreshold = input.outputTokenThreshold ?? AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD;
-  if (input.reconReads < reconThreshold && input.outputTokens < tokenThreshold) return null;
+  if (totalDirectOps < opThreshold && input.outputTokens < tokenThreshold) return null;
+  const outputK = Math.round(input.outputTokens / 1000);
+  if (isPaygOrPremium) {
+    const opsSummary =
+      directOps > 0
+        ? `${input.reconReads} recon reads, ${directOps} direct shell/edit ops`
+        : `${input.reconReads} recon reads`;
+    return (
+      `- Advisory (pay-as-you-go/premium L0): STOP continuing in direct mode (${opsSummary}, ` +
+      `${outputK}k output tokens). Offload remaining recon, routine edits, and shell/verification chores to L2/L1 via \`delegate_task\` (\`background_split\` or \`model_relay\`); reserve L0 strictly for high-value architecture/root-cause analysis, trade-offs, and final acceptance.`
+    );
+  }
+  if (directOps > 0) {
+    return (
+      `- Advisory: this turn is already heavy in direct mode (${input.reconReads} recon reads, ` +
+      `${directOps} direct shell/edit ops, ${outputK}k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly.`
+    );
+  }
   return (
     `- Advisory: this turn is already heavy in direct mode (${input.reconReads} recon reads, ` +
-    `${Math.round(input.outputTokens / 1000)}k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly.`
+    `${outputK}k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly.`
   );
 }
 
@@ -1647,17 +1687,19 @@ export function buildPayAsYouGoAntiFragmentationRules(
   if (sceneMode === "general") {
     return [
       "- Cost discipline (pay-as-you-go/premium L0, minimize turns & context):",
+      "  - Reserve L0 for strategy, trade-offs, framing, and acceptance (<=2 quick local tool calls); delegate recon, drafting, and routine chores to L2/L1.",
       "  - Bundle recon: merge multi-file reads, corpus searches, or web research into 1 L2 recon subtask; no serial L0 searches or large-document reads.",
-      "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, exact refs, verification results; <=1500 chars), never paste full files or long docs.",
-      "  - Batch & spot-check: launch independent subtasks in parallel; verify via structured evidence (spot-read <=80 lines by range only if needed); batch minor closing edits in 1 turn.",
-      "  - No L0 ops loops: never run repetitive multi-step batch/publishing/polling loops in L0; delegate them to L2/L1 (`background_split` or `model_relay`) for a concise structured brief.",
+      "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, exact refs, verification; <=1500 chars), never paste full docs.",
+      "  - Batch & spot-check: launch independent subtasks in parallel; spot-read <=80 lines only if needed; batch minor closing edits in 1 turn.",
+      "  - No L0 ops loops: delegate repetitive multi-step batch/publishing/polling loops to L2/L1 (`background_split`/`model_relay`).",
     ];
   }
   return [
     "- Cost discipline (pay-as-you-go/premium L0, minimize turns & context):",
+    "  - Reserve L0 for architecture/root-cause/trade-offs/acceptance (<=2 quick local tool calls); delegate recon, routine edits, and shell/test chores to L2/L1.",
     "  - Bundle recon: merge multi-file reads, repo search, or web research into 1 L2 recon subtask; no serial L0 searches or large-file reads.",
-    "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key interfaces, exact file:line, test cmd/results; <=1500 chars), never paste full files or long docs.",
-    "  - Batch & spot-check: launch independent subtasks in parallel; verify via structured evidence (spot-read <=80 lines by range only if needed); batch minor closing edits in 1 turn.",
-    "  - No L0 ops loops: never run heavy multi-step Bash/ops loops in L0 (multi-branch git merges, conflict resolution, worktree cleanup, desktop packaging/release uploads, CI polling); delegate them to L2/L1 (`background_split` or `model_relay`) for a concise structured brief.",
+    "  - No raw dumps: require subtasks to return structured summaries only (conclusion, exact file:line, cmd/results; <=1500 chars), never paste full files.",
+    "  - Batch & spot-check: launch independent subtasks in parallel; spot-read <=80 lines only if needed; batch minor closing edits in 1 turn.",
+    "  - No L0 ops loops: delegate multi-step Bash/ops (git merges, worktrees, packaging, CI polling) to L2/L1 (`background_split`/`model_relay`).",
   ];
 }

@@ -20,6 +20,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildPayAsYouGoAntiFragmentationRules,
+  countDirectExecutionOps,
   countReconReadItems,
   evaluateAutoRoutingGuardrail,
   shouldSuppressAutoRoutingAdvisory,
@@ -1127,20 +1128,67 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
     expect(
       evaluateAutoRoutingGuardrail({ ...base, reconReads: 1, reconReadThreshold: 1 }),
     ).toContain("1 recon reads");
+    // Direct shell/edit execution ops count toward the guardrail budget too.
+    expect(
+      countDirectExecutionOps([
+        { type: "command_execution" },
+        { type: "file_change" },
+        { type: "file_search" },
+      ]),
+    ).toBe(2);
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 1, directExecutionOps: 2 }),
+    ).toContain("2 direct shell/edit ops");
+    // Pay-as-you-go / premium L0 tightens the threshold to 2 direct tool ops with a firm stop directive.
+    expect(
+      evaluateAutoRoutingGuardrail({
+        ...base,
+        reconReads: 1,
+        directExecutionOps: 0,
+        payAsYouGoOrPremiumMainModel: true,
+      }),
+    ).toBeNull();
+    const paygStop = evaluateAutoRoutingGuardrail({
+      ...base,
+      reconReads: 1,
+      directExecutionOps: 1,
+      payAsYouGoOrPremiumMainModel: true,
+    });
+    expect(paygStop).toContain("STOP continuing in direct mode");
+    expect(paygStop).toContain("1 recon reads, 1 direct shell/edit ops");
+    // Newly created strategy="auto" threads omit activeRoute and default to direct.
+    expect(
+      evaluateAutoRoutingGuardrail({
+        ...base,
+        activeRoute: undefined,
+        reconReads: 1,
+        directExecutionOps: 1,
+        payAsYouGoOrPremiumMainModel: true,
+      }),
+    ).toContain("STOP continuing in direct mode");
+    expect(
+      evaluateAutoRoutingGuardrail({
+        ...base,
+        activeRoute: null,
+        reconReads: 3,
+      }),
+    ).toContain("3 recon reads");
   });
 
-  it("suppresses repeated advisories until reads increase or tokens reach 150% rounded up", () => {
+  it("suppresses repeated advisories until reads increase, direct ops increase, or tokens reach 150% rounded up", () => {
     const state = {
       runId: RunId.make("run:advisory"),
       reconReads: 3,
+      directExecutionOps: 1,
       outputTokens: 12_001,
       emittedAt: DateTime.makeUnsafe("2026-10-01T12:00:00.000Z"),
     };
     expect(shouldSuppressAutoRoutingAdvisory(undefined, 3, 12_001)).toBe(false);
     expect(shouldSuppressAutoRoutingAdvisory(null, 3, 12_001)).toBe(false);
-    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 12_001)).toBe(true);
-    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_001)).toBe(true);
-    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_002)).toBe(false);
-    expect(shouldSuppressAutoRoutingAdvisory(state, 4, 12_001)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 12_001, 1)).toBe(true);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_001, 1)).toBe(true);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_002, 1)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 4, 12_001, 1)).toBe(false);
+    expect(shouldSuppressAutoRoutingAdvisory(state, 3, 12_001, 2)).toBe(false);
   });
 });

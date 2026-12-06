@@ -11,6 +11,7 @@ import {
   type UsageRecord,
 } from "@cobyte/provider-core/server/usage";
 import * as HostProcess from "@cobyte/shared/HostProcess";
+import { resolveClaudeInputTokenBreakdown } from "../ClaudeTurnTokenUsage.ts";
 
 // Claude Code uses this model for local placeholders that never reached the API.
 export const CLAUDE_SYNTHETIC_MODEL = "<synthetic>";
@@ -64,15 +65,21 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
 
   const cost = record["costUSD"];
 
+  const executorBreakdown = resolveClaudeInputTokenBreakdown({
+    inputTokens: tokenCount(usageRecord["input_tokens"]),
+    cacheReadInputTokens: tokenCount(usageRecord["cache_read_input_tokens"]),
+    cacheCreationInputTokens: tokenCount(usageRecord["cache_creation_input_tokens"]),
+  });
+
   const executor: UsageRecord = {
     provider: "claude",
     timestampMs,
     model,
     sessionId: typeof record["sessionId"] === "string" ? record["sessionId"] : "",
     totals: {
-      uncachedInputTokens: tokenCount(usageRecord["input_tokens"]),
-      cachedInputTokens: tokenCount(usageRecord["cache_read_input_tokens"]),
-      cacheCreationTokens: tokenCount(usageRecord["cache_creation_input_tokens"]),
+      uncachedInputTokens: executorBreakdown.uncachedInputTokens,
+      cachedInputTokens: executorBreakdown.cachedInputTokens,
+      cacheCreationTokens: executorBreakdown.cacheCreationTokens,
       outputTokens: tokenCount(usageRecord["output_tokens"]),
       // Anthropic folds thinking tokens into output and does not break them out.
       reasoningTokens: 0,

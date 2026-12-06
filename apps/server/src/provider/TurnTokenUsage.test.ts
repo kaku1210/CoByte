@@ -3,6 +3,7 @@ import {
   claudeLedgerDelta,
   claudeModelLedger,
   normalizeClaudeTurnTokenUsage,
+  resolveClaudeInputTokenBreakdown,
 } from "./ClaudeTurnTokenUsage.ts";
 import {
   accumulateCodexTurnTokenUsage,
@@ -231,5 +232,97 @@ describe("billable native turn usage", () => {
         [{ input_tokens: 4, output_tokens: 2 }],
       ),
     ).toMatchObject({ usageStatus: "complete", inputTokens: 9, outputTokens: 5 });
+  });
+
+  it("prevents double-counting OpenAI-inclusive relay input_tokens and cache_read_input_tokens", () => {
+    // Real FableAI shape: input_tokens (69473) already contains cache_read_input_tokens (69470) with cache_creation=0.
+    const nearFull = resolveClaudeInputTokenBreakdown({
+      inputTokens: 69_473,
+      cacheReadInputTokens: 69_470,
+      cacheCreationInputTokens: 0,
+    });
+    expect(nearFull).toEqual({
+      totalInputTokens: 69_473,
+      uncachedInputTokens: 3,
+      cachedInputTokens: 69_470,
+      cacheCreationTokens: 0,
+      inclusiveCacheReadDetected: true,
+      exclusiveCacheSemanticsObserved: false,
+    });
+
+    // Mid-session 2x jump detection against previousInputTokens catches smaller partial-cache inclusive hits too.
+    const jump = resolveClaudeInputTokenBreakdown(
+      {
+        inputTokens: 55_000,
+        cacheReadInputTokens: 35_000,
+        cacheCreationInputTokens: 0,
+      },
+      { previousInputTokens: 50_000 },
+    );
+    expect(jump.inclusiveCacheReadDetected).toBe(true);
+    expect(jump.totalInputTokens).toBe(55_000);
+    expect(jump.uncachedInputTokens).toBe(20_000);
+
+    // Sticky inclusive session flag avoids adding static prefix cache_read (4060) on top of inclusive input_tokens.
+    const sticky = resolveClaudeInputTokenBreakdown(
+      {
+        inputTokens: 52_000,
+        cacheReadInputTokens: 4_060,
+        cacheCreationInputTokens: 0,
+      },
+      { forceInclusiveCacheRead: true },
+    );
+    expect(sticky.totalInputTokens).toBe(52_000);
+    expect(sticky.uncachedInputTokens).toBe(47_940);
+
+    // Standard Anthropic exclusive evidence (cache_creation > 0 or cache_read > input_tokens) always stays additive.
+    const anthropicExclusive = resolveClaudeInputTokenBreakdown(
+      {
+        inputTokens: 12,
+        cacheReadInputTokens: 60_000,
+        cacheCreationInputTokens: 500,
+      },
+      { forceInclusiveCacheRead: true },
+    );
+    expect(anthropicExclusive.exclusiveCacheSemanticsObserved).toBe(true);
+    expect(anthropicExclusive.totalInputTokens).toBe(60_512);
+
+    // Final turn usage and modelUsage ledger respect inclusive cache semantics.
+    expect(
+      normalizeClaudeTurnTokenUsage(
+        {
+          subtype: "success",
+          usage: {
+            input_tokens: 69_473,
+            cache_read_input_tokens: 69_470,
+            cache_creation_input_tokens: 0,
+            output_tokens: 200,
+          },
+        },
+        false,
+        "completed",
+      ),
+    ).toMatchObject({
+      usageStatus: "complete",
+      inputTokens: 69_473,
+      cachedInputTokens: 69_470,
+      outputTokens: 200,
+    });
+
+    const ledger = claudeModelLedger(
+      {
+        "claude-fable-5-2": {
+          inputTokens: 120_000,
+          cacheReadInputTokens: 70_000,
+          cacheCreationInputTokens: 0,
+          outputTokens: 500,
+        },
+      },
+      { inputIncludesCacheRead: true },
+    );
+    expect(ledger?.get("claude-fable-5-2")).toEqual({
+      input: 120_000,
+      output: 500,
+    });
   });
 });

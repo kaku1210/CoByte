@@ -399,6 +399,8 @@ describe("coordinator instructions", () => {
 
     assert.include(rendered, "Template guidance:\n" + templateGuidance);
     assert.include(rendered, "- Advisory: this turn is already heavy in direct mode");
+    assert.include(rendered, "Never invoke native provider subagent tools");
+    assert.include(rendered, "<=2 quick local tool calls");
     assert.isAtMost(new TextEncoder().encode(rendered).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
   });
 });
