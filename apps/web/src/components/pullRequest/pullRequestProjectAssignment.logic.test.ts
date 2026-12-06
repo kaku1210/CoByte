@@ -263,35 +263,43 @@ describe("one server per repository", () => {
     ).toEqual({ "env-2": ["a2"] });
   });
 
-  it("checks the owner's HTTP authority using its own identity in either project order", () => {
+  it("checks the owner's host availability using its own identity in either project order", () => {
     const projects = [
       {
-        ...project("a1", "env-1", "forge.example/team/repo"),
+        ...project("a1", "env-1", "gitlab.example/team/repo"),
         repositoryIdentity: {
-          canonicalKey: "forge.example/team/repo",
-          provider: SourceControlProviderKind.make("forgejo"),
+          canonicalKey: "gitlab.example/team/repo",
+          provider: SourceControlProviderKind.make("gitlab"),
           locator: {
             source: "git-remote",
             remoteName: "origin",
-            remoteUrl: "https://forge.example:3000/team/repo.git",
+            remoteUrl: "https://gitlab.example:3000/team/repo.git",
           },
         },
       },
       {
-        ...project("a2", "env-2", "forge.example/team/repo"),
+        ...project("a2", "env-2", "gitlab.example/team/repo"),
         repositoryIdentity: {
-          canonicalKey: "forge.example/team/repo",
-          provider: SourceControlProviderKind.make("forgejo"),
+          canonicalKey: "gitlab.example/team/repo",
+          provider: SourceControlProviderKind.make("gitlab"),
           locator: {
             source: "git-remote",
             remoteName: "origin",
-            remoteUrl: "git@forge.example:team/repo.git",
+            remoteUrl: "git@gitlab.example:team/repo.git",
           },
         },
       },
     ] as const;
-    const availability = new Map([
-      ["env-1" as EnvironmentId, hostAvailability(new Map([["forge.example:3000", false]]))],
+    const availability = rememberPullRequestHosts(new Map(), [
+      [
+        "env-1" as EnvironmentId,
+        {
+          providers: [
+            { ...provider("gitlab.example:3000", false), projectIds: ["a1" as ProjectId] },
+          ],
+        },
+        100,
+      ],
     ]);
     for (const copies of [projects, projects.toReversed()]) {
       expect(

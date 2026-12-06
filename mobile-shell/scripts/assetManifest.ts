@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 export const MANIFEST_FILE_NAME = "asset-manifest.json";
 
@@ -19,32 +19,36 @@ export interface AssetManifest {
 }
 
 export function sha256Hex(data: Uint8Array | string): string {
-  return createHash("sha256").update(data).digest("hex");
+  return NodeCrypto.createHash("sha256").update(data).digest("hex");
 }
 
 /** Digest the shell pins natively; any added, removed or altered file changes it. */
 export function computeRootDigest(files: readonly AssetEntry[]): string {
-  const canonical = files.map((file) => `${file.path}\0${file.sha256}
-`).join("");
+  const canonical = files
+    .map(
+      (file) => `${file.path}\0${file.sha256}
+`,
+    )
+    .join("");
   return sha256Hex(canonical);
 }
 
 function listFiles(root: string, dir = root): string[] {
-  const names = readdirSync(dir).toSorted();
+  const names = NodeFS.readdirSync(dir).toSorted();
   return names.flatMap((name) => {
-    const full = join(dir, name);
-    return statSync(full).isDirectory() ? listFiles(root, full) : [full];
+    const full = NodePath.join(dir, name);
+    return NodeFS.statSync(full).isDirectory() ? listFiles(root, full) : [full];
   });
 }
 
 /** Hash every file under `root` (except the manifest itself) in a stable, POSIX-path order. */
 export function buildManifest(root: string): AssetManifest {
   const files = listFiles(root)
-    .map((full) => relative(root, full).split(sep).join("/"))
+    .map((full) => NodePath.relative(root, full).split(NodePath.sep).join("/"))
     .filter((path) => path !== MANIFEST_FILE_NAME)
     .toSorted()
     .map((path): AssetEntry => {
-      const bytes = readFileSync(join(root, path));
+      const bytes = NodeFS.readFileSync(NodePath.join(root, path));
       return { path, size: bytes.length, sha256: sha256Hex(bytes) };
     });
   return { version: 1, files, rootDigest: computeRootDigest(files) };
@@ -79,8 +83,7 @@ export function verifyManifest(
     else if (hash !== file.sha256) mismatches.push({ path: file.path, reason: "modified" });
     actual.delete(file.path);
   }
-  if (!allowExtra) for (const path of actual.keys()) mismatches.push({ path, reason: "unexpected" });
+  if (!allowExtra)
+    for (const path of actual.keys()) mismatches.push({ path, reason: "unexpected" });
   return mismatches;
 }
-
-

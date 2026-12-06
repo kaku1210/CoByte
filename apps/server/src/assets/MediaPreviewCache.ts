@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as Clock from "effect/Clock";
@@ -60,13 +61,19 @@ const THUMBNAILABLE_IMAGE_MIME_TYPES = new Set([
 
 const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".mov", ".webm", ".ogv", ".mkv", ".avi"]);
 
+const requireExternal = NodeModule.createRequire(import.meta.url);
+
 type SharpModule = typeof import("sharp");
 let sharpLoaderPromise: Promise<SharpModule["default"] | null> | null = null;
 
 function loadSharp(): Promise<SharpModule["default"] | null> {
   if (sharpLoaderPromise === null) {
-    sharpLoaderPromise = import("sharp")
-      .then((mod) => (typeof mod.default === "function" ? mod.default : null))
+    sharpLoaderPromise = Promise.resolve()
+      .then(() => {
+        const mod = requireExternal("sharp") as SharpModule | SharpModule["default"];
+        if (typeof mod === "function") return mod;
+        return typeof mod?.default === "function" ? mod.default : null;
+      })
       .catch(() => null);
   }
   return sharpLoaderPromise;

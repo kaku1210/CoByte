@@ -1,10 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Build-time/dev-time plugin compiler uses esbuild and node:crypto.
 import * as NodeCrypto from "node:crypto";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as esbuild from "esbuild";
+import type * as esbuild from "esbuild";
+
+const requireExternal = NodeModule.createRequire(import.meta.url);
 
 import type { CompiledPluginArtifact, HostModuleRegistryService } from "./hostModules.ts";
 
@@ -118,8 +121,9 @@ export const compilePluginServer = Effect.fn("pluginKernel.compilePluginServer")
   };
 
   const result = yield* Effect.tryPromise({
-    try: () =>
-      esbuild.build({
+    try: () => {
+      const esbuildRuntime = requireExternal("esbuild") as typeof esbuild;
+      return esbuildRuntime.build({
         bundle: true,
         write: false,
         format: "cjs",
@@ -137,7 +141,8 @@ export const compilePluginServer = Effect.fn("pluginKernel.compilePluginServer")
               },
             }
           : { entryPoints: [entryPath] }),
-      }),
+      });
+    },
     catch: (error: unknown) => {
       const esbuildErr = error as {
         errors?: ReadonlyArray<{

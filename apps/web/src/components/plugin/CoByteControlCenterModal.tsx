@@ -224,6 +224,11 @@ function formatApprovalTimestamp(iso: string | undefined): string | null {
   return formatDateTimeTimestamp(iso, "locale") || iso;
 }
 
+async function persistClientSettingsPatchLazy(patch: ClientSettingsPatch): Promise<void> {
+  const { persistClientSettingsPatch } = await import("../../hooks/useSettings");
+  persistClientSettingsPatch(patch);
+}
+
 function PendingApprovalCountdown({ expiresAtMs }: { readonly expiresAtMs: number | undefined }) {
   const gt = useGT();
   const nowMs = useNowSecond();
@@ -730,8 +735,7 @@ export function CoByteControlCenterModal({ host }: { readonly host: CoByteModalH
         !Array.isArray(clientSettingsPatch) &&
         Object.keys(clientSettingsPatch).length > 0
       ) {
-        const { persistClientSettingsPatch } = await import("../../hooks/useSettings");
-        persistClientSettingsPatch(clientSettingsPatch as ClientSettingsPatch);
+        await persistClientSettingsPatchLazy(clientSettingsPatch as ClientSettingsPatch);
       }
     }
     await refreshControlPlane(envId);

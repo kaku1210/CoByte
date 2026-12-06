@@ -85,6 +85,18 @@ function setActiveStartingKind(next: UpdateSessionKind | null) {
   }
 }
 
+async function withActiveStartingKind<T>(
+  kind: UpdateSessionKind,
+  run: () => Promise<T>,
+): Promise<T> {
+  setActiveStartingKind(kind);
+  try {
+    return await run();
+  } finally {
+    setActiveStartingKind(null);
+  }
+}
+
 function subscribeStartingKind(listener: () => void): () => void {
   startingKindListeners.add(listener);
   return () => startingKindListeners.delete(listener);
@@ -667,14 +679,13 @@ export function useStartUpdateSession() {
       }
     }
 
-    setActiveStartingKind(kind);
     const requestingRouteHref = router?.state.location.href;
     const routeChangedSinceRequest = () =>
       router !== undefined &&
       requestingRouteHref !== undefined &&
       router.state.location.href !== requestingRouteHref;
 
-    try {
+    return withActiveStartingKind(kind, async () => {
       const project = await openScratchProject(environmentId, failureTitle);
       if (!project) {
         return false;
@@ -873,8 +884,6 @@ export function useStartUpdateSession() {
         }
       }
       return true;
-    } finally {
-      setActiveStartingKind(null);
-    }
+    });
   };
 }

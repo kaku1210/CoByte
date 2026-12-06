@@ -9,36 +9,33 @@ import * as Effect from "effect/Effect";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 
-const workspaceFiles = [
-  "package.json",
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
-  "apps/server/package.json",
-  "apps/desktop/package.json",
-  "apps/web/package.json",
-  "oxlint-plugin-cobyte/package.json",
-  "packages/client-runtime/package.json",
-  "packages/contracts/package.json",
-  "packages/shared/package.json",
-  "packages/ssh/package.json",
-  "packages/tailscale/package.json",
-  "packages/provider-core/package.json",
-  "packages/provider-testing/package.json",
-  "packages/provider-acp/package.json",
-  "packages/provider-acp-registry/package.json",
-  "packages/secret-provider-core/package.json",
-  "packages/source-control-core/package.json",
-  "packages/source-control-definitions/package.json",
-  "packages/source-control-github/package.json",
-  "packages/source-control-gitlab/package.json",
-  "packages/source-control-testing/package.json",
-  "packages/effect-acp/package.json",
-  "packages/effect-codex-app-server/package.json",
-  "scripts/package.json",
-] as const;
+function listWorkspaceManifestFiles(root: string): ReadonlyArray<string> {
+  const files = new Set<string>(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
+  const lines = NodeFS.readFileSync(NodePath.join(root, "pnpm-workspace.yaml"), "utf8").split(
+    /\r?\n/,
+  );
+  let inPackages = false;
+  for (const line of lines) {
+    if (/^\S/.test(line)) inPackages = line.startsWith("packages:");
+    const entry = inPackages ? /^\s+-\s+["']?([^"'\s]+)/.exec(line)?.[1] : undefined;
+    if (!entry) continue;
+    const dirs = entry.endsWith("/*")
+      ? NodeFS.readdirSync(NodePath.join(root, entry.slice(0, -2)), { withFileTypes: true })
+          .filter((dirent) => dirent.isDirectory())
+          .map((dirent) => `${entry.slice(0, -2)}/${dirent.name}`)
+      : [entry];
+    for (const dir of dirs) {
+      const manifest = `${dir}/package.json`;
+      if (NodeFS.existsSync(NodePath.join(root, manifest))) {
+        files.add(manifest);
+      }
+    }
+  }
+  return [...files].toSorted();
+}
 
 function copyWorkspaceManifestFixture(targetRoot: string): void {
-  for (const relativePath of workspaceFiles) {
+  for (const relativePath of listWorkspaceManifestFiles(repoRoot)) {
     const sourcePath = NodePath.resolve(repoRoot, relativePath);
     const destinationPath = NodePath.resolve(targetRoot, relativePath);
     NodeFS.mkdirSync(NodePath.dirname(destinationPath), { recursive: true });
@@ -215,10 +212,16 @@ try {
     },
   );
 
-  NodeChildProcess.execFileSync("vp", ["install", "--lockfile-only", "--ignore-scripts"], {
-    cwd: tempRoot,
-    stdio: "inherit",
-  });
+  const isWindows = NodePath.sep === "\\";
+  NodeChildProcess.execFileSync(
+    isWindows ? "vp.cmd" : "vp",
+    ["install", "--lockfile-only", "--ignore-scripts"],
+    {
+      cwd: tempRoot,
+      shell: isWindows,
+      stdio: "inherit",
+    },
+  );
 
   const lockfile = NodeFS.readFileSync(NodePath.resolve(tempRoot, "pnpm-lock.yaml"), "utf8");
   assertContains(lockfile, "lockfileVersion:", "Expected pnpm-lock.yaml to be regenerated.");

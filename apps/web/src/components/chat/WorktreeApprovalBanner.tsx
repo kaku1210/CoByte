@@ -51,6 +51,14 @@ function shortSha(value: string | null): string | null {
   return trimmed.length > 12 ? trimmed.slice(0, 12) : trimmed;
 }
 
+async function runWithFinally<T>(run: () => Promise<T>, cleanup: () => void): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    cleanup();
+  }
+}
+
 function statusBadge(status: WorktreeApprovalRequest["status"]) {
   switch (status) {
     case "pending":
@@ -204,15 +212,18 @@ export function WorktreeApprovalBannerView({
       delete next[requestId];
       return next;
     });
-    try {
-      const error = await onResolve(requestId, decision);
-      if (error !== null) {
-        setErrorsById((current) => ({ ...current, [requestId]: error }));
-      }
-    } finally {
-      inFlight.current.delete(requestId);
-      setSubmittingId((current) => (current === requestId ? null : current));
-    }
+    await runWithFinally(
+      async () => {
+        const error = await onResolve(requestId, decision);
+        if (error !== null) {
+          setErrorsById((current) => ({ ...current, [requestId]: error }));
+        }
+      },
+      () => {
+        inFlight.current.delete(requestId);
+        setSubmittingId((current) => (current === requestId ? null : current));
+      },
+    );
   };
 
   const handleDismiss = (requestId: WorktreeApprovalRequestId) => {

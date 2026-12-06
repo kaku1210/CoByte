@@ -46,9 +46,8 @@ export function ExternalTunnelAlertBanner() {
       await runTunnelAction({ environmentId, input: { action: "restart" } });
     } catch {
       // Updated status / error stays visible in the banner and Settings -> Tunnel.
-    } finally {
-      setBusyAction(null);
     }
+    setBusyAction(null);
   };
 
   const handleAcknowledge = async () => {
@@ -57,9 +56,8 @@ export function ExternalTunnelAlertBanner() {
       await runTunnelAction({ environmentId, input: { action: "acknowledgeAlert" } });
     } catch {
       // Ignore transient errors; banner stays visible until acknowledged.
-    } finally {
-      setBusyAction(null);
     }
+    setBusyAction(null);
   };
 
   return (

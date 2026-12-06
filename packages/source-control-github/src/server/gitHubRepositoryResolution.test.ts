@@ -187,7 +187,7 @@ describe("gitHubApiHostForRemote", () => {
           hostHint: undefined,
           defaultHost: "github.com",
         }),
-        { host: "github.com", locator: { host: "github.com", owner: "pingdotgg", name: "cobyte" } },
+        { host: "github.com", locator: { host: "github.com", owner: "kaku1210", name: "cobyte" } },
         url,
       );
     }

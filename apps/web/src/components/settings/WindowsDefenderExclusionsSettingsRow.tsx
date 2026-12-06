@@ -75,6 +75,7 @@ export function useDesktopWindowsDefenderExclusions() {
   ): Promise<boolean> => {
     if (!bridge || applying) return false;
     setApplying(true);
+    let applied = false;
     try {
       await bridge.apply(options);
       refreshDesktopWindowsDefenderExclusionsState();
@@ -89,7 +90,7 @@ export function useDesktopWindowsDefenderExclusions() {
           ),
         }),
       );
-      return true;
+      applied = true;
     } catch (error: unknown) {
       refreshDesktopWindowsDefenderExclusionsState();
       toastManager.add(
@@ -99,10 +100,9 @@ export function useDesktopWindowsDefenderExclusions() {
           description: formatDefenderErrorMessage(error),
         }),
       );
-      return false;
-    } finally {
-      setApplying(false);
     }
+    setApplying(false);
+    return applied;
   };
 
   const dismissPrompt = async (): Promise<void> => {
@@ -113,9 +113,8 @@ export function useDesktopWindowsDefenderExclusions() {
       refreshDesktopWindowsDefenderExclusionsState();
     } catch {
       // Non-fatal: prompt can still be dismissed for the current session.
-    } finally {
-      setDismissing(false);
     }
+    setDismissing(false);
   };
 
   const copyManualCommand = async (): Promise<void> => {

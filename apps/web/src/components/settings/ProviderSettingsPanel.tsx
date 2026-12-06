@@ -609,6 +609,13 @@ export function EnvironmentProviderSettings({
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | null>(
     targetInstanceId ?? null,
   );
+  const [previousTargetInstanceId, setPreviousTargetInstanceId] = useState(targetInstanceId);
+  if (previousTargetInstanceId !== targetInstanceId) {
+    setPreviousTargetInstanceId(targetInstanceId);
+    if (targetInstanceId !== undefined) {
+      setSelectedInstanceId(targetInstanceId);
+    }
+  }
   const [updatingProviderInstanceIds, setUpdatingProviderInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());

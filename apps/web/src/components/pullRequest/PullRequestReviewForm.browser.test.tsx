@@ -6,12 +6,7 @@ import { PullRequestReviewForm } from "./PullRequestReviewForm";
 import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestReviewStore";
 
 const mocks = vi.hoisted(() => ({
-  submit: vi.fn().mockResolvedValue({ _tag: "Success" }),
-  queue: vi.fn<(submit: (text: string) => void) => void>(),
-}));
-vi.mock("~/speech/useTextFieldSpeech", () => ({
-  TextFieldSpeechControls: () => null,
-  useTextFieldSpeech: () => ({ blocksSubmission: true, submitAfterDictation: mocks.queue }),
+  submit: vi.fn(),
 }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => mocks.submit }));
 vi.mock(import("~/state/pullRequests"), async (original) => ({
@@ -19,19 +14,27 @@ vi.mock(import("~/state/pullRequests"), async (original) => ({
   pullRequestEnvironment: { submitReview: {} } as never,
 }));
 
-it("submits only the line comments still in the draft when dictation finishes", async () => {
-  mocks.submit.mockClear();
-  mocks.queue.mockClear();
+it("submits current draft comments pinned to the head and preserves edits added while pending", async () => {
+  let resolveSubmit!: (result: { readonly _tag: "Success" }) => void;
+  mocks.submit.mockReset().mockImplementation(
+    () =>
+      new Promise<{ readonly _tag: "Success" }>((resolve) => {
+        resolveSubmit = resolve;
+      }),
+  );
   const reference = { projectId: ProjectId.make("test"), repository: "test/repo", number: 1 };
   const key = pullRequestReviewKey(reference);
   const store = usePullRequestReviewStore.getState();
   store.clear(key);
-  store.addComment(key, {
-    id: "removed",
-    body: "Do not post",
+  const initialComment = {
+    id: "initial",
+    body: "Please tighten this check",
     path: "a.ts",
-    position: { kind: "added", newLine: 1 },
-  });
+    position: { kind: "added" as const, newLine: 1 },
+  };
+  store.addComment(key, initialComment);
+  store.setSummary(key, "Initial summary");
+  const onSubmitted = vi.fn();
   await using screen = await render(
     <PullRequestReviewForm
       active
@@ -45,20 +48,33 @@ it("submits only the line comments still in the draft when dictation finishes", 
       textareaRef={createRef()}
       pending={false}
       onPendingChange={vi.fn()}
-      onSubmitted={vi.fn()}
+      onSubmitted={onSubmitted}
       onRefused={vi.fn()}
     />,
   );
   await screen.getByRole("button", { name: "Submit review" }).click();
-  await act(() => store.clear(key));
-  await act(() => mocks.queue.mock.calls[0]![0]("Dictated summary"));
   expect(mocks.submit).toHaveBeenCalledWith(
     expect.objectContaining({
       input: expect.objectContaining({
-        body: "Dictated summary",
-        comments: [],
+        body: "Initial summary",
+        comments: [initialComment],
         expectedHeadSha: "reviewed-head",
       }),
     }),
   );
+
+  const addedDuringSubmit = {
+    id: "later",
+    body: "Follow-up note",
+    path: "b.ts",
+    position: { kind: "added" as const, newLine: 2 },
+  };
+  await act(() => {
+    usePullRequestReviewStore.getState().addComment(key, addedDuringSubmit);
+    resolveSubmit({ _tag: "Success" });
+  });
+
+  expect(usePullRequestReviewStore.getState().drafts[key]).toEqual([addedDuringSubmit]);
+  expect(usePullRequestReviewStore.getState().summaries[key]).toBeUndefined();
+  expect(onSubmitted).toHaveBeenCalledOnce();
 });

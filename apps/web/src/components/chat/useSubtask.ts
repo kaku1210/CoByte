@@ -32,6 +32,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 
+async function runWithFinally<T>(run: () => Promise<T>, cleanup: () => void): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    cleanup();
+  }
+}
+
 /** Reactive task-tree depth guard for UI affordances (blocks L2+ and side chats). */
 export function useCanSplitSubtaskFromThread(threadRef: ScopedThreadRef | null): boolean {
   const shell = useQuietThreadShell(threadRef);
@@ -177,82 +185,85 @@ export function useSubtask(input: {
     const { threadRef } = input;
     if (!threadRef || pendingRef.current) return false;
     pendingRef.current = true;
-    try {
-      const citation = options?.citation;
-      const runId =
-        options?.runId ??
-        (citation ? input.resolveRunIdForMessage?.(citation.messageId) : undefined);
-      const key = splitIntentKey(threadRef, runId, citation);
-      const intent =
-        pendingIntentRef.current?.key === key
-          ? pendingIntentRef.current
-          : {
-              key,
-              commandId: CommandId.make(randomUUID()),
-              targetThreadId: newThreadId(),
-            };
-      pendingIntentRef.current = intent;
-      const targetRef = scopeThreadRef(threadRef.environmentId, intent.targetThreadId);
-      const excerpt = citation?.text.trim();
-      const sourceAnchor: OrchestrationV2SubtaskSourceAnchor = {
-        sourceThreadId: threadRef.threadId,
-        ...(runId === undefined ? {} : { sourceRunId: runId }),
-        ...(citation === undefined ? {} : { sourceMessageId: citation.messageId }),
-        ...(excerpt && excerpt.length > 0 ? { excerpt } : {}),
-      };
-      const { runtimeMode, modelSelection } = input.readSettings();
-      const created = await createSubtask({
-        environmentId: threadRef.environmentId,
-        input: {
-          commandId: intent.commandId,
+    return runWithFinally(
+      async () => {
+        const citation = options?.citation;
+        const runId =
+          options?.runId ??
+          (citation ? input.resolveRunIdForMessage?.(citation.messageId) : undefined);
+        const key = splitIntentKey(threadRef, runId, citation);
+        const intent =
+          pendingIntentRef.current?.key === key
+            ? pendingIntentRef.current
+            : {
+                key,
+                commandId: CommandId.make(randomUUID()),
+                targetThreadId: newThreadId(),
+              };
+        pendingIntentRef.current = intent;
+        const targetRef = scopeThreadRef(threadRef.environmentId, intent.targetThreadId);
+        const excerpt = citation?.text.trim();
+        const sourceAnchor: OrchestrationV2SubtaskSourceAnchor = {
           sourceThreadId: threadRef.threadId,
-          targetThreadId: intent.targetThreadId,
-          ...(runId === undefined ? {} : { runId }),
-          ...(options?.title === undefined ? {} : { title: options.title }),
-          sourceAnchor,
-        },
-      });
-      if (created._tag === "Failure") {
-        reportFailure(created, m(msg("Could not create subtask.")));
-        return false;
-      }
-      if (modelSelection !== undefined) {
-        useComposerDraftStore.getState().setModelSelection(targetRef, modelSelection);
-      }
-      if (citation !== undefined) {
-        appendCitationDraft(targetRef, citation);
-      }
-      // Persistent draft: never delete on client timeout; user can reconnect and open it.
-      if (!(await waitForThreadShell(targetRef))) {
-        input.onError(
-          m(
-            msg(
-              "The subtask was created, but its thread data did not reach this client yet. Reconnect or retry to open it.",
-            ),
-          ),
-        );
-        return false;
-      }
-      const subtaskShell = readThreadShell(targetRef);
-      if (subtaskShell !== null && runtimeMode !== subtaskShell.runtimeMode) {
-        await setThreadRuntimeMode({
+          ...(runId === undefined ? {} : { sourceRunId: runId }),
+          ...(citation === undefined ? {} : { sourceMessageId: citation.messageId }),
+          ...(excerpt && excerpt.length > 0 ? { excerpt } : {}),
+        };
+        const { runtimeMode, modelSelection } = input.readSettings();
+        const created = await createSubtask({
           environmentId: threadRef.environmentId,
           input: {
-            threadId: intent.targetThreadId,
-            runtimeMode,
-            createdAt: new Date().toISOString(),
+            commandId: intent.commandId,
+            sourceThreadId: threadRef.threadId,
+            targetThreadId: intent.targetThreadId,
+            ...(runId === undefined ? {} : { runId }),
+            ...(options?.title === undefined ? {} : { title: options.title }),
+            sourceAnchor,
           },
         });
-      }
-      pendingIntentRef.current = null;
-      await navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(targetRef),
-      });
-      return true;
-    } finally {
-      pendingRef.current = false;
-    }
+        if (created._tag === "Failure") {
+          reportFailure(created, m(msg("Could not create subtask.")));
+          return false;
+        }
+        if (modelSelection !== undefined) {
+          useComposerDraftStore.getState().setModelSelection(targetRef, modelSelection);
+        }
+        if (citation !== undefined) {
+          appendCitationDraft(targetRef, citation);
+        }
+        // Persistent draft: never delete on client timeout; user can reconnect and open it.
+        if (!(await waitForThreadShell(targetRef))) {
+          input.onError(
+            m(
+              msg(
+                "The subtask was created, but its thread data did not reach this client yet. Reconnect or retry to open it.",
+              ),
+            ),
+          );
+          return false;
+        }
+        const subtaskShell = readThreadShell(targetRef);
+        if (subtaskShell !== null && runtimeMode !== subtaskShell.runtimeMode) {
+          await setThreadRuntimeMode({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: intent.targetThreadId,
+              runtimeMode,
+              createdAt: new Date().toISOString(),
+            },
+          });
+        }
+        pendingIntentRef.current = null;
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(targetRef),
+        });
+        return true;
+      },
+      () => {
+        pendingRef.current = false;
+      },
+    );
   };
 
   const escalate = async (options?: {
@@ -263,77 +274,80 @@ export function useSubtask(input: {
     const { threadRef } = input;
     if (!threadRef || pendingRef.current) return false;
     pendingRef.current = true;
-    try {
-      const citation = options?.citation;
-      const runId =
-        options?.runId ??
-        (citation ? input.resolveRunIdForMessage?.(citation.messageId) : undefined);
-      const key = splitIntentKey(threadRef, runId, citation);
-      const intent =
-        pendingEscalationIntentRef.current?.key === key
-          ? pendingEscalationIntentRef.current
-          : {
-              key,
-              requestId: SubtaskEscalationRequestId.make(`esc:user:${randomUUID()}`),
-              targetThreadId: newThreadId(),
-            };
-      pendingEscalationIntentRef.current = intent;
-      const excerpt = citation?.text.trim();
-      const { runtimeMode, modelSelection } = input.readSettings();
-      const created = await escalateSubtaskToRoot({
-        environmentId: threadRef.environmentId,
-        input: {
-          requestId: intent.requestId,
-          sourceThreadId: threadRef.threadId,
-          targetThreadId: intent.targetThreadId,
-          ...(runId === undefined ? {} : { sourceRunId: runId }),
-          ...(citation === undefined ? {} : { sourceMessageId: citation.messageId }),
-          ...(excerpt && excerpt.length > 0 ? { excerpt, task: excerpt } : {}),
-          ...(options?.title === undefined ? {} : { title: options.title }),
-        },
-      });
-      if (created._tag === "Failure") {
-        reportFailure(created, m(msg("Could not escalate subtask to root.")));
-        return false;
-      }
-      const targetThreadId = created.value.childThreadId;
-      const targetRef = scopeThreadRef(threadRef.environmentId, targetThreadId);
-      if (modelSelection !== undefined) {
-        useComposerDraftStore.getState().setModelSelection(targetRef, modelSelection);
-      }
-      if (citation !== undefined) {
-        appendCitationDraft(targetRef, citation);
-      }
-      if (!(await waitForThreadShell(targetRef))) {
-        input.onError(
-          m(
-            msg(
-              "The escalated L1 subtask was created, but its thread data did not reach this client yet. Reconnect or retry to open it.",
-            ),
-          ),
-        );
-        return false;
-      }
-      const escalatedShell = readThreadShell(targetRef);
-      if (escalatedShell !== null && runtimeMode !== escalatedShell.runtimeMode) {
-        await setThreadRuntimeMode({
+    return runWithFinally(
+      async () => {
+        const citation = options?.citation;
+        const runId =
+          options?.runId ??
+          (citation ? input.resolveRunIdForMessage?.(citation.messageId) : undefined);
+        const key = splitIntentKey(threadRef, runId, citation);
+        const intent =
+          pendingEscalationIntentRef.current?.key === key
+            ? pendingEscalationIntentRef.current
+            : {
+                key,
+                requestId: SubtaskEscalationRequestId.make(`esc:user:${randomUUID()}`),
+                targetThreadId: newThreadId(),
+              };
+        pendingEscalationIntentRef.current = intent;
+        const excerpt = citation?.text.trim();
+        const { runtimeMode, modelSelection } = input.readSettings();
+        const created = await escalateSubtaskToRoot({
           environmentId: threadRef.environmentId,
           input: {
-            threadId: targetThreadId,
-            runtimeMode,
-            createdAt: new Date().toISOString(),
+            requestId: intent.requestId,
+            sourceThreadId: threadRef.threadId,
+            targetThreadId: intent.targetThreadId,
+            ...(runId === undefined ? {} : { sourceRunId: runId }),
+            ...(citation === undefined ? {} : { sourceMessageId: citation.messageId }),
+            ...(excerpt && excerpt.length > 0 ? { excerpt, task: excerpt } : {}),
+            ...(options?.title === undefined ? {} : { title: options.title }),
           },
         });
-      }
-      pendingEscalationIntentRef.current = null;
-      await navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(targetRef),
-      });
-      return true;
-    } finally {
-      pendingRef.current = false;
-    }
+        if (created._tag === "Failure") {
+          reportFailure(created, m(msg("Could not escalate subtask to root.")));
+          return false;
+        }
+        const targetThreadId = created.value.childThreadId;
+        const targetRef = scopeThreadRef(threadRef.environmentId, targetThreadId);
+        if (modelSelection !== undefined) {
+          useComposerDraftStore.getState().setModelSelection(targetRef, modelSelection);
+        }
+        if (citation !== undefined) {
+          appendCitationDraft(targetRef, citation);
+        }
+        if (!(await waitForThreadShell(targetRef))) {
+          input.onError(
+            m(
+              msg(
+                "The escalated L1 subtask was created, but its thread data did not reach this client yet. Reconnect or retry to open it.",
+              ),
+            ),
+          );
+          return false;
+        }
+        const escalatedShell = readThreadShell(targetRef);
+        if (escalatedShell !== null && runtimeMode !== escalatedShell.runtimeMode) {
+          await setThreadRuntimeMode({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: targetThreadId,
+              runtimeMode,
+              createdAt: new Date().toISOString(),
+            },
+          });
+        }
+        pendingEscalationIntentRef.current = null;
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(targetRef),
+        });
+        return true;
+      },
+      () => {
+        pendingRef.current = false;
+      },
+    );
   };
 
   const splitStable = useStableCallback(split);

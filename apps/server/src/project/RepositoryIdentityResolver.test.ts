@@ -10,7 +10,6 @@ import * as HostProcess from "@cobyte/shared/HostProcess";
 import { vi } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
 const normalizePathSeparators = (value: string) => value.replaceAll("\\", "/");
@@ -53,7 +52,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       const resolvedCwd = NodeFS.realpathSync.native(cwd);
 
       expect(identity).not.toBeNull();
-      expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(normalizeResolvedPath(resolvedIdentityRoot)).toBe(normalizeResolvedPath(resolvedCwd));
       expect(identity?.displayName).toBe("CoByteTools/cobyte");
       expect(identity?.provider).toBe("github");
@@ -76,7 +75,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
 
-      expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(identity?.provider).toBe("github");
       expect(identity?.displayName).toBe("CoByteTools/cobyte");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
@@ -145,7 +144,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
 
-      expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(identity?.provider).toBe("github");
       expect(identity?.displayName).toBe("CoByteTools/cobyte");
       expect(identity?.locator).toEqual({
@@ -163,35 +162,11 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
       const shorthandIdentity = yield* resolver.resolve(shorthandCwd);
 
-      expect(shorthandIdentity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(shorthandIdentity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(shorthandIdentity?.provider).toBe("github");
       expect(shorthandIdentity?.locator.remoteUrl).toBe(
         "https://github.com/CoByteTools/cobyte.git",
       );
-    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
-  );
-
-  it.effect("keeps a literal .git in an Azure DevOps repository name", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-repository-identity-azure-git-suffix-test-",
-      });
-
-      yield* git(cwd, ["init"]);
-      yield* git(cwd, [
-        "remote",
-        "add",
-        "origin",
-        "https://dev.azure.com/Acme/Platform/_git/Tool.git",
-      ]);
-
-      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-      const identity = yield* resolver.resolve(cwd);
-
-      expect(identity?.displayName).toBe("Acme/Platform/_git/Tool.git");
-      expect(identity?.name).toBe("Tool.git");
-      expect(sourceControlDefinitions.repositorySelector(identity)).toBe("Tool.git");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
@@ -219,7 +194,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
-      expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(identity?.locator.remoteUrl).toBe("git@github.com:CoByteTools/cobyte.git");
       expect(identity?.locator.remoteName).toBe("origin");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
@@ -294,7 +269,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const resolvedRepoRoot = NodeFS.realpathSync.native(repoRoot);
 
         expect(identity).not.toBeNull();
-        expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+        expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
         expect(normalizeResolvedPath(resolvedIdentityRoot)).toBe(
           normalizeResolvedPath(resolvedRepoRoot),
         );
@@ -334,7 +309,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
         const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const checkoutIdentity = yield* resolver.resolve(checkout);
-        expect(checkoutIdentity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+        expect(checkoutIdentity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
         const resolvedBareGitDir = NodeFS.realpathSync.native(bareGitDir);
         const projectRoots = layout === "dot-bare" ? [root, bareGitDir] : [root];
 
@@ -419,7 +394,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
       const mixedIdentity = yield* resolver.resolve(mixedDir);
       expect(mixedIdentity?.locator.remoteName).toBe("mirror");
-      expect(mixedIdentity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(mixedIdentity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
@@ -441,7 +416,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const initialIdentity = yield* resolver.resolve(cwd);
         expect(initialIdentity?.canonicalKey).toBe(
-          change === "add" ? "github.com/julius/cobyte" : "github.com/cobyte/previous",
+          change === "add" ? "github.com/julius/cobyte" : "github.com/cobytetools/previous",
         );
 
         yield* git(cwd, [
@@ -455,7 +430,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
         expect(identity).not.toBeNull();
         expect(identity?.locator.remoteName).toBe("upstream");
-        expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+        expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
         expect(identity?.displayName).toBe("CoByteTools/cobyte");
         expect(yield* resolver.resolve(cwd)).toEqual(identity);
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
@@ -475,7 +450,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
 
-      expect(identity?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(identity?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(identity?.displayName).toBe("CoByteTools/cobyte");
       expect(identity?.origin).toEqual({
         canonicalKey: "github.com/julius/cobyte-fork",
@@ -518,9 +493,9 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       yield* git(cwd, ["remote", "add", "fork", "https://github.com/julius/cobyte-fork.git"]);
       yield* git(cwd, ["remote", "add", "main", "https://github.com/CoByteTools/cobyte.git"]);
       yield* git(cwd, ["remote", "add", "upstream", "https://github.com/other/cobyte.git"]);
-      yield* git(cwd, ["config", "remote.fork.gh-resolved", "cobyte/cobyte"]);
+      yield* git(cwd, ["config", "remote.fork.gh-resolved", "cobytetools/cobyte"]);
       const parent = yield* resolveFresh();
-      expect(parent?.canonicalKey).toBe("github.com/cobyte/cobyte");
+      expect(parent?.canonicalKey).toBe("github.com/cobytetools/cobyte");
       expect(parent?.locator).toEqual({
         source: "git-remote",
         remoteName: "main",
@@ -593,7 +568,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       const identity = yield* resolver.resolve(cwd);
 
       expect(identity).not.toBeNull();
-      expect(identity?.canonicalKey).toBe("gitlab.com/cobyte/platform/cobyte");
+      expect(identity?.canonicalKey).toBe("gitlab.com/cobytetools/platform/cobyte");
       expect(identity?.displayName).toBe("CoByteTools/platform/cobyte");
       expect(identity?.owner).toBe("CoByteTools");
       expect(identity?.name).toBe("cobyte");

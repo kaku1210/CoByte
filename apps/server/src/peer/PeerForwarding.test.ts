@@ -105,7 +105,13 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
     shellOf(threadId).pipe(
       Effect.map(
         (thread) =>
-          ({ thread, runs: [run("running")], runtimeRequests: [], providerTurns: [] }) as never,
+          ({
+            thread,
+            runs: [run("running")],
+            attempts: [],
+            runtimeRequests: [],
+            providerTurns: [],
+          }) as never,
       ),
     );
   return Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -121,7 +127,11 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
-        Effect.as({ run: run("running"), delivery: "started" } as never),
+        Effect.as({
+          message: { id: input.messageId },
+          run: run("running"),
+          delivery: "started",
+        } as never),
       ),
     dispatch: (command) =>
       Ref.update(seen, (current) => ({

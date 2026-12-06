@@ -292,7 +292,7 @@ describe("DesktopLinuxUrlHandler", () => {
         environment: { desktopLauncherPath: Option.some("/opt/CoByte/cobyte") },
       });
 
-      assert.include(recorded.files[0]?.content, 'Exec="/opt/CoByte/cobyte" %U');
+      assert.include(recorded.files[0]?.content, "Exec=/opt/CoByte/cobyte %U");
     });
   });
 
@@ -616,16 +616,16 @@ it.layer(NodeServices.layer)("DesktopLinuxUrlHandler theme icons", (it) => {
       yield* registerWithRealFileSystem(run);
       assert.deepEqual([...(yield* fileSystem.readDirectory(fixture.appsDir))].sort(), [
         "dev.cobyte.CoByte.png",
-        "dev.cobyte.desktop.png",
+        "dev.cobyte.cobyte.png",
       ]);
-      for (const name of ["dev.cobyte.desktop", "dev.cobyte.CoByte"]) {
+      for (const name of ["dev.cobyte.cobyte", "dev.cobyte.CoByte"]) {
         const target = path.join(fixture.appsDir, `${name}.png`);
         assert.deepEqual([...(yield* fileSystem.readFile(target))], [...icon]);
         yield* fileSystem.utimes(target, fixture.pastSeconds, fixture.pastSeconds);
       }
 
       yield* registerWithRealFileSystem(run);
-      for (const name of ["dev.cobyte.desktop", "dev.cobyte.CoByte"]) {
+      for (const name of ["dev.cobyte.cobyte", "dev.cobyte.CoByte"]) {
         const info = yield* fileSystem.stat(path.join(fixture.appsDir, `${name}.png`));
         assert.equal(Option.getOrThrow(info.mtime).getTime(), fixture.pastSeconds * 1000);
       }
@@ -640,7 +640,7 @@ it.layer(NodeServices.layer)("DesktopLinuxUrlHandler theme icons", (it) => {
       const path = yield* Path.Path;
       const fixture = yield* themeIconFixture(new Uint8Array([1, 2, 3]));
       yield* fixture.seedCache;
-      const lower = path.join(fixture.appsDir, "dev.cobyte.desktop.png");
+      const lower = path.join(fixture.appsDir, "dev.cobyte.cobyte.png");
       const upper = path.join(fixture.appsDir, "dev.cobyte.CoByte.png");
       yield* fileSystem.writeFile(lower, new Uint8Array([3, 2, 1]));
       yield* fileSystem.writeFile(upper, new Uint8Array([1, 2, 3]));

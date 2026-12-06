@@ -190,9 +190,8 @@ export function ExternalTunnelSettings() {
       toastManager.add({ type: "success", title: gt("External tunnel settings saved") });
     } catch (error) {
       setActionError(errorDisplayMessage(error, resolve));
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
 
   const handleAction = async (
@@ -208,9 +207,8 @@ export function ExternalTunnelSettings() {
       }
     } catch (error) {
       setActionError(errorDisplayMessage(error, resolve));
-    } finally {
-      setActionBusy(null);
     }
+    setActionBusy(null);
   };
 
   const handleScan = async () => {
@@ -256,9 +254,8 @@ export function ExternalTunnelSettings() {
       }
     } catch (error) {
       setActionError(errorDisplayMessage(error, resolve));
-    } finally {
-      setScanning(false);
     }
+    setScanning(false);
   };
 
   const handleApplyCandidate = (candidate: ExternalTunnelCandidate) => {
@@ -326,9 +323,8 @@ export function ExternalTunnelSettings() {
       }
     } catch (error) {
       setActionError(errorDisplayMessage(error, resolve));
-    } finally {
-      setInstalling(false);
     }
+    setInstalling(false);
   };
 
   const handleExportBundle = async () => {
@@ -392,9 +388,8 @@ export function ExternalTunnelSettings() {
       }
     } catch (error) {
       setActionError(errorDisplayMessage(error, resolve));
-    } finally {
-      setImporting(false);
     }
+    setImporting(false);
   };
 
   const copyText = async (label: string, value: string) => {

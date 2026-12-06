@@ -1,11 +1,15 @@
+// @effect-diagnostics nodeBuiltinImport:off -- A single-executable server resolves native packages via createRequire.
+import * as NodeModule from "node:module";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import * as Effect from "effect/Effect";
+
+const requireExternal = NodeModule.createRequire(import.meta.url);
 
 export const readWindowsKeyringToken = Effect.fn("AntigravityKeyring.readWindowsToken")(function* (
   target: string,
 ) {
   return yield* Effect.promise(async () => {
-    const { open, close, load, DataType } = await import("ffi-rs");
+    const { open, close, load, DataType } = requireExternal("ffi-rs") as typeof import("ffi-rs");
     const credentials = "t3-antigravity-credentials";
     const memory = "t3-antigravity-credential-memory";
     open({ library: credentials, path: "advapi32.dll" });
@@ -56,20 +60,24 @@ export const readWindowsKeyringToken = Effect.fn("AntigravityKeyring.readWindows
   });
 });
 
-export const readAntigravityKeyringToken = Effect.fn("AntigravityKeyring.readToken")(function* () {
-  const platform = yield* HostProcess.Platform;
-  if (platform === "win32") {
-    // @napi-rs/keyring.withTarget writes an empty credential before reading it on Windows.
-    return yield* readWindowsKeyringToken("gemini:antigravity").pipe(
-      Effect.catchCause(() => Effect.undefined),
-    );
-  }
-  return yield* Effect.promise(async () => {
-    try {
-      const { AsyncEntry } = await import("@napi-rs/keyring");
-      return (await new AsyncEntry("gemini", "antigravity").getPassword()) || undefined;
-    } catch {
-      return undefined;
+export const readAntigravityKeyringToken = Effect.fn("AntigravityKeyring.readToken")(
+  function* (options?: { readonly loadKeyring?: () => typeof import("@napi-rs/keyring") }) {
+    const platform = yield* HostProcess.Platform;
+    if (platform === "win32") {
+      // @napi-rs/keyring.withTarget writes an empty credential before reading it on Windows.
+      return yield* readWindowsKeyringToken("gemini:antigravity").pipe(
+        Effect.catchCause(() => Effect.undefined),
+      );
     }
-  });
-});
+    return yield* Effect.promise(async () => {
+      try {
+        const { AsyncEntry } =
+          options?.loadKeyring?.() ??
+          (requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring"));
+        return (await new AsyncEntry("gemini", "antigravity").getPassword()) || undefined;
+      } catch {
+        return undefined;
+      }
+    });
+  },
+);

@@ -12,7 +12,14 @@ export function preserveReadingPosition(
   let frame: number | null = null;
 
   const capture = () => {
-    if (frame !== null || scroller.clientWidth !== width) return;
+    if (frame !== null) return;
+    const currentWidth = scroller.clientWidth;
+    if (width === null) {
+      if (currentWidth === 0) return;
+      width = currentWidth;
+    } else if (currentWidth !== width) {
+      return;
+    }
     anchor = null;
     if (!enabled() || scroller.scrollTop === 0) return;
     const box = scroller.getBoundingClientRect();

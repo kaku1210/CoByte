@@ -266,7 +266,7 @@ describe("buildThreadActionItems", () => {
       ["New thread in cobyte"],
     ]);
     expect(search("new thread", false).map(([label]) => label)).not.toContain("Suggestions");
-    expect(search("t3", true)).toEqual([["Projects", ["cobyte"]]]);
+    expect(search("cobyte", true)).toEqual([["Projects", ["cobyte"]]]);
     expect(search("add project", true)).toEqual([["Actions", ["Add project"]]]);
   });
 

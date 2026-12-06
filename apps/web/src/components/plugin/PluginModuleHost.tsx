@@ -69,6 +69,91 @@ async function defaultImportBlobModule(blobUrl: string): Promise<UiModuleClientE
   return (await import(/* @vite-ignore */ blobUrl)) as UiModuleClientExport;
 }
 
+async function loadVerifiedPluginModule(params: {
+  readonly manifest: UiModuleManifest;
+  readonly basePath: string;
+  readonly fetchImpl: typeof globalThis.fetch;
+  readonly importModuleImpl: (moduleUrl: string) => Promise<UiModuleClientExport>;
+  readonly isCancelled: () => boolean;
+  readonly onObjectUrl: (url: string) => void;
+}): Promise<UiModuleClientExport | null> {
+  const { manifest, basePath, fetchImpl, importModuleImpl, isCancelled, onObjectUrl } = params;
+  const entryDescriptor = manifest.assets.find((a) => a.path === manifest.entryPath);
+  if (!entryDescriptor) {
+    throw new Error(
+      `Manifest for "${manifest.pluginId}" is missing SHA-256 asset entry for "${manifest.entryPath}".`,
+    );
+  }
+
+  const assetUrl = buildPluginClientAssetUrl({
+    basePath,
+    pluginId: manifest.pluginId,
+    version: manifest.version,
+    assetPath: manifest.entryPath,
+  });
+  const response = await fetchImpl(assetUrl);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} loading ${manifest.entryPath}`);
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const verification = await verifyUiModuleAssetSha256(bytes, entryDescriptor.sha256);
+  if (!verification.ok) {
+    throw new Error(
+      `SHA-256 verification failed for ${manifest.pluginId} (expected ${entryDescriptor.sha256}, got ${verification.actualSha256}).`,
+    );
+  }
+  if (isCancelled()) return null;
+
+  const blob = new Blob([bytes], { type: "application/javascript" });
+  const objectUrl = URL.createObjectURL(blob);
+  onObjectUrl(objectUrl);
+  const mod = await importModuleImpl(objectUrl);
+  if (isCancelled()) return null;
+  return mod;
+}
+
+function mountPluginModule(params: {
+  readonly mod: UiModuleClientExport;
+  readonly container: HTMLDivElement;
+  readonly manifest: UiModuleManifest;
+  readonly basePath: string;
+  readonly surface: UiModuleSurface;
+  readonly locale: string;
+  readonly theme: "light" | "dark";
+  readonly apiVersion: string;
+  readonly onInvokeRpc: ((method: string, payload?: unknown) => Promise<unknown>) | undefined;
+}): (() => void) | undefined {
+  const { mod, container, manifest, basePath, surface, locale, theme, apiVersion, onInvokeRpc } =
+    params;
+  if (typeof mod.mount !== "function") {
+    throw new Error(`Plugin UI module "${manifest.pluginId}" must export mount().`);
+  }
+  const cleanup = mod.mount(container, {
+    pluginId: manifest.pluginId,
+    version: manifest.version,
+    host: {
+      surface,
+      locale,
+      theme,
+      apiVersion,
+    },
+    invokeRpc: async (method, payload) => {
+      if (!onInvokeRpc) {
+        throw new Error("Plugin RPC invoker is unavailable.");
+      }
+      return onInvokeRpc(method, payload);
+    },
+    resolveAssetUrl: (relativePath) =>
+      buildPluginClientAssetUrl({
+        basePath,
+        pluginId: manifest.pluginId,
+        version: manifest.version,
+        assetPath: relativePath,
+      }),
+  });
+  return typeof cleanup === "function" ? cleanup : undefined;
+}
+
 function FirstPartyPluginModuleInner({
   manifest,
   basePath = "",
@@ -93,68 +178,31 @@ function FirstPartyPluginModuleInner({
     const loadAndMount = async () => {
       try {
         setState({ phase: "loading" });
-        const entryDescriptor = manifest.assets.find((a) => a.path === manifest.entryPath);
-        if (!entryDescriptor) {
-          throw new Error(
-            `Manifest for "${manifest.pluginId}" is missing SHA-256 asset entry for "${manifest.entryPath}".`,
-          );
-        }
-
-        const assetUrl = buildPluginClientAssetUrl({
+        const mod = await loadVerifiedPluginModule({
+          manifest,
           basePath,
-          pluginId: manifest.pluginId,
-          version: manifest.version,
-          assetPath: manifest.entryPath,
+          fetchImpl,
+          importModuleImpl,
+          isCancelled: () => cancelled,
+          onObjectUrl: (url) => {
+            objectUrl = url;
+          },
         });
-        const response = await fetchImpl(assetUrl);
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status} loading ${manifest.entryPath}`);
-        }
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        const verification = await verifyUiModuleAssetSha256(bytes, entryDescriptor.sha256);
-        if (!verification.ok) {
-          throw new Error(
-            `SHA-256 verification failed for ${manifest.pluginId} (expected ${entryDescriptor.sha256}, got ${verification.actualSha256}).`,
-          );
-        }
-        if (cancelled) return;
-
-        const blob = new Blob([bytes], { type: "application/javascript" });
-        objectUrl = URL.createObjectURL(blob);
-        const mod = await importModuleImpl(objectUrl);
-        if (cancelled) return;
+        if (!mod || cancelled) return;
 
         const container = containerRef.current;
         if (!container) return;
-        if (typeof mod.mount !== "function") {
-          throw new Error(`Plugin UI module "${manifest.pluginId}" must export mount().`);
-        }
-        const cleanup = mod.mount(container, {
-          pluginId: manifest.pluginId,
-          version: manifest.version,
-          host: {
-            surface,
-            locale,
-            theme,
-            apiVersion,
-          },
-          invokeRpc: async (method, payload) => {
-            if (!onInvokeRpc) {
-              throw new Error("Plugin RPC invoker is unavailable.");
-            }
-            return onInvokeRpc(method, payload);
-          },
-          resolveAssetUrl: (relativePath) =>
-            buildPluginClientAssetUrl({
-              basePath,
-              pluginId: manifest.pluginId,
-              version: manifest.version,
-              assetPath: relativePath,
-            }),
+        disposeMounted = mountPluginModule({
+          mod,
+          container,
+          manifest,
+          basePath,
+          surface,
+          locale,
+          theme,
+          apiVersion,
+          onInvokeRpc,
         });
-        if (typeof cleanup === "function") {
-          disposeMounted = cleanup;
-        }
         if (!cancelled) {
           setState({ phase: "mounted" });
         }

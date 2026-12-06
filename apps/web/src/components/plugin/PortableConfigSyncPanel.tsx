@@ -42,6 +42,14 @@ const syncInvokeCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   tag: WS_METHODS.pluginsInvoke,
 });
 
+async function runWithFinally<T>(run: () => Promise<T>, cleanup: () => void): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    cleanup();
+  }
+}
+
 interface SyncStatusPayload {
   readonly config: {
     readonly repoDir: string;
@@ -153,21 +161,22 @@ export function PortableConfigSyncPanel({
     if (!environmentId) return;
     setBusy(true);
     setErrorText(null);
-    try {
-      const next = await callSyncMethod<SyncStatusPayload>("configSyncStatus");
-      if (next) {
-        setStatus(next);
-        setRepoDir(next.config.repoDir);
-        setRemoteUrl(next.config.remoteUrl);
-        setBranch(next.config.branch);
-        if (next.config.remoteUrl.length > 0) {
-          setPushRemote(true);
-          setPullRemote(true);
+    await runWithFinally(
+      async () => {
+        const next = await callSyncMethod<SyncStatusPayload>("configSyncStatus");
+        if (next) {
+          setStatus(next);
+          setRepoDir(next.config.repoDir);
+          setRemoteUrl(next.config.remoteUrl);
+          setBranch(next.config.branch);
+          if (next.config.remoteUrl.length > 0) {
+            setPushRemote(true);
+            setPullRemote(true);
+          }
         }
-      }
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => setBusy(false),
+    );
   });
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Loads host Git sync repository status from RPC when the Config Sync tab becomes active.
@@ -179,109 +188,114 @@ export function PortableConfigSyncPanel({
   const handleSaveConfig = async () => {
     setBusy(true);
     setErrorText(null);
-    try {
-      const next = await callSyncMethod<SyncStatusPayload>("configSyncConfigure", {
-        repoDir,
-        remoteUrl,
-        branch,
-      });
-      if (next) {
-        setStatus(next);
-        setRepoDir(next.config.repoDir);
-        setRemoteUrl(next.config.remoteUrl);
-        setBranch(next.config.branch);
-      }
-    } finally {
-      setBusy(false);
-    }
+    await runWithFinally(
+      async () => {
+        const next = await callSyncMethod<SyncStatusPayload>("configSyncConfigure", {
+          repoDir,
+          remoteUrl,
+          branch,
+        });
+        if (next) {
+          setStatus(next);
+          setRepoDir(next.config.repoDir);
+          setRemoteUrl(next.config.remoteUrl);
+          setBranch(next.config.branch);
+        }
+      },
+      () => setBusy(false),
+    );
   };
 
   const handlePreviewExport = async () => {
     setBusy(true);
     setErrorText(null);
     setPushResult(null);
-    try {
-      const preview = await callSyncMethod<ExportPreviewPayload>("configSyncPreviewExport");
-      if (preview) {
-        setExportPreview(preview);
-      }
-    } finally {
-      setBusy(false);
-    }
+    await runWithFinally(
+      async () => {
+        const preview = await callSyncMethod<ExportPreviewPayload>("configSyncPreviewExport");
+        if (preview) {
+          setExportPreview(preview);
+        }
+      },
+      () => setBusy(false),
+    );
   };
 
   const handlePush = async () => {
     setBusy(true);
     setErrorText(null);
-    try {
-      const pushed = await callSyncMethod<PushResultPayload>("configSyncPush", {
-        commitMessage: commitMessage.trim() || undefined,
-        pushRemote,
-      });
-      if (pushed) {
-        setPushResult(pushed);
-        setCommitMessage("");
-        const refreshed = await callSyncMethod<SyncStatusPayload>("configSyncStatus");
-        if (refreshed) setStatus(refreshed);
-      }
-    } finally {
-      setBusy(false);
-    }
+    await runWithFinally(
+      async () => {
+        const pushed = await callSyncMethod<PushResultPayload>("configSyncPush", {
+          commitMessage: commitMessage.trim() || undefined,
+          pushRemote,
+        });
+        if (pushed) {
+          setPushResult(pushed);
+          setCommitMessage("");
+          const refreshed = await callSyncMethod<SyncStatusPayload>("configSyncStatus");
+          if (refreshed) setStatus(refreshed);
+        }
+      },
+      () => setBusy(false),
+    );
   };
 
   const handlePullInspect = async () => {
     setBusy(true);
     setErrorText(null);
     setImportResult(null);
-    try {
-      const inspected = await callSyncMethod<PullInspectPayload>("configSyncPullInspect", {
-        pullRemote,
-      });
-      if (inspected) {
-        setInspectResult(inspected);
-        setSelectedSections({
-          settings: inspected.sections.settings,
-          clientSettings: false,
-          plugins: inspected.sections.plugins,
-          keybindings: inspected.sections.keybindings,
-          themes: inspected.sections.themes,
+    await runWithFinally(
+      async () => {
+        const inspected = await callSyncMethod<PullInspectPayload>("configSyncPullInspect", {
+          pullRemote,
         });
-        const nextMappings: Record<string, ProviderMappingDecision> = {};
-        for (const suggestion of inspected.suggestedMappings) {
-          nextMappings[suggestion.sourceInstanceId] = suggestion.defaultDecision;
+        if (inspected) {
+          setInspectResult(inspected);
+          setSelectedSections({
+            settings: inspected.sections.settings,
+            clientSettings: false,
+            plugins: inspected.sections.plugins,
+            keybindings: inspected.sections.keybindings,
+            themes: inspected.sections.themes,
+          });
+          const nextMappings: Record<string, ProviderMappingDecision> = {};
+          for (const suggestion of inspected.suggestedMappings) {
+            nextMappings[suggestion.sourceInstanceId] = suggestion.defaultDecision;
+          }
+          setProviderMappings(nextMappings);
         }
-        setProviderMappings(nextMappings);
-      }
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => setBusy(false),
+    );
   };
 
   const handleApplyImport = async () => {
     setBusy(true);
     setErrorText(null);
-    try {
-      const result = await callSyncMethod<PortableConfigApplyImportPayload>(
-        "configSyncApplyImport",
-        {
-          sections: {
-            settings: selectedSections.settings,
-            plugins: selectedSections.plugins,
-            keybindings: selectedSections.keybindings,
-            themes: selectedSections.themes,
+    await runWithFinally(
+      async () => {
+        const result = await callSyncMethod<PortableConfigApplyImportPayload>(
+          "configSyncApplyImport",
+          {
+            sections: {
+              settings: selectedSections.settings,
+              plugins: selectedSections.plugins,
+              keybindings: selectedSections.keybindings,
+              themes: selectedSections.themes,
+            },
+            providerMappings,
           },
-          providerMappings,
-        },
-      );
-      if (result) {
-        setImportResult(result);
-        const refreshed = await callSyncMethod<SyncStatusPayload>("configSyncStatus");
-        if (refreshed) setStatus(refreshed);
-        onImported?.();
-      }
-    } finally {
-      setBusy(false);
-    }
+        );
+        if (result) {
+          setImportResult(result);
+          const refreshed = await callSyncMethod<SyncStatusPayload>("configSyncStatus");
+          if (refreshed) setStatus(refreshed);
+          onImported?.();
+        }
+      },
+      () => setBusy(false),
+    );
   };
 
   return (

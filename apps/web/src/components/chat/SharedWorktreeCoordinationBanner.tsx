@@ -54,6 +54,14 @@ function formatFailureMessage(cause: unknown, uiText: (source: string) => string
   return uiText("Failed to update shared worktree coordination policy.");
 }
 
+async function runWithFinally<T>(run: () => Promise<T>, cleanup: () => void): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    cleanup();
+  }
+}
+
 function isThreadActive(thread: SharedWorktreeThreadAttribution): boolean {
   return (
     thread.activeRunId !== null ||
@@ -252,15 +260,18 @@ export function SharedWorktreeCoordinationBannerView({
     const nextMode: SharedWorktreeSerializationMode = isSerialized
       ? "parallel"
       : "serialize_checkout_writes";
-    try {
-      const failure = await onSetSerializationMode(nextMode);
-      if (failure !== null) {
-        setError(failure);
-      }
-    } finally {
-      inFlight.current = false;
-      setUpdatingPolicy(false);
-    }
+    await runWithFinally(
+      async () => {
+        const failure = await onSetSerializationMode(nextMode);
+        if (failure !== null) {
+          setError(failure);
+        }
+      },
+      () => {
+        inFlight.current = false;
+        setUpdatingPolicy(false);
+      },
+    );
   };
 
   const renderLeadingIcon = () => {

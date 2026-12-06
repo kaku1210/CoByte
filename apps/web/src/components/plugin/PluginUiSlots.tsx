@@ -486,9 +486,8 @@ export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: Scoped
         title: gt("Could not resolve remote approval"),
         description: error instanceof Error ? error.message : gt("Request failed"),
       });
-    } finally {
-      setBusyRelayApprovalId((cur) => (cur === requestId ? null : cur));
     }
+    setBusyRelayApprovalId((cur) => (cur === requestId ? null : cur));
   };
 
   return (

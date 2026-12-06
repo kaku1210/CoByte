@@ -1,30 +1,30 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
 
 import { createLinkLifecycle, nextLinkState } from "./lifecycle.ts";
 
-test("backgrounding enters BACKGROUND_SLEEP from every state", () => {
+NodeTest.test("backgrounding enters BACKGROUND_SLEEP from every state", () => {
   for (const state of ["IDLE", "REQ_RESP", "ACTIVE_STREAM", "BACKGROUND_SLEEP"] as const) {
-    assert.equal(nextLinkState(state, { type: "BACKGROUNDED" }), "BACKGROUND_SLEEP");
+    NodeAssert.equal(nextLinkState(state, { type: "BACKGROUNDED" }), "BACKGROUND_SLEEP");
   }
 });
 
-test("foreground transitions follow the documented table", () => {
-  assert.equal(nextLinkState("IDLE", { type: "USER_ACTION" }), "REQ_RESP");
-  assert.equal(
+NodeTest.test("foreground transitions follow the documented table", () => {
+  NodeAssert.equal(nextLinkState("IDLE", { type: "USER_ACTION" }), "REQ_RESP");
+  NodeAssert.equal(
     nextLinkState("REQ_RESP", { type: "RESPONSE_DONE", hasRunningThread: true }),
     "ACTIVE_STREAM",
   );
-  assert.equal(
+  NodeAssert.equal(
     nextLinkState("REQ_RESP", { type: "RESPONSE_DONE", hasRunningThread: false }),
     "IDLE",
   );
-  assert.equal(nextLinkState("ACTIVE_STREAM", { type: "STREAM_ENDED" }), "IDLE");
-  assert.equal(nextLinkState("BACKGROUND_SLEEP", { type: "USER_ACTION" }), "BACKGROUND_SLEEP");
-  assert.equal(nextLinkState("BACKGROUND_SLEEP", { type: "FOREGROUNDED" }), "IDLE");
+  NodeAssert.equal(nextLinkState("ACTIVE_STREAM", { type: "STREAM_ENDED" }), "IDLE");
+  NodeAssert.equal(nextLinkState("BACKGROUND_SLEEP", { type: "USER_ACTION" }), "BACKGROUND_SLEEP");
+  NodeAssert.equal(nextLinkState("BACKGROUND_SLEEP", { type: "FOREGROUNDED" }), "IDLE");
 });
 
-test("hooks fire once per sleep/resume edge", () => {
+NodeTest.test("hooks fire once per sleep/resume edge", () => {
   let listener: (isActive: boolean) => void = () => {};
   const calls: string[] = [];
   const lifecycle = createLinkLifecycle(
@@ -41,8 +41,8 @@ test("hooks fire once per sleep/resume edge", () => {
   );
   listener(false);
   listener(false);
-  assert.equal(lifecycle.state(), "BACKGROUND_SLEEP");
+  NodeAssert.equal(lifecycle.state(), "BACKGROUND_SLEEP");
   listener(true);
   lifecycle.dispose();
-  assert.deepEqual(calls, ["sleep", "resume", "unsubscribe"]);
+  NodeAssert.deepEqual(calls, ["sleep", "resume", "unsubscribe"]);
 });

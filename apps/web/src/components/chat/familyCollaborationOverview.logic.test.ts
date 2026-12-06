@@ -103,7 +103,10 @@ describe("familyCollaborationOverview.logic", () => {
     });
     expect(firstEnable).toEqual({
       enabled: true,
+      strategy: "auto",
+      source: "user_menu",
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: undefined,
     });
 
     const disablePreservingOverrides = buildNodeSubCoordinatorToggleMode({
@@ -123,6 +126,8 @@ describe("familyCollaborationOverview.logic", () => {
     });
     expect(disablePreservingOverrides).toEqual({
       enabled: false,
+      strategy: "off",
+      source: "user_menu",
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: {
         L2: { instanceId: CLAUDE_INSTANCE, model: "claude-haiku-4-5" },

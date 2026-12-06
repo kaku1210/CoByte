@@ -1,4 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off -- A single-executable server resolves sharp via createRequire.
+import * as NodeModule from "node:module";
 import { base64url } from "@cobyte/surface-bridge/remote";
+
+const requireExternal = NodeModule.createRequire(import.meta.url);
 export interface ThumbnailCache {
   read(revision: string): Promise<Uint8Array | undefined>;
   write(revision: string, bytes: Uint8Array): Promise<void>;
@@ -67,7 +71,10 @@ export async function readRemoteMedia(
       const cached = await cache.read(revision);
       if (cached) return envelope(cached);
     }
-    const { default: sharp } = await import("sharp");
+    const sharpMod = requireExternal("sharp") as
+      | typeof import("sharp")
+      | (typeof import("sharp"))["default"];
+    const sharp = typeof sharpMod === "function" ? sharpMod : sharpMod.default;
     const source = bytes instanceof Blob ? new Uint8Array(await bytes.arrayBuffer()) : bytes;
     for (const quality of [74, 48, 26]) {
       signal.throwIfAborted();

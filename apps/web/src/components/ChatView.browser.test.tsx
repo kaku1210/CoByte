@@ -1162,7 +1162,7 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 });
 
-it("shows the temporary chat entry as an icon in the composer footer", async () => {
+it("shows the side chat entry as an icon in the composer footer", async () => {
   await page.viewport(1280, 800);
   const thread = threadWithHistory("temporary-entry-placement", 1);
   using _environment = installFakeEnvironment([thread]);
@@ -1179,11 +1179,9 @@ it("shows the temporary chat entry as an icon in the composer footer", async () 
     router: false,
   });
   await expect
-    .element(screen.getByRole("button", { name: "Open temporary side chat", exact: true }))
+    .element(screen.getByRole("button", { name: "Open side chat", exact: true }))
     .toBeVisible();
-  const buttons = screen.container.querySelectorAll(
-    'button[aria-label="Open temporary side chat"]',
-  );
+  const buttons = screen.container.querySelectorAll('button[aria-label="Open side chat"]');
   expect(buttons).toHaveLength(1);
   expect(buttons[0]?.closest("[data-chat-composer-footer]")).not.toBeNull();
   expect(buttons[0]?.textContent).toBe("");

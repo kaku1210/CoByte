@@ -740,6 +740,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const platform = yield* HostProcess.Platform;
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
@@ -1222,7 +1223,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
     const stoppingRun = Option.getOrUndefined(active);
     const pid = stoppingRun ? Option.getOrUndefined(stoppingRun.pid) : undefined;
     const shutdownMarker =
-      (yield* HostProcess.Platform) === "win32" &&
+      platform === "win32" &&
       stoppingConfig?.bootstrapDelivery === "fd3" &&
       stoppingConfig.bootstrap.cobyteHome !== undefined &&
       stoppingRun?.exitObserved === false &&

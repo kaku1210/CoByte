@@ -294,7 +294,7 @@ it("loads and unfolds an old task source in a long conversation before completin
   await vi.waitFor(() => {
     expect(useThreadTaskNavigation.getState().jump?.status).toBe("located");
     const target = screen.container.querySelector('[data-work-entry-id="old-task"]')!;
-    expect(target.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector('[role="button"]')?.getAttribute("aria-expanded")).toBe("true");
     const viewport = props.listRef.current!.getScrollableNode()!;
     expect(target.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       viewport.getBoundingClientRect().top,
@@ -320,7 +320,7 @@ it("loads and unfolds an old task source in a long conversation before completin
   await vi.waitFor(() => {
     expect(useThreadTaskNavigation.getState().jump?.status).toBe("located");
     const target = screen.container.querySelector('[data-work-entry-id="task-execution"]')!;
-    expect(target.getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector('[role="button"]')?.getAttribute("aria-expanded")).toBe("true");
     const viewport = props.listRef.current!.getScrollableNode()!;
     expect(target.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       viewport.getBoundingClientRect().top,
@@ -332,7 +332,7 @@ it("loads and unfolds an old task source in a long conversation before completin
   await act(() => useThreadTaskNavigation.setState({ jump: null }));
   expect(
     screen.container
-      .querySelector('[data-work-entry-id="task-execution"]')
+      .querySelector('[data-work-entry-id="task-execution"] [role="button"]')
       ?.getAttribute("aria-expanded"),
   ).toBe("true");
   await act(() =>

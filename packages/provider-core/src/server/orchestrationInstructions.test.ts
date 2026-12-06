@@ -388,7 +388,7 @@ describe("coordinator instructions", () => {
         reviewSettings: {
           planReview: "auto",
           deliveryReview: "single_turn",
-          reviewScope: "task",
+          scope: "task",
         },
       },
       mainModelBillingMode: "pay_as_you_go",

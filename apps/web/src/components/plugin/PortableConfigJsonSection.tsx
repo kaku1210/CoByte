@@ -115,6 +115,24 @@ function downloadJsonFile(fileName: string, content: string): void {
   URL.revokeObjectURL(objectUrl);
 }
 
+async function loadClientSettingsSnapshot(): Promise<Record<string, unknown>> {
+  const { getClientSettings } = await import("../../hooks/useSettings");
+  return getClientSettings() as unknown as Record<string, unknown>;
+}
+
+async function persistClientSettingsPatchLazy(patch: ClientSettingsPatch): Promise<void> {
+  const { persistClientSettingsPatch } = await import("../../hooks/useSettings");
+  persistClientSettingsPatch(patch);
+}
+
+async function runWithFinally<T>(run: () => Promise<T>, cleanup: () => void): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    cleanup();
+  }
+}
+
 export function PortableConfigImportReview({
   inspectResult,
   selectedSections,
@@ -561,25 +579,25 @@ export function PortableConfigJsonSection({
   const handleExportJson = async () => {
     setBusy(true);
     setErrorText(null);
-    try {
-      const { getClientSettings } = await import("../../hooks/useSettings");
-      const clientSettings = getClientSettings() as unknown as Record<string, unknown>;
-      const exported = await callControlMethod<PortableConfigExportBundlePayload>(
-        "configSyncExportBundle",
-        { clientSettings },
-      );
-      if (exported) {
-        const serialized = `${JSON.stringify(exported.bundle, null, 2)}\n`;
-        downloadJsonFile(exported.suggestedFileName, serialized);
-        setExportInfo({
-          fileName: exported.suggestedFileName,
-          manifest: exported.manifest,
-          strippedFieldCount: exported.strippedFieldCount,
-        });
-      }
-    } finally {
-      setBusy(false);
-    }
+    await runWithFinally(
+      async () => {
+        const clientSettings = await loadClientSettingsSnapshot();
+        const exported = await callControlMethod<PortableConfigExportBundlePayload>(
+          "configSyncExportBundle",
+          { clientSettings },
+        );
+        if (exported) {
+          const serialized = `${JSON.stringify(exported.bundle, null, 2)}\n`;
+          downloadJsonFile(exported.suggestedFileName, serialized);
+          setExportInfo({
+            fileName: exported.suggestedFileName,
+            manifest: exported.manifest,
+            strippedFieldCount: exported.strippedFieldCount,
+          });
+        }
+      },
+      () => setBusy(false),
+    );
   };
 
   const inspectBundleText = async (jsonText: string, fileName: string | null) => {
@@ -591,31 +609,32 @@ export function PortableConfigJsonSection({
     setBusy(true);
     setErrorText(null);
     setImportResult(null);
-    try {
-      const inspected = await callControlMethod<PortableConfigInspectCommonPayload>(
-        "configSyncInspectBundle",
-        { bundleJson: trimmed },
-      );
-      if (inspected) {
-        setLoadedBundleJson(trimmed);
-        setLoadedFileName(fileName);
-        setInspectResult(inspected);
-        setSelectedSections({
-          settings: inspected.sections.settings,
-          clientSettings: inspected.sections.clientSettings === true,
-          plugins: inspected.sections.plugins,
-          keybindings: inspected.sections.keybindings,
-          themes: inspected.sections.themes,
-        });
-        const nextMappings: Record<string, ProviderMappingDecision> = {};
-        for (const suggestion of inspected.suggestedMappings) {
-          nextMappings[suggestion.sourceInstanceId] = suggestion.defaultDecision;
+    await runWithFinally(
+      async () => {
+        const inspected = await callControlMethod<PortableConfigInspectCommonPayload>(
+          "configSyncInspectBundle",
+          { bundleJson: trimmed },
+        );
+        if (inspected) {
+          setLoadedBundleJson(trimmed);
+          setLoadedFileName(fileName);
+          setInspectResult(inspected);
+          setSelectedSections({
+            settings: inspected.sections.settings,
+            clientSettings: inspected.sections.clientSettings === true,
+            plugins: inspected.sections.plugins,
+            keybindings: inspected.sections.keybindings,
+            themes: inspected.sections.themes,
+          });
+          const nextMappings: Record<string, ProviderMappingDecision> = {};
+          for (const suggestion of inspected.suggestedMappings) {
+            nextMappings[suggestion.sourceInstanceId] = suggestion.defaultDecision;
+          }
+          setProviderMappings(nextMappings);
         }
-        setProviderMappings(nextMappings);
-      }
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => setBusy(false),
+    );
   };
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -635,26 +654,28 @@ export function PortableConfigJsonSection({
     if (!loadedBundleJson) return;
     setBusy(true);
     setErrorText(null);
-    try {
-      const applied = await callControlMethod<PortableConfigApplyImportPayload>(
-        "configSyncApplyImport",
-        {
-          bundleJson: loadedBundleJson,
-          sections: selectedSections,
-          providerMappings,
-        },
-      );
-      if (applied) {
-        if (selectedSections.clientSettings && applied.clientSettingsPatch) {
-          const { persistClientSettingsPatch } = await import("../../hooks/useSettings");
-          persistClientSettingsPatch(applied.clientSettingsPatch as ClientSettingsPatch);
+    await runWithFinally(
+      async () => {
+        const applied = await callControlMethod<PortableConfigApplyImportPayload>(
+          "configSyncApplyImport",
+          {
+            bundleJson: loadedBundleJson,
+            sections: selectedSections,
+            providerMappings,
+          },
+        );
+        if (applied) {
+          if (selectedSections.clientSettings && applied.clientSettingsPatch) {
+            await persistClientSettingsPatchLazy(
+              applied.clientSettingsPatch as ClientSettingsPatch,
+            );
+          }
+          setImportResult(applied);
+          onImported?.();
         }
-        setImportResult(applied);
-        onImported?.();
-      }
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => setBusy(false),
+    );
   };
 
   return (

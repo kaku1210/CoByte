@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeDns from "node:dns";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@cobyte/contracts";
@@ -90,12 +91,15 @@ function relayKeyringAccount(environmentId: string, origin: string): string {
   return `host-token:${digest}`;
 }
 
+// A single-executable server resolves native packages on disk only through `require`.
+const requireExternal = NodeModule.createRequire(import.meta.url);
+
 async function readKeyringToken(account: string): Promise<string | undefined> {
   if (process.env.VITEST !== undefined) {
     return testRelayKeyring.get(account);
   }
   try {
-    const { AsyncEntry } = await import("@napi-rs/keyring");
+    const { AsyncEntry } = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
     const value = await new AsyncEntry(RELAY_KEYRING_SERVICE, account).getPassword();
     return value && value.trim().length > 0 ? value.trim() : undefined;
   } catch {
@@ -113,7 +117,7 @@ async function writeKeyringToken(account: string, token: string | null): Promise
     return;
   }
   try {
-    const { AsyncEntry } = await import("@napi-rs/keyring");
+    const { AsyncEntry } = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
     const entry = new AsyncEntry(RELAY_KEYRING_SERVICE, account);
     if (token === null) {
       await entry.deletePassword().catch(() => undefined);

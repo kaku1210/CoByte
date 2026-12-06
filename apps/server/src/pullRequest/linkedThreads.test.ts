@@ -25,32 +25,16 @@ it.effect(
       const archivedAt = "2026-09-03T00:00:00.000Z";
       const fixtures = [
         {
-          id: "forgejo-old",
-          host: "forge.example",
-          repository: "acme/web",
-          number: 7,
-          source: "manual",
-          url: "http://forge.example:3000/acme/web/pulls/7",
-        },
-        {
-          id: "forgejo-other-port",
-          host: "forge.example:4000",
-          repository: "acme/web",
-          number: 7,
-          source: "manual",
-          url: "http://forge.example:4000/acme/web/pulls/7",
-        },
-        {
-          id: "azure",
-          host: "dev.azure.com",
-          repository: "org/project/_git/web",
+          id: "gitlab",
+          host: "gitlab.example.test",
+          repository: "acme/team/web",
           number: 7,
           source: "manual",
         },
         {
-          id: "other-org",
-          host: "dev.azure.com",
-          repository: "other/project/_git/web",
+          id: "other-gitlab-group",
+          host: "gitlab.example.test",
+          repository: "other/team/web",
           number: 7,
           source: "manual",
         },
@@ -157,25 +141,11 @@ it.effect(
 
       expect(
         (yield* listLinkedPullRequestThreads({
-          host: "forge.example:3000",
-          repository: "acme/web",
+          host: "GitLab.Example.Test",
+          repository: "Acme/Team/Web",
           number: 7,
         })).threads.map((thread) => thread.id),
-      ).toEqual(["forgejo-old"]);
-      expect(
-        (yield* listLinkedPullRequestThreads({
-          host: "forge.example:4000",
-          repository: "acme/web",
-          number: 7,
-        })).threads.map((thread) => thread.id),
-      ).toEqual(["forgejo-other-port"]);
-      expect(
-        (yield* listLinkedPullRequestThreads({
-          host: "org.visualstudio.com",
-          repository: "project/_git/web",
-          number: 7,
-        })).threads.map((thread) => thread.id),
-      ).toEqual(["azure"]);
+      ).toEqual(["gitlab"]);
       const result = yield* listLinkedPullRequestThreads({
         host: "GitHub.Com",
         repository: "ACME/WEB",

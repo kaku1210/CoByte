@@ -537,11 +537,10 @@ export function BotsNapCatPanel({
       setStatusMessage(nextEnabled ? gt("Bot channel enabled.") : gt("Bot channel disabled."));
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      onConfigSaved();
-      await loadAll(environmentId);
-      setBusy(false);
     }
+    onConfigSaved();
+    await loadAll(environmentId);
+    setBusy(false);
   };
 
   const handleCreateBot = async () => {

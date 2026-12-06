@@ -185,6 +185,10 @@ it.effect("offers the Scratch folder once a Git check that timed out is asked ag
     ({ baseDir }) =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        // GitVcsDriver skips spawning git without an ancestor `.git` entry; an empty directory
+        // exercises the git probe timeout while still resolving outside any work tree on retry.
+        yield* fileSystem.makeDirectory(path.join(baseDir, ".git"));
         const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
         assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
         assert.equal(yield* requireRoot, path.resolve(baseDir, "scratch"));

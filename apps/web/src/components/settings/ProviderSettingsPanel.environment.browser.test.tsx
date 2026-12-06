@@ -154,8 +154,8 @@ vi.mock(import("./settingsLayout"), async (original) => ({
   }) => (
     <div id={id}>
       <h4>{title}</h4>
-      {description}
-      {status}
+      {description ? <p>{description}</p> : null}
+      {status ? <div>{status}</div> : null}
       {control}
       {children}
     </div>

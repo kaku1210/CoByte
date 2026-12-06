@@ -247,7 +247,7 @@ describe("DesktopPreReadyPlatform", () => {
         const entry = writeFileSyncMock.mock.calls.find(
           ([path]) => path === "/xdg/applications/dev.cobyte.desktop.desktop",
         )?.[1];
-        assert.include(entry, 'Exec="/opt/CoByte/cobyte" %U');
+        assert.include(entry, "Exec=/opt/CoByte/cobyte %U");
       }),
     ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
   });
