@@ -68,7 +68,6 @@
   "6994444f4fec4070": "Browser preview",
   "49de6209699eb616": "Unnamed passkey",
   "b4a5bb1075d95154": "Choose a passkey",
-  "61aa0109862ff7ca": "Nightly",
   "f3430cac09a505a0": "Stable",
   "1f12213f4d809e89": "You're up to date!",
   "db3f461747993ba4": "CoByte {version} is currently the newest version available.",
@@ -146,5 +145,7 @@
   "74a9647a6bff53a1": "Disconnect device",
   "bccdf13da0357729": "No remote devices",
   "9c1b20fbc881de5d": "Desktop config",
-  "1b14230874f19eb9": "Images"
+  "1b14230874f19eb9": "Images",
+  "7eb475da7a8f5d35": "Beta",
+  "4a743b4187d71938": "Internal"
 }

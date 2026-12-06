@@ -6,7 +6,7 @@
 
 ## 1. 契约扩展
 
-- [x] 1.1 `[verified]` 扩展 `packages/contracts/src/ipc.ts`：`DesktopUpdateChannel` 增加 `stable | beta | nightly | internal`，保留 `latest` / `nightly` 兼容映射助手（`normalizeDesktopUpdateChannel`、`desktopUpdaterChannel`）；`effect-tsgo tsrs --noEmit` 通过。
+- [x] 1.1 `[verified]` 扩展 `packages/contracts/src/ipc.ts`：`DesktopBuildChannel` 收口为 `stable | beta | internal`（已剔除上游遗留 `nightly` 频道），保留 `latest` → `stable` 兼容映射助手（`normalizeDesktopUpdateChannel`、`desktopUpdaterChannel`）；旧设置文件中的 `"nightly"` 由 `optionalReadableKey` 优雅丢弃并回退默认频道；`effect-tsgo tsrs --noEmit` 通过。
 - [x] 1.2 `[verified]` 扩展 `packages/contracts/src/desktopUpdateCenter.ts`：`DesktopBuildInfo` 增加 `channel`、`channelVisibility`、`buildTimestamp`；`isReleaseBuild` 改为显式构建参数；补齐设备登记契约边界（`InternalDeviceRegistrationMetadata`、`InternalDeviceRegistrationRequest`、`InternalDeviceRegistrationResponse`、`InternalDeviceRegistrationBoundary`），显式标记服务端实现为 `BLOCKED`。
 - [x] 1.3 `[verified]` 契约 i18n 检查：更新设置与更新中心的英文 source strings 并同步 10 种语言目录，运行 `node scripts/i18n-check.ts` 通过。
 
@@ -20,7 +20,7 @@
 
 - [x] 3.1 `[verified]` `apps/desktop/src/settings/DesktopAppSettings.ts` 新增 `internalDeviceToken`（safeStorage 密文）与 `internalDeviceRegistration` 非敏感元数据持久化及 `setInternalDeviceRegistration` / `clearInternalDeviceRegistration` 边界；频道切换失败保留前一有效值；`DesktopAppSettings.test.ts`（18/18）通过。
 - [x] 3.2 `[verified]` `apps/desktop/src/updates/DesktopUpdates.ts` 扩展四档 feed 地址映射、Beta / Internal JSON manifest 校验、不可恢复错误态、降级门禁与 `relayOrigin` 同源绑定；`DesktopUpdates.test.ts`（51/51）与 `DesktopRemoteUpdates.test.ts`（27/27）通过。
-- [ ] 3.3 `[partial]` 桌面设置 UI 与切换逻辑已接入四档频道标签、降级确认与错误态，且 `SettingsPanels.tsx` 已在桌面端开放 Stable / Beta / Nightly 三档公开频道（移除旧 Windows `updateCenter?.supported` 隐藏门禁），`UpdateTrackSwitchDialog.tsx` 已支持 Beta 直连桌面 JSON feed 切换（不依赖 npm `beta` tag，失败自动回滚保留原频道与数据）；Internal 选项及设备登记表单仍待外部 Internal Release Relay 就绪后开放。
+- [ ] 3.3 `[partial]` 桌面设置 UI 与切换逻辑已收口为 Stable / Beta / Internal 频道模型（已从 UI 下拉框、搜索词、菜单、客户端状态机及构建脚本彻底剔除上游遗留 `Nightly`），且 `SettingsPanels.tsx` 已在桌面端开放 Stable / Beta 公开频道（移除旧 Windows `updateCenter?.supported` 隐藏门禁），`UpdateTrackSwitchDialog.tsx` 已支持 Beta 直连桌面 JSON feed 切换（不依赖 npm `beta` tag，失败自动回滚保留原频道与数据）；Internal 选项及设备登记表单仍待外部 Internal Release Relay 就绪后开放。
 
 ## 4. Electron 更新与安全存储
 

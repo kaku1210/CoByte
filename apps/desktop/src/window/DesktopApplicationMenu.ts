@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { DesktopUpdateChannel } from "@cobyte/contracts";
+import { normalizeDesktopUpdateChannel, type DesktopUpdateChannel } from "@cobyte/contracts";
 import { resolveLanguagePreference } from "@cobyte/shared/uiLanguage";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -70,10 +70,16 @@ const runMainContentsCommand = Effect.fn("desktop.menu.runMainContentsCommand")(
   yield* desktopWindow.runMainContentsCommand(command);
 });
 
-const trackLabel = (channel: DesktopUpdateChannel) =>
-  channel === "nightly"
-    ? m(msg("Nightly", { $context: "release track" }))
-    : m(msg("Stable", { $context: "release track" }));
+const trackLabel = (channel: DesktopUpdateChannel) => {
+  switch (normalizeDesktopUpdateChannel(channel)) {
+    case "beta":
+      return m(msg("Beta", { $context: "release track" }));
+    case "internal":
+      return m(msg("Internal", { $context: "release track" }));
+    case "stable":
+      return m(msg("Stable", { $context: "release track" }));
+  }
+};
 
 const checkForUpdatesFromMenu = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;

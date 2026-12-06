@@ -61,7 +61,7 @@ it.live(
 
       const settingsLayer = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
         get: Effect.sync(() => currentSettings),
-        setUpdateChannel: (channel: "latest" | "nightly") =>
+        setUpdateChannel: (channel: "latest" | "beta") =>
           Effect.sync(() => {
             currentSettings = { ...currentSettings, updateChannel: channel };
             return { settings: currentSettings, changed: true };
@@ -79,7 +79,7 @@ it.live(
       } as never);
 
       const updatesLayer = Layer.succeed(DesktopUpdates.DesktopUpdates, {
-        setChannel: (channel: "latest" | "nightly") =>
+        setChannel: (channel: "latest" | "beta") =>
           Effect.sync(() => {
             currentSettings = { ...currentSettings, updateChannel: channel };
             return {} as never;
@@ -134,7 +134,7 @@ it.live(
               action: "configure",
               requestedAt: DateTime.formatIso(yield* DateTime.now),
               requestedBy: "mcp:main",
-              patch: { updateChannel: "nightly" },
+              patch: { updateChannel: "beta" },
             }),
           );
           yield* Effect.promise(() =>
@@ -146,7 +146,7 @@ it.live(
                     NodeFS.readFileSync(statusPath, "utf8"),
                   ) as DesktopShellBridgeStatus;
                   return parsed.lastResult?.requestId === "shell-req-1" &&
-                    parsed.settings.updateChannel === "nightly"
+                    parsed.settings.updateChannel === "beta"
                     ? parsed.lastResult.status
                     : null;
                 } catch {

@@ -1,4 +1,8 @@
-import type { DesktopUpdateChannel, DesktopUpdateReleaseNote } from "@cobyte/contracts";
+import {
+  normalizeDesktopUpdateChannel,
+  type DesktopUpdateChannel,
+  type DesktopUpdateReleaseNote,
+} from "@cobyte/contracts";
 
 import { desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
 
@@ -158,7 +162,7 @@ function extractReleaseNoteItems(note: string | null | undefined): ExtractedRele
 }
 
 // The update feed dates only the offered version; prerelease versions carry their UTC build day.
-const PRERELEASE_BUILD_DAY = /-(?:nightly|preview)\.(\d{4})(\d{2})(\d{2})\.\d+$/;
+const PRERELEASE_BUILD_DAY = /-(?:beta|internal|preview)\.(\d{4})(\d{2})(\d{2})\.\d+$/;
 
 function resolveReleasedAt(version: string, offeredVersion: string, releaseDate?: string) {
   if (version === offeredVersion && releaseDate) return releaseDate;
@@ -200,7 +204,11 @@ export function normalizeDesktopUpdateReleaseNotes(
       : Array.isArray(releaseNotes)
         ? releaseNotes.filter(isElectronReleaseNoteInfo)
         : []
-  ).filter((entry) => desktopUpdateChannelOf(entry.version) === channel);
+  ).filter(
+    (entry) =>
+      normalizeDesktopUpdateChannel(desktopUpdateChannelOf(entry.version)) ===
+      normalizeDesktopUpdateChannel(channel),
+  );
 
   const normalizedNotes = rawNotes.flatMap((entry) => {
     const note = extractReleaseNoteItems(entry.note);

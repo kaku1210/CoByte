@@ -84,7 +84,7 @@ describe("DesktopShellBridge", () => {
       const configured = yield* triggerDesktopShellControl(stateDir, {
         action: "configure",
         requestedBy: "mcp:main",
-        patch: { updateChannel: "nightly", serverExposureMode: "network-accessible" },
+        patch: { updateChannel: "beta", serverExposureMode: "network-accessible" },
         waitForAckMs: 0,
       });
       expect(configured.state).toBe("queued");
@@ -96,7 +96,7 @@ describe("DesktopShellBridge", () => {
         readonly patch?: { readonly updateChannel?: string; readonly serverExposureMode?: string };
       };
       expect(parsed.action).toBe("configure");
-      expect(parsed.patch?.updateChannel).toBe("nightly");
+      expect(parsed.patch?.updateChannel).toBe("beta");
       expect(parsed.patch?.serverExposureMode).toBe("network-accessible");
     }),
   );

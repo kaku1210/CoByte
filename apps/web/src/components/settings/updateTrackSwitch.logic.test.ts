@@ -20,9 +20,7 @@ describe("acceptsLocalTrackSwitchRelease", () => {
 
   it("treats latest and stable as the same track", () => {
     expect(acceptsLocalTrackSwitchRelease(STABLE, "latest", "stable", STABLE)).toBe(true);
-    expect(
-      acceptsLocalTrackSwitchRelease("0.1.4-nightly.20261027.3796", "stable", "latest", STABLE),
-    ).toBe(false);
+    expect(acceptsLocalTrackSwitchRelease("0.1.4-beta.1", "stable", "latest", STABLE)).toBe(false);
   });
 });
 
@@ -32,8 +30,8 @@ function fakeBridge(offer: string | null | Error) {
   const base: DesktopUpdateState = {
     enabled: true,
     status: "up-to-date",
-    channel: "nightly",
-    currentVersion: "0.1.4-nightly.20261027.3796",
+    channel: "beta",
+    currentVersion: "0.1.4-beta.1",
     hostArch: "x64",
     appArch: "x64",
     runningUnderArm64Translation: false,
@@ -100,7 +98,6 @@ describe("prepareLocalTrackSwitch", () => {
     expect(isDirectDesktopFeedChannel("internal")).toBe(true);
     expect(isDirectDesktopFeedChannel("latest")).toBe(false);
     expect(isDirectDesktopFeedChannel("stable")).toBe(false);
-    expect(isDirectDesktopFeedChannel("nightly")).toBe(false);
 
     const betaReady = fakeBridge("0.2.0-beta.1");
     expect(
@@ -127,7 +124,7 @@ describe("prepareLocalTrackSwitch", () => {
 
 describe("nothingToMove", () => {
   const skippedRemote = {
-    skipped: "its server predates database checks; update it on Nightly first",
+    skipped: "its server predates database checks; update it on Beta first",
   };
   const stableSwitch = {
     label: "Stable",
@@ -148,7 +145,7 @@ describe("nothingToMove", () => {
 
   it("says a switch only saves the track when no machine moves", () => {
     const onlySaves = { note: "No machine can switch to Stable now. This only saves the track." };
-    expect(nothingToMove({ ...stableSwitch, savedChannel: "nightly" })).toEqual({
+    expect(nothingToMove({ ...stableSwitch, savedChannel: "beta" })).toEqual({
       ...onlySaves,
       disabledReason: null,
     });
@@ -164,12 +161,12 @@ describe("nothingToMove", () => {
     });
     // With its updater off, this app stays on the other track.
     expect(
-      nothingToMove({ ...stableSwitch, rows: [], crossesLocal: true, savedChannel: "nightly" }),
+      nothingToMove({ ...stableSwitch, rows: [], crossesLocal: true, savedChannel: "beta" }),
     ).toEqual({
       ...onlySaves,
       disabledReason: null,
     });
-    expect(nothingToMove({ ...stableSwitch, rows: [], savedChannel: "nightly" })).toEqual({
+    expect(nothingToMove({ ...stableSwitch, rows: [], savedChannel: "beta" })).toEqual({
       note: "Every connected machine is already on Stable. This only saves the track.",
       disabledReason: null,
     });

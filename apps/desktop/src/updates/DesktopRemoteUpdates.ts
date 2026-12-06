@@ -1,7 +1,8 @@
-import type {
-  DesktopTelemetryRequestDesktopUpdate,
-  DesktopUpdateRemoteOutcome,
-  DesktopUpdateState,
+import {
+  normalizeDesktopUpdateChannel,
+  type DesktopTelemetryRequestDesktopUpdate,
+  type DesktopUpdateRemoteOutcome,
+  type DesktopUpdateState,
 } from "@cobyte/contracts";
 import * as Duration from "effect/Duration";
 import * as Clock from "effect/Clock";
@@ -213,7 +214,8 @@ export const listen: Effect.Effect<
           // database. A WSL backend keeps its own, so cross tracks only where all can be checked.
           const current = yield* updates.getState;
           if (
-            desktopUpdateChannelOf(current.currentVersion) !== request.channel &&
+            normalizeDesktopUpdateChannel(desktopUpdateChannelOf(current.currentVersion)) !==
+              normalizeDesktopUpdateChannel(request.channel) &&
             (yield* backends.list).length > 1
           ) {
             yield* publishReport(
@@ -271,7 +273,8 @@ export const listen: Effect.Effect<
         const crossing = (state: DesktopUpdateState) =>
           request.channel !== undefined &&
           request.targetVersion !== undefined &&
-          desktopUpdateChannelOf(state.currentVersion) !== request.channel;
+          normalizeDesktopUpdateChannel(desktopUpdateChannelOf(state.currentVersion)) !==
+            normalizeDesktopUpdateChannel(request.channel);
         const step = Effect.fn("DesktopRemoteUpdates.step")(function* (
           state: DesktopUpdateState,
         ): Effect.fn.Return<boolean, never, Scope.Scope> {

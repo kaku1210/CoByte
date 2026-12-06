@@ -1,8 +1,9 @@
 import { desktopTrackMismatchText } from "@cobyte/client-runtime/state/server";
-import type {
-  DesktopBridge,
-  DesktopUpdateActionResult,
-  DesktopUpdateState,
+import {
+  desktopUpdaterChannel,
+  type DesktopBridge,
+  type DesktopUpdateActionResult,
+  type DesktopUpdateState,
 } from "@cobyte/contracts";
 import { desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
 import { msg } from "gt-react";
@@ -181,7 +182,10 @@ export function getDesktopUpdateButtonTooltip(
   }
   // The updater discards every release of the other track, so "up to date" would be false here.
   const buildChannel = desktopUpdateChannelOf(state.currentVersion);
-  if (state.status === "up-to-date" && buildChannel !== state.channel) {
+  if (
+    state.status === "up-to-date" &&
+    desktopUpdaterChannel(buildChannel) !== desktopUpdaterChannel(state.channel)
+  ) {
     return resolve(
       msg(
         "This {build} build ignores {track} releases. Review the update track in Settings to finish the switch.",

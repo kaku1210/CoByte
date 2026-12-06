@@ -21,7 +21,6 @@ on:
           - preview
           - stable
           - beta
-          - nightly
           - internal
       source_branch:
         description: "Source branch for Beta or Internal. Dispatch from the repository default branch."

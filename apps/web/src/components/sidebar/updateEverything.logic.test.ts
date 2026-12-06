@@ -144,9 +144,9 @@ describe("collectServerUpdateTargets", () => {
 });
 
 describe("collectChannelSwitchTargets", () => {
-  const NIGHTLY = "0.1.4-nightly.20261027.3796";
-  const OLD_NIGHTLY = "0.1.3-nightly.20261001.3500";
-  const NEWER_NIGHTLY = "0.1.4-nightly.20261020.3700";
+  const BETA = "0.1.4-beta.20261027.3796";
+  const OLD_BETA = "0.1.3-beta.20261001.3500";
+  const NEWER_BETA = "0.1.4-beta.20261020.3700";
   // What each server reports as its database's highest migration.
   const host = (
     base: UpdateEverythingMachine,
@@ -164,22 +164,22 @@ describe("collectChannelSwitchTargets", () => {
     },
   });
 
-  it("moves nightly hosts to stable only when stable knows their database", () => {
+  it("moves beta hosts to stable only when stable knows their database", () => {
     const stable = { channel: "stable" as const, version: "0.1.3", databaseMigration: 69 };
     const { targets, skipped } = collectChannelSwitchTargets(
       [
-        host(machine("this-app", NIGHTLY, "desktop-managed", { hostedByThisApp: true }), 72),
-        host(machine("old-service", OLD_NIGHTLY, "boot-service"), 69),
+        host(machine("this-app", BETA, "desktop-managed", { hostedByThisApp: true }), 72),
+        host(machine("old-service", OLD_BETA, "boot-service"), 69),
         // Service launchers refuse older versions, even when the database allows it.
-        host(machine("newer-service", NEWER_NIGHTLY, "boot-service"), 69),
-        host(machine("linux-desktop", OLD_NIGHTLY, "desktop-managed"), 69),
-        host(machine("new-service", NIGHTLY, "boot-service"), 72),
-        host(machine("old-server", "0.1.2-nightly.20260901.3000", "boot-service"), undefined),
-        host(machine("mac-desktop", OLD_NIGHTLY, "desktop-managed"), 69, "darwin"),
+        host(machine("newer-service", NEWER_BETA, "boot-service"), 69),
+        host(machine("linux-desktop", OLD_BETA, "desktop-managed"), 69),
+        host(machine("new-service", BETA, "boot-service"), 72),
+        host(machine("old-server", "0.1.2-beta.20260901.3000", "boot-service"), undefined),
+        host(machine("mac-desktop", OLD_BETA, "desktop-managed"), 69, "darwin"),
         host(machine("preview", "0.1.3-preview.20261026.3702", "boot-service"), 69),
         host(machine("stable", "0.1.3", "boot-service"), 69),
         host(machine("stable-desktop", "0.1.2", "desktop-managed"), 68),
-        // Already current, but its saved track may still say Nightly.
+        // Already current, but its saved track may still say Beta.
         host(machine("current-desktop", "0.1.3", "desktop-managed"), 69, "darwin"),
       ],
       stable,
@@ -203,9 +203,9 @@ describe("collectChannelSwitchTargets", () => {
       ["newer-service", "run `t3 update --channel stable --allow-downgrade` there"],
       [
         "new-service",
-        "its database has changes 0.1.3 does not support yet; stay on Nightly until Stable has them",
+        "its database has changes 0.1.3 does not support yet; stay on Beta until Stable has them",
       ],
-      ["old-server", "its server predates database checks; update it on Nightly first"],
+      ["old-server", "its server predates database checks; update it on Beta first"],
       ["mac-desktop", "switch the Mac app on that Mac"],
       ["preview", "runs a preview build"],
     ]);
@@ -226,47 +226,19 @@ describe("collectChannelSwitchTargets", () => {
       expect(skipped.map((entry) => entry.label)).toEqual(["service", "remote-desktop"]);
     },
   );
-
-  it("moves stable hosts to nightly only when nightly knows their database", () => {
-    const nightly = { channel: "nightly" as const, version: NIGHTLY, databaseMigration: 72 };
-    const { targets, skipped } = collectChannelSwitchTargets(
-      [
-        host(machine("service", "0.1.2", "boot-service"), 70),
-        // A Stable tag built a migration the latest Nightly does not have yet.
-        host(machine("ahead", "0.1.3", "boot-service"), 73),
-        withoutDesktopControl(machine("old-desktop", "0.1.2", "desktop-managed")),
-        // Already on Nightly, so it needs an update rather than a channel switch.
-        withoutDesktopControl(machine("behind-desktop", OLD_NIGHTLY, "desktop-managed")),
-        machine("current", NIGHTLY, "boot-service"),
-      ],
-      nightly,
-    );
-
-    expect(targets.map((target) => [target.serverLabel, target.targetVersion])).toEqual([
-      ["service", NIGHTLY],
-    ]);
-    expect(skipped.map((entry) => [entry.label, entry.reason])).toEqual([
-      [
-        "ahead",
-        `its database has changes ${NIGHTLY} does not support yet; stay on Stable until Nightly has them`,
-      ],
-      ["old-desktop", "change the update track on that machine"],
-      ["behind-desktop", "update CoByte on that machine"],
-    ]);
-  });
 });
 
 describe("localSwitchBlockReason", () => {
   it("checks every server this app hosts, and only while connected", () => {
     const stable = { channel: "latest" as const, version: "0.1.3", databaseMigration: 69 };
-    const nightly = "nightly";
+    const beta = "beta";
 
     const windows = { connected: true, databaseMigration: 69 };
-    expect(localSwitchBlockReason(nightly, stable, [windows], 1, true)).toBeNull();
+    expect(localSwitchBlockReason(beta, stable, [windows], 1, true)).toBeNull();
     // A WSL server's newer migration blocks the reinstall that would restart it.
     expect(
       localSwitchBlockReason(
-        nightly,
+        beta,
         stable,
         [windows, { connected: true, databaseMigration: 72 }],
         2,
@@ -274,18 +246,12 @@ describe("localSwitchBlockReason", () => {
       ),
     ).toContain("does not support yet");
     // A WSL backend still starting has no client entry, so its database is unchecked.
-    expect(localSwitchBlockReason(nightly, stable, [windows], 2, true)).toBe(
+    expect(localSwitchBlockReason(beta, stable, [windows], 2, true)).toBe(
       "This app cannot switch: its server is not connected, so its database cannot be checked.",
     );
     // A cached head from a disconnected server proves nothing.
     expect(
-      localSwitchBlockReason(
-        nightly,
-        stable,
-        [{ connected: false, databaseMigration: 69 }],
-        1,
-        true,
-      ),
+      localSwitchBlockReason(beta, stable, [{ connected: false, databaseMigration: 69 }], 1, true),
     ).toBe(
       "This app cannot switch: its server is not connected, so its database cannot be checked.",
     );
@@ -294,10 +260,10 @@ describe("localSwitchBlockReason", () => {
       "its server is not connected",
     );
     // A primary backend still starting has no entry or bootstrap yet, unless Local environment is off.
-    expect(localSwitchBlockReason(nightly, stable, [], 0, true)).toBe(
+    expect(localSwitchBlockReason(beta, stable, [], 0, true)).toBe(
       "This app cannot switch: its server is not connected, so its database cannot be checked.",
     );
-    expect(localSwitchBlockReason(nightly, stable, [], 0, false)).toBeNull();
+    expect(localSwitchBlockReason(beta, stable, [], 0, false)).toBeNull();
   });
 });
 

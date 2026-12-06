@@ -895,7 +895,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "update-track",
     title: msg("Update track"),
     to: "/settings/about",
-    searchTerms: [msg("release channel stable latest nightly prerelease"), "beta"],
+    searchTerms: [msg("release channel stable latest beta prerelease")],
     releaseChannelOnly: true,
   },
   {

@@ -27,7 +27,7 @@ import { flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
 type ReleaseFeed = Parameters<typeof computeReleaseNotes>[2];
 type RunningVersion = Parameters<typeof computeReleaseNotes>[0];
 
-const NIGHTLY_OFFER = "1.2.5-nightly.20261028.1";
+const BETA_OFFER = "1.2.5-beta.20261028.1";
 
 // electron-updater's own dependencies, which apps/desktop does not declare.
 const requireFromUpdater = NodeModule.createRequire(
@@ -39,7 +39,7 @@ const { parseXml } = requireFromUpdater("builder-util-runtime") as {
 const semver = requireFromUpdater("semver") as { parse: (version: string) => RunningVersion };
 
 const releaseTitle = (version: string) =>
-  version.includes("-nightly.") ? `CoByte Nightly ${version} (0123456789ab)` : `CoByte v${version}`;
+  version.includes("-beta.") ? `CoByte Beta ${version} (0123456789ab)` : `CoByte v${version}`;
 
 const releaseFeed = (...versions: ReadonlyArray<string>) =>
   parseXml(
@@ -157,7 +157,7 @@ describe("DesktopUpdates", () => {
         assert.equal(configured.message, reason);
 
         const error = yield* updates
-          .setChannel("nightly", { minimumVersion: NIGHTLY_OFFER })
+          .setChannel("beta", { minimumVersion: BETA_OFFER })
           .pipe(Effect.flip);
         assert.equal(error._tag, "DesktopUpdateChannelSwitchError");
         assert.deepEqual(yield* updates.getState, configured);
@@ -226,19 +226,19 @@ describe("DesktopUpdates", () => {
     {
       name: "shows no notes for a Stable release missing from the releases feed",
       runningVersion: "1.2.3",
-      feedVersions: ["1.2.5-nightly.20261102.1", "1.2.5-nightly.20261101.1"],
+      feedVersions: ["1.2.5-beta.20261102.1", "1.2.5-beta.20261101.1"],
       expected: [],
     },
     {
       name: "shows a Stable release's own notes from the releases feed",
       runningVersion: "1.2.3",
-      feedVersions: ["1.2.5-nightly.20261102.1", "1.2.4", "1.2.4-nightly.20261030.1"],
+      feedVersions: ["1.2.5-beta.20261102.1", "1.2.4", "1.2.4-beta.20261030.1"],
       expected: [{ version: "1.2.4", items: ["1.2.4 change"], totalItems: 1 }],
     },
     {
-      name: "shows a Stable release's notes when switching down from a newer Nightly",
-      runningVersion: "1.2.5-nightly.20261027.1",
-      feedVersions: ["1.2.5-nightly.20261102.1", "1.2.4"],
+      name: "shows a Stable release's notes when switching down from a newer Beta",
+      runningVersion: "1.2.5-beta.20261027.1",
+      feedVersions: ["1.2.5-beta.20261102.1", "1.2.4"],
       expected: [{ version: "1.2.4", items: ["1.2.4 change"], totalItems: 1 }],
     },
   ])("$name", ({ runningVersion, feedVersions, expected }) => {
@@ -483,7 +483,7 @@ describe("DesktopUpdates", () => {
     const harness = makeHarness({
       checkForUpdates: Effect.sync(() =>
         harness.emit("update-available", {
-          version: harness.allowDowngrade() ? NIGHTLY_OFFER : "1.2.4",
+          version: harness.allowDowngrade() ? BETA_OFFER : "1.2.4",
         }),
       ),
       setDisableDifferentialDownload: Effect.suspend(() => {
@@ -510,10 +510,10 @@ describe("DesktopUpdates", () => {
         assert.equal(failedState.errorContext, "download");
         assert.equal(failedState.message, "Desktop update download action failed unexpectedly.");
 
-        const changedState = yield* updates.setChannel("nightly", {
-          minimumVersion: NIGHTLY_OFFER,
+        const changedState = yield* updates.setChannel("beta", {
+          minimumVersion: BETA_OFFER,
         });
-        assert.equal(changedState.channel, "nightly");
+        assert.equal(changedState.channel, "beta");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
@@ -522,7 +522,7 @@ describe("DesktopUpdates", () => {
     const harness = makeHarness({
       downloadUpdate: Effect.fail(
         new ElectronUpdater.ElectronUpdaterDownloadUpdateError({
-          channel: "nightly",
+          channel: "beta",
           cause: new Error("net::ERR_CONTENT_LENGTH_MISMATCH"),
         }),
       ),
@@ -759,9 +759,7 @@ describe("DesktopUpdates", () => {
 
   it.effect("clears quitting state after an unexpected install setup failure", () => {
     const harness = makeHarness({
-      checkForUpdates: Effect.sync(() =>
-        harness.emit("update-available", { version: NIGHTLY_OFFER }),
-      ),
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: BETA_OFFER })),
       stopBackend: Effect.die(new Error("backend stop failed")),
     });
 
@@ -783,10 +781,10 @@ describe("DesktopUpdates", () => {
         assert.equal(failedState.errorContext, "install");
         assert.equal(failedState.message, "Desktop update install action failed unexpectedly.");
 
-        const changedState = yield* updates.setChannel("nightly", {
-          minimumVersion: NIGHTLY_OFFER,
+        const changedState = yield* updates.setChannel("beta", {
+          minimumVersion: BETA_OFFER,
         });
-        assert.equal(changedState.channel, "nightly");
+        assert.equal(changedState.channel, "beta");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
@@ -1100,9 +1098,7 @@ describe("DesktopUpdates", () => {
 
   it.effect("persists confirmed channel changes through the settings service", () => {
     const harness = makeHarness({
-      checkForUpdates: Effect.sync(() =>
-        harness.emit("update-available", { version: NIGHTLY_OFFER }),
-      ),
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: BETA_OFFER })),
     });
 
     return Effect.scoped(
@@ -1111,15 +1107,15 @@ describe("DesktopUpdates", () => {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
 
-        const unconfirmed = yield* updates.setChannel("nightly").pipe(Effect.flip);
+        const unconfirmed = yield* updates.setChannel("beta").pipe(Effect.flip);
         assert.equal(unconfirmed._tag, "DesktopUpdateChannelSwitchError");
         assert.isFalse((yield* settings.get).updateChannelConfiguredByUser);
 
-        const state = yield* updates.setChannel("nightly", { minimumVersion: NIGHTLY_OFFER });
+        const state = yield* updates.setChannel("beta", { minimumVersion: BETA_OFFER });
         const persistedSettings = yield* settings.get;
 
-        assert.equal(state.channel, "nightly");
-        assert.equal(persistedSettings.updateChannel, "nightly");
+        assert.equal(state.channel, "beta");
+        assert.equal(persistedSettings.updateChannel, "beta");
         assert.equal(persistedSettings.updateChannelConfiguredByUser, true);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
@@ -1135,7 +1131,7 @@ describe("DesktopUpdates", () => {
         // A backed-out switch's download keeps reporting progress until it finishes.
         harness.emit("download-progress", { percent: 40 });
         yield* flushCallbacks;
-        harness.emit("update-downloaded", { version: "1.2.4-nightly.20261027.1" });
+        harness.emit("update-downloaded", { version: "1.2.4-beta.20261027.1" });
         yield* flushCallbacks;
 
         const state = yield* updates.getState;
@@ -1150,7 +1146,7 @@ describe("DesktopUpdates", () => {
       beforeSetUpdateChannel: Effect.void,
       checkForUpdates: Effect.sync(() => {
         harness.emit("update-available", {
-          version: harness.allowDowngrade() ? NIGHTLY_OFFER : "1.2.4",
+          version: harness.allowDowngrade() ? BETA_OFFER : "1.2.4",
         });
       }),
     });
@@ -1160,7 +1156,7 @@ describe("DesktopUpdates", () => {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
         const before = harness.checkAllowedDowngrade.length;
-        yield* updates.setChannel("nightly", { minimumVersion: NIGHTLY_OFFER });
+        yield* updates.setChannel("beta", { minimumVersion: BETA_OFFER });
         yield* updates.setChannel("latest");
         yield* updates.check("remote-update", { allowDowngrade: true });
 
@@ -1173,7 +1169,7 @@ describe("DesktopUpdates", () => {
 
   it.effect("re-checks a saved track that differs from the running build's track", () => {
     const harness = makeHarness({
-      appVersion: "1.2.4-nightly.20261027.1",
+      appVersion: "1.2.4-beta.20261027.1",
       savedChannel: "latest",
       checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "1.2.3" })),
     });
@@ -1214,8 +1210,8 @@ describe("DesktopUpdates", () => {
   it.effect("offers nothing below a track switch's checked release", () => {
     let published = "1.2.2";
     const harness = makeHarness({
-      appVersion: "1.2.4-nightly.20261027.1",
-      savedChannel: "nightly",
+      appVersion: "1.2.4-beta.20261027.1",
+      savedChannel: "beta",
       checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: published })),
     });
 
@@ -1228,7 +1224,7 @@ describe("DesktopUpdates", () => {
           .setChannel("latest", { minimumVersion: "1.2.3" })
           .pipe(Effect.flip);
         assert.equal(error._tag, "DesktopUpdateChannelSwitchError");
-        assert.equal((yield* settings.get).updateChannel, "nightly");
+        assert.equal((yield* settings.get).updateChannel, "beta");
         assert.isNull((yield* updates.getState).availableVersion);
 
         published = "1.2.3";
@@ -1243,9 +1239,7 @@ describe("DesktopUpdates", () => {
 
   it.effect("keeps the current track's offers when a track switch fails to save", () => {
     const harness = makeHarness({
-      checkForUpdates: Effect.sync(() =>
-        harness.emit("update-available", { version: NIGHTLY_OFFER }),
-      ),
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: BETA_OFFER })),
       setUpdateChannelError: new DesktopAppSettings.DesktopSettingsWriteError({
         operation: "replace-settings-file",
         path: "desktop-settings.json",
@@ -1258,7 +1252,7 @@ describe("DesktopUpdates", () => {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
         const error = yield* updates
-          .setChannel("nightly", { minimumVersion: NIGHTLY_OFFER })
+          .setChannel("beta", { minimumVersion: BETA_OFFER })
           .pipe(Effect.flip);
         assert.equal(error._tag, "DesktopUpdateChannelPersistenceError");
         assert.equal((yield* updates.getState).channel, "latest");
@@ -1271,8 +1265,8 @@ describe("DesktopUpdates", () => {
   });
 
   it.effect("keeps a saved Stable track across a restart without offering an older release", () => {
-    // A Nightly build whose switch to Stable did not finish before the app quit.
-    const harness = makeHarness({ appVersion: "1.2.4-nightly.20261027.1", savedChannel: "latest" });
+    // A Beta build whose switch to Stable did not finish before the app quit.
+    const harness = makeHarness({ appVersion: "1.2.4-beta.20261027.1", savedChannel: "latest" });
 
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1282,7 +1276,7 @@ describe("DesktopUpdates", () => {
 
         assert.equal((yield* updates.getState).channel, "latest");
         assert.deepEqual(harness.checkAllowedDowngrade, [false]);
-        // Semver ranks Stable 1.2.4 above this Nightly, but a Nightly built before the release's
+        // Semver ranks Stable 1.2.4 above this Beta, but a Beta built before the release's
         // version bump can hold migrations 1.2.4 lacks. Crossing needs a guarded switch.
         harness.emit("update-available", { version: "1.2.4" });
         yield* flushCallbacks;
@@ -1291,9 +1285,9 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("keeps a saved Nightly track across a restart without crossing on its own", () => {
-    // A Stable build whose switch to Nightly was refused before the app quit; its floor is gone.
-    const harness = makeHarness({ savedChannel: "nightly" });
+  it.effect("keeps a saved Beta track across a restart without crossing on its own", () => {
+    // A Stable build whose switch to Beta was refused before the app quit; its floor is gone.
+    const harness = makeHarness({ savedChannel: "beta" });
 
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1301,9 +1295,9 @@ describe("DesktopUpdates", () => {
         yield* updates.configure;
         yield* updates.check("startup");
         const state = yield* nextPublishedState(() =>
-          harness.emit("update-available", { version: "1.2.4-nightly.20261027.1" }),
+          harness.emit("update-available", { version: "1.2.4-beta.20261027.1" }),
         );
-        assert.equal(state.channel, "nightly");
+        assert.equal(state.channel, "beta");
         assert.isNull(state.availableVersion);
         assert.equal(state.status, "error");
         assert.equal(state.errorContext, "check");
@@ -1315,7 +1309,7 @@ describe("DesktopUpdates", () => {
   });
 
   it.effect("reports a track mismatch when the feed offers no release at all", () => {
-    const harness = makeHarness({ savedChannel: "nightly" });
+    const harness = makeHarness({ savedChannel: "beta" });
 
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1343,8 +1337,8 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("never offers an older Nightly to a Nightly build's own checks", () => {
-    const harness = makeHarness({ appVersion: "1.2.4-nightly.20261027.1" });
+  it.effect("never offers an older Beta to a Beta build's own checks", () => {
+    const harness = makeHarness({ appVersion: "1.2.4-beta.20261027.1" });
 
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1352,7 +1346,7 @@ describe("DesktopUpdates", () => {
         yield* updates.configure;
         yield* updates.check("poll");
 
-        assert.equal((yield* updates.getState).channel, "nightly");
+        assert.equal((yield* updates.getState).channel, "beta");
         assert.deepEqual(harness.checkAllowedDowngrade, [false]);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
@@ -1369,7 +1363,7 @@ describe("DesktopUpdates", () => {
           Effect.andThen(
             Effect.sync(() => {
               if (harness.allowDowngrade())
-                harness.emit("update-available", { version: NIGHTLY_OFFER });
+                harness.emit("update-available", { version: BETA_OFFER });
             }),
           ),
         ),
@@ -1383,13 +1377,13 @@ describe("DesktopUpdates", () => {
           yield* Deferred.await(checkStarted);
 
           const channelFiber = yield* updates
-            .setChannel("nightly", { minimumVersion: NIGHTLY_OFFER })
+            .setChannel("beta", { minimumVersion: BETA_OFFER })
             .pipe(Effect.forkScoped);
           yield* Deferred.succeed(releaseCheck, undefined);
           yield* TestClock.adjust(Duration.seconds(2));
           const state = yield* Fiber.join(channelFiber);
 
-          assert.equal(state.channel, "nightly");
+          assert.equal(state.channel, "beta");
         }),
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
     }),
@@ -1401,7 +1395,7 @@ describe("DesktopUpdates", () => {
       const releaseChannelChange = yield* Deferred.make<void>();
       const harness = makeHarness({
         checkForUpdates: Effect.sync(() =>
-          harness.emit("update-available", { version: NIGHTLY_OFFER }),
+          harness.emit("update-available", { version: BETA_OFFER }),
         ),
         beforeSetUpdateChannel: Deferred.succeed(channelChangeStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseChannelChange)),
@@ -1414,7 +1408,7 @@ describe("DesktopUpdates", () => {
           yield* updates.configure;
 
           const channelFiber = yield* updates
-            .setChannel("nightly", { minimumVersion: NIGHTLY_OFFER })
+            .setChannel("beta", { minimumVersion: BETA_OFFER })
             .pipe(Effect.forkScoped);
           yield* Deferred.await(channelChangeStarted);
 
@@ -1425,7 +1419,7 @@ describe("DesktopUpdates", () => {
           yield* Deferred.succeed(releaseChannelChange, undefined);
           const state = yield* Fiber.join(channelFiber);
 
-          assert.equal(state.channel, "nightly");
+          assert.equal(state.channel, "beta");
           assert.equal(harness.checkCount(), 1);
         }),
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));

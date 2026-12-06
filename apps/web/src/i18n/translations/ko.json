@@ -741,7 +741,6 @@
   "b50da99bbfd59a6d": "t3@{version} 업데이트가 롤백되었습니다.",
   "31dc4da5813e0846": "t3@{version} 업데이트에 실패했습니다.",
   "b060872e18e91755": "서버 업데이트에 실패했습니다.",
-  "77231250643f4943": "이 {build, select, nightly {Nightly} other {Stable}} 빌드는 {saved, select, nightly {Nightly} other {Stable}} 트랙에서 스스로 업데이트할 수 없습니다. 업데이트 트랙을 다시 {build, select, nightly {Nightly} other {Stable}}(으)로 바꾸거나, 업데이트 트랙 옆의 검토를 사용해 {saved, select, nightly {Nightly} other {Stable}}(으)로 전환을 다시 시도하세요.",
   "43ed503038717b90": "서버 업데이트에 실패했습니다:",
   "a8cb0a2b46270859": "환경 데이터를 동기화할 수 없습니다.",
   "4731d4616735186c": "{count, plural, other {서브에이전트 {count}개 시작함}}",
@@ -10439,7 +10438,6 @@
   "b3463eba22fea7e7": "CoByte에서 사용하는 종속성, 에셋, 선택적 도구에 대한 고지입니다.",
   "e39a57514be028e9": "검토",
   "7c0512387c3a42ea": "Stable",
-  "3476687eaa175b32": "Nightly",
   "0dde92a0e2d0258a": "최신",
   "cbf6a6bbc17e75e1": "이 앱이 활성 상태일 때 다른 스레드가 완료되거나 실패하거나, 입력 또는 승인이 필요하면 토스트 알림을 표시합니다.",
   "83ca942c7163904f": "여러 환경에 있는 같은 저장소를 하나로 묶어 표시합니다.",
@@ -10767,7 +10765,6 @@
   "a8a6da6439b8333e": "생성된 스레드 제목 소스 제어 콘텐츠 기본 제공자",
   "0c5fc3b5e41e1956": "생성된 스레드 제목 프롬프트 사용자 지정 스타일 이름 지정 이름 바꾸기 다시 생성",
   "a83570bcb45d8fa1": "정보 업데이트 확인 다운로드 설치 업그레이드 릴리스",
-  "d65bdf6748801734": "릴리스 채널 안정 latest nightly 사전 릴리스",
   "0767c794edea8f03": "t3 명령",
   "46dd4dc08c1e552f": "CLI 터미널 셸 경로 설치 명령줄",
   "48b360698a66c5d4": "Windows Defender exclusions",
@@ -11797,7 +11794,6 @@
   "a1e7c08d9ef315c7": "불러오는 중",
   "9b961309baafa09d": "권한 없음",
   "9bafb2622c22d145": "이미 업데이트 중",
-  "61aa0109862ff7ca": "Nightly",
   "f3430cac09a505a0": "Stable",
   "a9d5af8589b9e9a7": "서버가 데이터베이스 검사 이전 버전입니다. 먼저 {from}에서 업데이트하세요",
   "212aea377940ee93": "{version}은(는) 데이터베이스 검사 이전 버전입니다. 더 새로운 {to} 릴리스를 기다리세요",
@@ -12222,5 +12218,7 @@
   "0386424fa7e173f4": "APNs 키 지우기",
   "04ce60bfb2dfb127": "APNs 저장",
   "051d2cb572d671f0": "APNs 설정이 안전하게 저장되었습니다.",
-  "5a4924b3b13bba8c": "OS 자격 증명 저장소에 보관되며 평문으로 반환되지 않습니다."
+  "5a4924b3b13bba8c": "OS 자격 증명 저장소에 보관되며 평문으로 반환되지 않습니다.",
+  "e5eb7815eb789027": "이 {build, select, beta {베타} internal {내부용} other {Stable}} 빌드는 {saved, select, beta {베타} internal {내부용} other {Stable}} 트랙에서 스스로 업데이트할 수 없습니다. 업데이트 트랙을 다시 {build, select, beta {베타} internal {내부용} other {Stable}}(으)로 바꾸거나, 업데이트 트랙 옆의 검토를 사용해 {saved, select, beta {베타} internal {내부용} other {Stable}}(으)로 전환을 다시 시도하세요.",
+  "b699b8c14a2d32d6": "릴리스 채널 안정 latest beta 사전 릴리스"
 }

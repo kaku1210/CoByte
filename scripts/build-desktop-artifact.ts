@@ -2772,7 +2772,7 @@ function resolveUpdateRepositorySlug(
 }
 
 export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
-  updateChannel: "latest" | "beta" | "nightly",
+  updateChannel: "latest" | "beta",
   defaultRepository?: string,
 ) {
   const env = yield* Config.all({
@@ -2854,7 +2854,7 @@ export function resolveDesktopUpdateChannel(version: string): "latest" | "nightl
 function resolveBuildChannel(version: string): DesktopBuildChannel {
   if (/^\d+\.\d+\.\d+-beta(?:\.|$)/.test(version)) return "beta";
   if (/^\d+\.\d+\.\d+-internal(?:\.|$)/.test(version)) return "internal";
-  return resolveDesktopUpdateChannel(version) === "nightly" ? "nightly" : "stable";
+  return "stable";
 }
 
 export function isDesktopPreviewVersion(version: string): boolean {
@@ -3100,7 +3100,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         artifactName:
           updateChannel === "latest"
             ? "CoByte-${arch}.${ext}"
-            : `CoByte-${updateChannel === "nightly" ? "Nightly" : channel}-\${arch}.\${ext}`,
+            : `CoByte-${channel}-\${arch}.\${ext}`,
       };
     }
     buildConfig.deb = {

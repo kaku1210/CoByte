@@ -68,7 +68,6 @@
   "6994444f4fec4070": "Aperçu du navigateur",
   "49de6209699eb616": "Clé d’accès sans nom",
   "b4a5bb1075d95154": "Choisir une clé d’accès",
-  "61aa0109862ff7ca": "Nightly",
   "f3430cac09a505a0": "Stable",
   "1f12213f4d809e89": "Vous êtes à jour !",
   "db3f461747993ba4": "CoByte {version} est actuellement la version la plus récente.",
@@ -146,5 +145,7 @@
   "74a9647a6bff53a1": "Déconnecter l’appareil",
   "bccdf13da0357729": "Aucun appareil distant",
   "9c1b20fbc881de5d": "Configuration du bureau",
-  "1b14230874f19eb9": "Images"
+  "1b14230874f19eb9": "Images",
+  "7eb475da7a8f5d35": "Bêta",
+  "4a743b4187d71938": "Interne"
 }

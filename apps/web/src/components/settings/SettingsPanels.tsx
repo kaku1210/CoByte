@@ -375,9 +375,9 @@ function AboutVersionSection() {
                     track: channelSwitchLabel(
                       appOffTrack
                         ? localBuildChannel
-                        : selectedUpdateChannel === "nightly"
+                        : selectedUpdateChannel === "beta"
                           ? "latest"
-                          : "nightly",
+                          : "beta",
                       messages,
                     ),
                   },
@@ -422,9 +422,6 @@ function AboutVersionSection() {
                 <SelectItem hideIndicator value="beta">
                   <T>Beta</T>
                 </SelectItem>
-                <SelectItem hideIndicator value="nightly">
-                  <T>Nightly</T>
-                </SelectItem>
               </SelectPopup>
             </Select>
           }
@@ -450,8 +447,8 @@ function AboutVersionSection() {
                 <SelectItem hideIndicator value="latest">
                   <T>Latest</T>
                 </SelectItem>
-                <SelectItem hideIndicator value="nightly">
-                  <T>Nightly</T>
+                <SelectItem hideIndicator value="beta">
+                  <T>Beta</T>
                 </SelectItem>
               </SelectPopup>
             </Select>

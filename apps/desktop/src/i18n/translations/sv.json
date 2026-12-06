@@ -68,7 +68,6 @@
   "6994444f4fec4070": "Förhandsvisning i webbläsaren",
   "49de6209699eb616": "Namnlös lösenordsnyckel",
   "b4a5bb1075d95154": "Välj en lösenordsnyckel",
-  "61aa0109862ff7ca": "Nightly",
   "f3430cac09a505a0": "Stable",
   "1f12213f4d809e89": "Du har den senaste versionen!",
   "db3f461747993ba4": "CoByte {version} är den senaste tillgängliga versionen.",
@@ -146,5 +145,7 @@
   "74a9647a6bff53a1": "Koppla från enhet",
   "bccdf13da0357729": "Inga fjärrenheter",
   "9c1b20fbc881de5d": "Skrivbordskonfiguration",
-  "1b14230874f19eb9": "Bilder"
+  "1b14230874f19eb9": "Bilder",
+  "7eb475da7a8f5d35": "Beta",
+  "4a743b4187d71938": "Intern"
 }

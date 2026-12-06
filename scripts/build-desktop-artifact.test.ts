@@ -628,11 +628,11 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         );
 
       const stable = yield* appImageName("0.0.37");
-      const nightly = yield* appImageName("0.0.38-nightly.20261026.3740");
+      const beta = yield* appImageName("0.0.38-beta.1");
 
       assert.notInclude(stable, "${version}");
-      assert.notInclude(nightly, "${version}");
-      assert.notEqual(stable, nightly);
+      assert.notInclude(beta, "${version}");
+      assert.notEqual(stable, beta);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(

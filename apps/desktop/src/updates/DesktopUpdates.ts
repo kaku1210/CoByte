@@ -380,7 +380,7 @@ function getAutoUpdateDisabledReason(args: {
 }
 
 const trackLabel = (channel: DesktopUpdateChannel) =>
-  ({ stable: "Stable", beta: "Beta", nightly: "Nightly", internal: "Internal" })[
+  ({ stable: "Stable", beta: "Beta", internal: "Internal" })[
     normalizeDesktopUpdateChannel(channel)
   ];
 

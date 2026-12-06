@@ -14,7 +14,7 @@ export function formatAppDisplayName(input: {
 export function resolveHostedAppChannelLabel(channel: string | null | undefined): string | null {
   const normalized = channel?.trim().toLowerCase();
   // oxlint-disable-next-line cobyte/no-untranslated-copy -- release channel name, part of the product name
-  return normalized === "nightly" ? "Nightly" : normalized === "latest" ? "Latest" : null;
+  return normalized === "beta" ? "Beta" : normalized === "latest" ? "Latest" : null;
 }
 
 /** Stage label of a web build. vite.config.ts stamps it into index.html's title too. */

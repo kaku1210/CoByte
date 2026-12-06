@@ -169,8 +169,6 @@ export interface ChannelSwitchRelease {
 /** Components pass `useMessages()` so labels follow a language switch. */
 export function channelSwitchLabel(channel: DesktopUpdateChannel, resolve: MessageResolver = m) {
   switch (desktopUpdaterChannel(channel)) {
-    case "nightly":
-      return resolve(msg("Nightly", { $context: "release track" }));
     case "beta":
       return resolve(msg("Beta"));
     case "internal":
@@ -379,7 +377,7 @@ export function collectChannelSwitchTargets(
       skip(
         resolve(
           msg("run `{command}` there", {
-            command: `t3 update --channel ${release.channel === "nightly" ? "nightly" : "stable"} --allow-downgrade`,
+            command: "t3 update --channel stable --allow-downgrade",
           }),
         ),
       );

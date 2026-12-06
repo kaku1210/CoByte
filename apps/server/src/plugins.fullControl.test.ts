@@ -1407,14 +1407,14 @@ describe("CoByte Full AI Control (OpenSpec cobyte-full-ai-control)", () => {
           expect(shellRead.isError).toBeFalsy();
           const shellSubagent = yield* callAs(subagentScope, "cobyte_system_control", {
             action: "desktop_shell_control",
-            payload: { operation: "configure", patch: { updateChannel: "nightly" } },
+            payload: { operation: "configure", patch: { updateChannel: "beta" } },
           });
           expect(shellSubagent.isError).toBe(true);
           const shellCfg = yield* callAs(mainScope, "cobyte_system_control", {
             action: "desktop_shell_control",
             payload: {
               operation: "configure",
-              patch: { updateChannel: "nightly", serverExposureMode: "network-accessible" },
+              patch: { updateChannel: "beta", serverExposureMode: "network-accessible" },
             },
           });
           expect(shellCfg.isError).toBeFalsy();

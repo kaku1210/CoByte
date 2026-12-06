@@ -100,8 +100,10 @@ export function crossesReleaseTrack(fromVersion: string, toVersion: string): boo
 }
 
 /** The desktop update track a build belongs to. Preview builds have no feed and read as Stable. */
-export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
-  return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
+export function desktopUpdateChannelOf(version: string): "latest" | "beta" | "internal" {
+  if (/^[^-+]+-beta(?:\.|$)/.test(version)) return "beta";
+  if (/^[^-+]+-internal(?:\.|$)/.test(version)) return "internal";
+  return "latest";
 }
 
 /**
@@ -123,13 +125,14 @@ export function updateFeedFileName(
  * on the switch's track at least as new, since later releases only add migrations. */
 export function acceptsTrackSwitchRelease(
   found: string,
-  channel: "latest" | "nightly",
+  channel: "latest" | "beta" | "internal",
   checked: string,
 ): boolean {
-  return (
-    cliReleaseChannelOf(found) === (channel === "nightly" ? "nightly" : "stable") &&
-    compareSemverVersions(found, checked) >= 0
-  );
+  const matchesChannel =
+    channel === "latest"
+      ? desktopUpdateChannelOf(found) === "latest" && cliReleaseChannelOf(found) === "stable"
+      : desktopUpdateChannelOf(found) === channel;
+  return matchesChannel && compareSemverVersions(found, checked) >= 0;
 }
 
 /** Page until the channel matches; nightlies can push preview/stable releases past the first page. */

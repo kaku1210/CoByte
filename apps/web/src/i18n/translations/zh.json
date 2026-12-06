@@ -741,7 +741,6 @@
   "b50da99bbfd59a6d": "t3@{version} 更新已回滚。",
   "31dc4da5813e0846": "t3@{version} 更新失败。",
   "b060872e18e91755": "服务器更新失败。",
-  "77231250643f4943": "此 {build, select, nightly {Nightly 版} other {稳定版}} 构建无法自行从 {saved, select, nightly {Nightly 版} other {稳定版}} 通道更新。请将更新通道切回 {build, select, nightly {Nightly 版} other {稳定版}}，或使用“更新通道”旁的“查看”重新尝试切换到 {saved, select, nightly {Nightly 版} other {稳定版}}。",
   "43ed503038717b90": "服务器更新失败：",
   "a8cb0a2b46270859": "无法同步环境数据。",
   "4731d4616735186c": "{count, plural, other {已启动 {count} 个子智能体}}",
@@ -10490,7 +10489,6 @@
   "b3463eba22fea7e7": "CoByte 使用的依赖项、素材和可选工具的声明。",
   "e39a57514be028e9": "查看",
   "7c0512387c3a42ea": "稳定版",
-  "3476687eaa175b32": "Nightly 版",
   "0dde92a0e2d0258a": "最新版",
   "cbf6a6bbc17e75e1": "当应用处于前台，其他会话完成、失败或需要输入或批准时显示提示。",
   "83ca942c7163904f": "将不同环境中的相同仓库合并显示。",
@@ -10818,7 +10816,6 @@
   "a8a6da6439b8333e": "生成 会话标题 版本控制 内容 默认 提供方",
   "0c5fc3b5e41e1956": "生成 会话标题 提示词 自定义 风格 命名 重命名 重新生成",
   "a83570bcb45d8fa1": "关于 检查更新 下载 安装 升级 发布",
-  "d65bdf6748801734": "发布渠道 稳定版 latest nightly 预发布",
   "0767c794edea8f03": "t3 命令",
   "46dd4dc08c1e552f": "cli 终端 shell 路径 安装 命令行",
   "48b360698a66c5d4": "Windows Defender 排除项",
@@ -11860,7 +11857,6 @@
   "a1e7c08d9ef315c7": "仍在加载",
   "9b961309baafa09d": "没有权限",
   "9bafb2622c22d145": "正在更新",
-  "61aa0109862ff7ca": "Nightly 版",
   "f3430cac09a505a0": "稳定版",
   "a9d5af8589b9e9a7": "其服务器早于数据库检查功能；请先在 {from} 上更新",
   "212aea377940ee93": "{version} 早于数据库检查功能；请等待更新的 {to} 版本",
@@ -12287,5 +12283,7 @@
   "0386424fa7e173f4": "清除 APNs 私钥",
   "04ce60bfb2dfb127": "保存 APNs",
   "051d2cb572d671f0": "APNs 设置已安全保存。",
-  "5a4924b3b13bba8c": "保存在操作系统凭据库中，绝不以明文返回。"
+  "5a4924b3b13bba8c": "保存在操作系统凭据库中，绝不以明文返回。",
+  "e5eb7815eb789027": "此 {build, select, beta {Beta 版} internal {内部版} other {稳定版}} 构建无法自行从 {saved, select, beta {Beta 版} internal {内部版} other {稳定版}} 通道更新。请将更新通道切回 {build, select, beta {Beta 版} internal {内部版} other {稳定版}}，或使用“更新通道”旁的“查看”重新尝试切换到 {saved, select, beta {Beta 版} internal {内部版} other {稳定版}}。",
+  "b699b8c14a2d32d6": "发布渠道 稳定版 latest beta 预发布"
 }

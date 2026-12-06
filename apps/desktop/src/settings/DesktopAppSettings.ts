@@ -255,9 +255,7 @@ function normalizeDesktopSettingsDocument(
   defaultSettings: DesktopSettings,
 ): DesktopSettings {
   const mainWindowBounds = normalizeMainWindowBounds(parsed.mainWindowBounds);
-  const updateChannelConfiguredByUser =
-    parsed.updateChannelConfiguredByUser === true ||
-    (parsed.updateChannelConfiguredByUser === undefined && parsed.updateChannel === "nightly");
+  const updateChannelConfiguredByUser = parsed.updateChannelConfiguredByUser === true;
 
   const wslBackendEnabled =
     parsed.wslBackendEnabled === true ||

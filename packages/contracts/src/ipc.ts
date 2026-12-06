@@ -106,7 +106,7 @@ export const DesktopUpdateStatusSchema = Schema.Literals([
 ]);
 export const DesktopRuntimeArchSchema = Schema.Literals(["arm64", "x64", "other"]);
 export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
-export const DesktopBuildChannelSchema = Schema.Literals(["stable", "beta", "nightly", "internal"]);
+export const DesktopBuildChannelSchema = Schema.Literals(["stable", "beta", "internal"]);
 export type DesktopBuildChannel = typeof DesktopBuildChannelSchema.Type;
 
 // Older renderers and saved settings still use the updater's "latest" key for Stable.

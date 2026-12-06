@@ -32,7 +32,7 @@ const DesktopSettingsPatch = Schema.Struct({
   serverExposureMode: Schema.optionalKey(Schema.Literals(["local-only", "network-accessible"])),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
-  updateChannel: Schema.optionalKey(Schema.Literals(["latest", "nightly"])),
+  updateChannel: Schema.optionalKey(Schema.Literals(["latest", "stable", "beta", "internal"])),
   updateChannelConfiguredByUser: Schema.optionalKey(Schema.Boolean),
   wslBackendEnabled: Schema.optionalKey(Schema.Boolean),
   wslMode: Schema.optionalKey(Schema.Literals(["local", "wsl"])),
@@ -445,18 +445,18 @@ describe("DesktopSettings", () => {
           serverExposureMode: "local-only",
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
-          updateChannel: "nightly",
+          updateChannel: "beta",
           updateChannelConfiguredByUser: false,
           wslBackendEnabled: false,
           wslOnly: false,
           wslDistro: null,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
-      { appVersion: "0.0.17-nightly.20260415.1" },
+      { appVersion: "0.0.17-beta.20260415.1" },
     ),
   );
 
-  it.effect("preserves explicit stable update channel on nightly builds", () =>
+  it.effect("preserves explicit stable update channel on beta builds", () =>
     withSettings(
       Effect.gen(function* () {
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -482,7 +482,33 @@ describe("DesktopSettings", () => {
           wslDistro: null,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
-      { appVersion: "0.0.17-nightly.20260415.1" },
+      { appVersion: "0.0.17-beta.20260415.1" },
+    ),
+  );
+
+  it.effect("drops legacy nightly updateChannel and preserves other settings", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* fileSystem.makeDirectory(environment.path.dirname(environment.desktopSettingsPath), {
+          recursive: true,
+        });
+        yield* fileSystem.writeFileString(
+          environment.desktopSettingsPath,
+          JSON.stringify({
+            serverExposureMode: "network-accessible",
+            updateChannel: "nightly",
+            updateChannelConfiguredByUser: true,
+          }),
+        );
+
+        const loaded = yield* settings.load;
+        assert.equal(loaded.serverExposureMode, "network-accessible");
+        assert.equal(loaded.updateChannel, "stable");
+      }),
+      { appVersion: "0.1.0" },
     ),
   );
 
