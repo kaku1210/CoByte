@@ -1,0 +1,57 @@
+name: iOS SwiftPM
+
+# Validates the top-level Swift package on macOS runners without requiring a local Mac.
+# Path filters ensure macOS runners only trigger when iOS SwiftPM files change.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ios/**
+      - openspec/changes/cobyte-ios-phase0/**
+      - .github/workflows/ios-swiftpm.yml
+  pull_request:
+    paths:
+      - ios/**
+      - openspec/changes/cobyte-ios-phase0/**
+      - .github/workflows/ios-swiftpm.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-swiftpm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-build-test:
+    name: Swift build and test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Probe Swift toolchain
+        shell: bash
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Build
+        shell: bash
+        run: swift build --package-path ios
+
+      - name: Test
+        shell: bash
+        run: swift test --package-path ios
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobyte-ios-swiftpm-logs
+          path: |
+            /tmp/*.log
+            ~/Library/Logs/DiagnosticReports/*.crash
+          retention-days: 7
