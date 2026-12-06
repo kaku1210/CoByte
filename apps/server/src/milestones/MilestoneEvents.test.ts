@@ -304,7 +304,7 @@ it.effect("advertises the extension and lists each milestone type to outside cli
     expect(discovered.result!.capabilities.events).toEqual({});
 
     const { events } = (yield* call("events/list")).result!;
-    expect(events).toHaveLength(12);
+    expect(events).toHaveLength(4);
     const settledType = events.find(
       (event: { name: string }) => event.name === "thread.run_settled",
     );
@@ -318,25 +318,19 @@ it.effect("advertises the extension and lists each milestone type to outside cli
       "includeSubagentChildren",
     ]);
     expect(settledType.payloadSchema.properties.outcome).toBeDefined();
-    const workflowType = events.find(
-      (event: { name: string }) => event.name === "workflow.run_ended",
+    expect(events.some((event: { name: string }) => event.name.startsWith("workflow."))).toBe(
+      false,
     );
-    // A workflow run belongs to no project or thread, so it is picked by workflow and run.
-    expect(Object.keys(workflowType.inputSchema.properties)).toEqual([
-      "workflows",
-      "workflowRunIds",
-      "includeSubagentChildren",
-    ]);
     expect((yield* call("events/list", {}, { token: threadToken })).result!.events).toEqual([]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("lists workflow event types only while Labs → Workflows is on", () =>
+it.effect("does not expose retired workflow event types", () =>
   Effect.gen(function* () {
     const { call } = yield* serveWith({ workflowsEnabled: false });
     const { events } = (yield* call("events/list")).result!;
     const names = (events as ReadonlyArray<{ name: string }>).map((event) => event.name);
-    expect(names).toHaveLength(6);
+    expect(names).toHaveLength(4);
     expect(names.some((name) => name.startsWith("workflow."))).toBe(false);
     const poll = yield* call("events/poll", { name: "workflow.run_ended", cursor: null });
     expect(poll.error).toBeDefined();

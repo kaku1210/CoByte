@@ -187,10 +187,14 @@ function normalizeReplayFrame(value: unknown): unknown {
   ) {
     const params = normalized.params as Record<string, unknown>;
     if (typeof params.clientInfo === "object" && params.clientInfo !== null) {
+      const clientInfo = params.clientInfo as Record<string, unknown>;
+      // Historical replay transcripts recorded under upstream T3 Code carry legacy client branding.
       normalized.params = {
         ...params,
         clientInfo: {
-          ...(params.clientInfo as Record<string, unknown>),
+          ...clientInfo,
+          ...(clientInfo.name === "T3 Code" ? { name: "CoByte" } : {}),
+          ...(clientInfo.title === "T3 Code" ? { title: "CoByte" } : {}),
           version: "<ignored>",
         },
       };

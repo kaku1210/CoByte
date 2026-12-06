@@ -1259,7 +1259,7 @@ describe("UsageService", () => {
   it.effect("reads Antigravity history from the default instance's T3-managed profile", () =>
     Effect.gen(function* () {
       const { settings, home } = yield* setup;
-      const prefix = "usage-service-antigravity-default-profile-test";
+      const prefix = "ag-default-profile";
       const stateDir = NodePath.join(home, prefix, "userdata");
       const conversations = NodePath.join(
         stateDir,

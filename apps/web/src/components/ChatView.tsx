@@ -277,7 +277,7 @@ import { revisionedQuery } from "../state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { threadEnvironment } from "../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../state/threads"; // cobyte-idea-sync:chatview-projection-gc
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -597,9 +597,12 @@ export default function ChatView(props: ChatViewProps) {
   const threadDetailLoading = threadSyncPhase === "loading";
   // Held back briefly, so a quick sync does not flash a status line at the end of the timeline.
   const delayedThreadSyncPhase = useDelayedStatus(routeThreadKey, threadSyncPhase);
+  // cobyte-idea-sync:chatview-projection-gc -- keep serverProjection out of ChatView's V8 closure context
+  const activeProviderThreadId = serverProjection?.thread.activeProviderThreadId;
   const activeProviderThread = serverProjection?.providerThreads.find(
-    (thread) => thread.id === serverProjection.thread.activeProviderThreadId,
+    (thread) => thread.id === activeProviderThreadId,
   );
+  // end-cobyte-idea-sync:chatview-projection-gc
   const activeThreadLiveTokenUsage = latestProviderTurnTokenUsage(
     serverProjection?.providerTurns ?? [],
     serverProjection,
@@ -3092,14 +3095,9 @@ export default function ChatView(props: ChatViewProps) {
   const escalationOffered = subtaskSurfaceEligible && canEscalateSubtask;
   const subtask = useSubtask({
     threadRef: subtasksOffered || escalationOffered ? activeThreadRef : null,
-    resolveRunIdForMessage: (messageId) =>
-      serverProjection?.messages.find((candidate) => candidate.id === messageId)?.runId ??
-      serverProjection?.turnItems.find(
-        (item) =>
-          item.type === "assistant_message" &&
-          (item.messageId === messageId || String(item.id) === String(messageId)),
-      )?.runId ??
-      undefined,
+    // cobyte-idea-sync:chatview-projection-gc
+    resolveRunIdForMessage: (messageId) => resolveThreadRunIdForMessage(activeThreadRef, messageId),
+    // end-cobyte-idea-sync:chatview-projection-gc
     readSettings: () => ({
       runtimeMode,
       modelSelection: composerRef.current?.getSendContext().selectedModelSelection,
@@ -3441,13 +3439,11 @@ export default function ChatView(props: ChatViewProps) {
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
+  // cobyte-idea-sync:chatview-projection-gc
   const hasQueuedTurns =
     queuedRunCount > 0 ||
-    optimisticUserMessages.some(
-      (message) =>
-        message.inputIntent === "queued_turn" &&
-        !serverProjection?.messages.some((committed) => committed.id === message.id),
-    );
+    hasPendingQueuedOptimisticTurn(optimisticUserMessages, serverProjection?.messages);
+  // end-cobyte-idea-sync:chatview-projection-gc
   const scrollToEndSummary =
     [
       childInputNow?.waitingLabel ?? null,
@@ -4466,6 +4462,36 @@ export default function ChatView(props: ChatViewProps) {
   );
 }
 
+// cobyte-idea-sync:chatview-projection-gc
+function resolveThreadRunIdForMessage(ref: ScopedThreadRef | null, messageId: MessageId) {
+  if (ref === null) return undefined;
+  const projection = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection;
+  return (
+    projection?.messages.find((candidate) => candidate.id === messageId)?.runId ??
+    projection?.turnItems.find(
+      (item) =>
+        item.type === "assistant_message" &&
+        (item.messageId === messageId || String(item.id) === String(messageId)),
+    )?.runId ??
+    undefined
+  );
+}
+
+function hasPendingQueuedOptimisticTurn(
+  optimisticMessages: ReadonlyArray<{
+    readonly id: MessageId;
+    readonly inputIntent?: string | null | undefined;
+  }>,
+  committedMessages: ThreadStructure["messages"] | undefined,
+): boolean {
+  return optimisticMessages.some(
+    (message) =>
+      message.inputIntent === "queued_turn" &&
+      !committedMessages?.some((committed) => committed.id === message.id),
+  );
+}
+
+// end-cobyte-idea-sync:chatview-projection-gc
 // Chromium on Linux pastes PRIMARY into the focused editable unless the middle mouseup is cancelled.
 function preventMiddleClickPasteOutsideEditable(event: ReactMouseEvent) {
   if (event.button !== 1 || isEditableFocused(event.target)) return;

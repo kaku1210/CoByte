@@ -826,7 +826,7 @@ export function ThreadRelationshipsPanel(props: {
     const reportKind = activeChildRun !== null ? ("interim" as const) : ("final" as const);
     const targetRun = activeChildRun ?? latestCompletedChildRun;
     const fullProjection = readThreadProjection(ref)?.projection ?? null;
-    const latestAssistantMessage = (fullProjection?.messages ?? projection?.messages)?.findLast(
+    const latestAssistantMessage = fullProjection?.messages.findLast(
       (msg) =>
         msg.role === "assistant" &&
         (targetRun === null || msg.runId === targetRun.id) &&

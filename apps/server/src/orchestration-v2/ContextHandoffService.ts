@@ -301,9 +301,13 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
     throughRun: Pick<OrchestrationV2Run, "ordinal">,
     fork: OrchestrationV2AppThread,
   ) {
-    const inheritedRunIds = fork.lineage.sideChat
-      ? null
-      : new Set(yield* projectionStore.getForkSourceRunIds(fork.id));
+    // Only run-anchored forks snapshot `fork_run_ids_json`; side chats and subtasks do not.
+    const inheritedRunIds =
+      fork.lineage.sideChat ||
+      fork.lineage.relationshipToParent === "subtask" ||
+      fork.forkedFrom?.type !== "run"
+        ? null
+        : new Set(yield* projectionStore.getForkSourceRunIds(fork.id));
     const throughRuns = source.runs
       .filter((run) => run.ordinal <= throughRun.ordinal && (inheritedRunIds?.has(run.id) ?? true))
       .map((run) =>

@@ -103,6 +103,7 @@ describe("V2 preview upgrade", () => {
         [121, "SubtaskSummaryCache"],
         [122, "ProjectionProjectsParentProject"],
         [123, "WorkflowMailSender"],
+        [124, "PluginKv"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -249,6 +250,7 @@ describe("V2 preview upgrade", () => {
         [121, "SubtaskSummaryCache"],
         [122, "ProjectionProjectsParentProject"],
         [123, "WorkflowMailSender"],
+        [124, "PluginKv"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

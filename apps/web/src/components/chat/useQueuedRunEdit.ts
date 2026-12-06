@@ -211,84 +211,31 @@ function useEditQueuedRunCommand() {
   return useAtomCommand(threadEnvironment.editQueuedRun, { reportFailure: false });
 }
 
-/** Edits preserve the thread draft; attachment removals stay local until save. */
-export function useQueuedRunEdit(input: {
-  readonly environmentId: EnvironmentId;
+// Keep `serverProjection` in its own hook closure so sibling callbacks in
+// `useQueuedRunEdit` memoized without it cannot retain replaced thread structures.
+function useBeginQueuedRunEdit(params: {
+  readonly activeThreadId: ThreadId | null;
+  readonly editing: EditingQueuedRun | null;
+  readonly clearEditDraft: (runId: RunId) => void;
   readonly routeThreadRef: ScopedThreadRef;
   readonly threadDraftTarget: ComposerThreadTarget;
-  readonly activeThreadId: ThreadId | null;
+  readonly environmentId: EnvironmentId;
+  readonly editKey: string;
   readonly serverProjection: ThreadStructure | null;
-  readonly promptRef: { current: string };
-  readonly composerRef: RefObject<ChatComposerHandle | null>;
+  readonly focusComposerSoon: () => void;
 }) {
   const {
-    environmentId,
+    activeThreadId,
+    editing,
+    clearEditDraft,
     routeThreadRef,
     threadDraftTarget,
-    activeThreadId,
+    environmentId,
+    editKey,
     serverProjection,
-    promptRef,
-    composerRef,
-  } = input;
-  const editQueuedRunCommand = useEditQueuedRunCommand();
-  const promoteQueuedRun = useAtomCommand(threadEnvironment.promoteQueuedRun);
-  const editKey = scopedThreadKey(routeThreadRef);
-  const storedEdit = useAtomValue(queuedRunEdits.atom)[editKey] ?? null;
-  const editing = activeThreadId === null ? null : storedEdit;
-  const isSaving = useAtomValue(queuedRunEdits.savingAtom)[editKey] === true;
-  const draftTarget =
-    editing === null ? threadDraftTarget : queuedRunEditDraftId(routeThreadRef, editing.runId);
-
-  const imageResources = (editing?.existingAttachments ?? [])
-    .filter((attachment) => attachment.type === "image")
-    .map((attachment) => ({ _tag: "attachment" as const, attachmentId: attachment.id }));
-  const imageUrls = useAssetUrls(environmentId, imageResources);
-  const urlByAttachmentId = new Map(
-    imageResources.map((resource, index) => [resource.attachmentId, imageUrls[index] ?? null]),
-  );
-  const originalReferencedContextIds =
-    editing === null ? null : new Set(collectInlineContextIds(editing.originalText));
-  const attachmentContextIds = (attachment: ChatAttachment) =>
-    editing === null
-      ? []
-      : attachmentContextIdsForRecord(editing.context, attachment).filter((contextId) =>
-          originalReferencedContextIds!.has(contextId),
-        );
-  const editingAttachments =
-    editing === null
-      ? null
-      : editing.existingAttachments.map((attachment) => ({
-          attachment,
-          url: urlByAttachmentId.get(attachment.id) ?? null,
-          contextIds: attachmentContextIds(attachment),
-        }));
-  const existingAttachmentIds = new Set(
-    (editing?.existingAttachments ?? []).map((attachment) => attachment.id),
-  );
-  const removedEditingAttachments =
-    editing === null
-      ? []
-      : editing.originalAttachments
-          .filter((attachment) => !existingAttachmentIds.has(attachment.id))
-          .map((attachment) => ({
-            attachment,
-            contextIds: attachmentContextIds(attachment),
-          }));
-
-  const focusComposerSoon = () => {
-    window.requestAnimationFrame(() => composerRef.current?.focusAtEnd());
-  };
-  const clearEditDraft = (runId: RunId) => {
-    const target = queuedRunEditDraftId(routeThreadRef, runId);
-    // A save in flight still sends these uploads.
-    if (isSaving) {
-      const store = useComposerDraftStore.getState();
-      store.clearComposerContent(target);
-      store.clearDraftThread(target);
-    } else discardQueuedEditDraft(target);
-  };
-
-  const beginEdit = useStableCallback((request: EditQueuedRunRequest) => {
+    focusComposerSoon,
+  } = params;
+  return useStableCallback((request: EditQueuedRunRequest) => {
     if (activeThreadId === null) return;
     if (editing !== null && editing.runId !== request.runId) clearEditDraft(editing.runId);
     const target = queuedRunEditDraftId(routeThreadRef, request.runId);
@@ -388,6 +335,96 @@ export function useQueuedRunEdit(input: {
       },
     );
     focusComposerSoon();
+  });
+}
+
+/** Edits preserve the thread draft; attachment removals stay local until save. */
+export function useQueuedRunEdit(input: {
+  readonly environmentId: EnvironmentId;
+  readonly routeThreadRef: ScopedThreadRef;
+  readonly threadDraftTarget: ComposerThreadTarget;
+  readonly activeThreadId: ThreadId | null;
+  readonly serverProjection: ThreadStructure | null;
+  readonly promptRef: { current: string };
+  readonly composerRef: RefObject<ChatComposerHandle | null>;
+}) {
+  const {
+    environmentId,
+    routeThreadRef,
+    threadDraftTarget,
+    activeThreadId,
+    serverProjection,
+    promptRef,
+    composerRef,
+  } = input;
+  const editQueuedRunCommand = useEditQueuedRunCommand();
+  const promoteQueuedRun = useAtomCommand(threadEnvironment.promoteQueuedRun);
+  const editKey = scopedThreadKey(routeThreadRef);
+  const storedEdit = useAtomValue(queuedRunEdits.atom)[editKey] ?? null;
+  const editing = activeThreadId === null ? null : storedEdit;
+  const isSaving = useAtomValue(queuedRunEdits.savingAtom)[editKey] === true;
+  const draftTarget =
+    editing === null ? threadDraftTarget : queuedRunEditDraftId(routeThreadRef, editing.runId);
+
+  const imageResources = (editing?.existingAttachments ?? [])
+    .filter((attachment) => attachment.type === "image")
+    .map((attachment) => ({ _tag: "attachment" as const, attachmentId: attachment.id }));
+  const imageUrls = useAssetUrls(environmentId, imageResources);
+  const urlByAttachmentId = new Map(
+    imageResources.map((resource, index) => [resource.attachmentId, imageUrls[index] ?? null]),
+  );
+  const originalReferencedContextIds =
+    editing === null ? null : new Set(collectInlineContextIds(editing.originalText));
+  const attachmentContextIds = (attachment: ChatAttachment) =>
+    editing === null
+      ? []
+      : attachmentContextIdsForRecord(editing.context, attachment).filter((contextId) =>
+          originalReferencedContextIds!.has(contextId),
+        );
+  const editingAttachments =
+    editing === null
+      ? null
+      : editing.existingAttachments.map((attachment) => ({
+          attachment,
+          url: urlByAttachmentId.get(attachment.id) ?? null,
+          contextIds: attachmentContextIds(attachment),
+        }));
+  const existingAttachmentIds = new Set(
+    (editing?.existingAttachments ?? []).map((attachment) => attachment.id),
+  );
+  const removedEditingAttachments =
+    editing === null
+      ? []
+      : editing.originalAttachments
+          .filter((attachment) => !existingAttachmentIds.has(attachment.id))
+          .map((attachment) => ({
+            attachment,
+            contextIds: attachmentContextIds(attachment),
+          }));
+
+  const focusComposerSoon = () => {
+    window.requestAnimationFrame(() => composerRef.current?.focusAtEnd());
+  };
+  const clearEditDraft = (runId: RunId) => {
+    const target = queuedRunEditDraftId(routeThreadRef, runId);
+    // A save in flight still sends these uploads.
+    if (isSaving) {
+      const store = useComposerDraftStore.getState();
+      store.clearComposerContent(target);
+      store.clearDraftThread(target);
+    } else discardQueuedEditDraft(target);
+  };
+
+  const beginEdit = useBeginQueuedRunEdit({
+    activeThreadId,
+    editing,
+    clearEditDraft,
+    routeThreadRef,
+    threadDraftTarget,
+    environmentId,
+    editKey,
+    serverProjection,
+    focusComposerSoon,
   });
   const cancelEdit = useStableCallback(() => {
     if (editing === null) return;

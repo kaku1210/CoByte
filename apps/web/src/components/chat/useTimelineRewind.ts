@@ -56,48 +56,51 @@ interface TimelineRewindInput {
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
 }
 
-/**
- * Going back in a thread's timeline: reverting to an earlier turn (restoring that message into
- * the composer) and forking a new thread from a run.
- */
-export function useTimelineRewind(input: TimelineRewindInput) {
-  const {
-    environmentId,
-    routeThreadRef,
-    routeThreadKey,
-    currentRouteThreadKeyRef,
-    serverProjection,
-    activeThread,
-    timelineMessages,
-    phase,
-    isSendBusy,
-    isRevertingCheckpoint,
-    supportsConversationRollback,
-    activeEnvironmentUnavailable,
-    activeEnvironmentUnavailableLabel,
-    promptRef,
-    composerRef,
-    composerDraftTarget,
-    setThreadError,
-  } = input;
-  const navigate = useNavigate();
-  const createAttachmentAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
-    reportFailure: false,
-    refresh: true,
-  });
-
-  const revertThreadCheckpoint = useOrchestrationCommand(threadEnvironment.revertCheckpoint, {
-    reportFailure: false,
-  });
-  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
-    reportFailure: false,
-  });
-
-  const onRevertToTurnCount = async (
-    turnCount: number,
-    messageId: MessageId,
-    restoreFiles?: boolean,
-  ) => {
+// Keep `serverProjection` out of `useTimelineRewind`'s shared V8 closure context so
+// sibling callbacks memoized without it cannot retain replaced thread structures.
+function createRevertToTurnCount(params: {
+  readonly environmentId: EnvironmentId;
+  readonly routeThreadRef: ScopedThreadRef;
+  readonly routeThreadKey: string;
+  readonly currentRouteThreadKeyRef: { readonly current: string | null };
+  readonly serverProjection: ThreadStructure | null;
+  readonly activeThread: EnvironmentThreadShell | undefined;
+  readonly timelineMessages: ReadonlyArray<ChatMessage>;
+  readonly phase: SessionPhase;
+  readonly isSendBusy: boolean;
+  readonly isRevertingCheckpoint: boolean;
+  readonly supportsConversationRollback: boolean;
+  readonly activeEnvironmentUnavailable: boolean;
+  readonly activeEnvironmentUnavailableLabel: string | null;
+  readonly promptRef: { current: string };
+  readonly composerRef: ComposerHandleRef;
+  readonly composerDraftTarget: ComposerThreadTarget;
+  readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
+  readonly createAttachmentAssetUrl: Parameters<typeof rewindToMessage>[0]["createAssetUrl"];
+  readonly revertThreadCheckpoint: Parameters<typeof rewindToMessage>[0]["revertThreadCheckpoint"];
+}) {
+  return async (turnCount: number, messageId: MessageId, restoreFiles?: boolean) => {
+    const {
+      environmentId,
+      routeThreadRef,
+      routeThreadKey,
+      currentRouteThreadKeyRef,
+      serverProjection,
+      activeThread,
+      timelineMessages,
+      phase,
+      isSendBusy,
+      isRevertingCheckpoint,
+      supportsConversationRollback,
+      activeEnvironmentUnavailable,
+      activeEnvironmentUnavailableLabel,
+      promptRef,
+      composerRef,
+      composerDraftTarget,
+      setThreadError,
+      createAttachmentAssetUrl,
+      revertThreadCheckpoint,
+    } = params;
     const localApi = readLocalApi();
     if (
       !localApi ||
@@ -179,9 +182,70 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       });
     }
   };
-  const onRevertToTurnCountStable = useStableCallback(onRevertToTurnCount);
+}
+
+/**
+ * Going back in a thread's timeline: reverting to an earlier turn (restoring that message into
+ * the composer) and forking a new thread from a run.
+ */
+export function useTimelineRewind(input: TimelineRewindInput) {
+  const {
+    environmentId,
+    routeThreadRef,
+    routeThreadKey,
+    currentRouteThreadKeyRef,
+    serverProjection,
+    activeThread,
+    timelineMessages,
+    phase,
+    isSendBusy,
+    isRevertingCheckpoint,
+    supportsConversationRollback,
+    activeEnvironmentUnavailable,
+    activeEnvironmentUnavailableLabel,
+    promptRef,
+    composerRef,
+    composerDraftTarget,
+    setThreadError,
+  } = input;
+  const navigate = useNavigate();
+  const createAttachmentAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+    reportFailure: false,
+    refresh: true,
+  });
+
+  const revertThreadCheckpoint = useOrchestrationCommand(threadEnvironment.revertCheckpoint, {
+    reportFailure: false,
+  });
+  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
+    reportFailure: false,
+  });
+
+  const onRevertToTurnCountStable = useStableCallback(
+    createRevertToTurnCount({
+      environmentId,
+      routeThreadRef,
+      routeThreadKey,
+      currentRouteThreadKeyRef,
+      serverProjection,
+      activeThread,
+      timelineMessages,
+      phase,
+      isSendBusy,
+      isRevertingCheckpoint,
+      supportsConversationRollback,
+      activeEnvironmentUnavailable,
+      activeEnvironmentUnavailableLabel,
+      promptRef,
+      composerRef,
+      composerDraftTarget,
+      setThreadError,
+      createAttachmentAssetUrl,
+      revertThreadCheckpoint,
+    }),
+  );
   const onConfirmRevert = (turnCount: number, messageId: MessageId, restoreFiles: boolean) => {
-    void onRevertToTurnCount(turnCount, messageId, restoreFiles);
+    void onRevertToTurnCountStable(turnCount, messageId, restoreFiles);
   };
   const onConfirmRevertStable = useStableCallback(onConfirmRevert);
 

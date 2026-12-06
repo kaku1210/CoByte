@@ -82,7 +82,7 @@ describe("VcsDriverRegistry", () => {
         yield* fs.remove(path.join(repoDir, ".git"), { recursive: true });
 
         assert.equal(yield* registry.detect({ cwd: repoDir }), null);
-        assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 2);
+        assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 1);
       }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -129,7 +129,7 @@ describe("VcsDriverRegistry", () => {
         yield* fs.makeDirectory(path.join(repoDir, ".git"));
 
         assert.equal((yield* registry.detect({ cwd: repoDir }))?.repository.rootPath, repoDir);
-        assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 2);
+        assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 1);
       }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -161,8 +161,13 @@ describe("VcsDriverRegistry", () => {
 
   it.effect("reads only a failed work-tree probe as no repository", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-vcs-registry-" });
+      yield* fs.makeDirectory(path.join(repoDir, ".git"));
+
       const probeFailure = yield* VcsDriverRegistry.VcsDriverRegistry.pipe(
-        Effect.flatMap((registry) => registry.detect({ cwd: "/repo" })),
+        Effect.flatMap((registry) => registry.detect({ cwd: repoDir })),
         Effect.provide(
           makeFailingLayer({
             ...processOutput(""),
@@ -175,11 +180,11 @@ describe("VcsDriverRegistry", () => {
 
       // A newline in the root path makes detection ask for it again, and main surfaced that failure.
       const fallbackFailure = yield* VcsDriverRegistry.VcsDriverRegistry.pipe(
-        Effect.flatMap((registry) => registry.detect({ cwd: "/repo" })),
+        Effect.flatMap((registry) => registry.detect({ cwd: repoDir })),
         Effect.provide(makeFailingLayer(processOutput("true\n/re\npo\n.git\n"))),
         Effect.flip,
       );
       assert.equal(fallbackFailure._tag, "VcsProcessExitError");
-    }),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

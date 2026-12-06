@@ -1,4 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
+import type { UsageProviderKind } from "@cobyte/contracts";
+import * as Schema from "effect/Schema";
 
 import {
   decodeScanCache,
@@ -6,10 +8,25 @@ import {
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
-import type { UsageRecord } from "@cobyte/provider-core/server/usage";
+import type { TranscriptUsageFormat, UsageRecord } from "@cobyte/provider-core/server/usage";
 
 import { TEST_FORMAT_MAP } from "./usageTestFormats.ts";
 import { initialCodexScanState, parseCodexLine } from "../provider/Drivers/codexUsage.ts";
+
+const STATEFUL_PI_TEST_FORMAT: TranscriptUsageFormat<{ readonly sessionId: string }> = {
+  selectFields: {},
+  usageMarkers: ['"usage"'],
+  parseLine: () => [],
+  parseProjected: () => [],
+  state: {
+    initial: () => ({ sessionId: "" }),
+    schema: Schema.Struct({ sessionId: Schema.String }),
+  },
+};
+const TEST_FORMAT_MAP_WITH_PI = new Map<UsageProviderKind, TranscriptUsageFormat<unknown>>([
+  ...TEST_FORMAT_MAP,
+  ["pi", STATEFUL_PI_TEST_FORMAT],
+]);
 
 const parse = (parts: Iterable<string>) => JSON.parse([...parts].join(""));
 
@@ -222,7 +239,7 @@ describe("scan cache round trip", () => {
         },
       };
 
-      const restored = decodeScanCache(JSON.parse(JSON.stringify(legacy)), TEST_FORMAT_MAP);
+      const restored = decodeScanCache(JSON.parse(JSON.stringify(legacy)), TEST_FORMAT_MAP_WITH_PI);
       expect(restored.get("/gone.jsonl")).toEqual(
         version >= 13
           ? original.get("/gone.jsonl")
