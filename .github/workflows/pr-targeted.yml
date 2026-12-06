@@ -1,0 +1,136 @@
+name: PR Targeted Gates
+
+# Runs CoByte's mandatory repository gates (seams, zero-telemetry, i18n),
+# changed-file formatting/lint, and all unit/integration test files touched by
+# the PR on Linux so PR changes get direct, isolated Linux verification even if
+# unrelated legacy shards fail fast.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-targeted-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  targeted:
+    name: PR Targeted Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+          task-cache-read-token: ${{ secrets.COBYTE_TASK_CACHE_READ_TOKEN }}
+
+      - name: Check core seams
+        run: node scripts/check-seams.ts --base HEAD^1
+
+      - name: Check zero telemetry
+        run: node scripts/check-zero-telemetry.ts
+
+      - name: Check i18n catalogs
+        run: node scripts/i18n-check.ts
+
+      - name: Check changed files format and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR HEAD^1 HEAD)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No added or modified files."
+            exit 0
+          fi
+          vp fmt --check --no-error-on-unmatched-pattern "${files[@]}"
+          vp lint --no-error-on-unmatched-pattern "${files[@]}"
+
+      - name: Run changed test files
+        shell: bash
+        run: |
+          node <<'EOF'
+          const { execFileSync, spawnSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const root = process.cwd();
+          const changed = execFileSync("git", ["diff", "--name-only", "--diff-filter=ACMR", "HEAD^1", "HEAD"], {
+            encoding: "utf8",
+          })
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+
+          const testFiles = new Set();
+          for (const rel of changed) {
+            if (!fs.existsSync(path.join(root, rel))) continue;
+            if (/\.browser\.[cm]?[jt]sx?$/.test(rel)) continue;
+            if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(rel)) {
+              testFiles.add(rel);
+              continue;
+            }
+            const match = /^(.*?)(\.[cm]?[jt]sx?)$/.exec(rel);
+            if (!match) continue;
+            const sibling = `${match[1]}.test${match[2]}`;
+            if (!/\.browser\./.test(sibling) && fs.existsSync(path.join(root, sibling))) {
+              testFiles.add(sibling);
+            }
+          }
+
+          if (testFiles.size === 0) {
+            console.log("No non-browser test files changed or adjacent to PR changes.");
+            process.exit(0);
+          }
+
+          const nodeTests = [];
+          const byPackage = new Map();
+
+          function findPackageDir(relFile) {
+            let dir = path.dirname(relFile);
+            while (dir && dir !== ".") {
+              if (fs.existsSync(path.join(root, dir, "package.json"))) return dir;
+              dir = path.dirname(dir);
+            }
+            return ".";
+          }
+
+          for (const rel of [...testFiles].sort()) {
+            if (rel.startsWith(".github/scripts/") && rel.endsWith(".test.cjs")) {
+              nodeTests.push(rel);
+              continue;
+            }
+            const pkgDir = findPackageDir(rel);
+            const list = byPackage.get(pkgDir) ?? [];
+            list.push(path.relative(pkgDir, rel));
+            byPackage.set(pkgDir, list);
+          }
+
+          let failed = false;
+          if (nodeTests.length > 0) {
+            console.log(`Running node --test on: ${nodeTests.join(", ")}`);
+            const res = spawnSync("node", ["--test", ...nodeTests], { stdio: "inherit" });
+            if (res.status !== 0) failed = true;
+          }
+
+          for (const [pkgDir, files] of byPackage.entries()) {
+            console.log(`\nRunning vp test run in ${pkgDir}: ${files.join(", ")}`);
+            const res = spawnSync("vp", ["test", "run", ...files], {
+              cwd: path.join(root, pkgDir),
+              stdio: "inherit",
+            });
+            if (res.status !== 0) failed = true;
+          }
+
+          if (failed) process.exit(1);
+          EOF
