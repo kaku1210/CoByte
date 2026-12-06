@@ -6,12 +6,12 @@
 
 ## Definitions
 
-| Term | Definition |
-| --- | --- |
-| Candidate | 局域网内可尝试的直连地址，含 hostId、地址族、TLS 公钥指纹/证书摘要、过期时间与 nonce。 |
-| Probe | 双方使用候选信息发起的短时连通性验证；不传输业务消息。 |
-| Direct Session | 通过 LAN 直连建立的 E2EE + PoP 会话；与 Relay 会话共享同一套 wire contract。 |
-| Fallback | 直连探测失败或中断后自动切回 Relay；不向用户暴露内部候选失败详情。 |
+| Term           | Definition                                                                             |
+| -------------- | -------------------------------------------------------------------------------------- |
+| Candidate      | 局域网内可尝试的直连地址，含 hostId、地址族、TLS 公钥指纹/证书摘要、过期时间与 nonce。 |
+| Probe          | 双方使用候选信息发起的短时连通性验证；不传输业务消息。                                 |
+| Direct Session | 通过 LAN 直连建立的 E2EE + PoP 会话；与 Relay 会话共享同一套 wire contract。           |
+| Fallback       | 直连探测失败或中断后自动切回 Relay；不向用户暴露内部候选失败详情。                     |
 
 ## Requirements
 

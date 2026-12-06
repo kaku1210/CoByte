@@ -35,10 +35,10 @@
 
 > 说明：实际证据命令、观察结果和失败归属在此记录；当前 OpenSpec 刚定稿，实现阶段项标注为 `PENDING`。
 
-| 验证项 | 状态 | 实际执行命令 / 依据 | 观察结果与归属说明 |
-| --- | --- | --- | --- |
-| OpenSpec 文档门禁 | `VERIFIED` | `node scripts/check-zero-telemetry.ts` + `node scripts/check-seams.ts --base develop` | 0 violations，已对齐真实源码与 `seam-ledger.json` |
-| Track 0（0.1–0.2）契约与黄金向量 | `PENDING` | `effect-tsgo tsrs --noEmit` + `packages/surface-bridge` 向量测试 | 待实施后取证 |
-| Track 1（1.1–1.4）iOS Phase 1 Relay 连网 | `PENDING` | `swift test --package-path ios`（`ios-swiftpm.yml`）+ Relay 真机冒烟 | 待实施后取证 |
-| Track 2（2.1–2.4）PC APNs 与 LAN 网关 | `PENDING` | `plugins/plugin-remote-gateway` / `client-runtime` 单测 + `i18n-check` | APNs 真发依赖 Apple `.p8` 凭据，CI 阶段以 mock/负对照取证 |
-| Track 3（3.1–3.3）NSE / LAN 联调与全门禁 | `PENDING` | 真机推送/抓包验证 + seam / telemetry / i18n / lint / fmt / knip / typecheck | 依赖 Track 1 + Track 2 合流及 Apple 真机环境 |
+| 验证项                                   | 状态       | 实际执行命令 / 依据                                                                   | 观察结果与归属说明                                        |
+| ---------------------------------------- | ---------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| OpenSpec 文档门禁                        | `VERIFIED` | `node scripts/check-zero-telemetry.ts` + `node scripts/check-seams.ts --base develop` | 0 violations，已对齐真实源码与 `seam-ledger.json`         |
+| Track 0（0.1–0.2）契约与黄金向量         | `PENDING`  | `effect-tsgo tsrs --noEmit` + `packages/surface-bridge` 向量测试                      | 待实施后取证                                              |
+| Track 1（1.1–1.4）iOS Phase 1 Relay 连网 | `PENDING`  | `swift test --package-path ios`（`ios-swiftpm.yml`）+ Relay 真机冒烟                  | 待实施后取证                                              |
+| Track 2（2.1–2.4）PC APNs 与 LAN 网关    | `PENDING`  | `plugins/plugin-remote-gateway` / `client-runtime` 单测 + `i18n-check`                | APNs 真发依赖 Apple `.p8` 凭据，CI 阶段以 mock/负对照取证 |
+| Track 3（3.1–3.3）NSE / LAN 联调与全门禁 | `PENDING`  | 真机推送/抓包验证 + seam / telemetry / i18n / lint / fmt / knip / typecheck           | 依赖 Track 1 + Track 2 合流及 Apple 真机环境              |

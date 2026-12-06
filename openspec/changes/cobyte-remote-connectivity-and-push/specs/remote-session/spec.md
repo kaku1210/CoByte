@@ -6,14 +6,14 @@
 
 ## Definitions
 
-| Term | Definition |
-| --- | --- |
-| Host | 用户日常使用的 PC 宿主，运行 CoByte Server 与 `plugins/plugin-remote-gateway`。 |
-| Remote | iOS 原生客户端（`ios/`）、手机/远程浏览器，作为控制端接入宿主会话。 |
-| SAS | 6 位配对指纹，由双方对相同握手 transcript 经 HKDF-SHA256(`info="sas"`) 分别计算后人工核对。 |
-| PoP | 设备不可导出 ECDSA-P256 私钥签名（IEEE P1363 64 字节 raw 表示）；证明请求来自已配对设备且未被重放。 |
+| Term             | Definition                                                                                                                                     |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host             | 用户日常使用的 PC 宿主，运行 CoByte Server 与 `plugins/plugin-remote-gateway`。                                                                |
+| Remote           | iOS 原生客户端（`ios/`）、手机/远程浏览器，作为控制端接入宿主会话。                                                                            |
+| SAS              | 6 位配对指纹，由双方对相同握手 transcript 经 HKDF-SHA256(`info="sas"`) 分别计算后人工核对。                                                    |
+| PoP              | 设备不可导出 ECDSA-P256 私钥签名（IEEE P1363 64 字节 raw 表示）；证明请求来自已配对设备且未被重放。                                            |
 | Directional Keys | 由 ECDH P-256 共享 secret 经 HKDF-SHA256 分别以 `info="request"` / `info="reply"` 派生的 `toHost` / `toClient` 两把 AES-256-GCM 256-bit 密钥。 |
-| RequestId | 客户端生成的幂等写命令标识。 |
+| RequestId        | 客户端生成的幂等写命令标识。                                                                                                                   |
 
 ## Requirements
 

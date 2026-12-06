@@ -3,6 +3,7 @@
 ## Context
 
 当前仓库在 `develop` 基线已具备：
+
 - `infra/cobyte-relay/`：Go 反向 WebSocket + yamux 零知识盲转发；
 - `plugins/plugin-remote-gateway/src/{index.ts,relay.ts,media.ts,modules.ts,diagnostics.ts}`：宿主远控网关、出站中继连接、分块媒体与诊断类型；
 - `packages/surface-bridge/src/{remote.ts,transport.ts,client.ts}`：WebCrypto 应用层 E2EE/PoP（`cobyte.pair.v1` / `cobyte.req.v1` / `cobyte.reply.v1`）与 `0xc1`/`0xc2` 紧凑二进制帧；
@@ -38,14 +39,14 @@
 
 > 仅引用 [seam-ledger.json](../../../seam-ledger.json) 中真实注册的宿主 seam，不新增未登记的宿主缝。
 
-| 能力 | 主要代码落点 | 复用宿主 Seam / 架构边界 |
-| --- | --- | --- |
-| Relay 出站与远控路由 | `plugins/plugin-remote-gateway/src/{index.ts,relay.ts,diagnostics.ts}` | `kernel-mount`、`rpc-plugins`、`plugins-rpc-handlers`、`outbox-notify` |
-| E2EE / PoP / `0xc1`·`0xc2` 帧 | `packages/surface-bridge/src/{remote.ts,transport.ts,client.ts}` | 共享纯协议包（零宿主 seam 变更，输出黄金测试向量） |
-| iOS 原生 Phase 1 & NSE | `ios/Sources/{CoByteCore,CoByteUI,CoByteApp}`、`ios/Tests/CoByteCoreTests` | 独立 SwiftPM 工程（与 Node 核心完全隔离，`ios-swiftpm.yml` 验证） |
-| PC 宿主 APNs 凭据与推送 | `plugins/plugin-remote-gateway/src/` + `apps/server` 密钥存储 | `secret-ns-broker`（加密持久化 device token & `.p8` 凭据）、`egress-guard-mount`（出站 APNs HTTPS 策略放行） |
-| 桌面侧远程/推送/LAN 设置 | `apps/desktop/src/settings/DesktopAppSettings.ts`（如需本机偏好）、`apps/web/src/components/settings/` | `ui-slots-v01`（插件设置入口）与既有 settings 契约 |
-| 客户端共享连接状态机 | `packages/client-runtime`、`packages/contracts` | 共享契约与状态机（跨 Web / Desktop 复用） |
+| 能力                          | 主要代码落点                                                                                           | 复用宿主 Seam / 架构边界                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Relay 出站与远控路由          | `plugins/plugin-remote-gateway/src/{index.ts,relay.ts,diagnostics.ts}`                                 | `kernel-mount`、`rpc-plugins`、`plugins-rpc-handlers`、`outbox-notify`                                       |
+| E2EE / PoP / `0xc1`·`0xc2` 帧 | `packages/surface-bridge/src/{remote.ts,transport.ts,client.ts}`                                       | 共享纯协议包（零宿主 seam 变更，输出黄金测试向量）                                                           |
+| iOS 原生 Phase 1 & NSE        | `ios/Sources/{CoByteCore,CoByteUI,CoByteApp}`、`ios/Tests/CoByteCoreTests`                             | 独立 SwiftPM 工程（与 Node 核心完全隔离，`ios-swiftpm.yml` 验证）                                            |
+| PC 宿主 APNs 凭据与推送       | `plugins/plugin-remote-gateway/src/` + `apps/server` 密钥存储                                          | `secret-ns-broker`（加密持久化 device token & `.p8` 凭据）、`egress-guard-mount`（出站 APNs HTTPS 策略放行） |
+| 桌面侧远程/推送/LAN 设置      | `apps/desktop/src/settings/DesktopAppSettings.ts`（如需本机偏好）、`apps/web/src/components/settings/` | `ui-slots-v01`（插件设置入口）与既有 settings 契约                                                           |
+| 客户端共享连接状态机          | `packages/client-runtime`、`packages/contracts`                                                        | 共享契约与状态机（跨 Web / Desktop 复用）                                                                    |
 
 ## Wire Contracts（与 `packages/surface-bridge/src/remote.ts` 对齐）
 
@@ -92,13 +93,13 @@
 
 ## iOS Phase 1 vs PC 宿主 APNs 对比与推荐开工顺序
 
-| 维度 | 方向 1：iOS Phase 1（对齐 Relay + E2EE 真连网） | 方向 2：PC 宿主端 APNs 接入（Token 管理 + 直连推送） |
-| --- | --- | --- |
-| **核心产出** | 在 `ios/Sources/CoByteCore` 实现与 `surface-bridge` 逐字节兼容的配对/加解密/PoP/`0xc1`·`0xc2` 帧及 `RelayClientConnector`，加上 `CoByteUI` 最小配对与会话列表 | 在 `packages/contracts`、`plugins/plugin-remote-gateway`、`apps/server`（`secret-ns-broker` / `egress-guard-mount`）与设置 UI 实现 device token 加密管理、Apple `.p8` 配置与直连 APNs 发送 |
-| **改动目录** | `ios/` + 少量跨语言黄金测试向量（`packages/surface-bridge` 只读/补测） | `packages/contracts`、`plugins/plugin-remote-gateway`、`apps/server`、`packages/client-runtime`、`apps/web` / `apps/desktop`（10 语言 i18n） |
-| **对现有 PC 端影响** | 几乎零影响（仅独立 SwiftPM 工程，不碰现有桌面/服务端主链路） | 涉及服务端出站策略（`egress-guard` 放行 Apple APNs 域名）、密钥存储与设置项，需严格跑全量 seam/telemetry/i18n/server 门禁 |
-| **端到端可验收性** | **立即可闭环**：做完即可用 iOS 端经你现有云服务器 Relay 连上 PC 宿主收发会话与审批 | **强依赖方向 1**：iOS 端尚未连网登记 token 之前，只能完成服务端单测与 mock 负对照，无法在真机端到端收推/点开回跳 |
-| **前置外部依赖** | 仅需已部署的 CoByte Relay（已具备）与 GitHub Actions `macos-latest` SwiftPM CI（已跑通） | 端到端真机验收需 Apple Developer 账号的 APNs `.p8` Key、Team ID、Key ID 与签名 Bundle ID |
+| 维度                 | 方向 1：iOS Phase 1（对齐 Relay + E2EE 真连网）                                                                                                               | 方向 2：PC 宿主端 APNs 接入（Token 管理 + 直连推送）                                                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **核心产出**         | 在 `ios/Sources/CoByteCore` 实现与 `surface-bridge` 逐字节兼容的配对/加解密/PoP/`0xc1`·`0xc2` 帧及 `RelayClientConnector`，加上 `CoByteUI` 最小配对与会话列表 | 在 `packages/contracts`、`plugins/plugin-remote-gateway`、`apps/server`（`secret-ns-broker` / `egress-guard-mount`）与设置 UI 实现 device token 加密管理、Apple `.p8` 配置与直连 APNs 发送 |
+| **改动目录**         | `ios/` + 少量跨语言黄金测试向量（`packages/surface-bridge` 只读/补测）                                                                                        | `packages/contracts`、`plugins/plugin-remote-gateway`、`apps/server`、`packages/client-runtime`、`apps/web` / `apps/desktop`（10 语言 i18n）                                               |
+| **对现有 PC 端影响** | 几乎零影响（仅独立 SwiftPM 工程，不碰现有桌面/服务端主链路）                                                                                                  | 涉及服务端出站策略（`egress-guard` 放行 Apple APNs 域名）、密钥存储与设置项，需严格跑全量 seam/telemetry/i18n/server 门禁                                                                  |
+| **端到端可验收性**   | **立即可闭环**：做完即可用 iOS 端经你现有云服务器 Relay 连上 PC 宿主收发会话与审批                                                                            | **强依赖方向 1**：iOS 端尚未连网登记 token 之前，只能完成服务端单测与 mock 负对照，无法在真机端到端收推/点开回跳                                                                           |
+| **前置外部依赖**     | 仅需已部署的 CoByte Relay（已具备）与 GitHub Actions `macos-latest` SwiftPM CI（已跑通）                                                                      | 端到端真机验收需 Apple Developer 账号的 APNs `.p8` Key、Team ID、Key ID 与签名 Bundle ID                                                                                                   |
 
 ### 推荐开工顺序
 
@@ -108,15 +109,15 @@
 
 ## Failure Modes & Recovery
 
-| 失败原因 | 客户端状态 | 宿主/服务端行为 | 恢复路径 |
-| --- | --- | --- | --- |
-| E2EE 握手失败 | `remote_handshake_failed` | 拒绝建立会话，保留审计 | 重新配对或切换 Relay |
-| PoP 校验失败 | `remote_auth_required` | 拒绝写请求，记录审计 | 重新认证或踢出 |
-| 重放/超窗 | `remote_auth_required` | 拒绝，保留审计 | 重发带新 nonce/timestamp |
-| LAN 候选超时 | `lan_probe_timeout` | 停止探测 | 5s 内自动回退 Relay |
-| APNs token 失效 | `push_token_invalid` | APNs 返回 410/403，清理旧 token | iOS 重连后自动重新登记 |
-| 推送解密失败 | `push_decryption_failed` | N/A | NSE 仅展示脱敏描述 |
-| 网络中断 | `remote_retrying` / `remote_failed` | 保留增量游标 | Outbox 按 `requestId` 幂等补发 |
+| 失败原因        | 客户端状态                          | 宿主/服务端行为                 | 恢复路径                       |
+| --------------- | ----------------------------------- | ------------------------------- | ------------------------------ |
+| E2EE 握手失败   | `remote_handshake_failed`           | 拒绝建立会话，保留审计          | 重新配对或切换 Relay           |
+| PoP 校验失败    | `remote_auth_required`              | 拒绝写请求，记录审计            | 重新认证或踢出                 |
+| 重放/超窗       | `remote_auth_required`              | 拒绝，保留审计                  | 重发带新 nonce/timestamp       |
+| LAN 候选超时    | `lan_probe_timeout`                 | 停止探测                        | 5s 内自动回退 Relay            |
+| APNs token 失效 | `push_token_invalid`                | APNs 返回 410/403，清理旧 token | iOS 重连后自动重新登记         |
+| 推送解密失败    | `push_decryption_failed`            | N/A                             | NSE 仅展示脱敏描述             |
+| 网络中断        | `remote_retrying` / `remote_failed` | 保留增量游标                    | Outbox 按 `requestId` 幂等补发 |
 
 ## Privacy & Telemetry
 

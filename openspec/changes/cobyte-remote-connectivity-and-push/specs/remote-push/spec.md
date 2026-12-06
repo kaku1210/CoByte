@@ -6,13 +6,13 @@
 
 ## Definitions
 
-| Term | Definition |
-| --- | --- |
-| Device Token | Apple 向 iOS 设备颁发的 APNs device token；经已建 E2EE 会话登记至 PC 宿主后，在宿主侧仅以加密形式保存于 `ServerSecretStore`（或等效 OS 安全存储）。 |
-| APNs Provider Key | 用户配置于 PC 宿主本地的 Apple APNs `.p8` 签名私钥、Key ID、Team ID 与 Bundle ID；严禁明文入库或经 Relay 传输。 |
-| Push Envelope | 由宿主构造并直连发往 APNs 的推送载荷；明文仅含事件类型与简短描述，`c.d` 为密文业务体，附带 `eventId` 与可选 `actionToken`。 |
-| NSE | iOS Notification Service Extension（位于原生 `ios/` 工程）；负责在本地用 Keychain 共享密钥解密 `c.d` 并更新通知展示。 |
-| Short-Lived Action Token | 一次性短时令牌；用于锁屏快捷审批/回复，防止重放与伪造。 |
+| Term                     | Definition                                                                                                                                          |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Device Token             | Apple 向 iOS 设备颁发的 APNs device token；经已建 E2EE 会话登记至 PC 宿主后，在宿主侧仅以加密形式保存于 `ServerSecretStore`（或等效 OS 安全存储）。 |
+| APNs Provider Key        | 用户配置于 PC 宿主本地的 Apple APNs `.p8` 签名私钥、Key ID、Team ID 与 Bundle ID；严禁明文入库或经 Relay 传输。                                     |
+| Push Envelope            | 由宿主构造并直连发往 APNs 的推送载荷；明文仅含事件类型与简短描述，`c.d` 为密文业务体，附带 `eventId` 与可选 `actionToken`。                         |
+| NSE                      | iOS Notification Service Extension（位于原生 `ios/` 工程）；负责在本地用 Keychain 共享密钥解密 `c.d` 并更新通知展示。                               |
+| Short-Lived Action Token | 一次性短时令牌；用于锁屏快捷审批/回复，防止重放与伪造。                                                                                             |
 
 ## Requirements
 
