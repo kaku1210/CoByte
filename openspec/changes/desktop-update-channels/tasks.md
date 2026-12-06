@@ -62,3 +62,16 @@
 | 5.1–5.3 服务端鉴权与代理                          | `BLOCKED`                                                    | 外部 Internal Release Relay / TLS / GitHub Variables 依赖                                                                                                                                                                                                                                                | 仓库内已完成 `InternalDeviceRegistrationBoundary` 契约与客户端请求/响应防泄露边界；服务端实现归属外部 Relay 基础设施                                                                          |
 | 6.1–6.2 数据保护与兼容                            | `VERIFIED`                                                   | `DesktopAppSettings.test.ts` + `DesktopUpdates.test.ts` + `updateTrackSwitch.logic.test.ts`                                                                                                                                                                                                              | 损坏设置回退与兼容映射单测通过；不触碰 `~/.cobyte/userdata`                                                                                                                                   |
 | 7.1–7.5 仓库门禁                                  | `VERIFIED`                                                   | `node scripts/check-seams.ts --base develop`、`node scripts/check-zero-telemetry.ts`、`node scripts/i18n-check.ts`、`vp fmt`、`vp lint --quiet`、`vp run knip:check`、4 包 typecheck、7 测试文件                                                                                                         | 全部门禁 0 error 通过                                                                                                                                                                         |
+
+---
+
+## 收口与后续续接交接（Warehouse-side Closure Handoff）
+
+- **已合入 `develop` 提交**：
+  - `d36710e4` — `feat(desktop,updates): add stable/beta/nightly/internal update channels and feed auth boundaries`
+  - `7ab3d02b` — `fix(desktop): guard optional packager in prepare-server-compile-cache hook`
+- **CI 验收证据**：`develop` 完整 CI [run #47665190994](https://github.com/kaku1210/CoByte/actions/runs/47665190994) 17/17 全绿通过（attempt 1）。
+- **后续新开会话续接清单（仅剩外部基础设施与 1 项 UI 入口）**：
+  1. 部署仓库外 **Internal Release Relay**（HTTPS + GitHub OIDC 校验 + `/staging/`、`/promote/`、`internal.json` 设备鉴权代理 + 禁止公开直链）；
+  2. 在 GitHub 仓库配置 `desktop-beta-build`、`desktop-internal-build`、`desktop-internal-publish` Environments、`COBYTE_DESKTOP_BETA_UPDATE_URL` / `COBYTE_DESKTOP_INTERNAL_UPDATE_URL` / `COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL` 变量及 Windows/macOS 代码签名证书；
+  3. 外部 Relay 就绪后，在 `apps/web/src/components/settings/SettingsPanels.tsx` 补齐 Beta / Internal 下拉选项与设备登记表单（复用 `packages/contracts/src/desktopUpdateCenter.ts` 的 `InternalDeviceRegistrationBoundary` 及 `DesktopAppSettings.ts` 的密文读写方法），并完成 2.3 / 4.3 真实签名包端到端更新冒烟。
