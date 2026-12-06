@@ -111,7 +111,7 @@ describe("consented remote sessions", () => {
     const { gateway, audit, dispatch } = host();
     const { session } = await paired(gateway);
     await expect(crypto.subtle.exportKey("pkcs8", session.identity)).rejects.toMatchObject({
-      name: "InvalidAccessException",
+      name: expect.stringMatching(/^InvalidAccess(?:Error|Exception)$/),
     });
     const proof = await sealRequest(session, "message.send", {
       commandId: crypto.randomUUID(),

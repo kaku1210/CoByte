@@ -411,6 +411,8 @@ export interface ProjectionRecordFilter {
   readonly subagentIds?: ReadonlyArray<NodeId>;
   readonly subagentRunIds?: ReadonlyArray<RunId>;
   readonly subagentChildThreadIds?: ReadonlyArray<ThreadId>;
+  /** Reads through the settled index's `(thread_id, status)` prefix when few subagents hold those statuses. */
+  readonly subagentStatuses?: ReadonlyArray<OrchestrationV2Subagent["status"]>;
   readonly nodeIds?: ReadonlyArray<NodeId>;
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
@@ -4403,15 +4405,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               filter?.subagentIds,
               filter?.subagentRunIds,
               filter?.subagentChildThreadIds,
+              filter?.subagentStatuses,
             ))
             ? Effect.succeed([])
             : window === undefined
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_subagents AS subagent
+            ${
+              filter?.subagentStatuses !== undefined &&
+              filter?.subagentIds === undefined &&
+              filter?.subagentChildThreadIds === undefined &&
+              filter?.omitSettledSubagents === undefined
+                ? sql`INDEXED BY orchestration_v2_projection_subagents_settled_idx`
+                : sql``
+            }
             WHERE ${threadColumn(filter?.subagentIds ?? filter?.subagentChildThreadIds)} = ${threadId}
               ${filter?.subagentIds === undefined ? sql`` : sql`AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentIds)}))`}
               ${filter?.subagentChildThreadIds === undefined ? sql`` : sql`AND child_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentChildThreadIds)}))`}
+              ${filter?.subagentStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.subagentStatuses)}))`}
               ${filter?.subagentRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentRunIds)}))`}
               ${
                 filter?.omitSettledSubagents === true
@@ -4498,7 +4510,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     AND owner.thread_id = ${threadId}
                 )
             )`
-                : sql`(thread_id = ${threadId}
+                : filter?.providerThreadIds !== undefined
+                  ? // Probe each requested provider thread by primary key so membership checks never
+                    // scan every subagent or owned node in a long parent thread's history.
+                    sql`provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))
+                  AND (thread_id = ${threadId}
+                    OR (owner_node_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_nodes AS owner
+                      WHERE owner.node_id = orchestration_v2_projection_provider_threads.owner_node_id
+                        AND owner.thread_id = ${threadId}
+                    ))
+                    OR EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_subagents AS subagent
+                      WHERE subagent.provider_thread_id = orchestration_v2_projection_provider_threads.provider_thread_id
+                        AND subagent.thread_id = ${threadId}
+                    ))`
+                  : sql`(thread_id = ${threadId}
                OR owner_node_id IN (${nodesOwningProviderThreads(threadId)})
                OR provider_thread_id IN (
                  SELECT provider_thread_id
@@ -4507,7 +4534,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                    AND provider_thread_id IS NOT NULL
                ))`
             }
-              ${filter?.providerThreadIds === undefined ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))`}
+              ${filter?.providerThreadIds === undefined || filter?.omitSettledSubagentRecords !== true ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))`}
             ORDER BY COALESCE(first_run_ordinal, 0), provider_thread_id ASC
           `
               : sql<PayloadRow>`

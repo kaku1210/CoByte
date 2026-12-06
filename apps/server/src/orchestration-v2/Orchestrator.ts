@@ -17379,6 +17379,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (yield* mapDelegatedCompletionError(
           projectionStore.getThreadRecords(input.parentRun.threadId, ["subagents"], {
             subagentRunIds: [input.parentRun.id],
+            subagentStatuses: ["idle", "pending", "running", "waiting"],
           }),
         )).subagents,
         input.parentRun.id,
