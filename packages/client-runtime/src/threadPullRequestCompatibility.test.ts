@@ -22,20 +22,22 @@ const capabilities = { repositoryIdentity: true } satisfies ExecutionEnvironment
 
 describe("thread pull request capability negotiation", () => {
   it.each([true, false])(
-    "preserves Forgejo ports in a multi-link mutation: linked=%s",
+    "normalizes host and repository case in a multi-link mutation: linked=%s",
     (linked) => {
       const mutation = planThreadPullRequestMutation({
         ...input,
         linked,
         capabilities,
         reference: {
-          host: "forge.example",
-          repository: "team/repo",
+          host: "GitHub.Example:8443",
+          repository: "Team/Repo",
           number: 7,
-          url: "http://forge.example:3000/team/repo/pulls/7",
+          url: "https://github.example:8443/Team/Repo/pull/7",
         },
       });
-      expect(mutation).toMatchObject({ input: { host: "forge.example:3000", number: 7 } });
+      expect(mutation).toMatchObject({
+        input: { host: "github.example:8443", repository: "team/repo", number: 7 },
+      });
     },
   );
 

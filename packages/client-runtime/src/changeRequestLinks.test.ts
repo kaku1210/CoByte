@@ -42,8 +42,8 @@ describe("findProjectForChangeRequest", () => {
       project({
         canonicalKey: "github.com/kaku1210/CoByte",
         provider: SourceControlProviderKind.make("github"),
-        owner: "pingdotgg",
-        name: "cobyte",
+        owner: "kaku1210",
+        name: "CoByte",
       }),
     ];
     expect(
@@ -102,13 +102,13 @@ describe("resolveChangeRequestLinkTarget", () => {
     repositoryIdentity: {
       canonicalKey,
       provider: SourceControlProviderKind.make(
-        canonicalKey.startsWith("git.cafe") ? "gitcafe" : "github",
+        canonicalKey.startsWith("gitlab.com") ? "gitlab" : "github",
       ),
       displayName: canonicalKey.split("/").slice(1).join("/"),
       locator: { source: "git-remote", remoteName: "origin", remoteUrl: `https://${canonicalKey}` },
     } satisfies RepositoryIdentity,
   });
-  const mirrored = project("mirrored", local, "git.cafe/acme/app");
+  const mirrored = project("mirrored", local, "gitlab.com/acme/app");
   const sibling = project("sibling", local, "github.com/acme/tools");
   const elsewhere = project("elsewhere", remote, "github.com/acme/app");
   const projects = [mirrored, sibling, elsewhere];
@@ -207,20 +207,25 @@ describe("projectChangeRequestUrl", () => {
     );
   });
 
-  it("builds the project's own Azure repository from its full path, not its short selector", () => {
-    const azure: RepositoryIdentity = {
-      canonicalKey: "dev.azure.com/org/project/_git/web",
-      provider: SourceControlProviderKind.make("azure-devops"),
+  it("builds a GitLab merge request URL with nested groups and preserves own webUrl", () => {
+    const gitlab: RepositoryIdentity = {
+      canonicalKey: "gitlab.com/org/team/web",
+      provider: SourceControlProviderKind.make("gitlab"),
+      displayName: "org/team/web",
       owner: "org",
       name: "web",
+      webUrl: "https://gitlab.example.com/custom/org/team/web",
       locator: {
         source: "git-remote",
         remoteName: "origin",
-        remoteUrl: "https://dev.azure.com/org/project/_git/web",
+        remoteUrl: "git@gitlab.com:org/team/web.git",
       },
     };
-    expect(projectChangeRequestUrl(azure, "web", 42)).toBe(
-      "https://dev.azure.com/org/project/_git/web/pullrequest/42",
+    expect(projectChangeRequestUrl(gitlab, "org/team/web", 42)).toBe(
+      "https://gitlab.example.com/custom/org/team/web/-/merge_requests/42",
+    );
+    expect(projectChangeRequestUrl(gitlab, "org/other/api", 7)).toBe(
+      "https://gitlab.com/org/other/api/-/merge_requests/7",
     );
   });
 

@@ -48,7 +48,7 @@ describe("parseNewThreadLink", () => {
       value: {
         kind: "new",
         prompt: { text: "Rate me", hiddenCharacters: 0 },
-        repository: { owner: "pingdotgg", name: "cobyte" },
+        repository: { owner: "kaku1210", name: "CoByte" },
         provider: "codex",
         model: "gpt-5",
       },
@@ -65,7 +65,7 @@ describe("parseNewThreadLink", () => {
         ok: true,
         value: {
           kind: "pull-request",
-          pullRequest: { owner: "pingdotgg", name: "cobyte", number: 42 },
+          pullRequest: { owner: "kaku1210", name: "CoByte", number: 42 },
           prompt: null,
         },
       });

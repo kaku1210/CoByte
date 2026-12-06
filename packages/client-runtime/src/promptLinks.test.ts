@@ -32,12 +32,12 @@ describe("findPromptLinkProjects", () => {
         repositoryIdentity: identity("github.com/kaku1210/CoByte", "github.com/me/cobyte"),
       },
       { id: "none", repositoryIdentity: null },
-      { id: "recent", repositoryIdentity: identity("github.com/PingDotGG/CoByte") },
-      { id: "older", repositoryIdentity: identity("github.com/kaku1210/CoByte") },
+      { id: "recent", repositoryIdentity: identity("github.com/Kaku1210/CoByte") },
+      { id: "older", repositoryIdentity: identity("github.com/kaku1210/cobyte") },
     ];
     const ids = (owner: string, name: string) =>
       findPromptLinkProjects(projects, { owner, name }).map((project) => project.id);
-    expect(ids("pingdotgg", "cobyte")).toEqual(["recent", "older"]);
+    expect(ids("kaku1210", "cobyte")).toEqual(["recent", "older"]);
     expect(ids("me", "cobyte")).toEqual(["fork"]);
     expect(ids("gitlab", "x")).toEqual([]);
   });
@@ -49,7 +49,7 @@ describe("findPromptLinkProjects", () => {
       { id: "gitlab", repositoryIdentity: identity("gitlab.com/kaku1210/CoByte") },
     ];
     expect(
-      findPromptLinkProjects(projects, { owner: "pingdotgg", name: "cobyte" }).map(
+      findPromptLinkProjects(projects, { owner: "kaku1210", name: "cobyte" }).map(
         (project) => project.id,
       ),
     ).toEqual(["gitcafe", "staging"]);

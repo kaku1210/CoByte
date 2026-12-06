@@ -15,35 +15,7 @@ const project = {
 };
 
 describe("resolveLinkPullRequestInput", () => {
-  it.each(["git.cafe", "staging.git.cafe"])("canonicalizes both GitCafe routes on %s", (host) => {
-    for (const [repository, route] of [
-      ["web", "pull"],
-      ["web", "pulls"],
-      ["pull", "pull"],
-      ["pull", "pulls"],
-      ["pulls", "pull"],
-      ["pulls", "pulls"],
-    ]) {
-      const url = `https://${host}/acme/${repository}/${route}/42`;
-      expect(
-        sourceControlClients.get("gitcafe").parseChangeRequestUrl(new URL(url)),
-      ).not.toBeNull();
-      expect(parsePullRequestReference(url)).toBe(url);
-      expect(
-        resolveLinkPullRequestInput({ reference: url, project: null, hasProject: () => true }),
-      ).toEqual({
-        link: {
-          host,
-          repository: `acme/${repository}`,
-          number: 42,
-          url: `https://${host}/acme/${repository}/pulls/42`,
-        },
-      });
-    }
-  });
-
   it.each([
-    ["https://bitbucket.org/acme/web/pull-requests/42", "bitbucket.org"],
     ["https://github.acme.test/acme/web/pull/42", "github.acme.test"],
     ["https://git.acme.test/acme/web/-/merge_requests/42", "git.acme.test"],
   ])("links supported host URL %s without a thread project", (url, host) => {
@@ -56,44 +28,43 @@ describe("resolveLinkPullRequestInput", () => {
     ).toEqual({ link: { host, repository: "acme/web", number: 42, url } });
   });
 
-  it("validates the full Azure repository when resolving a browser URL", () => {
+  it("validates the full GitLab nested group path when resolving a merge request URL", () => {
     const hasProject = (reference: { host: string; repository: string }) =>
-      reference.host === "dev.azure.com" && reference.repository === "org-a/project/_git/web";
+      reference.host === "gitlab.com" && reference.repository === "group-a/team/web";
     expect(
       resolveLinkPullRequestInput({
-        reference: "https://dev.azure.com/org-a/project/_git/web/pullrequest/42",
+        reference: "https://gitlab.com/group-a/team/web/-/merge_requests/42",
         project: null,
         hasProject,
       }),
-    ).toMatchObject({ link: { repository: "org-a/project/_git/web", number: 42 } });
+    ).toMatchObject({ link: { repository: "group-a/team/web", number: 42 } });
     expect(
       resolveLinkPullRequestInput({
-        reference: "https://dev.azure.com/org-b/project/_git/web/pullrequest/42",
+        reference: "https://gitlab.com/group-b/team/web/-/merge_requests/42",
         project: null,
         hasProject,
       }),
-    ).toMatchObject({ error: expect.stringContaining("org-b/project/_git/web") });
+    ).toMatchObject({ error: expect.stringContaining("group-b/team/web") });
   });
 
-  it("resolves bare Azure numbers into canonical browser URLs", () => {
+  it("resolves bare GitLab numbers into canonical merge request URLs", () => {
     expect(
       resolveLinkPullRequestInput({
         reference: "#42",
         project: {
-          host: "ssh.dev.azure.com",
-          repository: "v3/org/project/web",
-          terminology: sourceControlClients.get("azure-devops").changeRequest,
-          webUrl: (number) =>
-            changeRequestWebUrl("azure-devops", "ssh.dev.azure.com", "v3/org/project/web", number),
+          host: "gitlab.com",
+          repository: "group/team/web",
+          terminology: sourceControlClients.get("gitlab").changeRequest,
+          webUrl: (number) => changeRequestWebUrl("gitlab", "gitlab.com", "group/team/web", number),
         },
         hasProject: () => true,
       }),
     ).toMatchObject({
       link: {
-        host: "dev.azure.com",
-        repository: "org/project/_git/web",
+        host: "gitlab.com",
+        repository: "group/team/web",
         number: 42,
-        url: "https://dev.azure.com/org/project/_git/web/pullrequest/42",
+        url: "https://gitlab.com/group/team/web/-/merge_requests/42",
       },
     });
   });
@@ -155,17 +126,6 @@ describe("resolveLinkPullRequestInput", () => {
 });
 
 describe("parsePullRequestReference", () => {
-  it("accepts legacy Azure DevOps pull request URLs", () => {
-    expect(
-      parsePullRequestReference("https://acme.visualstudio.com/project/_git/cobyte/pullrequest/42"),
-    ).toBe("https://acme.visualstudio.com/project/_git/cobyte/pullrequest/42");
-    expect(
-      parsePullRequestReference(
-        "https://acme.visualstudio.com/DefaultCollection/project/_git/cobyte/pullrequest/42",
-      ),
-    ).toBe("https://acme.visualstudio.com/DefaultCollection/project/_git/cobyte/pullrequest/42");
-  });
-
   it.each([
     "https://code.example.com/group/project/-/merge_requests/42",
     "http://git.internal/group/sub/project/-/merge_requests/7",
@@ -189,17 +149,12 @@ describe("parsePullRequestReference", () => {
     expect(parsePullRequestReference("glab mr checkout 42")).toBe("42");
   });
 
-  it("accepts az repos pr checkout commands with equals-style ids", () => {
-    expect(parsePullRequestReference("az repos pr checkout --id=42")).toBe("42");
-  });
-
-  it("accepts az repos pr checkout commands with extra flags", () => {
-    expect(parsePullRequestReference("az repos pr checkout --id 42 --remote-name origin")).toBe(
-      "42",
-    );
-  });
-
-  it("rejects non-pull-request input", () => {
+  it("rejects non-pull-request and retired-host input", () => {
     expect(parsePullRequestReference("feature/my-branch")).toBeNull();
+    expect(parsePullRequestReference("https://bitbucket.org/acme/web/pull-requests/42")).toBeNull();
+    expect(
+      parsePullRequestReference("https://dev.azure.com/org/project/_git/web/pullrequest/42"),
+    ).toBeNull();
+    expect(parsePullRequestReference("az repos pr checkout --id=42")).toBeNull();
   });
 });

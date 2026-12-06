@@ -115,7 +115,7 @@ describe("filesystem browse model", () => {
     });
     expect(getFilesystemBrowseTabCompletion([], "x")).toBeNull();
     // The list also shows substring and fuzzy matches; Tab completes only the typed name.
-    expect(getFilesystemBrowseTabCompletion([entry("cobyte"), entry("my-cobyte")], "t3")).toEqual({
+    expect(getFilesystemBrowseTabCompletion([entry("cobyte"), entry("my-cobyte")], "co")).toEqual({
       name: "cobyte",
       isComplete: true,
     });
@@ -125,7 +125,7 @@ describe("filesystem browse model", () => {
         "op",
       ),
     ).toEqual({ name: "Open", isComplete: false });
-    expect(getFilesystemBrowseTabCompletion([entry("cobyte")], "tcd")).toBeNull();
+    expect(getFilesystemBrowseTabCompletion([entry("cobyte")], "cbt")).toBeNull();
   });
 
   it("matches folder names stored decomposed, as macOS Finder names them", () => {
@@ -191,9 +191,9 @@ describe("browse entry filtering", () => {
   });
 
   it("matches substrings and subsequences, best match first", () => {
-    expect(names("code")).toEqual(["cobyte", "CoByte-old", "my-cobyte"]);
-    expect(names("t3c")).toEqual(["cobyte", "CoByte-old", "my-cobyte"]);
-    expect(names("tcd")).toEqual(["cobyte", "CoByte-old", "my-cobyte"]);
+    expect(names("byte")).toEqual(["cobyte", "CoByte-old", "my-cobyte"]);
+    expect(names("cob")).toEqual(["cobyte", "CoByte-old", "my-cobyte"]);
+    expect(names("cbt")).toEqual(["cobyte", "CoByte-old", "my-cobyte"]);
     expect(names("xyz")).toEqual([]);
   });
 
@@ -209,7 +209,7 @@ describe("browse entry filtering", () => {
   });
 
   it("shows dot folders only when the query starts with a dot", () => {
-    expect(names("t3")).not.toContain(".cobyte");
+    expect(names("co")).not.toContain(".cobyte");
     expect(filterFilesystemBrowseEntries(entries, ".cobyte")).toEqual({
       visibleEntries: [entries[4]],
       exactEntry: entries[4],

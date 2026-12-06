@@ -19,19 +19,19 @@ import {
 describe("normalizeGitRemoteUrl", () => {
   it("canonicalizes equivalent GitHub remotes across protocol variants", () => {
     expect(normalizeGitRemoteUrl("git@github.com:CoByteTools/CoByte.git")).toBe(
-      "github.com/cobyte/cobyte",
+      "github.com/cobytetools/cobyte",
     );
     expect(normalizeGitRemoteUrl("https://github.com/CoByteTools/CoByte.git")).toBe(
-      "github.com/cobyte/cobyte",
+      "github.com/cobytetools/cobyte",
     );
     expect(normalizeGitRemoteUrl("ssh://git@github.com/CoByteTools/CoByte")).toBe(
-      "github.com/cobyte/cobyte",
+      "github.com/cobytetools/cobyte",
     );
     expect(normalizeGitRemoteUrl("https://github.com/CoByteTools/CoByte.git?view=compact")).toBe(
-      "github.com/cobyte/cobyte",
+      "github.com/cobytetools/cobyte",
     );
     expect(normalizeGitRemoteUrl("https://github.com/CoByteTools/CoByte.git#section")).toBe(
-      "github.com/cobyte/cobyte",
+      "github.com/cobytetools/cobyte",
     );
     expect(normalizeGitRemoteUrl("https://code.example.test/team/%C3%84pp.git")).toBe(
       normalizeGitRemoteUrl("git@code.example.test:team/Äpp.git"),
@@ -53,10 +53,10 @@ describe("normalizeGitRemoteUrl", () => {
 
   it("preserves nested group paths for providers like GitLab", () => {
     expect(normalizeGitRemoteUrl("git@gitlab.com:CoByteTools/platform/CoByte.git")).toBe(
-      "gitlab.com/cobyte/platform/cobyte",
+      "gitlab.com/cobytetools/platform/cobyte",
     );
     expect(normalizeGitRemoteUrl("https://gitlab.com/CoByteTools/platform/CoByte.git")).toBe(
-      "gitlab.com/cobyte/platform/cobyte",
+      "gitlab.com/cobytetools/platform/cobyte",
     );
   });
 

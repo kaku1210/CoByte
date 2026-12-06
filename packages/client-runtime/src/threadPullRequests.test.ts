@@ -60,46 +60,53 @@ function link(
 }
 
 describe("threadPullRequestKeysEqual", () => {
-  it("recovers Forgejo ports from old stored URLs and keeps separate servers distinct", () => {
-    const old = link(1, {
-      host: "forge.example",
-      repository: "team/repo",
-      url: "http://forge.example:3000/team/repo/pulls/1",
+  it("normalizes host and repository case while keeping distinct hosts separate", () => {
+    const github = link(1, {
+      host: "GitHub.com",
+      repository: "Acme/Web",
+      url: "https://github.com/Acme/Web/pull/1",
     });
-    expect(threadPullRequestKeysEqual(old, { ...old, host: "forge.example:3000" })).toBe(true);
     expect(
-      threadPullRequestKeysEqual(old, {
-        host: "forge.example:3000",
-        repository: "team/repo",
+      threadPullRequestKeysEqual(github, {
+        host: "github.com",
+        repository: "acme/web",
         number: 1,
       }),
     ).toBe(true);
     expect(
-      threadPullRequestKeysEqual(old, {
-        ...old,
-        url: "http://forge.example:4000/team/repo/pulls/1",
-      }),
+      threadPullRequestKeysEqual(
+        { host: "github.example:8443", repository: "team/repo", number: 1 },
+        { host: "github.example:9443", repository: "team/repo", number: 1 },
+      ),
     ).toBe(false);
   });
 
-  it("recovers Azure repository keys from stored URLs", () => {
-    const own = link(7, {
-      host: "dev.azure.com",
-      repository: "org-a/project/_git/web",
-      url: "https://dev.azure.com/org-a/project/_git/web/pullrequest/7",
-    });
-    expect(legacyThreadPullRequestKey({ ...own, repository: "web" })).toEqual({
-      host: "dev.azure.com",
-      repository: "org-a/project/_git/web",
+  it("derives legacy keys from stored GitHub and GitLab URLs", () => {
+    expect(
+      legacyThreadPullRequestKey({
+        repository: "Acme/Team/Web",
+        number: 7,
+        url: "https://GitLab.com/Acme/Team/Web/-/merge_requests/7",
+      }),
+    ).toEqual({
+      host: "gitlab.com",
+      repository: "acme/team/web",
       number: 7,
     });
     expect(
-      threadPullRequestKeysEqual(own, {
-        host: "org-a.visualstudio.com",
-        repository: "DefaultCollection/project/_git/web",
-        number: 7,
-      }),
-    ).toBe(true);
+      legacyThreadPullRequestKey(
+        {
+          repository: "Acme/Web",
+          number: 7,
+          url: "not-a-url",
+        },
+        "GitHub.Example",
+      ),
+    ).toEqual({
+      host: "github.example",
+      repository: "acme/web",
+      number: 7,
+    });
   });
 });
 

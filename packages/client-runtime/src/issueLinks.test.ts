@@ -1,13 +1,16 @@
 import {
   EnvironmentId,
-  IssueTrackerAccountId,
   IssueTrackerKind,
   ProjectId,
   SourceControlProviderKind,
 } from "@cobyte/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveIssueLinkTarget } from "./issueLinks.ts";
+import {
+  isStandaloneIssueLink,
+  mayContainStandaloneIssueLink,
+  resolveIssueLinkTarget,
+} from "./issueLinks.ts";
 
 const project = (id: string, repository: string, origin?: string) =>
   ({
@@ -91,8 +94,45 @@ describe("resolveIssueLinkTarget", () => {
     expect(custom?.ref).toMatchObject({ projectId: "custom", host: "code.acme.test", key: "7" });
   });
 
-  it("reads a Linear link through the project bound to its team, else any bound to Linear", () => {
-    const trackers = {
+  it("reads GitLab issue and work item links with nested groups and ignores retired standalone trackers", () => {
+    const gitlabProject = {
+      id: ProjectId.make("gl"),
+      environmentId: EnvironmentId.make("env"),
+      repositoryIdentity: {
+        canonicalKey: "gitlab.com/acme/team/web",
+        provider: SourceControlProviderKind.make("gitlab"),
+        displayName: "acme/team/web",
+        owner: "acme",
+        name: "web",
+      },
+    } as never;
+    const allProjects = [...projects, gitlabProject];
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://gitlab.com/acme/team/web/-/issues/17",
+        projects: allProjects,
+      })?.ref,
+    ).toEqual({
+      projectId: "gl",
+      tracker: "gitlab",
+      host: "gitlab.com",
+      scope: "acme/team/web",
+      key: "17",
+    });
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://gitlab.com/acme/team/web/-/work_items/23",
+        projects: allProjects,
+      })?.ref,
+    ).toMatchObject({ projectId: "gl", tracker: "gitlab", scope: "acme/team/web", key: "23" });
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://gitlab.com/acme/other/api/-/issues/4",
+        projects: allProjects,
+      })?.ref,
+    ).toMatchObject({ projectId: "gl", tracker: "gitlab", scope: "acme/other/api", key: "4" });
+
+    const legacyTrackers = {
       trackers: [
         {
           tracker: IssueTrackerKind.make("linear"),
@@ -108,56 +148,15 @@ describe("resolveIssueLinkTarget", () => {
         },
       ],
       bindings: {
-        [ProjectId.make("p1")]: { tracker: IssueTrackerKind.make("linear"), scope: "API" },
-        [ProjectId.make("p2")]: {
-          tracker: IssueTrackerKind.make("linear"),
-          scope: "WEB",
-          additionalScopes: ["DOCS"],
-        },
+        [ProjectId.make("p2")]: { tracker: IssueTrackerKind.make("linear"), scope: "WEB" },
       },
     };
-    const resolve = (url: string) => resolveIssueLinkTarget({ url, projects, trackers });
-    expect(resolve("https://linear.app/acme/issue/WEB-17/fix-it")?.ref).toEqual({
-      projectId: "p2",
-      tracker: "linear",
-      host: "linear.app",
-      scope: "WEB",
-      key: "WEB-17",
-    });
-    expect(resolve("https://linear.app/acme/issue/DOCS-4")?.ref).toMatchObject({
-      projectId: "p2",
-      scope: "DOCS",
-    });
-    expect(resolve("https://linear.app/acme/issue/OPS-3")?.ref).toMatchObject({
-      projectId: "p1",
-      scope: "OPS",
-      key: "OPS-3",
-    });
-    expect(resolve("https://linear.app.evil.example/acme/issue/WEB-17")).toBeNull();
-    // Team keys repeat across workspaces; only the connected one's links are its issues.
-    expect(resolve("https://linear.app/othercorp/issue/WEB-17")).toBeNull();
+    const linearUrl = "https://linear.app/acme/issue/WEB-17/fix-it";
+    expect(isStandaloneIssueLink(linearUrl)).toBe(false);
+    expect(mayContainStandaloneIssueLink(linearUrl)).toBe(false);
     expect(
-      resolveIssueLinkTarget({ url: "https://linear.app/acme/issue/WEB-17", projects }),
+      resolveIssueLinkTarget({ url: linearUrl, projects, trackers: legacyTrackers }),
     ).toBeNull();
-
-    // A second account reaches its own workspace, through only the projects bound with it.
-    const accountId = IssueTrackerAccountId.make("second");
-    const [p1, p2] = [ProjectId.make("p1"), ProjectId.make("p2")];
-    const both = (url: string) =>
-      resolveIssueLinkTarget({
-        url,
-        projects,
-        trackers: {
-          ...trackers,
-          accounts: [{ ...trackers.trackers[0]!, accountId, workspace: "othercorp" }],
-          bindings: { [p1]: trackers.bindings[p1]! },
-          accountBindings: { [p2]: { ...trackers.bindings[p2]!, accountId } },
-        },
-      })?.ref.projectId;
-    expect([
-      both("https://linear.app/othercorp/issue/WEB-17"),
-      both("https://linear.app/acme/issue/WEB-17"),
-    ]).toEqual(["p2", "p1"]);
   });
 
   it.each([
