@@ -8,6 +8,6 @@
 
 ## 2. Acceptance
 
-- [ ] 2.1 Run `swift build --package-path ios` on a supported Mac (BLOCKED on the Windows implementation host, which lacks Swift).
-- [ ] 2.2 Run `swift test --package-path ios` on a supported Mac (BLOCKED on the Windows implementation host, which lacks Swift).
+- [x] 2.1 Run `swift build --package-path ios` on a supported Mac (verified on GitHub Actions `macos-latest`, Apple Swift 6.3.3 / Xcode 26.6, run 47657392507).
+- [x] 2.2 Run `swift test --package-path ios` on a supported Mac (verified on GitHub Actions `macos-latest`, 7/7 tests passed, run 47657392507).
 - [x] 2.3 Audit the manifest and imports for third-party packages, commercial telemetry, and non-CryptoKit cryptography.
