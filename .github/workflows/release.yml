@@ -6,6 +6,10 @@ on:
       - "v*.*.*"
       - "!v*-nightly.*"
       - "!v*-preview.*"
+      - "!v*-beta"
+      - "!v*-beta.*"
+      - "!v*-internal"
+      - "!v*-internal.*"
   workflow_dispatch:
     inputs:
       channel:
@@ -16,7 +20,13 @@ on:
         options:
           - preview
           - stable
+          - beta
           - nightly
+          - internal
+      source_branch:
+        description: "Source branch for Beta or Internal. Dispatch from the repository default branch."
+        required: false
+        type: string
       version:
         description: "Stable version override (for example 1.2.3). Defaults to the version the latest nightly previewed."
         required: false
@@ -29,7 +39,7 @@ on:
 # newest-wins single slot, so a queued stable tag can never be silently
 # dropped. Automatic nightlies recheck the release gap after leaving the queue.
 concurrency:
-  group: release-${{ (github.event_name == 'schedule' || inputs.channel == 'nightly' || inputs.channel == 'preview') && 'nightly' || 'stable' }}
+  group: release-${{ inputs.channel == 'beta' && 'beta' || inputs.channel == 'internal' && 'internal' || (github.event_name == 'schedule' || inputs.channel == 'nightly' || inputs.channel == 'preview') && 'nightly' || 'stable' }}
   cancel-in-progress: false
   queue: max
 
@@ -41,6 +51,371 @@ permissions:
   id-token: none
 
 jobs:
+  resolve_branch_build:
+    name: Resolve Beta or Internal source
+    if: github.repository == 'kaku1210/CoByte' && github.event_name == 'workflow_dispatch' && (inputs.channel == 'beta' || inputs.channel == 'internal')
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.source.outputs.ref }}
+      branch: ${{ steps.source.outputs.branch }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - id: source
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          CHANNEL: ${{ inputs.channel }}
+        with:
+          script: |
+            if (context.ref !== 'refs/heads/' + context.payload.repository.default_branch) {
+              throw new Error('Dispatch from the default branch and use source_branch to select the build source.');
+            }
+            const branch = process.env.SOURCE_BRANCH.trim();
+            if (!branch) throw new Error('Select a source_branch for this channel.');
+            const { data: source } = await github.rest.repos.getBranch({ ...context.repo, branch });
+            const ref = source.commit.sha;
+            const { data: manifest } = await github.rest.repos.getContent({
+              ...context.repo,
+              path: 'apps/desktop/package.json',
+              ref,
+            });
+            const base = JSON.parse(Buffer.from(manifest.content, 'base64').toString()).version;
+            const parts = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(base);
+            if (!parts) throw new Error('Invalid source desktop package version.');
+            const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+            const version = [parts[1], parts[2], Number(parts[3]) + 1].join('.') +
+              '-' + process.env.CHANNEL + '.' + day + '.' + context.runNumber;
+            core.setOutput('ref', ref);
+            core.setOutput('branch', source.name);
+            core.setOutput('version', version);
+
+  build_branch_desktop:
+    name: Build ${{ inputs.channel }} desktop (${{ matrix.platform }} ${{ matrix.arch }})
+    needs: [resolve_branch_build]
+    environment: desktop-${{ inputs.channel }}-build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              platform: mac,
+              arch: arm64,
+              target: dmg,
+              runner: blacksmith-12vcpu-macos-26,
+              rust: aarch64-apple-darwin,
+            }
+          - {
+              platform: mac,
+              arch: x64,
+              target: dmg,
+              runner: blacksmith-12vcpu-macos-26,
+              rust: x86_64-apple-darwin,
+            }
+          - {
+              platform: linux,
+              arch: x64,
+              target: AppImage,
+              runner: blacksmith-16vcpu-ubuntu-2404,
+              rust: x86_64-unknown-linux-gnu,
+            }
+          - {
+              platform: linux,
+              arch: arm64,
+              target: AppImage,
+              runner: blacksmith-16vcpu-ubuntu-2404-arm,
+              rust: aarch64-unknown-linux-gnu,
+            }
+          - {
+              platform: win,
+              arch: x64,
+              target: nsis,
+              runner: blacksmith-16vcpu-ubuntu-2404,
+              rust: x86_64-pc-windows-msvc,
+            }
+          - {
+              platform: win,
+              arch: arm64,
+              target: nsis,
+              runner: blacksmith-16vcpu-ubuntu-2404,
+              rust: aarch64-pc-windows-msvc,
+            }
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve_branch_build.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=cobyte... --filter=@cobyte/web... --filter=@cobyte/desktop... --filter=@cobyte/scripts...
+          save-pnpm-store: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust }}
+
+      - name: Install Linux build libraries
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
+
+      - name: Ensure Rosetta for macOS x64
+        if: matrix.platform == 'mac' && matrix.arch == 'x64'
+        run: |
+          if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Install cargo-xwin
+        if: matrix.platform == 'win'
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-xwin@0.23.1
+
+      - name: Cross-compile Windows resource monitor
+        if: matrix.platform == 'win'
+        run: cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust }}"
+
+      - name: Package desktop
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ needs.resolve_branch_build.outputs.version }}
+          SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
+          # Optional Beta JSON feed override; defaults to this repository's update-feed/beta.json release asset.
+          COBYTE_DESKTOP_BETA_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_BETA_UPDATE_URL }}
+          # Externally provisioned GitHub Environment/Repository variables for the protected Internal relay (BLOCKED until configured).
+          COBYTE_DESKTOP_INTERNAL_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_URL }}
+          COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL }}
+          COBYTE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ matrix.platform == 'win' }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANNEL" == "internal" ]]; then
+            : "${COBYTE_DESKTOP_INTERNAL_UPDATE_URL:?Configure the protected Internal updater base URL.}"
+          fi
+          vp run dist:desktop:artifact \
+            --platform "${{ matrix.platform }}" \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --build-version "$VERSION" \
+            --channel "$CHANNEL" \
+            --source-branch "$SOURCE_BRANCH" \
+            --output-dir branch-artifacts
+
+      - name: Collect channel assets
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir branch-release
+          packages=(branch-artifacts/*.{AppImage,deb,dmg,zip,exe})
+          manifests=(branch-artifacts/"$CHANNEL"*.yml)
+          test "${#packages[@]}" -gt 0
+          test "${#manifests[@]}" -gt 0
+          cp "${packages[@]}" "${manifests[@]}" branch-artifacts/*.blockmap branch-artifacts/desktop-build-info.json branch-release/
+          case "${{ matrix.platform }}-${{ matrix.arch }}" in
+            mac-x64) mv "branch-release/$CHANNEL-mac.yml" "branch-release/$CHANNEL-mac-x64.yml" ;;
+            win-*) mv "branch-release/$CHANNEL.yml" "branch-release/$CHANNEL-win-${{ matrix.arch }}.yml" ;;
+          esac
+
+      - name: Stage Beta release assets
+        if: inputs.channel == 'beta'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta-desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: branch-release/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Stage Internal assets on the protected relay
+        if: inputs.channel == 'internal'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          RELAY_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL }}
+          TARGET: ${{ matrix.platform }}-${{ matrix.arch }}
+        with:
+          script: |
+            const { createReadStream, readdirSync, statSync } = require('node:fs');
+            const base = URL.parse(process.env.RELAY_URL || '');
+            if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+              throw new Error('Configure an HTTPS Internal release relay base URL.');
+            }
+            const token = await core.getIDToken('cobyte-internal-release');
+            const prefix = base.href.replace(/\/$/, '') + '/staging/' + context.runId + '/' + process.env.TARGET;
+            for (const name of readdirSync('branch-release')) {
+              const file = 'branch-release/' + name;
+              const result = await fetch(prefix + '/' + encodeURIComponent(name), {
+                method: 'PUT',
+                headers: {
+                  authorization: 'Bearer ' + token,
+                  'content-length': String(statSync(file).size),
+                },
+                body: createReadStream(file),
+                duplex: 'half',
+                redirect: 'error',
+              });
+              if (!result.ok) throw new Error('Internal relay rejected upload (' + result.status + ').');
+            }
+
+  publish_beta:
+    name: Publish Beta desktop release
+    if: inputs.channel == 'beta' && needs.build_branch_desktop.result == 'success'
+    needs: [resolve_branch_build, build_branch_desktop]
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.resolve_branch_build.outputs.version }}
+      SOURCE_REVISION: ${{ needs.resolve_branch_build.outputs.ref }}
+      SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@cobyte/scripts...
+
+      - name: Download Beta release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: beta-desktop-*
+          path: beta-builds
+
+      - name: Assemble Beta updater manifests and pointer
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir release-assets
+          : > beta-assets.jsonl
+          for target in mac-arm64 mac-x64 linux-x64 linux-arm64 win-x64 win-arm64; do
+            dir="beta-builds/beta-desktop-$target"
+            arch="${target##*-}"
+            case "$target" in
+              mac-*) platform=darwin; extensions=(zip) ;;
+              linux-*) platform=linux; extensions=(AppImage deb) ;;
+              win-*) platform=win32; extensions=(exe) ;;
+            esac
+            jq -e --arg v "$VERSION" --arg ref "$SOURCE_REVISION" --arg branch "$SOURCE_BRANCH" \
+              --arg platform "$platform" --arg arch "$arch" \
+              '.artifactVersion == $v and .sourceRevision == $ref and .sourceBranch == $branch and .channel == "beta" and .channelVisibility == "public" and .platform == $platform and .arch == $arch and (.buildTimestamp | type) == "string"' \
+              "$dir/desktop-build-info.json" >/dev/null
+            for asset in "$dir"/*; do
+              name="$(basename "$asset")"
+              [[ "$name" == "desktop-build-info.json" ]] && continue
+              [[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]]
+              test ! -e "release-assets/$name"
+              cp "$asset" release-assets/
+            done
+            for extension in "${extensions[@]}"; do
+              candidates=("$dir"/*."$extension")
+              test "${#candidates[@]}" -eq 1
+              asset="${candidates[0]}"
+              name="$(basename "$asset")"
+              sha256="$(sha256sum -- "$asset")"
+              sha512="$(sha512sum -- "$asset")"
+              jq -cn --arg platform "$platform" --arg arch "$arch" \
+                --arg url "https://github.com/$GH_REPO/releases/download/v$VERSION/$name" \
+                --arg sha256 "${sha256%% *}" --arg sha512 "${sha512%% *}" \
+                --argjson size "$(stat -c %s "$asset")" \
+                '{$platform, $arch, $url, $sha256, $sha512, $size}' >> beta-assets.jsonl
+            done
+          done
+          node scripts/merge-release-update-manifests.ts release-assets
+          for manifest in beta.yml beta-mac.yml beta-linux.yml beta-linux-arm64.yml; do
+            test -s "release-assets/$manifest"
+          done
+          build_timestamp="$(jq -rs 'map(.buildTimestamp) | max' beta-builds/*/desktop-build-info.json)"
+          jq -n --slurpfile artifacts beta-assets.jsonl --arg version "$VERSION" \
+            --arg branch "$SOURCE_BRANCH" --arg timestamp "$build_timestamp" \
+            '{tag: ("v" + $version), channel: "beta", channelVisibility: "public", version: $version, sourceBranch: $branch, buildTimestamp: $timestamp, artifacts: $artifacts}' \
+            > beta.json
+
+      - name: Upload Beta release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: v${{ needs.resolve_branch_build.outputs.version }}
+          target_commitish: ${{ needs.resolve_branch_build.outputs.ref }}
+          name: CoByte Beta ${{ needs.resolve_branch_build.outputs.version }}
+          prerelease: true
+          draft: true
+          make_latest: false
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          token: ${{ github.token }}
+
+      - name: Publish Beta prerelease and pointer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "v$VERSION" --draft=false --prerelease --latest=false
+          gh release view update-feed >/dev/null 2>&1 ||
+            gh release create update-feed --prerelease --latest=false --title "Update feed" --notes "Desktop update channel pointers." ||
+            gh release view update-feed >/dev/null
+          gh release upload update-feed beta.json --clobber
+
+  publish_internal:
+    name: Promote Internal build on the protected relay
+    if: inputs.channel == 'internal' && needs.build_branch_desktop.result == 'success'
+    needs: [resolve_branch_build, build_branch_desktop]
+    environment: desktop-internal-publish
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          RELAY_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL }}
+          VERSION: ${{ needs.resolve_branch_build.outputs.version }}
+          SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
+          SOURCE_REVISION: ${{ needs.resolve_branch_build.outputs.ref }}
+        with:
+          script: |
+            const base = URL.parse(process.env.RELAY_URL || '');
+            if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+              throw new Error('Configure an HTTPS Internal release relay base URL.');
+            }
+            const token = await core.getIDToken('cobyte-internal-release');
+            const result = await fetch(base.href.replace(/\/$/, '') + '/promote/' + context.runId, {
+              method: 'PUT',
+              headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+              body: JSON.stringify({
+                version: process.env.VERSION,
+                sourceBranch: process.env.SOURCE_BRANCH,
+                sourceRevision: process.env.SOURCE_REVISION,
+              }),
+              redirect: 'error',
+            });
+            if (!result.ok) throw new Error('Internal relay rejected promotion (' + result.status + ').');
+
   # Picks the commit every later job builds. Nightlies and tag pushes build the
   # triggering commit. Manual stable releases build the commit of the latest
   # published nightly, so stable only ever ships a build that nightly users
@@ -50,7 +425,7 @@ jobs:
   # without it and checks the variable itself.
   resolve_commit:
     name: Resolve release commit
-    if: github.repository == 'kaku1210/CoByte' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
+    if: github.repository == 'kaku1210/CoByte' && inputs.channel != 'beta' && inputs.channel != 'internal' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
@@ -195,6 +570,10 @@ jobs:
             version="${raw#v}"
             if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
               echo "Invalid release version: $raw" >&2
+              exit 1
+            fi
+            if [[ "$version" =~ -(beta|internal)(\.|$) ]]; then
+              echo "Use the dedicated workflow dispatch channel for $version." >&2
               exit 1
             fi
 

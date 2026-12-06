@@ -32,11 +32,20 @@ vi.hoisted(() => {
       once: () => undefined,
     },
     autoUpdater: new NodeEvents.EventEmitter(),
+    safeStorage: {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => "gnome_libsecret",
+      decryptString: (buffer: Buffer) => buffer.toString("utf8"),
+    },
   };
   require.cache[electronPath] = electronModule;
 });
 
+import * as Schema from "effect/Schema";
+import { InternalDeviceTokenCiphertext } from "./ElectronSafeStorage.ts";
 import * as ElectronUpdater from "./ElectronUpdater.ts";
+
+const decodeInternalDeviceTokenCiphertext = Schema.decodeSync(InternalDeviceTokenCiphertext);
 
 const childProcess = NodeModule.createRequire(import.meta.url)("node:child_process") as {
   spawn: (
@@ -116,3 +125,156 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     );
   },
 );
+
+describe("ElectronUpdater channel feed resolution and auth boundaries", () => {
+  it("parses quoted and unquoted app-update.yml entries and resolves Beta / Internal feeds", () => {
+    const parsed = ElectronUpdater.parseAppUpdateYmlConfig(
+      [
+        "provider: github",
+        "owner: kaku1210",
+        "repo: CoByte",
+        'betaUpdateFeedUrl: "https://updates.example.com/beta.json"',
+        "internalUpdateFeedUrl: 'https://relay.cobyte.internal/update-feed/internal.json'",
+      ].join("\r\n"),
+    );
+    assert.isDefined(parsed);
+    assert.equal(
+      ElectronUpdater.resolveChannelFeedUrl(parsed, "beta")?.href,
+      "https://updates.example.com/beta.json",
+    );
+    assert.equal(
+      ElectronUpdater.resolveChannelFeedUrl(parsed, "internal")?.href,
+      "https://relay.cobyte.internal/update-feed/internal.json",
+    );
+
+    const githubOnly = ElectronUpdater.parseAppUpdateYmlConfig(
+      "provider: github\nowner: acme\nrepo: CoByteFork\n",
+    );
+    assert.equal(
+      ElectronUpdater.resolveChannelFeedUrl(githubOnly, "beta")?.href,
+      "https://github.com/acme/CoByteFork/releases/download/update-feed/beta.json",
+    );
+    // Internal channel must never fall back to a public GitHub repository feed.
+    assert.isUndefined(
+      ElectronUpdater.resolveChannelFeedUrl(githubOnly, "internal", {
+        fallbackBetaRepository: "kaku1210/CoByte",
+      }),
+    );
+
+    const genericInternal = ElectronUpdater.parseAppUpdateYmlConfig(
+      "provider: generic\nchannel: internal\nurl: https://relay.cobyte.internal/desktop/\n",
+    );
+    assert.equal(
+      ElectronUpdater.resolveChannelFeedUrl(genericInternal, "internal")?.href,
+      "https://relay.cobyte.internal/desktop/internal.json",
+    );
+    assert.isUndefined(
+      ElectronUpdater.resolveChannelFeedUrl(
+        {
+          provider: "generic",
+          internalUpdateFeedUrl: "https://relay.cobyte.internal/internal.json?token=leak",
+        },
+        "internal",
+      ),
+    );
+  });
+
+  it("enforces device token auth headers only on Internal and isolates protected downloads", () => {
+    const ciphertext = decodeInternalDeviceTokenCiphertext(
+      `safeStorage:v1:${Buffer.from("dev-token-123", "utf8").toString("base64")}`,
+    );
+
+    assert.deepStrictEqual(
+      ElectronUpdater.buildJsonFeedRequestHeaders({
+        channel: "beta",
+        deviceToken: ciphertext,
+        platform: "win32",
+      }),
+      { "X-CoByte-Update-Channel": "beta" },
+    );
+
+    assert.deepStrictEqual(
+      ElectronUpdater.buildJsonFeedRequestHeaders({
+        channel: "internal",
+        deviceToken: ciphertext,
+        platform: "win32",
+      }),
+      {
+        "X-CoByte-Update-Channel": "internal",
+        Authorization: "Bearer dev-token-123",
+      },
+    );
+
+    assert.throws(
+      () =>
+        ElectronUpdater.buildJsonFeedRequestHeaders({
+          channel: "internal",
+          deviceToken: null,
+          platform: "win32",
+        }),
+      ElectronUpdater.ElectronUpdateFeedError,
+    );
+
+    const targetUrl = new URL("https://relay.cobyte.internal/artifacts/CoByte-1.2.3-x64.exe");
+    const authorized = ElectronUpdater.authorizeProtectedDownloadRequest(
+      {
+        url: targetUrl.href,
+        method: "GET",
+        requestHeaders: {
+          "User-Agent": "CoByte",
+          Cookie: "session=ambient",
+          authorization: "Bearer stale",
+          "Proxy-Authorization": "Basic leak",
+        },
+      },
+      targetUrl,
+      "https://relay.cobyte.internal",
+      "Bearer dev-token-123",
+    );
+    assert.deepStrictEqual(authorized, {
+      requestHeaders: {
+        "User-Agent": "CoByte",
+        "X-CoByte-Update-Channel": "internal",
+        Authorization: "Bearer dev-token-123",
+      },
+    });
+
+    assert.deepStrictEqual(
+      ElectronUpdater.authorizeProtectedDownloadRequest(
+        {
+          url: "https://evil.example.com/artifacts/CoByte-1.2.3-x64.exe",
+          method: "GET",
+          requestHeaders: {},
+        },
+        targetUrl,
+        "https://relay.cobyte.internal",
+        "Bearer dev-token-123",
+      ),
+      { cancel: true },
+    );
+
+    assert.deepStrictEqual(
+      ElectronUpdater.authorizeProtectedDownloadRequest(
+        { url: targetUrl.href, method: "POST", requestHeaders: {} },
+        targetUrl,
+        "https://relay.cobyte.internal",
+        "Bearer dev-token-123",
+      ),
+      { cancel: true },
+    );
+
+    assert.deepStrictEqual(ElectronUpdater.filterProtectedDownloadResponse(302), { cancel: true });
+    assert.deepStrictEqual(ElectronUpdater.filterProtectedDownloadResponse(401), { cancel: true });
+    assert.deepStrictEqual(
+      ElectronUpdater.filterProtectedDownloadResponse(200, {
+        "Content-Type": ["application/octet-stream"],
+        "Set-Cookie": ["sid=secret"],
+        Location: ["https://other.example.com"],
+      }),
+      {
+        cancel: false,
+        responseHeaders: { "Content-Type": ["application/octet-stream"] },
+      },
+    );
+  });
+});

@@ -1,16 +1,33 @@
 import { thrownErrorMessage } from "@cobyte/client-runtime/errors";
-import type { DesktopBridge, DesktopUpdateChannel, DesktopUpdateState } from "@cobyte/contracts";
+import {
+  type DesktopBridge,
+  type DesktopUpdateChannel,
+  type DesktopUpdateState,
+  desktopUpdaterChannel,
+} from "@cobyte/contracts";
 import { acceptsTrackSwitchRelease } from "@cobyte/shared/cliRelease";
+import { compareSemverVersions } from "@cobyte/shared/semver";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
 type TrackSwitchBridge = Pick<DesktopBridge, "setUpdateChannel">;
 
-/** Saves the track, then, when this app must reinstall, finds a build the database check covers.
- * The saved track is the user's intent and stays even when no such build is ready yet: a track
- * saved toward Stable never offers an older build outside a guarded switch, and "Switch them"
- * retries. Saving when nothing reinstalls lets picking the old track undo a partial switch. */
+/** The desktop validates the manifest's channel for feeds that carry it explicitly. */
+export function acceptsLocalTrackSwitchRelease(
+  found: string,
+  offeredChannel: DesktopUpdateChannel,
+  targetChannel: DesktopUpdateChannel,
+  minimumVersion: string,
+): boolean {
+  const channel = desktopUpdaterChannel(targetChannel);
+  if (desktopUpdaterChannel(offeredChannel) !== channel) return false;
+  return channel === "beta" || channel === "internal"
+    ? compareSemverVersions(found, minimumVersion) >= 0
+    : acceptsTrackSwitchRelease(found, channel, minimumVersion);
+}
+
+/** Requests a verified switch, or saves the running build's track when no reinstall is needed. */
 export async function prepareLocalTrackSwitch(
   bridge: TrackSwitchBridge,
   input: {
@@ -43,7 +60,7 @@ export async function prepareLocalTrackSwitch(
   if (
     (local.status === "available" || local.status === "downloaded") &&
     found !== null &&
-    acceptsTrackSwitchRelease(found, input.channel, input.version)
+    acceptsLocalTrackSwitchRelease(found, local.channel, input.channel, input.version)
   ) {
     return { ok: true, local };
   }
@@ -82,7 +99,11 @@ export function nothingToMove(
   }
   const label = input.label;
   const allOnTrack = input.rows.length === 0 && !input.crossesLocal;
-  if (!input.hasTargets && input.savedChannel === input.channel) {
+  if (
+    !input.hasTargets &&
+    input.savedChannel !== null &&
+    desktopUpdaterChannel(input.savedChannel) === desktopUpdaterChannel(input.channel)
+  ) {
     return {
       note: null,
       disabledReason: allOnTrack

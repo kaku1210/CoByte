@@ -11,6 +11,7 @@ import * as Tracer from "effect/Tracer";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { InternalDeviceTokenCiphertext } from "../electron/ElectronSafeStorage.ts";
 import * as DesktopAppSettings from "./DesktopAppSettings.ts";
 
 const DesktopSettingsPatch = Schema.Struct({
@@ -41,6 +42,7 @@ const DesktopSettingsPatch = Schema.Struct({
 
 const decodeDesktopSettingsPatch = Schema.decodeEffect(Schema.fromJsonString(DesktopSettingsPatch));
 const encodeDesktopSettingsPatch = Schema.encodeEffect(Schema.fromJsonString(DesktopSettingsPatch));
+const decodeInternalDeviceTokenCiphertext = Schema.decodeEffect(InternalDeviceTokenCiphertext);
 
 function layerEnvironment(baseDir: string, appVersion = "0.0.17") {
   return DesktopEnvironment.layer({
@@ -555,6 +557,39 @@ describe("DesktopSettings", () => {
         const loaded = yield* settings.load;
         assert.equal(loaded.wslBackendEnabled, true);
         assert.equal(loaded.wslDistro, "Ubuntu-22.04");
+      }),
+    ),
+  );
+
+  it.effect("persists and clears encrypted Internal device registration metadata", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const token = yield* decodeInternalDeviceTokenCiphertext("safeStorage:v1:Y2lwaGVydGV4dA==");
+        const metadata = {
+          deviceId: "device-01",
+          registeredAt: "2026-12-06T12:00:00.000Z",
+          expiresAt: "2026-12-13T12:00:00.000Z",
+          relayOrigin: "https://relay.cobyte.internal",
+        };
+
+        const saved = yield* settings.setInternalDeviceRegistration({ token, metadata });
+        assert.isTrue(saved.changed);
+        assert.equal(saved.settings.internalDeviceToken, token);
+        assert.deepEqual(saved.settings.internalDeviceRegistration, metadata);
+
+        const reloaded = yield* settings.load;
+        assert.equal(reloaded.internalDeviceToken, token);
+        assert.deepEqual(reloaded.internalDeviceRegistration, metadata);
+
+        const cleared = yield* settings.clearInternalDeviceRegistration;
+        assert.isTrue(cleared.changed);
+        assert.isUndefined(cleared.settings.internalDeviceToken);
+        assert.isUndefined(cleared.settings.internalDeviceRegistration);
+
+        const afterClear = yield* settings.load;
+        assert.isUndefined(afterClear.internalDeviceToken);
+        assert.isUndefined(afterClear.internalDeviceRegistration);
       }),
     ),
   );

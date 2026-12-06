@@ -11,6 +11,34 @@ const electronSafeStorageErrorFields = {
   cause: Schema.Defect(),
 };
 
+const internalTokenPrefix = "safeStorage:v1:";
+export const InternalDeviceTokenCiphertext = Schema.String.check(
+  Schema.isPattern(/^safeStorage:v1:[A-Za-z0-9+/]+={0,2}$/),
+).pipe(Schema.brand("InternalDeviceTokenCiphertext"));
+export type InternalDeviceTokenCiphertext = typeof InternalDeviceTokenCiphertext.Type;
+
+/** A failed keychain lookup or an unprotected Linux backend requires device registration. */
+export function decryptInternalDeviceToken(
+  ciphertext: InternalDeviceTokenCiphertext,
+  platform: NodeJS.Platform,
+): string | undefined {
+  try {
+    if (
+      !Electron.safeStorage.isEncryptionAvailable() ||
+      (platform === "linux" && Electron.safeStorage.getSelectedStorageBackend() === "basic_text")
+    ) {
+      return undefined;
+    }
+    const value = Electron.safeStorage.decryptString(
+      Buffer.from(ciphertext.slice(internalTokenPrefix.length), "base64"),
+    );
+    if (/^[A-Za-z0-9._~+/-]+=*$/.test(value)) return value;
+  } catch {
+    // Report the same registration error for unreadable ciphertext without including its contents.
+  }
+  return undefined;
+}
+
 export class ElectronSafeStorageAvailabilityError extends Schema.TaggedError<ElectronSafeStorageAvailabilityError>()(
   "ElectronSafeStorageAvailabilityError",
   {

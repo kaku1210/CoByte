@@ -1,4 +1,10 @@
 {
+  "b8943d04b0ab505a": "Vuelve a registrar este dispositivo para acceder a las actualizaciones internas.",
+  "b4cff99a83ebcd80": "La fuente de actualizaciones de {channel} no tiene un punto de conexión HTTPS válido.",
+  "87b1e100adbf54d1": "El manifiesto de actualización de {channel} no es válido.",
+  "d641c38f28e4fde5": "Revisa y confirma una versión compatible antes de cambiar el canal de actualización.",
+  "d648b6a4795a6634": "La búsqueda automática de actualizaciones debe estar disponible para verificar un cambio de canal.",
+  "b92037377daea151": "No se ha encontrado ninguna actualización compatible de {channel}.",
   "338a0375f200ee63": "CoByte no pudo iniciarse",
   "45e444e807bececb": "Este directorio de T3 no está disponible",
   "97665653aa9129ad": "Buscando una versión más reciente…",

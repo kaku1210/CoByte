@@ -18,7 +18,10 @@ import {
 import { fromYaml } from "@cobyte/shared/schemaYaml";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import {
+  type DesktopBuildChannel,
   type DesktopBuildInfo,
+  DesktopBuildChannelSchema,
+  desktopUpdaterChannel,
   LOCAL_PACKAGE_INFO_FILE,
   LOCAL_UNPACKED_DIR_NAME,
 } from "@cobyte/contracts";
@@ -193,6 +196,8 @@ interface BuildCliInput {
   readonly target: Option.Option<string>;
   readonly arch: Option.Option<typeof BuildArch.Type>;
   readonly buildVersion: Option.Option<string>;
+  readonly channel?: Option.Option<DesktopBuildChannel>;
+  readonly sourceBranch?: Option.Option<string>;
   readonly outputDir: Option.Option<string>;
   readonly skipBuild: Option.Option<boolean>;
   readonly keepStage: Option.Option<boolean>;
@@ -202,6 +207,12 @@ interface BuildCliInput {
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
 }
+
+const decodeGitHubReleaseEvent = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ repository: Schema.Struct({ default_branch: Schema.NonEmptyString }) }),
+  ),
+);
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
   if (hostPlatform === "darwin") return "mac";
@@ -995,6 +1006,8 @@ interface ResolvedBuildOptions {
   readonly target: string;
   readonly arch: typeof BuildArch.Type;
   readonly version: string | undefined;
+  readonly channel: DesktopBuildChannel | undefined;
+  readonly sourceBranch: string | undefined;
   readonly outputDir: string;
   readonly skipBuild: boolean;
   readonly keepStage: boolean;
@@ -1744,6 +1757,8 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     target,
     arch,
     version,
+    channel: Option.getOrUndefined(input.channel ?? Option.none()),
+    sourceBranch: Option.getOrUndefined(input.sourceBranch ?? Option.none()),
     outputDir,
     skipBuild,
     keepStage,
@@ -2693,14 +2708,56 @@ export function resolveDesktopRuntimeDependencies(
   );
 }
 
-export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
-  updateChannel: "latest" | "nightly",
-  defaultRepository?: string,
+export class InvalidDesktopUpdateFeedUrlError extends Schema.TaggedError<InvalidDesktopUpdateFeedUrlError>()(
+  "InvalidDesktopUpdateFeedUrlError",
+  {
+    envVar: Schema.String,
+    reason: Schema.String,
+  },
 ) {
-  const env = yield* Config.all({
-    updateRepository: Config.String("COBYTE_DESKTOP_UPDATE_REPOSITORY").pipe(Config.option),
-    githubRepository: Config.String("GITHUB_REPOSITORY").pipe(Config.option),
-  });
+  override get message(): string {
+    return `${this.envVar} is invalid: ${this.reason}`;
+  }
+}
+
+function parseValidatedHttpsUpdateUrl(
+  envVar: string,
+  rawValue: string | undefined,
+  options?: { readonly allowSearch?: boolean },
+): Effect.Effect<URL | undefined, InvalidDesktopUpdateFeedUrlError> {
+  const trimmed = rawValue?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return Effect.undefined;
+  }
+  const url = URL.parse(trimmed);
+  if (
+    url === null ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    (options?.allowSearch !== true && url.search)
+  ) {
+    return Effect.fail(
+      new InvalidDesktopUpdateFeedUrlError({
+        envVar,
+        reason:
+          options?.allowSearch === true
+            ? "must be an HTTPS URL without credentials or fragments."
+            : "must be an HTTPS URL without credentials, query strings, or fragments.",
+      }),
+    );
+  }
+  return Effect.succeed(url);
+}
+
+function resolveUpdateRepositorySlug(
+  env: {
+    readonly updateRepository: Option.Option<string>;
+    readonly githubRepository: Option.Option<string>;
+  },
+  defaultRepository?: string,
+): { readonly owner: string; readonly repo: string } | undefined {
   const rawRepo = (
     Option.getOrUndefined(env.updateRepository)?.trim() ||
     Option.getOrUndefined(env.githubRepository)?.trim() ||
@@ -2711,18 +2768,93 @@ export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig"
 
   const [owner, repo, ...rest] = rawRepo.split("/");
   if (!owner || !repo || rest.length > 0) return undefined;
+  return { owner, repo };
+}
+
+export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
+  updateChannel: "latest" | "beta" | "nightly",
+  defaultRepository?: string,
+) {
+  const env = yield* Config.all({
+    updateRepository: Config.String("COBYTE_DESKTOP_UPDATE_REPOSITORY").pipe(Config.option),
+    githubRepository: Config.String("GITHUB_REPOSITORY").pipe(Config.option),
+  });
+  const slug = resolveUpdateRepositorySlug(env, defaultRepository);
+  if (!slug) return undefined;
 
   return {
     provider: "github",
-    owner,
-    repo,
-    releaseType: updateChannel === "nightly" ? "prerelease" : "release",
-    ...(updateChannel === "nightly" ? { channel: "nightly" as const } : {}),
+    owner: slug.owner,
+    repo: slug.repo,
+    releaseType: updateChannel === "latest" ? "release" : "prerelease",
+    ...(updateChannel === "latest" ? {} : { channel: updateChannel }),
   };
+});
+
+export const resolveAppUpdateFeedUrls = Effect.fn("resolveAppUpdateFeedUrls")(function* (
+  defaultRepository?: string,
+  isPreview = false,
+) {
+  if (isPreview) {
+    return {
+      betaUpdateFeedUrl: undefined as string | undefined,
+      internalUpdateFeedUrl: undefined as string | undefined,
+    };
+  }
+  const env = yield* Config.all({
+    updateRepository: Config.String("COBYTE_DESKTOP_UPDATE_REPOSITORY").pipe(Config.option),
+    githubRepository: Config.String("GITHUB_REPOSITORY").pipe(Config.option),
+    betaUpdateUrl: Config.String("COBYTE_DESKTOP_BETA_UPDATE_URL").pipe(Config.option),
+    internalUpdateUrl: Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_URL").pipe(Config.option),
+    internalUpdateFeedUrl: Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL").pipe(
+      Config.option,
+    ),
+  });
+  const explicitBeta = yield* parseValidatedHttpsUpdateUrl(
+    "COBYTE_DESKTOP_BETA_UPDATE_URL",
+    Option.getOrUndefined(env.betaUpdateUrl),
+    { allowSearch: true },
+  );
+  const slug = resolveUpdateRepositorySlug(env, defaultRepository);
+  const betaUpdateFeedUrl =
+    explicitBeta !== undefined
+      ? explicitBeta.pathname.toLowerCase().endsWith(".json")
+        ? explicitBeta.href
+        : `${explicitBeta.href.replace(/\/+$/, "")}/beta.json`
+      : slug !== undefined
+        ? `https://github.com/${slug.owner}/${slug.repo}/releases/download/update-feed/beta.json`
+        : undefined;
+
+  const explicitInternalFeed = yield* parseValidatedHttpsUpdateUrl(
+    "COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL",
+    Option.getOrUndefined(env.internalUpdateFeedUrl),
+    { allowSearch: false },
+  );
+  const internalBase = yield* parseValidatedHttpsUpdateUrl(
+    "COBYTE_DESKTOP_INTERNAL_UPDATE_URL",
+    Option.getOrUndefined(env.internalUpdateUrl),
+    { allowSearch: false },
+  );
+  const internalUpdateFeedUrl =
+    explicitInternalFeed !== undefined
+      ? explicitInternalFeed.href
+      : internalBase !== undefined
+        ? internalBase.pathname.toLowerCase().endsWith(".json")
+          ? internalBase.href
+          : `${internalBase.href.replace(/\/+$/, "")}/internal.json`
+        : undefined;
+
+  return { betaUpdateFeedUrl, internalUpdateFeedUrl };
 });
 
 export function resolveDesktopUpdateChannel(version: string): "latest" | "nightly" {
   return /-nightly\.\d{8}\.\d+$/.test(version) ? "nightly" : "latest";
+}
+
+function resolveBuildChannel(version: string): DesktopBuildChannel {
+  if (/^\d+\.\d+\.\d+-beta(?:\.|$)/.test(version)) return "beta";
+  if (/^\d+\.\d+\.\d+-internal(?:\.|$)/.test(version)) return "internal";
+  return resolveDesktopUpdateChannel(version) === "nightly" ? "nightly" : "stable";
 }
 
 export function isDesktopPreviewVersion(version: string): boolean {
@@ -2789,6 +2921,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   updateRepository?: string,
+  channel: DesktopBuildChannel = resolveBuildChannel(version),
 ) {
   const buildConfig: Record<string, unknown> = {
     // Windows must finish editing the EXE before running it to prepare bytecode: executing it
@@ -2824,14 +2957,31 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
   };
-  const updateChannel = resolveDesktopUpdateChannel(version);
+  const updateChannel = desktopUpdaterChannel(channel);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
   if (!isDesktopPreviewVersion(version)) {
-    const publishConfig = yield* resolveGitHubPublishConfig(updateChannel, updateRepository);
+    const publishConfig =
+      updateChannel === "internal"
+        ? yield* Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_URL").pipe(
+            Config.option,
+            Effect.flatMap((value) =>
+              parseValidatedHttpsUpdateUrl(
+                "COBYTE_DESKTOP_INTERNAL_UPDATE_URL",
+                Option.getOrUndefined(value),
+                { allowSearch: false },
+              ),
+            ),
+            Effect.map((url) =>
+              url === undefined
+                ? undefined
+                : { provider: "generic", url: url.href, channel: updateChannel },
+            ),
+          )
+        : yield* resolveGitHubPublishConfig(updateChannel, updateRepository);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
-    } else if (mockUpdates) {
+    } else if (mockUpdates && updateChannel !== "internal") {
       buildConfig.publish = [
         {
           provider: "generic",
@@ -2903,7 +3053,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
       title: `${resolveDesktopProductName(version)} ${version} Installer`,
-      background: `dmg/dmg-background-${updateChannel}.png`,
+      background: `dmg/dmg-background-${resolveDesktopUpdateChannel(version)}.png`,
       window: {
         width: 640,
         // DMG bounds include Finder's 32px title bar; keep that artwork strip clear.
@@ -2948,7 +3098,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     if (buildConfig.publish) {
       buildConfig.appImage = {
         artifactName:
-          updateChannel === "nightly" ? "CoByte-Nightly-${arch}.${ext}" : "CoByte-${arch}.${ext}",
+          updateChannel === "latest"
+            ? "CoByte-${arch}.${ext}"
+            : `CoByte-${updateChannel === "nightly" ? "Nightly" : channel}-\${arch}.\${ext}`,
       };
     }
     buildConfig.deb = {
@@ -3800,18 +3952,37 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   );
   const [branch, revision, origin, dirty] = gitSource;
   const repositoryMatch = origin?.stdout.trim().match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/);
-  const buildInfo: DesktopBuildInfo = {
+  const channel = options.channel ?? resolveBuildChannel(appVersion);
+  const buildTimestamp = DateTime.formatIso(yield* DateTime.now);
+  const env = yield* HostProcess.Environment;
+  const releaseWorkflow = env.GITHUB_ACTIONS === "true" && env.GITHUB_WORKFLOW === "Release";
+  let sourceBranch =
+    options.sourceBranch ??
+    (branch?.stdout.trim() ||
+      (env.GITHUB_REF_TYPE === "branch" ? env.GITHUB_REF_NAME : undefined) ||
+      null);
+  if (!sourceBranch && releaseWorkflow && env.GITHUB_REF_TYPE === "tag" && env.GITHUB_EVENT_PATH) {
+    // The release workflow preflight verifies the tag's commit is on the default branch.
+    const event = yield* decodeGitHubReleaseEvent(yield* fs.readFileString(env.GITHUB_EVENT_PATH));
+    sourceBranch = event.repository.default_branch;
+  }
+  const preview = isDesktopPreviewVersion(appVersion);
+  const buildInfo = {
     artifactVersion: appVersion,
     upstreamVersion: serverPackageJson.version,
     repository: repositoryMatch?.[1] ?? "",
-    sourceBranch: branch?.stdout.trim() || null,
+    sourceBranch,
     sourceRevision: revision?.stdout.trim() || null,
     sourceDirty: Boolean(dirty?.stdout.trim()),
-    builtAt: DateTime.formatIso(yield* DateTime.now),
+    builtAt: buildTimestamp,
+    buildTimestamp,
+    channel,
+    channelVisibility: channel === "internal" || preview ? "protected" : "public",
+    isReleaseBuild: !preview && (sourceBranch === "main" || releaseWorkflow),
     platform:
       options.platform === "win" ? "win32" : options.platform === "mac" ? "darwin" : "linux",
     arch: options.arch,
-  };
+  } satisfies DesktopBuildInfo;
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({
     prefix: `cobyte-desktop-${options.platform}-stage-`,
@@ -4079,6 +4250,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.arch,
       // Only main builds are released; development builds must not update themselves to one.
       buildInfo.sourceBranch === "main" ? buildInfo.repository || undefined : undefined,
+      channel,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4149,11 +4321,25 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
+  const defaultUpdateRepository =
+    buildInfo.sourceBranch === "main" ? buildInfo.repository || undefined : undefined;
+  const appUpdateFeedUrls = yield* resolveAppUpdateFeedUrls(
+    defaultUpdateRepository,
+    isDesktopPreviewVersion(appVersion),
+  );
   // electron-builder treats empty signing variables as enabled; scrub them before spawning.
   const buildEnv: NodeJS.ProcessEnv = {
     ...process.env,
   };
   buildEnv.npm_config_user_agent = resolvePackageManagerUserAgent(rootPackageJson.packageManager);
+  delete buildEnv.COBYTE_APP_UPDATE_BETA_FEED_URL;
+  delete buildEnv.COBYTE_APP_UPDATE_INTERNAL_FEED_URL;
+  if (appUpdateFeedUrls.betaUpdateFeedUrl !== undefined) {
+    buildEnv.COBYTE_APP_UPDATE_BETA_FEED_URL = appUpdateFeedUrls.betaUpdateFeedUrl;
+  }
+  if (appUpdateFeedUrls.internalUpdateFeedUrl !== undefined) {
+    buildEnv.COBYTE_APP_UPDATE_INTERNAL_FEED_URL = appUpdateFeedUrls.internalUpdateFeedUrl;
+  }
   for (const [key, value] of Object.entries(buildEnv)) {
     if (value === "") {
       delete buildEnv[key];
@@ -4317,8 +4503,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
+  if (options.channel !== undefined) {
+    const metadata = yield* encodeJsonString(buildInfo);
+    yield* fs.writeFileString(
+      path.join(options.outputDir, "desktop-build-info.json"),
+      `${metadata}\n`,
+    );
+  }
+
   if (options.platform === "win" && options.target === "nsis") {
-    const env = yield* HostProcess.Environment;
     const unpackedDir =
       env.CI !== "true" && windowsPackagedAppDir !== undefined
         ? yield* publishLocalUnpackedPayload(windowsPackagedAppDir, options.outputDir).pipe(
@@ -4481,6 +4674,15 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.withDescription(
       "Compiled bundle and desktop package version (env: COBYTE_DESKTOP_VERSION).",
     ),
+    Flag.optional,
+  ),
+  channel: Flag.Literals("channel", DesktopBuildChannelSchema.literals).pipe(
+    Flag.withDescription("Desktop update channel. Defaults to the build version's channel."),
+    Flag.optional,
+  ),
+  sourceBranch: Flag.String("source-branch").pipe(
+    Flag.withSchema(Schema.NonEmptyString),
+    Flag.withDescription("Source branch for builds made from a detached checkout."),
     Flag.optional,
   ),
   outputDir: Flag.String("output-dir").pipe(

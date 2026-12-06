@@ -92,7 +92,6 @@ export type DesktopUpdateStatus =
 
 export type DesktopRuntimeArch = "arm64" | "x64" | "other";
 export type DesktopTheme = "light" | "dark" | "system";
-export type DesktopUpdateChannel = "latest" | "nightly";
 export type DesktopAppStageLabel = "Alpha" | "Beta" | "Dev" | "Nightly";
 
 export const DesktopUpdateStatusSchema = Schema.Literals([
@@ -107,7 +106,21 @@ export const DesktopUpdateStatusSchema = Schema.Literals([
 ]);
 export const DesktopRuntimeArchSchema = Schema.Literals(["arm64", "x64", "other"]);
 export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
-export const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
+export const DesktopBuildChannelSchema = Schema.Literals(["stable", "beta", "nightly", "internal"]);
+export type DesktopBuildChannel = typeof DesktopBuildChannelSchema.Type;
+
+// Older renderers and saved settings still use the updater's "latest" key for Stable.
+export const DesktopUpdateChannelSchema = Schema.Union([
+  DesktopBuildChannelSchema,
+  Schema.Literal("latest"),
+]);
+export type DesktopUpdateChannel = typeof DesktopUpdateChannelSchema.Type;
+
+export const normalizeDesktopUpdateChannel = (channel: DesktopUpdateChannel): DesktopBuildChannel =>
+  channel === "latest" ? "stable" : channel;
+
+export const desktopUpdaterChannel = (channel: DesktopUpdateChannel) =>
+  channel === "stable" ? "latest" : channel;
 export const DesktopAppStageLabelSchema = Schema.Literals(["Alpha", "Beta", "Dev", "Nightly"]);
 
 export interface DesktopAppBranding {
@@ -299,6 +312,7 @@ export interface DesktopUpdateState {
   notAppliedVersion?: string;
   /** The check failed only because this build's track differs from the saved `channel`. */
   trackMismatch?: { readonly buildChannel: DesktopUpdateChannel };
+  unrecoverable?: true;
 }
 
 export interface DesktopUpdateReleaseNote {
@@ -343,6 +357,7 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   canRetry: Schema.Boolean,
   notAppliedVersion: Schema.optionalKey(Schema.String),
   trackMismatch: Schema.optionalKey(Schema.Struct({ buildChannel: DesktopUpdateChannelSchema })),
+  unrecoverable: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const DesktopCliCommandStateSchema = Schema.Struct({

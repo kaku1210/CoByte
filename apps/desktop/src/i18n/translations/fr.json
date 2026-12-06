@@ -1,4 +1,10 @@
 {
+  "b8943d04b0ab505a": "Enregistrez à nouveau cet appareil pour accéder aux mises à jour internes.",
+  "b4cff99a83ebcd80": "La source des mises à jour de {channel} ne dispose d’aucun point d’accès HTTPS valide.",
+  "87b1e100adbf54d1": "Le manifeste de mise à jour de {channel} est invalide.",
+  "d641c38f28e4fde5": "Vérifiez et confirmez une version compatible avant de changer de canal de mise à jour.",
+  "d648b6a4795a6634": "La recherche automatique de mises à jour doit être disponible pour vérifier le changement de canal.",
+  "b92037377daea151": "Aucune mise à jour compatible n’a été trouvée pour {channel}.",
   "338a0375f200ee63": "Échec du démarrage de CoByte",
   "45e444e807bececb": "Ce home T3 n’est pas disponible",
   "97665653aa9129ad": "Recherche d’une version plus récente…",

@@ -187,7 +187,11 @@ describe("DesktopRemoteUpdates", () => {
 
   it.effect("switches to the requested track before preparing its release", () => {
     // In-memory settings keep the channel write off real disk I/O.
-    const harness = makeHarness({ beforeSetUpdateChannel: Effect.void });
+    const version = "1.2.4-nightly.20261027.1";
+    const harness = makeHarness({
+      beforeSetUpdateChannel: Effect.void,
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version })),
+    });
 
     return runRemoteUpdatesTest(harness, ({ reports, requests }) =>
       Effect.gen(function* () {
@@ -195,14 +199,12 @@ describe("DesktopRemoteUpdates", () => {
         yield* Queue.offer(requests, {
           ...request("req-switch"),
           channel: "nightly",
-          targetVersion: "1.2.4-nightly.20261027.1",
+          targetVersion: version,
         });
         yield* settle;
         assert.equal((yield* updates.getState).channel, "nightly");
 
-        harness.emit("update-available", { version: "1.2.4-nightly.20261027.1" });
-        yield* settle;
-        harness.emit("update-downloaded", { version: "1.2.4-nightly.20261027.1" });
+        harness.emit("update-downloaded", { version });
         yield* settle;
 
         const terminals = terminalReports(reports);
@@ -210,7 +212,7 @@ describe("DesktopRemoteUpdates", () => {
           terminals.map((report) => [report.requestId, report.outcome]),
           [["req-switch", "ready-to-install"]],
         );
-        assert.equal(terminals[0]?.state.downloadedVersion, "1.2.4-nightly.20261027.1");
+        assert.equal(terminals[0]?.state.downloadedVersion, version);
       }),
     );
   });
@@ -218,35 +220,29 @@ describe("DesktopRemoteUpdates", () => {
   it.effect(
     "refuses a crossing whose feed has only an older build, and never offers it later",
     () => {
-      const harness = makeHarness({ beforeSetUpdateChannel: Effect.void });
+      const older = "1.2.4-nightly.20261020.1";
+      const harness = makeHarness({
+        beforeSetUpdateChannel: Effect.void,
+        checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: older })),
+      });
 
       return runRemoteUpdatesTest(harness, ({ reports, requests }) =>
         Effect.gen(function* () {
           const updates = yield* DesktopUpdates.DesktopUpdates;
-          const older = "1.2.4-nightly.20261020.1";
           yield* Queue.offer(requests, {
             ...request("req-older"),
             channel: "nightly",
             targetVersion: "1.2.4-nightly.20261027.1",
           });
           yield* settle;
-          // Answers the track change's check, then the request's own check.
-          harness.emit("update-available", { version: older });
-          yield* settle;
-          harness.emit("update-available", { version: older });
-          yield* settle;
-
           assert.deepEqual(
             terminalReports(reports).map((report) => [report.outcome, report.reason]),
-            [["failed", "The desktop app found no build of 1.2.4-nightly.20261027.1."]],
+            [["failed", "No compatible Nightly update was found."]],
           );
-          // The saved track is the user's intent; a retry picks it up from here.
-          assert.equal((yield* updates.getState).channel, "nightly");
+          assert.equal((yield* updates.getState).channel, "latest");
 
           // A plain update afterwards cannot reach the build the switch refused.
           yield* Queue.offer(requests, request("req-plain"));
-          yield* settle;
-          harness.emit("update-available", { version: older });
           yield* settle;
           assert.isNull((yield* updates.getState).availableVersion);
           assert.equal(harness.downloadCount(), 0);
@@ -365,44 +361,44 @@ describe("DesktopRemoteUpdates", () => {
   it.effect("fails a crossing to an older-numbered Stable that the feed does not offer", () => {
     const harness = makeHarness({
       appVersion: "1.2.4-nightly.20261027.1",
-      beforeSetUpdateChannel: Effect.void,
+      savedChannel: "nightly",
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
     });
 
     return runRemoteUpdatesTest(harness, ({ reports, requests }) =>
       Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* Queue.offer(requests, {
           ...request("req-to-stable"),
           channel: "latest",
           targetVersion: "1.2.3",
         });
         yield* settle;
-        harness.emit("update-not-available");
-        yield* settle;
-        harness.emit("update-not-available");
-        yield* settle;
 
         // Still on Nightly, though the target is numbered below this build.
+        assert.equal((yield* updates.getState).channel, "nightly");
         assert.deepEqual(
           terminalReports(reports).map((report) => [report.outcome, report.reason]),
-          [["failed", "The desktop app found no build of 1.2.3."]],
+          [["failed", "No compatible Stable update was found."]],
         );
       }),
     );
   });
 
   it.effect("accepts a newer build than the checked release on the requested track", () => {
-    const harness = makeHarness({ beforeSetUpdateChannel: Effect.void });
+    const newer = "1.2.4-nightly.20261028.2";
+    const harness = makeHarness({
+      beforeSetUpdateChannel: Effect.void,
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: newer })),
+    });
 
     return runRemoteUpdatesTest(harness, ({ reports, requests }) =>
       Effect.gen(function* () {
-        const newer = "1.2.4-nightly.20261028.2";
         yield* Queue.offer(requests, {
           ...request("req-newer"),
           channel: "nightly",
           targetVersion: "1.2.4-nightly.20261027.1",
         });
-        yield* settle;
-        harness.emit("update-available", { version: newer });
         yield* settle;
         harness.emit("update-downloaded", { version: newer });
         yield* settle;

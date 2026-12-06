@@ -1,9 +1,28 @@
 import type { DesktopUpdateChannel, DesktopUpdateState } from "@cobyte/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { nothingToMove, prepareLocalTrackSwitch } from "./updateTrackSwitch.logic";
+import {
+  acceptsLocalTrackSwitchRelease,
+  nothingToMove,
+  prepareLocalTrackSwitch,
+} from "./updateTrackSwitch.logic";
 
 const STABLE = "0.1.3";
+
+describe("acceptsLocalTrackSwitchRelease", () => {
+  it("uses the verified feed channel and release floor for Beta and Internal", () => {
+    expect(acceptsLocalTrackSwitchRelease("0.1.4", "beta", "beta", STABLE)).toBe(true);
+    expect(acceptsLocalTrackSwitchRelease("0.1.2", "internal", "internal", STABLE)).toBe(false);
+    expect(acceptsLocalTrackSwitchRelease("0.1.4", "beta", "internal", STABLE)).toBe(false);
+  });
+
+  it("treats latest and stable as the same track", () => {
+    expect(acceptsLocalTrackSwitchRelease(STABLE, "latest", "stable", STABLE)).toBe(true);
+    expect(
+      acceptsLocalTrackSwitchRelease("0.1.4-nightly.20261027.3796", "stable", "latest", STABLE),
+    ).toBe(false);
+  });
+});
 
 /** Like the desktop app, saving a track re-checks the feed and reports what it offers. */
 function fakeBridge(offer: string | null | Error) {
@@ -57,7 +76,7 @@ describe("prepareLocalTrackSwitch", () => {
       ok: false,
       message: "This app found 0.1.2, which is older than 0.1.3. Try again in a few minutes.",
     });
-    // The saved track is intent; "Switch them" retries without re-picking it.
+    // The request carries the selected track so the desktop can verify it before saving.
     expect(stale.saved).toEqual(["latest"]);
   });
 
@@ -90,7 +109,7 @@ describe("nothingToMove", () => {
   };
 
   it("disables a switch that would neither move a machine nor save a track", () => {
-    expect(nothingToMove(stableSwitch)).toEqual({
+    expect(nothingToMove({ ...stableSwitch, channel: "stable" })).toEqual({
       note: null,
       disabledReason: "No machine can switch to Stable now.",
     });

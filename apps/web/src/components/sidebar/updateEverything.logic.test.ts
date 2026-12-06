@@ -165,7 +165,7 @@ describe("collectChannelSwitchTargets", () => {
   });
 
   it("moves nightly hosts to stable only when stable knows their database", () => {
-    const stable = { channel: "latest" as const, version: "0.1.3", databaseMigration: 69 };
+    const stable = { channel: "stable" as const, version: "0.1.3", databaseMigration: 69 };
     const { targets, skipped } = collectChannelSwitchTargets(
       [
         host(machine("this-app", NIGHTLY, "desktop-managed", { hostedByThisApp: true }), 72),
@@ -211,6 +211,22 @@ describe("collectChannelSwitchTargets", () => {
     ]);
   });
 
+  it.each(["beta", "internal"] as const)(
+    "keeps %s switches on the initiating desktop",
+    (channel) => {
+      const { targets, skipped } = collectChannelSwitchTargets(
+        [
+          host(machine("service", "0.1.2", "boot-service"), 69),
+          host(machine("remote-desktop", "0.1.2", "desktop-managed"), 69),
+        ],
+        { channel, version: "0.1.3", databaseMigration: 69 },
+      );
+
+      expect(targets).toEqual([]);
+      expect(skipped.map((entry) => entry.label)).toEqual(["service", "remote-desktop"]);
+    },
+  );
+
   it("moves stable hosts to nightly only when nightly knows their database", () => {
     const nightly = { channel: "nightly" as const, version: NIGHTLY, databaseMigration: 72 };
     const { targets, skipped } = collectChannelSwitchTargets(
@@ -243,7 +259,7 @@ describe("collectChannelSwitchTargets", () => {
 describe("localSwitchBlockReason", () => {
   it("checks every server this app hosts, and only while connected", () => {
     const stable = { channel: "latest" as const, version: "0.1.3", databaseMigration: 69 };
-    const nightly = "0.1.4-nightly.20261027.3796";
+    const nightly = "nightly";
 
     const windows = { connected: true, databaseMigration: 69 };
     expect(localSwitchBlockReason(nightly, stable, [windows], 1, true)).toBeNull();
@@ -273,7 +289,10 @@ describe("localSwitchBlockReason", () => {
     ).toBe(
       "This app cannot switch: its server is not connected, so its database cannot be checked.",
     );
-    expect(localSwitchBlockReason("0.1.3", stable, [], 1, true)).toBeNull();
+    expect(localSwitchBlockReason("stable", stable, [], 1, true)).toBeNull();
+    expect(localSwitchBlockReason("internal", stable, [], 1, true)).toContain(
+      "its server is not connected",
+    );
     // A primary backend still starting has no entry or bootstrap yet, unless Local environment is off.
     expect(localSwitchBlockReason(nightly, stable, [], 0, true)).toBe(
       "This app cannot switch: its server is not connected, so its database cannot be checked.",

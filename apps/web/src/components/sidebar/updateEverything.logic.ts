@@ -1,6 +1,7 @@
 import type { ServerUpdateState } from "@cobyte/client-runtime/state/server";
 import {
   type DesktopUpdateChannel,
+  desktopUpdaterChannel,
   type EnvironmentId,
   type ServerConfig,
   type ServerSelfUpdateCapability,
@@ -166,24 +167,32 @@ export interface ChannelSwitchRelease {
 }
 
 /** Components pass `useMessages()` so labels follow a language switch. */
-export const channelSwitchLabel = (channel: DesktopUpdateChannel, resolve: MessageResolver = m) =>
-  channel === "nightly"
-    ? resolve(msg("Nightly", { $context: "release track" }))
-    : resolve(msg("Stable", { $context: "release track" }));
+export function channelSwitchLabel(channel: DesktopUpdateChannel, resolve: MessageResolver = m) {
+  switch (desktopUpdaterChannel(channel)) {
+    case "nightly":
+      return resolve(msg("Nightly", { $context: "release track" }));
+    case "beta":
+      return resolve(msg("Beta"));
+    case "internal":
+      return resolve(msg("Internal", { $context: "release track" }));
+    case "latest":
+      return resolve(msg("Stable", { $context: "release track" }));
+  }
+}
 
 /** Stable and Nightly each build their own commits, so either can hold migrations the other lacks.
  * Crossing tracks needs proof that the target release knows every migration the database holds. */
-const crossesTrack = (fromVersion: string, release: ChannelSwitchRelease) =>
-  desktopUpdateChannelOf(fromVersion) !== release.channel;
+const crossesTrack = (fromChannel: DesktopUpdateChannel, release: ChannelSwitchRelease) =>
+  desktopUpdaterChannel(fromChannel) !== desktopUpdaterChannel(release.channel);
 
 type ChannelSwitchBlock = "server-predates-checks" | "release-predates-checks" | "unsupported";
 
 function channelSwitchBlock(
-  fromVersion: string,
+  fromChannel: DesktopUpdateChannel,
   release: ChannelSwitchRelease,
   currentMigration: number | undefined,
 ): ChannelSwitchBlock | null {
-  if (!crossesTrack(fromVersion, release)) return null;
+  if (!crossesTrack(fromChannel, release)) return null;
   // Servers and releases from before this check report no migration number.
   if (currentMigration === undefined) return "server-predates-checks";
   if (release.databaseMigration === undefined) return "release-predates-checks";
@@ -196,7 +205,7 @@ function channelSwitchBlockReason(
   currentMigration: number | undefined,
   resolve: MessageResolver,
 ): string | null {
-  const block = channelSwitchBlock(fromVersion, release, currentMigration);
+  const block = channelSwitchBlock(desktopUpdateChannelOf(fromVersion), release, currentMigration);
   if (block === null) return null;
   const from = channelSwitchLabel(desktopUpdateChannelOf(fromVersion), resolve);
   const to = channelSwitchLabel(release.channel, resolve);
@@ -221,12 +230,12 @@ function channelSwitchBlockReason(
 }
 
 function localChannelSwitchBlockReason(
-  fromVersion: string,
+  fromChannel: DesktopUpdateChannel,
   release: ChannelSwitchRelease,
   block: ChannelSwitchBlock,
   resolve: MessageResolver,
 ): string {
-  const from = channelSwitchLabel(desktopUpdateChannelOf(fromVersion), resolve);
+  const from = channelSwitchLabel(fromChannel, resolve);
   const to = channelSwitchLabel(release.channel, resolve);
   const version = release.version;
   switch (block) {
@@ -259,7 +268,7 @@ function localChannelSwitchBlockReason(
  * entry yet. A cached config can outlive its connection, so only a connected server's head counts.
  * With Local environment off this app runs no server, so its reinstall restarts none. */
 export function localSwitchBlockReason(
-  appVersion: string,
+  appChannel: DesktopUpdateChannel,
   release: ChannelSwitchRelease,
   hosted: ReadonlyArray<{
     readonly connected: boolean;
@@ -269,7 +278,7 @@ export function localSwitchBlockReason(
   localEnvironmentEnabled: boolean,
   resolve: MessageResolver = m,
 ): string | null {
-  if (!localEnvironmentEnabled || !crossesTrack(appVersion, release)) return null;
+  if (!localEnvironmentEnabled || !crossesTrack(appChannel, release)) return null;
   if (
     hosted.length === 0 ||
     hosted.length < backendCount ||
@@ -282,11 +291,11 @@ export function localSwitchBlockReason(
     );
   }
   const block = hosted
-    .map((server) => channelSwitchBlock(appVersion, release, server.databaseMigration))
+    .map((server) => channelSwitchBlock(appChannel, release, server.databaseMigration))
     .find((reason): reason is ChannelSwitchBlock => reason !== null);
   return block === undefined
     ? null
-    : localChannelSwitchBlockReason(appVersion, release, block, resolve);
+    : localChannelSwitchBlockReason(appChannel, release, block, resolve);
 }
 
 /** Servers move to the release; desktop-managed hosts reinstall their app on its track. A desktop
@@ -313,7 +322,9 @@ export function collectChannelSwitchTargets(
       installation: config?.environment.capabilities.serverInstallation,
       desktopAppUpdate: config !== null && supportsDesktopAppUpdate(config),
       targetVersion,
-      ...(selfUpdate === "desktop-managed" ? { channel: release.channel } : {}),
+      ...(selfUpdate === "desktop-managed"
+        ? { channel: desktopUpdaterChannel(release.channel) }
+        : {}),
       ...(release.databaseMigration === undefined
         ? {}
         : { targetDatabaseMigration: release.databaseMigration }),
@@ -343,6 +354,11 @@ export function collectChannelSwitchTargets(
     const move = trackSwitchMove(config, sameTrack, resolve);
     if ("skip" in move) {
       skip(move.skip);
+      continue;
+    }
+    // Remote switch capabilities currently describe the Stable and Nightly release tracks.
+    if (release.channel === "beta" || release.channel === "internal") {
+      skip(resolve(UPDATE_ON_THAT_MACHINE));
       continue;
     }
     const blocked = channelSwitchBlockReason(
@@ -382,6 +398,8 @@ export function awaitsTrackSwitch(
   const config = machine.serverConfig;
   return (
     !machine.hostedByThisApp &&
+    channel !== "beta" &&
+    channel !== "internal" &&
     config !== null &&
     !isOnTrack(config.environment.serverVersion, channel) &&
     !("skip" in trackSwitchMove(config, false, m))
@@ -389,7 +407,10 @@ export function awaitsTrackSwitch(
 }
 
 function isOnTrack(version: string, channel: DesktopUpdateChannel): boolean {
-  return cliReleaseChannelOf(version) !== "preview" && desktopUpdateChannelOf(version) === channel;
+  return (
+    cliReleaseChannelOf(version) !== "preview" &&
+    desktopUpdateChannelOf(version) === desktopUpdaterChannel(channel)
+  );
 }
 
 /** How a switch moves a host, or why it never can from here, whatever the release. */

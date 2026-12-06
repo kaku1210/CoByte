@@ -4,12 +4,66 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 
+function parseSafeFeedUrl(raw, allowSearch) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return undefined;
+  const url = URL.parse(trimmed);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    (!allowSearch && url.search)
+  ) {
+    throw new Error(`Invalid HTTPS desktop update feed URL: ${trimmed}`);
+  }
+  return url.href;
+}
+
+function injectAppUpdateFeedUrls(resourcesDir, env = process.env) {
+  const appUpdateYmlPath = path.join(resourcesDir, "app-update.yml");
+  if (!fs.existsSync(appUpdateYmlPath)) {
+    return false;
+  }
+  const betaFeedUrl = parseSafeFeedUrl(env.COBYTE_APP_UPDATE_BETA_FEED_URL, true);
+  const internalFeedUrl = parseSafeFeedUrl(env.COBYTE_APP_UPDATE_INTERNAL_FEED_URL, false);
+  if (!betaFeedUrl && !internalFeedUrl) {
+    return false;
+  }
+  const existing = fs.readFileSync(appUpdateYmlPath, "utf8");
+  const lines = existing
+    .split(/\r?\n/)
+    .filter(
+      (line) => line.length > 0 && !/^(?:betaUpdateFeedUrl|internalUpdateFeedUrl):/.test(line),
+    );
+  if (betaFeedUrl) {
+    lines.push(`betaUpdateFeedUrl: ${betaFeedUrl}`);
+  }
+  if (internalFeedUrl) {
+    lines.push(`internalUpdateFeedUrl: ${internalFeedUrl}`);
+  }
+  fs.writeFileSync(appUpdateYmlPath, `${lines.join("\n")}\n`, "utf8");
+  console.log(
+    `[app-update-yml] Injected channel feed URLs (beta=${Boolean(betaFeedUrl)}, internal=${Boolean(internalFeedUrl)})`,
+  );
+  return true;
+}
+
 // Run against the final ASAR layout: after EXE editing on Windows, before signing on macOS.
-module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => {
+async function prepareServerCompileCache({ appOutDir, electronPlatformName, arch, packager }) {
   if (!["darwin", "win32", "linux"].includes(electronPlatformName)) {
     console.log(`[server-compile-cache] Skipping unsupported target ${electronPlatformName}`);
     return;
   }
+  const product = packager.appInfo.productFilename;
+  const resources =
+    electronPlatformName === "darwin"
+      ? path.join(appOutDir, `${product}.app`, "Contents", "Resources")
+      : path.join(appOutDir, "resources");
+  // Inject channel feed URLs before untrusted-bundle or cross-arch early returns so every target gets app-update.yml metadata.
+  injectAppUpdateFeedUrls(resources, process.env);
   // Generating the cache runs the bundle, and a PR preview's bundle must never run next to signing secrets.
   if (process.env.COBYTE_DESKTOP_UNTRUSTED_BUNDLE === "true") {
     console.log("[server-compile-cache] Skipping untrusted bundle");
@@ -30,11 +84,6 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
     );
     return;
   }
-  const product = packager.appInfo.productFilename;
-  const resources =
-    electronPlatformName === "darwin"
-      ? path.join(appOutDir, `${product}.app`, "Contents", "Resources")
-      : path.join(appOutDir, "resources");
   const executable =
     electronPlatformName === "darwin"
       ? path.join(appOutDir, `${product}.app`, "Contents", "MacOS", product)
@@ -69,4 +118,7 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
   if (result.status !== 0)
     throw new Error(`Server compile cache generation failed: ${result.error || result.stderr}`);
   console.log("[server-compile-cache] Prepared server bytecode with packaged Electron");
-};
+}
+
+prepareServerCompileCache.injectAppUpdateFeedUrls = injectAppUpdateFeedUrls;
+module.exports = prepareServerCompileCache;

@@ -1,8 +1,10 @@
 import {
   DEFAULT_UPDATE_CENTER_PREFERENCES,
+  DesktopBuildInfo,
   DesktopUpdateCenterPreferences,
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
+  InternalDeviceRegistrationMetadata,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
 } from "@cobyte/contracts";
@@ -21,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { InternalDeviceTokenCiphertext } from "../electron/ElectronSafeStorage.ts";
 import {
   DEFAULT_LINUX_PASSWORD_STORE,
   normalizeLinuxPasswordStorePreference,
@@ -40,6 +43,9 @@ export interface DesktopSettings {
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
   readonly updateChannelConfiguredByUser: boolean;
+  readonly internalDeviceToken?: InternalDeviceTokenCiphertext;
+  /** Non-secret registration record paired with `internalDeviceToken`; relay issuance is BLOCKED externally. */
+  readonly internalDeviceRegistration?: InternalDeviceRegistrationMetadata;
   readonly wslBackendEnabled: boolean;
   readonly wslDistro: string | null;
   // Requires restart because the pool chooses its primary spec at layer initialization.
@@ -110,6 +116,8 @@ const DesktopSettingsDocument = Schema.Struct({
   tailscaleServePort: optionalReadableKey(Schema.Number),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
   updateChannelConfiguredByUser: optionalReadableKey(Schema.Boolean),
+  internalDeviceToken: optionalReadableKey(InternalDeviceTokenCiphertext),
+  internalDeviceRegistration: optionalReadableKey(InternalDeviceRegistrationMetadata),
   wslBackendEnabled: optionalReadableKey(Schema.Boolean),
   wslMode: optionalReadableKey(Schema.Literals(["local", "wsl"])),
   wslDistro: optionalReadableKey(Schema.NullOr(Schema.String)),
@@ -178,6 +186,14 @@ export class DesktopAppSettings extends Context.Service<
     readonly setUpdateChannel: (
       channel: DesktopUpdateChannel,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setInternalDeviceRegistration: (input: {
+      readonly token: InternalDeviceTokenCiphertext;
+      readonly metadata: InternalDeviceRegistrationMetadata;
+    }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly clearInternalDeviceRegistration: Effect.Effect<
+      DesktopSettingsChange,
+      DesktopSettingsWriteError
+    >;
     readonly setWslBackendEnabled: (
       enabled: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -202,6 +218,24 @@ export function resolveDefaultDesktopSettings(appVersion: string): DesktopSettin
   };
 }
 
+const decodePackagedBuildInfo = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ cobyteBuildInfo: DesktopBuildInfo })),
+);
+
+export const readPackagedBuildChannel = (
+  environment: DesktopEnvironment.DesktopEnvironment["Service"],
+  fileSystem: FileSystem.FileSystem,
+) =>
+  environment.isPackaged
+    ? fileSystem.readFileString(environment.path.join(environment.appPath, "package.json")).pipe(
+        Effect.flatMap(decodePackagedBuildInfo),
+        Effect.map(
+          (pkg) => pkg.cobyteBuildInfo.channel ?? environment.defaultDesktopSettings.updateChannel,
+        ),
+        Effect.orElseSucceed(() => environment.defaultDesktopSettings.updateChannel),
+      )
+    : Effect.succeed(environment.defaultDesktopSettings.updateChannel);
+
 function normalizeTailscaleServePort(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65_535
     ? value
@@ -218,15 +252,12 @@ export function normalizeMainWindowBounds(value: unknown): DesktopWindowBounds |
 
 function normalizeDesktopSettingsDocument(
   parsed: DesktopSettingsDocument,
-  appVersion: string,
+  defaultSettings: DesktopSettings,
 ): DesktopSettings {
-  const defaultSettings = resolveDefaultDesktopSettings(appVersion);
   const mainWindowBounds = normalizeMainWindowBounds(parsed.mainWindowBounds);
-  const parsedUpdateChannel = Option.fromNullishOr(parsed.updateChannel);
-  const isLegacySettings = parsed.updateChannelConfiguredByUser === undefined;
   const updateChannelConfiguredByUser =
     parsed.updateChannelConfiguredByUser === true ||
-    (isLegacySettings && Option.contains(parsedUpdateChannel, "nightly"));
+    (parsed.updateChannelConfiguredByUser === undefined && parsed.updateChannel === "nightly");
 
   const wslBackendEnabled =
     parsed.wslBackendEnabled === true ||
@@ -243,9 +274,15 @@ function normalizeDesktopSettingsDocument(
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
     tailscaleServePort: normalizeTailscaleServePort(parsed.tailscaleServePort),
     updateChannel: updateChannelConfiguredByUser
-      ? Option.getOrElse(parsedUpdateChannel, () => defaultSettings.updateChannel)
+      ? (parsed.updateChannel ?? "stable")
       : defaultSettings.updateChannel,
     updateChannelConfiguredByUser,
+    ...(parsed.internalDeviceToken === undefined
+      ? {}
+      : { internalDeviceToken: parsed.internalDeviceToken }),
+    ...(parsed.internalDeviceRegistration === undefined
+      ? {}
+      : { internalDeviceRegistration: parsed.internalDeviceRegistration }),
     wslBackendEnabled,
     wslDistro: normalizeWslDistro(parsed.wslDistro),
     wslOnly: parsed.wslOnly === true,
@@ -288,11 +325,17 @@ function toDesktopSettingsDocument(
   if (settings.tailscaleServePort !== defaults.tailscaleServePort) {
     document.tailscaleServePort = settings.tailscaleServePort;
   }
-  if (settings.updateChannel !== defaults.updateChannel) {
+  if (settings.updateChannelConfiguredByUser || settings.updateChannel !== defaults.updateChannel) {
     document.updateChannel = settings.updateChannel;
   }
   if (settings.updateChannelConfiguredByUser !== defaults.updateChannelConfiguredByUser) {
     document.updateChannelConfiguredByUser = settings.updateChannelConfiguredByUser;
+  }
+  if (settings.internalDeviceToken !== undefined) {
+    document.internalDeviceToken = settings.internalDeviceToken;
+  }
+  if (settings.internalDeviceRegistration !== undefined) {
+    document.internalDeviceRegistration = settings.internalDeviceRegistration;
   }
   if (settings.wslBackendEnabled !== defaults.wslBackendEnabled) {
     document.wslBackendEnabled = settings.wslBackendEnabled;
@@ -365,6 +408,43 @@ function setUpdateChannel(
       };
 }
 
+const internalDeviceRegistrationEquivalence = Schema.toEquivalence(
+  InternalDeviceRegistrationMetadata,
+);
+
+function setInternalDeviceRegistration(
+  settings: DesktopSettings,
+  input: {
+    readonly token: InternalDeviceTokenCiphertext;
+    readonly metadata: InternalDeviceRegistrationMetadata;
+  },
+): DesktopSettings {
+  return settings.internalDeviceToken === input.token &&
+    settings.internalDeviceRegistration !== undefined &&
+    internalDeviceRegistrationEquivalence(settings.internalDeviceRegistration, input.metadata)
+    ? settings
+    : {
+        ...settings,
+        internalDeviceToken: input.token,
+        internalDeviceRegistration: input.metadata,
+      };
+}
+
+function clearInternalDeviceRegistration(settings: DesktopSettings): DesktopSettings {
+  if (
+    settings.internalDeviceToken === undefined &&
+    settings.internalDeviceRegistration === undefined
+  ) {
+    return settings;
+  }
+  const {
+    internalDeviceToken: _token,
+    internalDeviceRegistration: _registration,
+    ...rest
+  } = settings;
+  return rest;
+}
+
 function setWslBackendEnabled(settings: DesktopSettings, enabled: boolean): DesktopSettings {
   return settings.wslBackendEnabled === enabled
     ? settings
@@ -407,10 +487,8 @@ function applyWslWindowsFallback(settings: DesktopSettings): DesktopSettings {
 function readSettings(
   fileSystem: FileSystem.FileSystem,
   settingsPath: string,
-  appVersion: string,
+  defaultSettings: DesktopSettings,
 ): Effect.Effect<DesktopSettings, PlatformError.PlatformError> {
-  const defaultSettings = resolveDefaultDesktopSettings(appVersion);
-
   return fileSystem.readFileString(settingsPath).pipe(
     Effect.asSome,
     Effect.catchIf(
@@ -422,7 +500,7 @@ function readSettings(
         onNone: () => Effect.succeed(defaultSettings),
         onSome: (raw) =>
           decodeDesktopSettingsJson(raw).pipe(
-            Effect.map((parsed) => normalizeDesktopSettingsDocument(parsed, appVersion)),
+            Effect.map((parsed) => normalizeDesktopSettingsDocument(parsed, defaultSettings)),
             Effect.orElseSucceed(() => defaultSettings),
           ),
       }),
@@ -504,7 +582,11 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
-  const settingsRef = yield* SynchronizedRef.make(environment.defaultDesktopSettings);
+  const defaultSettings = {
+    ...environment.defaultDesktopSettings,
+    updateChannel: yield* readPackagedBuildChannel(environment, fileSystem),
+  };
+  const settingsRef = yield* SynchronizedRef.make(defaultSettings);
   // Writing over a settings file we could not read would erase the preferences it holds.
   const persistenceEnabled = yield* Ref.make(true);
 
@@ -534,7 +616,7 @@ export const make = Effect.gen(function* () {
                     path,
                     settingsPath: environment.desktopSettingsPath,
                     settings: nextSettings,
-                    defaultSettings: environment.defaultDesktopSettings,
+                    defaultSettings,
                     suffix,
                   }),
                 ),
@@ -551,7 +633,7 @@ export const make = Effect.gen(function* () {
       const settings = yield* readSettings(
         fileSystem,
         environment.desktopSettingsPath,
-        environment.appVersion,
+        defaultSettings,
       ).pipe(
         Effect.catch((cause) =>
           Effect.logWarning(
@@ -560,7 +642,7 @@ export const make = Effect.gen(function* () {
           ).pipe(
             Effect.annotateLogs({ settingsPath: environment.desktopSettingsPath }),
             Effect.andThen(Ref.set(persistenceEnabled, false)),
-            Effect.as(resolveDefaultDesktopSettings(environment.appVersion)),
+            Effect.as(defaultSettings),
           ),
         ),
       );
@@ -597,6 +679,16 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setUpdateChannel(settings, channel));
     }),
+    setInternalDeviceRegistration: Effect.fn("desktop.settings.setInternalDeviceRegistration")(
+      function* (input) {
+        yield* Effect.annotateCurrentSpan({ deviceId: input.metadata.deviceId });
+
+        return yield* persist((settings) => setInternalDeviceRegistration(settings, input));
+      },
+    ),
+    clearInternalDeviceRegistration: persist(clearInternalDeviceRegistration).pipe(
+      Effect.withSpan("desktop.settings.clearInternalDeviceRegistration"),
+    ),
     setWslBackendEnabled: Effect.fn("desktop.settings.setWslBackendEnabled")(function* (enabled) {
       yield* Effect.annotateCurrentSpan({ enabled });
 
@@ -669,6 +761,12 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         setUpdateChannel: Effect.fn("DesktopAppSettings.setUpdateChannel")(function (channel) {
           return update((settings) => setUpdateChannel(settings, channel));
         }),
+        setInternalDeviceRegistration: Effect.fn(
+          "DesktopAppSettings.setInternalDeviceRegistration",
+        )(function (input) {
+          return update((settings) => setInternalDeviceRegistration(settings, input));
+        }),
+        clearInternalDeviceRegistration: update(clearInternalDeviceRegistration),
         setWslBackendEnabled: Effect.fn("DesktopAppSettings.setWslBackendEnabled")(
           function (enabled) {
             return update((settings) => setWslBackendEnabled(settings, enabled));

@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { DesktopUpdateReleaseNoteSchema } from "./ipc.ts";
+import { DesktopBuildChannelSchema, DesktopUpdateReleaseNoteSchema } from "./ipc.ts";
+
+export const DesktopChannelVisibility = Schema.Literals(["public", "protected"]);
 
 /** Immutable source information recorded when a Plus artifact is built. */
 export const DesktopBuildInfo = Schema.Struct({
@@ -11,14 +13,20 @@ export const DesktopBuildInfo = Schema.Struct({
   sourceRevision: Schema.NullOr(Schema.String),
   sourceDirty: Schema.Boolean,
   builtAt: Schema.NullOr(Schema.String),
+  channel: Schema.optionalKey(DesktopBuildChannelSchema),
+  channelVisibility: Schema.optionalKey(DesktopChannelVisibility),
+  buildTimestamp: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  isReleaseBuild: Schema.optionalKey(Schema.Boolean),
   platform: Schema.String,
   arch: Schema.String,
 });
 export type DesktopBuildInfo = typeof DesktopBuildInfo.Type;
 
-/** `main` builds are what other machines install; every other branch is a development build. */
-export function isReleaseBuild(build: Pick<DesktopBuildInfo, "sourceBranch">): boolean {
-  return build.sourceBranch === "main";
+/** Older artifacts predate explicit release metadata. */
+export function isReleaseBuild(
+  build: Pick<DesktopBuildInfo, "isReleaseBuild" | "channel" | "sourceBranch">,
+): boolean {
+  return build.isReleaseBuild ?? (build.channel === undefined && build.sourceBranch === "main");
 }
 
 /** Name of the file a Windows installer build writes beside its NSIS installer in `release/`. */
@@ -179,6 +187,57 @@ export const DesktopUpdateCenterChange = Schema.Struct({
   allowRemoteQuickUpdate: Schema.optional(Schema.Boolean),
 });
 export type DesktopUpdateCenterChange = typeof DesktopUpdateCenterChange.Type;
+
+/**
+ * Non-secret metadata for a device registered on the protected Internal channel.
+ * The bearer token stays outside this schema and is stored only as safeStorage ciphertext.
+ * BLOCKED: Server-side registration issuance and revocation depend on the external Internal Release Relay.
+ */
+export const InternalDeviceRegistrationMetadata = Schema.Struct({
+  deviceId: Schema.NonEmptyString,
+  registeredAt: Schema.NonEmptyString,
+  expiresAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Origin of the Internal Release Relay that issued the device token. */
+  relayOrigin: Schema.optionalKey(Schema.String),
+});
+export type InternalDeviceRegistrationMetadata = typeof InternalDeviceRegistrationMetadata.Type;
+
+/**
+ * Request contract for registering a desktop device with the external Internal Release Relay.
+ * BLOCKED: Server-side relay endpoint, token issuance, and audit persistence are externally provisioned.
+ */
+export interface InternalDeviceRegistrationRequest {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly platform: "darwin" | "linux" | "win32";
+  readonly arch: "arm64" | "x64";
+  readonly appVersion: string;
+}
+
+/**
+ * Response contract returned by the external Internal Release Relay upon device registration.
+ * Callers must encrypt `deviceToken` with Electron safeStorage and never log or persist plaintext.
+ */
+export interface InternalDeviceRegistrationResponse {
+  readonly deviceId: string;
+  readonly deviceToken: string;
+  readonly registeredAt: string;
+  readonly expiresAt: string | null;
+  readonly relayOrigin: string;
+}
+
+/**
+ * Explicit boundary between the desktop client and the external Internal Release Relay service.
+ * Server-side implementation is BLOCKED until external relay infrastructure, TLS, and GitHub Variables exist.
+ */
+export interface InternalDeviceRegistrationBoundary {
+  readonly implementationStatus: "blocked";
+  readonly blockedReason: string;
+  registerDevice(
+    request: InternalDeviceRegistrationRequest,
+  ): Promise<InternalDeviceRegistrationResponse>;
+  revokeDevice(deviceId: string): Promise<void>;
+}
 
 /** Windows-only local operations; remote clients cannot execute an updater command. */
 export interface DesktopUpdateCenterBridge {

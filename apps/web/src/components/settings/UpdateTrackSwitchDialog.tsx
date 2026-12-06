@@ -2,8 +2,8 @@ import { thrownErrorMessage } from "@cobyte/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise, squashAtomCommandFailure } from "@cobyte/client-runtime/state/runtime";
-import type { DesktopUpdateChannel } from "@cobyte/contracts";
-import { acceptsTrackSwitchRelease, desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
+import { type DesktopUpdateChannel, desktopUpdaterChannel } from "@cobyte/contracts";
+import { desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
 import { isMacPlatform } from "@cobyte/shared/keybindings";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
@@ -22,7 +22,11 @@ import {
   type ChannelSwitchRelease,
 } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp, useUpdateEverything } from "../sidebar/useUpdateEverything";
-import { nothingToMove, prepareLocalTrackSwitch } from "./updateTrackSwitch.logic";
+import {
+  acceptsLocalTrackSwitchRelease,
+  nothingToMove,
+  prepareLocalTrackSwitch,
+} from "./updateTrackSwitch.logic";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -35,7 +39,7 @@ import {
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
-/** Moves this app and every connected machine to `channel`. */
+/** Plans the checked switch to the selected track. */
 export function UpdateTrackSwitchDialog({
   channel,
   onClose,
@@ -45,8 +49,7 @@ export function UpdateTrackSwitchDialog({
 }) {
   const gt = useGT();
   const m = useMessages();
-  // npm dist-tags match the desktop channel names.
-  const release = useAtomValue(npmReleaseAtom(channel));
+  const release = useAtomValue(npmReleaseAtom(desktopUpdaterChannel(channel)));
   if (AsyncResult.isSuccess(release) && release.value !== null) {
     return <SwitchPlan release={{ channel, ...release.value }} onClose={onClose} />;
   }
@@ -94,7 +97,10 @@ function SwitchPlan({
   const m = useMessages();
   const updateState = useDesktopUpdateState();
   const { environments } = useEnvironments();
-  const crossesLocal = desktopUpdateChannelOf(APP_VERSION) !== release.channel;
+  const localBuildChannel =
+    updateState?.trackMismatch?.buildChannel ?? desktopUpdateChannelOf(APP_VERSION);
+  const crossesLocal =
+    desktopUpdaterChannel(localBuildChannel) !== desktopUpdaterChannel(release.channel);
   const updatesOff = updateState?.enabled === false;
   // After a partial switch this app may already be on the track; then only remotes move.
   const switchesLocal = crossesLocal && !updatesOff;
@@ -115,7 +121,7 @@ function SwitchPlan({
   );
   // This app's reinstall restarts every server it hosts, so each of their databases must allow it.
   const localBlocked = localSwitchBlockReason(
-    APP_VERSION,
+    localBuildChannel,
     release,
     environments.filter(isHostedByThisApp).map((environment) => ({
       connected: environment.connection.phase === "connected",
@@ -163,10 +169,15 @@ function SwitchPlan({
                 : {}),
               // Install only a build the database check covers, pinned so nothing replaces it.
               installLocal: async (reportError) => {
-                const { downloadedVersion } = await bridge.getUpdateState();
+                const { channel, downloadedVersion } = await bridge.getUpdateState();
                 if (
                   downloadedVersion === null ||
-                  !acceptsTrackSwitchRelease(downloadedVersion, release.channel, release.version)
+                  !acceptsLocalTrackSwitchRelease(
+                    downloadedVersion,
+                    channel,
+                    release.channel,
+                    release.version,
+                  )
                 ) {
                   reportError(
                     gt("Could not install update"),

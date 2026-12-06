@@ -1,4 +1,10 @@
 {
+  "b8943d04b0ab505a": "Register this device again to access Internal updates.",
+  "b4cff99a83ebcd80": "The {channel} update feed has no valid HTTPS endpoint.",
+  "87b1e100adbf54d1": "The {channel} update manifest is invalid.",
+  "d641c38f28e4fde5": "Review and confirm a compatible release before changing the update channel.",
+  "d648b6a4795a6634": "Automatic update checking must be available to verify a channel switch.",
+  "b92037377daea151": "No compatible {channel} update was found.",
   "338a0375f200ee63": "CoByte failed to start",
   "45e444e807bececb": "This T3 home is unavailable",
   "97665653aa9129ad": "Checking for a newer version…",

@@ -1,4 +1,10 @@
 {
+  "b8943d04b0ab505a": "Registre este dispositivo novamente para acessar as atualizações internas.",
+  "b4cff99a83ebcd80": "A fonte de atualizações do canal {channel} não tem um endpoint HTTPS válido.",
+  "87b1e100adbf54d1": "O manifesto de atualização do canal {channel} é inválido.",
+  "d641c38f28e4fde5": "Revise e confirme uma versão compatível antes de mudar o canal de atualização.",
+  "d648b6a4795a6634": "A verificação automática de atualizações precisa estar disponível para verificar a mudança de canal.",
+  "b92037377daea151": "Nenhuma atualização compatível foi encontrada para o canal {channel}.",
   "338a0375f200ee63": "O CoByte não conseguiu iniciar",
   "45e444e807bececb": "Este T3 home não está disponível",
   "97665653aa9129ad": "Verificando se há uma versão mais recente…",

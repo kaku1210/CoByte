@@ -602,6 +602,10 @@ jobs:
           COBYTE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           COBYTE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
           COBYTE_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
+          # Optional channel feed URLs injected into app-update.yml for non-preview builds (Internal vars provisioned externally).
+          COBYTE_DESKTOP_BETA_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_BETA_UPDATE_URL }}
+          COBYTE_DESKTOP_INTERNAL_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_URL }}
+          COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}

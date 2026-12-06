@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher to verify electron-builder exclusions.
 import * as NodeCrypto from "node:crypto";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -30,6 +31,7 @@ import {
   parseWslRuntimeArchiveMembers,
   readWorkspaceConfig,
   createBuildConfig,
+  InvalidDesktopUpdateFeedUrlError,
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
   UnsupportedDesktopBuildArchitectureError,
@@ -38,6 +40,7 @@ import {
   packWindowsServerAsar,
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
+  resolveAppUpdateFeedUrls,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -2065,5 +2068,131 @@ it.effect("publishes local-unpacked atomically and records unpackedDir in local-
       yield* fs.readFileString(path.join(output, LOCAL_PACKAGE_INFO_FILE)),
     );
     assert.isUndefined(manifestWithoutUnpacked.unpackedDir);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("resolves Beta and Internal app-update.yml feed URLs and omits them on previews", () =>
+  Effect.gen(function* () {
+    const derived = yield* resolveAppUpdateFeedUrls("kaku1210/CoByte").pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              COBYTE_DESKTOP_BETA_UPDATE_URL: "",
+              COBYTE_DESKTOP_INTERNAL_UPDATE_URL: "https://relay.cobyte.internal/desktop/",
+              COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL: "",
+            },
+          }),
+        ),
+      ),
+    );
+    assert.deepStrictEqual(derived, {
+      betaUpdateFeedUrl:
+        "https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json",
+      internalUpdateFeedUrl: "https://relay.cobyte.internal/desktop/internal.json",
+    });
+
+    const explicit = yield* resolveAppUpdateFeedUrls("kaku1210/CoByte").pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              COBYTE_DESKTOP_BETA_UPDATE_URL: "https://updates.example.com/channels/beta",
+              COBYTE_DESKTOP_INTERNAL_UPDATE_URL: "https://relay.cobyte.internal/desktop",
+              COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL:
+                "https://relay.cobyte.internal/update-feed/internal.json",
+            },
+          }),
+        ),
+      ),
+    );
+    assert.deepStrictEqual(explicit, {
+      betaUpdateFeedUrl: "https://updates.example.com/channels/beta/beta.json",
+      internalUpdateFeedUrl: "https://relay.cobyte.internal/update-feed/internal.json",
+    });
+
+    const preview = yield* resolveAppUpdateFeedUrls("kaku1210/CoByte", true).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              COBYTE_DESKTOP_BETA_UPDATE_URL: "https://updates.example.com/beta.json",
+              COBYTE_DESKTOP_INTERNAL_UPDATE_URL: "https://relay.cobyte.internal/desktop",
+            },
+          }),
+        ),
+      ),
+    );
+    assert.deepStrictEqual(preview, {
+      betaUpdateFeedUrl: undefined,
+      internalUpdateFeedUrl: undefined,
+    });
+
+    const invalidExit = yield* Effect.exit(
+      resolveAppUpdateFeedUrls("kaku1210/CoByte").pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_DESKTOP_INTERNAL_UPDATE_URL: "https://relay.cobyte.internal/desktop?token=1",
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+    assert.isTrue(Exit.isFailure(invalidExit));
+    if (Exit.isFailure(invalidExit)) {
+      const reason = invalidExit.cause.reasons[0];
+      assert.isDefined(reason);
+      assert.equal(reason?._tag, "Fail");
+      if (reason?._tag === "Fail") {
+        assert.instanceOf(reason.error, InvalidDesktopUpdateFeedUrlError);
+      }
+    }
+  }),
+);
+
+it.effect("injects betaUpdateFeedUrl and internalUpdateFeedUrl into packaged app-update.yml", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const resourcesDir = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-app-update-yml-" });
+    const helper = NodeModule.createRequire(import.meta.url)(
+      "./prepare-server-compile-cache.cjs",
+    ) as {
+      injectAppUpdateFeedUrls: (dir: string, env?: Record<string, string | undefined>) => boolean;
+    };
+
+    // Preview builds have no app-update.yml and must stay without one.
+    assert.isFalse(
+      helper.injectAppUpdateFeedUrls(resourcesDir, {
+        COBYTE_APP_UPDATE_BETA_FEED_URL:
+          "https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json",
+      }),
+    );
+    assert.isFalse(yield* fs.exists(path.join(resourcesDir, "app-update.yml")));
+
+    const ymlPath = path.join(resourcesDir, "app-update.yml");
+    yield* fs.writeFileString(
+      ymlPath,
+      "provider: github\nowner: kaku1210\nrepo: CoByte\nupdaterCacheDirName: cobyte-updater\n",
+    );
+    assert.isTrue(
+      helper.injectAppUpdateFeedUrls(resourcesDir, {
+        COBYTE_APP_UPDATE_BETA_FEED_URL:
+          "https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json",
+        COBYTE_APP_UPDATE_INTERNAL_FEED_URL: "https://relay.cobyte.internal/desktop/internal.json",
+      }),
+    );
+    const updated = yield* fs.readFileString(ymlPath);
+    assert.include(
+      updated,
+      "betaUpdateFeedUrl: https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json\n",
+    );
+    assert.include(
+      updated,
+      "internalUpdateFeedUrl: https://relay.cobyte.internal/desktop/internal.json\n",
+    );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
