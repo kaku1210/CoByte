@@ -46,7 +46,13 @@ describe("W3-3 Scheme alpha leak-free hot-reload controller", () => {
           ],
           { nowMs: 1_000 },
         );
-        assert.deepStrictEqual(first, { status: "reloaded", previousRev: 1, activeRev: 2 });
+        assert.deepStrictEqual(first, {
+          status: "reloaded",
+          previousRev: 1,
+          activeRev: 2,
+          prebuiltCount: 0,
+          compiledCount: 1,
+        });
 
         // 2. Identical save storm -> idempotent skip (no new revision).
         const dup = yield* controller.reloadFromSources(
@@ -95,7 +101,13 @@ describe("W3-3 Scheme alpha leak-free hot-reload controller", () => {
           ],
           { nowMs: 2_000 },
         );
-        assert.deepStrictEqual(v2, { status: "reloaded", previousRev: 2, activeRev: 3 });
+        assert.deepStrictEqual(v2, {
+          status: "reloaded",
+          previousRev: 2,
+          activeRev: 3,
+          prebuiltCount: 0,
+          compiledCount: 1,
+        });
         assert.strictEqual(yield* revisions.stateOf(2), "draining");
 
         // 5. Unpin session-A and sweep past graceMs -> rev 2 closes and drops module refs (I4).

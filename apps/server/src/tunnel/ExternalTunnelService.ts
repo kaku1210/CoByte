@@ -218,7 +218,9 @@ export function classifyTunnelCandidate(filePath: string): {
   readonly label: string;
   readonly confidence: "high" | "medium" | "low";
 } | null {
-  const base = NodePath.basename(filePath).toLowerCase();
+  // Normalize Windows separators so Windows paths classify identically on POSIX hosts.
+  const rawBase = NodePath.basename(filePath.replaceAll("\\", "/"));
+  const base = rawBase.toLowerCase();
   const ext = NodePath.extname(base);
   const isScript = ext === ".ps1" || ext === ".cmd" || ext === ".bat" || ext === ".sh";
   const isExe = ext === ".exe" || ext === "";
@@ -231,7 +233,7 @@ export function classifyTunnelCandidate(filePath: string): {
   ) {
     return {
       kind: "launcher",
-      label: `T3 Tunnel Launcher (${NodePath.basename(filePath)})`,
+      label: `T3 Tunnel Launcher (${rawBase})`,
       confidence: "high",
     };
   }
@@ -244,42 +246,42 @@ export function classifyTunnelCandidate(filePath: string): {
   ) {
     return {
       kind: "hysteria",
-      label: `Hysteria2 Client (${NodePath.basename(filePath)})`,
+      label: `Hysteria2 Client (${rawBase})`,
       confidence: "high",
     };
   }
   if ((base === "frpc.exe" || base === "frpc") && isExe) {
     return {
       kind: "frpc",
-      label: `FRP Client (${NodePath.basename(filePath)})`,
+      label: `FRP Client (${rawBase})`,
       confidence: "high",
     };
   }
   if ((base === "cloudflared.exe" || base === "cloudflared") && isExe) {
     return {
       kind: "cloudflared",
-      label: `Cloudflared (${NodePath.basename(filePath)})`,
+      label: `Cloudflared (${rawBase})`,
       confidence: "high",
     };
   }
   if (isScript && /t3.*tunnel|tunnel.*t3|hy2.*tunnel|frp.*tunnel/.test(base)) {
     return {
       kind: "launcher",
-      label: `Tunnel Script (${NodePath.basename(filePath)})`,
+      label: `Tunnel Script (${rawBase})`,
       confidence: "high",
     };
   }
   if (isScript && /(autossh|ssh.*tunnel|tunnel.*ssh|vps.*tunnel|reverse.*ssh)/.test(base)) {
     return {
       kind: "ssh_script",
-      label: `SSH Tunnel Script (${NodePath.basename(filePath)})`,
+      label: `SSH Tunnel Script (${rawBase})`,
       confidence: "medium",
     };
   }
   if (isScript && /tunnel|frpc|hysteria/.test(base)) {
     return {
       kind: "other",
-      label: `External Script (${NodePath.basename(filePath)})`,
+      label: `External Script (${rawBase})`,
       confidence: "low",
     };
   }
