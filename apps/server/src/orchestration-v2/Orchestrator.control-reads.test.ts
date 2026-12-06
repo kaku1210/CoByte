@@ -2322,7 +2322,7 @@ it.effect("starts, finishes and follows up a task without reading the parent's h
       ["completed", "claimed", "completed", "completed", [task.id]],
     );
 
-    // A person's follow-up to the finished child binds a new task to the parent's running run.
+    // A parent-directed follow-up to the finished child binds a new task to the parent's running run.
     yield* orchestrator
       .dispatch({
         type: "message.dispatch",
@@ -2332,8 +2332,9 @@ it.effect("starts, finishes and follows up a task without reading the parent's h
         text: "One more thing",
         attachments: [],
         dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: parentThreadId,
       })
       .pipe(Effect.withSpan("test.followUp"), recordStatements);
     const followedUp = yield* projections.getThreadRecords(parentThreadId, [

@@ -8260,6 +8260,21 @@ describe("AcpAdapterV2", () => {
             processGroupTerminationGrace: 0,
             protocolEvents,
           }),
+          normalizeToolCall: (toolCall) => {
+            const rawOutput = toolCall.data.rawOutput as
+              | {
+                  readonly type?: unknown;
+                  readonly exit_code?: unknown;
+                  readonly output?: unknown;
+                }
+              | undefined;
+            return toolCall.status === "completed" &&
+              rawOutput?.type === "Bash" &&
+              rawOutput.exit_code === 0 &&
+              rawOutput.output === undefined
+              ? { ...toolCall, status: "inProgress" }
+              : toolCall;
+          },
           restartRuntimeAfterInterrupt: true,
           terminateRuntimeProcessGroupOnInterrupt: true,
         },
