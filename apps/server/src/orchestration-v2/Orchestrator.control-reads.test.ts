@@ -2389,7 +2389,11 @@ it.effect("starts, finishes and follows up a task without reading the parent's h
     };
     addHistory("nodes", "node_id");
     addHistory("turn_items", "turn_item_id", ["node_id"]);
-    addHistory("subagents", "subagent_id", ["child_thread_id"]);
+    addHistory("subagents", "subagent_id", ["child_thread_id", "run_id"]);
+    // The history's subagents have ended; only the active run's follow-up is still running.
+    copy.exec(`UPDATE orchestration_v2_projection_subagents
+      SET status = 'completed', completion_delivery_state = 'acknowledged'
+      WHERE subagent_id LIKE '%:history:%'`);
     addHistory("context_transfers", "context_transfer_id", [
       "source_thread_id",
       "target_thread_id",

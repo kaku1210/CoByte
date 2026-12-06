@@ -523,8 +523,16 @@ const boxToolkitLayer = (thread: BoxThread) => {
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
         Effect.as(
           (input.mode === "queue"
-            ? { run: { id: boxQueuedRunId, status: "queued" }, delivery: "queued" }
-            : { run: { id: boxLaterRunId, status: "running" }, delivery: "started" }) as never,
+            ? {
+                message: { id: input.messageId },
+                run: { id: boxQueuedRunId, status: "queued" },
+                delivery: "queued",
+              }
+            : {
+                message: { id: input.messageId },
+                run: { id: boxLaterRunId, status: "running" },
+                delivery: "started",
+              }) as never,
         ),
       ),
   });
