@@ -12240,5 +12240,8 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "f9e880ecfe39b966": "Beta",
+  "c4230d0648bdffab": "Esta aplicación no encontró ninguna compilación compatible en este canal para instalar.",
+  "2cb0b29002be77d5": "Comprueba directamente el canal de actualizaciones de escritorio {label}. Tus datos y ajustes locales se conservan, y si no hay una compilación compatible publicada se mantiene el canal anterior."
 }

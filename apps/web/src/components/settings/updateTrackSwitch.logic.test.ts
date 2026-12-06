@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   acceptsLocalTrackSwitchRelease,
+  DIRECT_FEED_SWITCH_FLOOR_VERSION,
+  isDirectDesktopFeedChannel,
   nothingToMove,
   prepareLocalTrackSwitch,
 } from "./updateTrackSwitch.logic";
@@ -91,6 +93,35 @@ describe("prepareLocalTrackSwitch", () => {
     const undo = fakeBridge(null);
     expect(await prepare(undo.bridge, false)).toEqual({ ok: true, local: null });
     expect(undo.saved).toEqual(["latest"]);
+  });
+
+  it("supports direct desktop JSON feed switches for Beta without leaking the floor version", async () => {
+    expect(isDirectDesktopFeedChannel("beta")).toBe(true);
+    expect(isDirectDesktopFeedChannel("internal")).toBe(true);
+    expect(isDirectDesktopFeedChannel("latest")).toBe(false);
+    expect(isDirectDesktopFeedChannel("stable")).toBe(false);
+    expect(isDirectDesktopFeedChannel("nightly")).toBe(false);
+
+    const betaReady = fakeBridge("0.2.0-beta.1");
+    expect(
+      await prepareLocalTrackSwitch(betaReady.bridge, {
+        channel: "beta",
+        version: DIRECT_FEED_SWITCH_FLOOR_VERSION,
+        reinstall: true,
+      }),
+    ).toMatchObject({ ok: true, local: { channel: "beta", availableVersion: "0.2.0-beta.1" } });
+
+    const betaMissing = fakeBridge(null);
+    expect(
+      await prepareLocalTrackSwitch(betaMissing.bridge, {
+        channel: "beta",
+        version: DIRECT_FEED_SWITCH_FLOOR_VERSION,
+        reinstall: true,
+      }),
+    ).toEqual({
+      ok: false,
+      message: "This app found no compatible build on this track to install.",
+    });
   });
 });
 

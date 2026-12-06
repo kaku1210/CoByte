@@ -24,6 +24,8 @@ import {
 import { isHostedByThisApp, useUpdateEverything } from "../sidebar/useUpdateEverything";
 import {
   acceptsLocalTrackSwitchRelease,
+  DIRECT_FEED_SWITCH_FLOOR_VERSION,
+  isDirectDesktopFeedChannel,
   nothingToMove,
   prepareLocalTrackSwitch,
 } from "./updateTrackSwitch.logic";
@@ -41,6 +43,29 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** Plans the checked switch to the selected track. */
 export function UpdateTrackSwitchDialog({
+  channel,
+  onClose,
+}: {
+  readonly channel: DesktopUpdateChannel;
+  readonly onClose: () => void;
+}) {
+  if (isDirectDesktopFeedChannel(channel)) {
+    return (
+      <SwitchPlan
+        directFeed
+        release={{
+          channel,
+          version: DIRECT_FEED_SWITCH_FLOOR_VERSION,
+          databaseMigration: undefined,
+        }}
+        onClose={onClose}
+      />
+    );
+  }
+  return <NpmTrackSwitchDialog channel={channel} onClose={onClose} />;
+}
+
+function NpmTrackSwitchDialog({
   channel,
   onClose,
 }: {
@@ -88,9 +113,11 @@ export function UpdateTrackSwitchDialog({
 
 function SwitchPlan({
   release,
+  directFeed = false,
   onClose,
 }: {
   readonly release: ChannelSwitchRelease;
+  readonly directFeed?: boolean;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -120,17 +147,20 @@ function SwitchPlan({
     m,
   );
   // This app's reinstall restarts every server it hosts, so each of their databases must allow it.
-  const localBlocked = localSwitchBlockReason(
-    localBuildChannel,
-    release,
-    environments.filter(isHostedByThisApp).map((environment) => ({
-      connected: environment.connection.phase === "connected",
-      databaseMigration: environment.serverConfig?.environment.databaseMigration,
-    })),
-    window.desktopBridge?.getLocalEnvironmentBootstraps().length ?? 0,
-    !isLocalEnvironmentDisabled(),
-    m,
-  );
+  // Direct desktop JSON feeds (Beta/Internal) validate the manifest on the desktop updater instead.
+  const localBlocked = directFeed
+    ? null
+    : localSwitchBlockReason(
+        localBuildChannel,
+        release,
+        environments.filter(isHostedByThisApp).map((environment) => ({
+          connected: environment.connection.phase === "connected",
+          databaseMigration: environment.serverConfig?.environment.databaseMigration,
+        })),
+        window.desktopBridge?.getLocalEnvironmentBootstraps().length ?? 0,
+        !isLocalEnvironmentDisabled(),
+        m,
+      );
 
   const run = async () => {
     const bridge = window.desktopBridge;
@@ -156,11 +186,13 @@ function SwitchPlan({
       return;
     }
     const { local } = prepared;
+    const expectedVersion = local?.downloadedVersion ?? local?.availableVersion ?? release.version;
     const result = await settlePromise(() =>
       everything.run(
         local === null
           ? {}
           : {
+              localVersionOverride: expectedVersion,
               ...(local.status === "available"
                 ? {
                     downloadLocal: (reportError) =>
@@ -183,11 +215,11 @@ function SwitchPlan({
                     gt("Could not install update"),
                     downloadedVersion === null
                       ? gt("This app downloaded nothing, not {version} or newer.", {
-                          version: release.version,
+                          version: expectedVersion,
                         })
                       : gt("This app downloaded {downloaded}, not {version} or newer.", {
                           downloaded: downloadedVersion,
-                          version: release.version,
+                          version: expectedVersion,
                         }),
                   );
                   return false;
@@ -212,10 +244,18 @@ function SwitchPlan({
       open
       onOpenChange={(open) => !open && !checking && onClose()}
       title={gt("Switch to {label}?", { label })}
-      version={release.version}
+      version={directFeed ? null : release.version}
       providerCount={0}
       rows={everything.rows}
       notes={[
+        ...(directFeed && switchesLocal
+          ? [
+              gt(
+                "Checks the {label} desktop update feed directly. Your local data and settings stay intact, and if no compatible build is published the previous track is kept.",
+                { label },
+              ),
+            ]
+          : []),
         ...(idle.note === null ? [] : [idle.note]),
         ...(crossesLocal && updatesOff
           ? [gt("This app's updates are off here, so reinstall it yourself to switch.")]

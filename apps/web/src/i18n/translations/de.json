@@ -12245,5 +12245,8 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "f9e880ecfe39b966": "Beta",
+  "c4230d0648bdffab": "Diese App hat keinen kompatiblen Build auf diesem Kanal zum Installieren gefunden.",
+  "2cb0b29002be77d5": "Prüft den {label}-Desktop-Update-Feed direkt. Deine lokalen Daten und Einstellungen bleiben erhalten; falls kein kompatibler Build veröffentlicht ist, bleibt der vorherige Kanal aktiv."
 }

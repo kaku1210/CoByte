@@ -12242,5 +12242,8 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "f9e880ecfe39b966": "Bêta",
+  "c4230d0648bdffab": "Cette application n’a trouvé aucune version compatible à installer sur ce canal.",
+  "2cb0b29002be77d5": "Vérifie directement le flux de mise à jour de bureau {label}. Vos données et paramètres locaux restent intacts, et si aucune version compatible n’est publiée, le canal précédent est conservé."
 }

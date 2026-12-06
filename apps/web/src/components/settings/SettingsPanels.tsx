@@ -362,7 +362,7 @@ function AboutVersionSection() {
           ) : undefined
         }
       />
-      {hasDesktopBridge && !updateCenter?.supported ? (
+      {hasDesktopBridge ? (
         <SettingsRow
           {...setting("update-track")}
           description={
@@ -373,7 +373,11 @@ function AboutVersionSection() {
                   {
                     count: unswitchedMachines,
                     track: channelSwitchLabel(
-                      selectedUpdateChannel === "nightly" ? "latest" : "nightly",
+                      appOffTrack
+                        ? localBuildChannel
+                        : selectedUpdateChannel === "nightly"
+                          ? "latest"
+                          : "nightly",
                       messages,
                     ),
                   },
@@ -414,6 +418,9 @@ function AboutVersionSection() {
               <SelectPopup align="end" alignItemWithTrigger={false}>
                 <SelectItem hideIndicator value="latest">
                   <T>Stable</T>
+                </SelectItem>
+                <SelectItem hideIndicator value="beta">
+                  <T>Beta</T>
                 </SelectItem>
                 <SelectItem hideIndicator value="nightly">
                   <T>Nightly</T>

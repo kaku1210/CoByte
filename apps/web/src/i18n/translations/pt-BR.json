@@ -12242,5 +12242,8 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "f9e880ecfe39b966": "Beta",
+  "c4230d0648bdffab": "Este aplicativo não encontrou nenhuma compilação compatível neste canal para instalar.",
+  "2cb0b29002be77d5": "Verifica diretamente o feed de atualizações de desktop {label}. Seus dados e configurações locais permanecem intactos e, se nenhuma compilação compatível estiver publicada, o canal anterior será mantido."
 }

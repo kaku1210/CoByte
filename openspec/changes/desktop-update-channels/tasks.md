@@ -13,14 +13,14 @@
 ## 2. 构建元数据
 
 - [x] 2.1 `[verified]` `scripts/build-desktop-artifact.ts` 增加 `--channel`、`--source-branch`、`desktop-build-info.json` 与 `resolveAppUpdateFeedUrls`，并在 `scripts/prepare-server-compile-cache.cjs` 中向 `app-update.yml` 注入 `betaUpdateFeedUrl` / `internalUpdateFeedUrl`（Preview 构建不生成 `app-update.yml`）；`scripts/build-desktop-artifact.test.ts`（61/61）通过。
-- [ ] 2.2 `[partial]` `.github/workflows/release.yml` 与 `.github/workflows/release-desktop.yml` 已扩展四类发布路径、任意分支触发 Beta / Internal、以及 `COBYTE_DESKTOP_BETA_UPDATE_URL` / `COBYTE_DESKTOP_INTERNAL_UPDATE_URL` / `COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL` 变量透传；仓库内工作流定义已完成，但 GitHub Environments/Variables/TLS、代码签名及线上 CI 发布运行处于 `BLOCKED`。
+- [ ] 2.2 `[partial]` `.github/workflows/release.yml` 与 `.github/workflows/release-desktop.yml` 已扩展四类发布路径、任意分支触发 Beta / Internal、以及 `COBYTE_DESKTOP_BETA_UPDATE_URL` / `COBYTE_DESKTOP_INTERNAL_UPDATE_URL` / `COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL` 变量透传；GitHub Environment `desktop-beta-build` 已创建（`id: 29774859075`，公开 Beta feed 默认指向仓库 `update-feed/beta.json`），Internal Environments / Variables / TLS、代码签名及线上 CI 发布运行仍处于 `BLOCKED`。
 - [ ] 2.3 `[blocked]` 在 Windows 本地构建验证 `release/CoByte-<version>-x64.exe`、blockmap、`local-package.json` 和产物元数据：本次收口未执行完整 NSIS 打包（`scripts/build-desktop-artifact.test.ts` 已覆盖打包配置、`local-package.json` 与 `app-update.yml` 注入单测；真包签发受外部签名与发布流程阻塞）。
 
 ## 3. 桌面设置与更新流程
 
 - [x] 3.1 `[verified]` `apps/desktop/src/settings/DesktopAppSettings.ts` 新增 `internalDeviceToken`（safeStorage 密文）与 `internalDeviceRegistration` 非敏感元数据持久化及 `setInternalDeviceRegistration` / `clearInternalDeviceRegistration` 边界；频道切换失败保留前一有效值；`DesktopAppSettings.test.ts`（18/18）通过。
 - [x] 3.2 `[verified]` `apps/desktop/src/updates/DesktopUpdates.ts` 扩展四档 feed 地址映射、Beta / Internal JSON manifest 校验、不可恢复错误态、降级门禁与 `relayOrigin` 同源绑定；`DesktopUpdates.test.ts`（51/51）与 `DesktopRemoteUpdates.test.ts`（27/27）通过。
-- [ ] 3.3 `[partial]` 桌面设置 UI 与切换逻辑已接入四档频道标签、降级确认和错误态（`UpdateTrackSwitchDialog.tsx`、`updateTrackSwitch.logic.ts`、`updateEverything.logic.ts` 单测 23/23 通过），但 `SettingsPanels.tsx` 下拉菜单当前仅暴露 Stable / Nightly 两项，Beta / Internal 入口及设备登记交互界面待外部 Internal Release Relay 就绪后补齐。
+- [ ] 3.3 `[partial]` 桌面设置 UI 与切换逻辑已接入四档频道标签、降级确认与错误态，且 `SettingsPanels.tsx` 已在桌面端开放 Stable / Beta / Nightly 三档公开频道（移除旧 Windows `updateCenter?.supported` 隐藏门禁），`UpdateTrackSwitchDialog.tsx` 已支持 Beta 直连桌面 JSON feed 切换（不依赖 npm `beta` tag，失败自动回滚保留原频道与数据）；Internal 选项及设备登记表单仍待外部 Internal Release Relay 就绪后开放。
 
 ## 4. Electron 更新与安全存储
 

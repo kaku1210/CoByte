@@ -111,9 +111,11 @@ export function useUpdateEverything(
     run: async ({
       downloadLocal,
       installLocal,
+      localVersionOverride,
     }: {
       downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
       installLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
+      localVersionOverride?: string | null;
     }) => {
       const localFailures: Array<string> = [];
       const reportLocalError: ReportLocalUpdateError = (title, description) => {
@@ -148,7 +150,7 @@ export function useUpdateEverything(
           providerFailure: null,
         });
       }
-      const localVersion = installLocal ? localUpdateVersion : null;
+      const localVersion = installLocal ? (localVersionOverride ?? localUpdateVersion) : null;
       setUpdateEverythingRun(() => ({
         ...(channelSwitch ? { trackSwitch: true } : {}),
         localVersion,

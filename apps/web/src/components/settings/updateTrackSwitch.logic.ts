@@ -13,6 +13,15 @@ import { m, type MessageResolver } from "../../i18n/messages";
 
 type TrackSwitchBridge = Pick<DesktopBridge, "setUpdateChannel">;
 
+/** Floor version used when switching directly against a desktop JSON feed (Beta/Internal) without npm lookup. */
+export const DIRECT_FEED_SWITCH_FLOOR_VERSION = "0.0.0";
+
+/** Beta and Internal desktop tracks resolve directly from their desktop JSON feed rather than npm dist-tags. */
+export function isDirectDesktopFeedChannel(channel: DesktopUpdateChannel): boolean {
+  const normalized = desktopUpdaterChannel(channel);
+  return normalized === "beta" || normalized === "internal";
+}
+
 /** The desktop validates the manifest's channel for feeds that carry it explicitly. */
 export function acceptsLocalTrackSwitchRelease(
   found: string,
@@ -75,7 +84,11 @@ export async function prepareLocalTrackSwitch(
             ),
           )
         : (local.message ??
-          m(msg("This app found no build of {version} to install.", { version: input.version }))),
+          (input.version === DIRECT_FEED_SWITCH_FLOOR_VERSION
+            ? m(msg("This app found no compatible build on this track to install."))
+            : m(
+                msg("This app found no build of {version} to install.", { version: input.version }),
+              ))),
   };
 }
 
