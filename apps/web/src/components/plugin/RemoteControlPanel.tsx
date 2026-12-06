@@ -104,6 +104,16 @@ export function RemoteControlPanel() {
   const [relayUrlDraft, setRelayUrlDraft] = useState("");
   const [relayHostTokenDraft, setRelayHostTokenDraft] = useState("");
   const [relayConfigSaved, setRelayConfigSaved] = useState(false);
+  const [apnsConfigOpen, setApnsConfigOpen] = useState(false);
+  const [apnsEnabledDraft, setApnsEnabledDraft] = useState(false);
+  const [apnsTeamIdDraft, setApnsTeamIdDraft] = useState("");
+  const [apnsKeyIdDraft, setApnsKeyIdDraft] = useState("");
+  const [apnsBundleIdDraft, setApnsBundleIdDraft] = useState("");
+  const [apnsEnvironmentDraft, setApnsEnvironmentDraft] = useState<"production" | "sandbox">(
+    "production",
+  );
+  const [apnsPrivateKeyDraft, setApnsPrivateKeyDraft] = useState("");
+  const [apnsConfigSaved, setApnsConfigSaved] = useState(false);
   const [diagnostics, setDiagnostics] = useState<RemoteControlDiagnostics | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
@@ -190,6 +200,10 @@ export function RemoteControlPanel() {
           setRelayHostTokenDraft("");
           setRelayConfigSaved(true);
         }
+        if (action.action === "configure-apns") {
+          setApnsPrivateKeyDraft("");
+          setApnsConfigSaved(true);
+        }
       }
     } catch {
       if (!controller.signal.aborted) setFailed(true);
@@ -223,6 +237,48 @@ export function RemoteControlPanel() {
     setRelayHostTokenDraft("");
     setRelayConfigSaved(false);
     void run({ action: "configure-relay", relayUrl: null, clearHostToken: true });
+  };
+
+  const toggleLanDirect = () => {
+    void run({
+      action: "configure-lan-direct",
+      enabled: !(status?.lanDirect?.enabled === true),
+    });
+  };
+
+  const openApnsConfig = () => {
+    setApnsEnabledDraft(status?.apns?.enabled === true);
+    setApnsTeamIdDraft(status?.apns?.teamId ?? "");
+    setApnsKeyIdDraft(status?.apns?.keyId ?? "");
+    setApnsBundleIdDraft(status?.apns?.bundleId ?? "dev.cobyte.ios");
+    setApnsEnvironmentDraft(status?.apns?.environment ?? "production");
+    setApnsPrivateKeyDraft("");
+    setApnsConfigSaved(false);
+    setApnsConfigOpen((prev) => !prev);
+  };
+
+  const saveApnsConfig = () => {
+    setApnsConfigSaved(false);
+    const trimmedPem = apnsPrivateKeyDraft.trim();
+    void run({
+      action: "configure-apns",
+      enabled: apnsEnabledDraft,
+      teamId: apnsTeamIdDraft.trim() || null,
+      keyId: apnsKeyIdDraft.trim() || null,
+      bundleId: apnsBundleIdDraft.trim() || null,
+      environment: apnsEnvironmentDraft,
+      ...(trimmedPem.length > 0 ? { privateKeyPem: trimmedPem } : {}),
+    });
+  };
+
+  const clearApnsKey = () => {
+    setApnsPrivateKeyDraft("");
+    setApnsConfigSaved(false);
+    void run({
+      action: "configure-apns",
+      enabled: false,
+      clearPrivateKey: true,
+    });
   };
 
   const handleCopyInvitation = async () => {
@@ -287,6 +343,8 @@ export function RemoteControlPanel() {
   };
 
   const relayStatus = status?.relay;
+  const lanDirectStatus = status?.lanDirect;
+  const apnsStatus = status?.apns;
   const relayStateLabel =
     relayStatus?.state === "connected"
       ? gt("Relay connected")
@@ -310,6 +368,16 @@ export function RemoteControlPanel() {
               {relayStateLabel}
             </Badge>
           ) : null}
+          {lanDirectStatus?.enabled ? (
+            <Badge size="sm" variant="success">
+              {gt("LAN direct")}
+            </Badge>
+          ) : null}
+          {apnsStatus?.enabled && apnsStatus.configured ? (
+            <Badge size="sm" variant="success">
+              {gt("APNs ready")}
+            </Badge>
+          ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
           {status ? (
@@ -320,6 +388,16 @@ export function RemoteControlPanel() {
               onClick={() => void runDiagnostics()}
             >
               {diagnosticsLoading ? gt("Running diagnostics…") : gt("Run Diagnostics")}
+            </Button>
+          ) : null}
+          {status ? (
+            <Button size="xs" variant="ghost" disabled={busy} onClick={toggleLanDirect}>
+              {lanDirectStatus?.enabled ? gt("Disable LAN direct") : gt("Enable LAN direct")}
+            </Button>
+          ) : null}
+          {status ? (
+            <Button size="xs" variant="ghost" disabled={busy} onClick={openApnsConfig}>
+              {apnsConfigOpen ? gt("Hide APNs settings") : gt("Configure APNs")}
             </Button>
           ) : null}
           {status ? (
@@ -411,6 +489,116 @@ export function RemoteControlPanel() {
               </Button>
             </div>
           </div>
+        </div>
+      ) : null}
+      {apnsConfigOpen ? (
+        <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
+          <p className="text-2xs text-muted-foreground">
+            {gt(
+              "Send encrypted iOS push alerts directly from this PC to Apple APNs. Relay never receives your .p8 key, device tokens, or notification content.",
+            )}
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-2xs font-medium text-foreground">{gt("Apple Team ID")}</span>
+              <Input
+                size="sm"
+                value={apnsTeamIdDraft}
+                onChange={(event) => setApnsTeamIdDraft(event.target.value)}
+                placeholder="ABCDE12345"
+                disabled={busy}
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-2xs font-medium text-foreground">{gt("Apple Key ID")}</span>
+              <Input
+                size="sm"
+                value={apnsKeyIdDraft}
+                onChange={(event) => setApnsKeyIdDraft(event.target.value)}
+                placeholder="12345ABCDE"
+                disabled={busy}
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-2xs font-medium text-foreground">{gt("iOS Bundle ID")}</span>
+              <Input
+                size="sm"
+                value={apnsBundleIdDraft}
+                onChange={(event) => setApnsBundleIdDraft(event.target.value)}
+                placeholder="dev.cobyte.ios"
+                disabled={busy}
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-2xs font-medium text-foreground">{gt("APNs environment")}</span>
+              <select
+                aria-label={gt("APNs environment")}
+                value={apnsEnvironmentDraft}
+                onChange={(event) =>
+                  setApnsEnvironmentDraft(
+                    event.currentTarget.value === "sandbox" ? "sandbox" : "production",
+                  )
+                }
+                disabled={busy}
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="production">{gt("Production")}</option>
+                <option value="sandbox">{gt("Sandbox")}</option>
+              </select>
+            </label>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-2xs font-medium text-foreground">
+              {apnsStatus?.hasPrivateKey
+                ? gt("APNs .p8 private key (saved)")
+                : gt("APNs .p8 private key")}
+            </span>
+            <textarea
+              aria-label={gt("APNs .p8 private key")}
+              rows={3}
+              value={apnsPrivateKeyDraft}
+              onChange={(event) => setApnsPrivateKeyDraft(event.target.value)}
+              placeholder={
+                apnsStatus?.hasPrivateKey
+                  ? gt("Leave blank to keep saved .p8 key")
+                  : // oxlint-disable-next-line cobyte/no-untranslated-copy -- Standard PKCS#8 PEM header marker is protocol syntax.
+                    "-----BEGIN PRIVATE KEY-----"
+              }
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded-md border border-input bg-background px-2 py-1.5 font-mono text-2xs"
+            />
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-2xs text-foreground">
+              <input
+                type="checkbox"
+                checked={apnsEnabledDraft}
+                onChange={(event) => setApnsEnabledDraft(event.currentTarget.checked)}
+                disabled={busy}
+              />
+              <span>{gt("Enable direct APNs notifications")}</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              {apnsStatus?.hasPrivateKey ? (
+                <Button size="xs" variant="ghost" disabled={busy} onClick={clearApnsKey}>
+                  {gt("Clear APNs key")}
+                </Button>
+              ) : null}
+              <Button size="xs" variant="outline" disabled={busy} onClick={saveApnsConfig}>
+                {gt("Save APNs")}
+              </Button>
+            </div>
+          </div>
+          <span className="text-2xs text-muted-foreground">
+            {apnsConfigSaved
+              ? gt("APNs settings saved securely.")
+              : gt("Stored in the OS credential store; never returned in plaintext.")}
+          </span>
         </div>
       ) : null}
       {(failed || unavailable) && (

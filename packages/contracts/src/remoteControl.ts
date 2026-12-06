@@ -22,6 +22,20 @@ export type RemoteControlAction =
       readonly hostToken?: string;
       readonly clearHostToken?: boolean;
     }
+  | {
+      readonly action: "configure-lan-direct";
+      readonly enabled: boolean;
+    }
+  | {
+      readonly action: "configure-apns";
+      readonly enabled: boolean;
+      readonly teamId?: string | null;
+      readonly keyId?: string | null;
+      readonly bundleId?: string | null;
+      readonly environment?: "production" | "sandbox";
+      readonly privateKeyPem?: string;
+      readonly clearPrivateKey?: boolean;
+    }
   | { readonly action: "kick"; readonly deviceId: string }
   | {
       readonly action: "confirm";
@@ -29,6 +43,27 @@ export type RemoteControlAction =
       readonly sas: string;
       readonly access: "read" | "chat";
     };
+
+export const RemoteControlLanDirectStatus = Schema.Struct({
+  enabled: Schema.Boolean,
+  candidateWindowSeconds: Schema.Number,
+  endpointCount: Schema.Number,
+  fingerprint: Schema.NullOr(Schema.String),
+});
+export type RemoteControlLanDirectStatus = typeof RemoteControlLanDirectStatus.Type;
+
+export const RemoteControlApnsStatus = Schema.Struct({
+  enabled: Schema.Boolean,
+  configured: Schema.Boolean,
+  hasPrivateKey: Schema.Boolean,
+  environment: Schema.Literals(["production", "sandbox"]),
+  teamId: Schema.NullOr(Schema.String),
+  keyId: Schema.NullOr(Schema.String),
+  bundleId: Schema.NullOr(Schema.String),
+  registeredDeviceCount: Schema.Number,
+  invalidTokenDeviceCount: Schema.Number,
+});
+export type RemoteControlApnsStatus = typeof RemoteControlApnsStatus.Type;
 
 export const RemoteControlRelayStatus = Schema.Struct({
   configured: Schema.Boolean,
@@ -56,6 +91,8 @@ export type RemoteControlHostInfo = typeof RemoteControlHostInfo.Type;
 export const RemoteControlStatus = Schema.Struct({
   enabled: Schema.Boolean,
   relay: Schema.optionalKey(RemoteControlRelayStatus),
+  lanDirect: Schema.optionalKey(RemoteControlLanDirectStatus),
+  apns: Schema.optionalKey(RemoteControlApnsStatus),
   host: Schema.optionalKey(RemoteControlHostInfo),
   devices: Schema.Array(
     Schema.Struct({
@@ -65,6 +102,9 @@ export const RemoteControlStatus = Schema.Struct({
       streaming: Schema.optionalKey(Schema.Boolean),
       access: Schema.optionalKey(Schema.Literals(["read", "chat"])),
       sas: Schema.optionalKey(Schema.String),
+      pushTokenStatus: Schema.optionalKey(
+        Schema.Literals(["registered", "push_token_invalid", "none"]),
+      ),
     }),
   ),
 });

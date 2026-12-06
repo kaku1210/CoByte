@@ -8,6 +8,10 @@ import * as NodePath from "node:path";
 import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@cobyte/contracts";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
+  ApnsDeviceRegistration,
+  ApnsDirectClient,
+  ApnsEnvironment,
+  LanDirectRawEndpoint,
   RemoteDiagnosticTransportKind,
   RemoteGateway,
   TailscaleDiagnosticSnapshot,
@@ -44,10 +48,40 @@ import { RemoteThumbnailCache } from "./RemoteThumbnailCache.ts";
 
 const RELAY_URL_SECRET_NAME = "remote-gateway-relay-url";
 const LEGACY_RELAY_HOST_TOKEN_SECRET_NAME = "remote-gateway-relay-host-token";
+const LAN_DIRECT_ENABLED_SECRET_NAME = "remote-gateway-lan-direct-enabled";
+const APNS_CONFIG_SECRET_NAME = "remote-gateway-apns-config";
+const APNS_DEVICES_META_SECRET_NAME = "remote-gateway-apns-devices-meta";
 const RELAY_KEYRING_SERVICE = "cobyte-remote-relay";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const testRelayKeyring = new Map<string, string>();
+
+interface StoredApnsConfigMeta {
+  readonly enabled: boolean;
+  readonly environment: ApnsEnvironment;
+  readonly teamId: string | null;
+  readonly keyId: string | null;
+  readonly bundleId: string | null;
+}
+
+interface StoredApnsDeviceMeta {
+  readonly apnsEnv: ApnsEnvironment;
+  readonly bundleId: string;
+  readonly registeredAt: number;
+  readonly status: "registered" | "push_token_invalid";
+}
+
+function apnsProviderKeyringAccount(environmentId: string): string {
+  const digest = NodeCrypto.createHash("sha256").update(environmentId).digest("base64url");
+  return `apns-p8:${digest}`;
+}
+
+function apnsDeviceKeyringAccount(environmentId: string, deviceId: string): string {
+  const digest = NodeCrypto.createHash("sha256")
+    .update(`${environmentId}\0${deviceId}`)
+    .digest("base64url");
+  return `apns-device-token:${digest}`;
+}
 
 function normalizeRelayWebSocketUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -302,6 +336,8 @@ const routes = Effect.gen(function* () {
     NodePath.join(config.providerStatusCacheDir, "thumbs"),
   );
   let current: RemoteGateway | undefined;
+  let apnsClient: ApnsDirectClient | undefined;
+  let activeBaseOrigin = "";
   let epoch = 0;
   let routeToken = "";
   let activeRelay: { readonly url: string; readonly hostToken: string } | null = null;
@@ -314,11 +350,114 @@ const routes = Effect.gen(function* () {
       }),
     );
 
-  const buildStatus = async () => {
+  const readLanDirectEnabled = async (): Promise<boolean> => {
+    const raw = await readSecretString(LAN_DIRECT_ENABLED_SECRET_NAME);
+    return raw === "true";
+  };
+
+  const readApnsConfigMeta = async (): Promise<StoredApnsConfigMeta> => {
+    const raw = await readSecretString(APNS_CONFIG_SECRET_NAME);
+    if (!raw) {
+      return {
+        enabled: false,
+        environment: "production",
+        teamId: null,
+        keyId: null,
+        bundleId: null,
+      };
+    }
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredApnsConfigMeta>;
+      return {
+        enabled: parsed.enabled === true,
+        environment: parsed.environment === "sandbox" ? "sandbox" : "production",
+        teamId: typeof parsed.teamId === "string" && parsed.teamId ? parsed.teamId : null,
+        keyId: typeof parsed.keyId === "string" && parsed.keyId ? parsed.keyId : null,
+        bundleId: typeof parsed.bundleId === "string" && parsed.bundleId ? parsed.bundleId : null,
+      };
+    } catch {
+      return {
+        enabled: false,
+        environment: "production",
+        teamId: null,
+        keyId: null,
+        bundleId: null,
+      };
+    }
+  };
+
+  const readApnsDevicesMeta = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
+    const raw = await readSecretString(APNS_DEVICES_META_SECRET_NAME);
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw) as Record<string, StoredApnsDeviceMeta>;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeApnsDevicesMeta = async (map: Record<string, StoredApnsDeviceMeta>) => {
+    await writeSecretString(APNS_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+  };
+
+  const resolveLanDirectEndpoints = async (
+    base: string,
+  ): Promise<ReadonlyArray<LanDirectRawEndpoint>> => {
+    const rawUrls: string[] = [];
+    if (Option.isSome(directEndpoints)) {
+      const discovered = await run(
+        directEndpoints.value.resolveAvailable().pipe(Effect.orElseSucceed(() => [])),
+      );
+      for (const endpoint of discovered) {
+        if (endpoint.kind === "lan") {
+          rawUrls.push(endpoint.httpBaseUrl);
+        }
+      }
+    }
+    if (rawUrls.length === 0 && base) {
+      rawUrls.push(base);
+    }
+    const endpoints: LanDirectRawEndpoint[] = [];
+    for (const rawUrl of rawUrls) {
+      try {
+        const parsed = new URL(rawUrl);
+        const port = parsed.port
+          ? Number.parseInt(parsed.port, 10)
+          : parsed.protocol === "https:"
+            ? 443
+            : 80;
+        endpoints.push({
+          address: parsed.hostname,
+          port,
+          scheme: parsed.protocol === "https:" ? "https" : "http",
+        });
+      } catch {
+        // Ignore malformed endpoints.
+      }
+    }
+    return endpoints;
+  };
+
+  const buildStatus = async (base = activeBaseOrigin) => {
     const baseStatus = current?.status() ?? { enabled: false, devices: [] };
     const relayConfig = await resolveRelayConfig();
     const tunnel = "relayState" in baseStatus ? baseStatus.relayState : undefined;
     const host = await resolveHostInfo().catch(() => undefined);
+    const environmentId = host?.environmentId ?? "local";
+    const lanDirectEnabled = await readLanDirectEnabled();
+    const lanEndpoints = lanDirectEnabled ? await resolveLanDirectEndpoints(base) : [];
+    const fingerprint = (await current?.hostKeyFingerprint()) ?? null;
+    const apnsMeta = await readApnsConfigMeta();
+    const apnsHasPrivateKey = Boolean(
+      await readKeyringToken(apnsProviderKeyringAccount(environmentId)),
+    );
+    const apnsDevices = await readApnsDevicesMeta();
+    const apnsDeviceList = Object.values(apnsDevices);
+    const registeredDeviceCount = apnsDeviceList.filter((d) => d.status === "registered").length;
+    const invalidTokenDeviceCount = apnsDeviceList.filter(
+      (d) => d.status === "push_token_invalid",
+    ).length;
     const relayState = !baseStatus.enabled
       ? "disabled"
       : (tunnel?.state ?? (relayConfig.url ? "disconnected" : "disabled"));
@@ -332,6 +471,25 @@ const routes = Effect.gen(function* () {
         state: relayState,
         connected: relayState === "connected",
         ...(tunnel?.lastError ? { lastError: tunnel.lastError } : {}),
+      },
+      lanDirect: {
+        enabled: lanDirectEnabled,
+        candidateWindowSeconds: 60,
+        endpointCount: lanEndpoints.length,
+        fingerprint,
+      },
+      apns: {
+        enabled: apnsMeta.enabled,
+        configured: Boolean(
+          apnsMeta.teamId && apnsMeta.keyId && apnsMeta.bundleId && apnsHasPrivateKey,
+        ),
+        hasPrivateKey: apnsHasPrivateKey,
+        environment: apnsMeta.environment,
+        teamId: apnsMeta.teamId,
+        keyId: apnsMeta.keyId,
+        bundleId: apnsMeta.bundleId,
+        registeredDeviceCount,
+        invalidTokenDeviceCount,
       },
       ...(host
         ? {
@@ -708,6 +866,8 @@ const routes = Effect.gen(function* () {
     epoch++;
     const gateway = current;
     current = undefined;
+    apnsClient?.invalidateJwtCache();
+    apnsClient = undefined;
     routeToken = "";
     activeRelay = null;
     if (gateway) await gateway.pause();
@@ -733,10 +893,91 @@ const routes = Effect.gen(function* () {
   );
 
   async function control(body: unknown, base: string) {
+    activeBaseOrigin = base;
     if (!body || typeof body !== "object" || !("action" in body))
       throw new Error("Invalid action.");
-    if (body.action === "status") return buildStatus();
+    if (body.action === "status") return buildStatus(base);
     if (body.action === "diagnostics") return buildDiagnostics(base);
+    if (body.action === "configure-lan-direct") {
+      const recordBody = body as Record<string, unknown>;
+      if (typeof recordBody.enabled !== "boolean") {
+        throw new Error("LAN direct enabled flag must be a boolean.");
+      }
+      await writeSecretString(
+        LAN_DIRECT_ENABLED_SECRET_NAME,
+        recordBody.enabled ? "true" : "false",
+      );
+      if (!recordBody.enabled) {
+        current?.clearLanOffer();
+      }
+      await audit("remote.lan_direct.configured");
+      return buildStatus(base);
+    }
+    if (body.action === "configure-apns") {
+      const { validateApnsBundleId, validateApnsPrivateKeyPem, validateApnsTeamOrKeyId } =
+        await import("@cobyte/plugin-remote-gateway");
+      const recordBody = body as Record<string, unknown>;
+      if (typeof recordBody.enabled !== "boolean") {
+        throw new Error("APNs enabled flag must be a boolean.");
+      }
+      const clearPrivateKey = recordBody.clearPrivateKey === true;
+      const rawPem =
+        typeof recordBody.privateKeyPem === "string" && recordBody.privateKeyPem.trim().length > 0
+          ? validateApnsPrivateKeyPem(recordBody.privateKeyPem)
+          : null;
+      if (clearPrivateKey && rawPem !== null) {
+        throw new Error("Cannot both set and clear the APNs private key.");
+      }
+
+      const previous = await readApnsConfigMeta();
+      const nextEnvironment: ApnsEnvironment =
+        recordBody.environment === "sandbox"
+          ? "sandbox"
+          : recordBody.environment === "production"
+            ? "production"
+            : previous.environment;
+      const nextTeamId =
+        recordBody.teamId === null || recordBody.teamId === ""
+          ? null
+          : typeof recordBody.teamId === "string"
+            ? validateApnsTeamOrKeyId(recordBody.teamId, "Team ID")
+            : previous.teamId;
+      const nextKeyId =
+        recordBody.keyId === null || recordBody.keyId === ""
+          ? null
+          : typeof recordBody.keyId === "string"
+            ? validateApnsTeamOrKeyId(recordBody.keyId, "Key ID")
+            : previous.keyId;
+      const nextBundleId =
+        recordBody.bundleId === null || recordBody.bundleId === ""
+          ? null
+          : typeof recordBody.bundleId === "string"
+            ? validateApnsBundleId(recordBody.bundleId)
+            : previous.bundleId;
+
+      const host = await resolveHostInfo().catch(() => ({
+        environmentId: "local",
+        label: "CoByte Host",
+      }));
+      const keyringAccount = apnsProviderKeyringAccount(host.environmentId);
+      if (clearPrivateKey) {
+        await writeKeyringToken(keyringAccount, null);
+      } else if (rawPem !== null) {
+        await writeKeyringToken(keyringAccount, rawPem);
+      }
+      apnsClient?.invalidateJwtCache();
+
+      const nextMeta: StoredApnsConfigMeta = {
+        enabled: recordBody.enabled,
+        environment: nextEnvironment,
+        teamId: nextTeamId,
+        keyId: nextKeyId,
+        bundleId: nextBundleId,
+      };
+      await writeSecretString(APNS_CONFIG_SECRET_NAME, JSON.stringify(nextMeta));
+      await audit("remote.apns.configured");
+      return buildStatus(base);
+    }
     if (body.action === "configure-relay") {
       const recordBody = body as Record<string, unknown>;
       const rawUrl = recordBody.relayUrl;
@@ -843,17 +1084,93 @@ const routes = Effect.gen(function* () {
       return buildStatus();
     }
     if (body.action === "enable") {
-      if (current) return buildStatus();
+      if (current) return buildStatus(base);
       const generation = ++epoch;
-      const { RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
+      const { ApnsDirectClient, RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
       if (generation !== epoch) throw new Error("Superseded.");
       const enabled = await setPlugin(true);
       if (enabled.status !== "applied" || generation !== epoch)
         throw new Error("Activation superseded.");
+      const host = await resolveHostInfo().catch(() => ({
+        environmentId: "local",
+        label: "CoByte Host",
+      }));
+      const directApnsClient = new ApnsDirectClient({
+        getConfig: async () => {
+          const meta = await readApnsConfigMeta();
+          if (!meta.enabled || !meta.teamId || !meta.keyId || !meta.bundleId) return null;
+          const privateKeyPem = await readKeyringToken(
+            apnsProviderKeyringAccount(host.environmentId),
+          );
+          if (!privateKeyPem) return null;
+          return {
+            teamId: meta.teamId,
+            keyId: meta.keyId,
+            bundleId: meta.bundleId,
+            environment: meta.environment,
+            privateKeyPem,
+          };
+        },
+        authorizeEgress: async (url) => {
+          if (
+            !plane.kernel.egress.evaluateRequest({
+              pluginId: "builtin.remote-gateway",
+              url,
+              method: "POST",
+            }).allowed
+          ) {
+            await audit("remote.apns.blocked");
+            throw new Error("APNs delivery denied by host egress policy.");
+          }
+        },
+        lookup: makeValidatedLookup(),
+      });
+      apnsClient = directApnsClient;
       const gateway = new RemoteGateway({
         ...adapter,
         audit,
         thumbnails,
+        lanDirect: {
+          isEnabled: () => readLanDirectEnabled(),
+          listEndpoints: () => resolveLanDirectEndpoints(activeBaseOrigin || base),
+        },
+        apns: {
+          registerDevice: async (registration: ApnsDeviceRegistration) => {
+            await writeKeyringToken(
+              apnsDeviceKeyringAccount(host.environmentId, registration.deviceId),
+              registration.apnsToken,
+            );
+            const devicesMeta = await readApnsDevicesMeta();
+            devicesMeta[registration.deviceId] = {
+              apnsEnv: registration.apnsEnv,
+              bundleId: registration.bundleId,
+              registeredAt: registration.registeredAt,
+              status: "registered",
+            };
+            await writeApnsDevicesMeta(devicesMeta);
+          },
+          revokeDevice: async (deviceId: string) => {
+            await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
+            const devicesMeta = await readApnsDevicesMeta();
+            if (deviceId in devicesMeta) {
+              delete devicesMeta[deviceId];
+              await writeApnsDevicesMeta(devicesMeta);
+            }
+          },
+          markTokenInvalid: async (deviceId: string) => {
+            await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
+            const devicesMeta = await readApnsDevicesMeta();
+            const existing = devicesMeta[deviceId];
+            devicesMeta[deviceId] = {
+              apnsEnv: existing?.apnsEnv ?? "production",
+              bundleId: existing?.bundleId ?? "dev.cobyte.ios",
+              registeredAt: existing?.registeredAt ?? 0,
+              status: "push_token_invalid",
+            };
+            await writeApnsDevicesMeta(devicesMeta);
+          },
+          client: directApnsClient,
+        },
       });
       gateway.enable();
       current = gateway;
@@ -956,7 +1273,7 @@ const routes = Effect.gen(function* () {
         return json({}, 403);
       const body = yield* request.json.pipe(
         Effect.option,
-        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(2048)),
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(12288)),
       );
       if (Option.isNone(body)) return json({}, 400);
       return yield* Effect.tryPromise({

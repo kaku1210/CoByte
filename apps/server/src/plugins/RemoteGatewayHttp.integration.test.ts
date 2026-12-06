@@ -1,4 +1,5 @@
-// @effect-diagnostics globalFetch:off globalFetchInEffect:off -- Exercise the browser Fetch contract against a real loopback listener.
+// @effect-diagnostics globalFetch:off globalFetchInEffect:off nodeBuiltinImport:off -- Exercise the browser Fetch contract against a real loopback listener.
+import * as NodeCrypto from "node:crypto";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -480,4 +481,116 @@ it.effect(
         Layer.provide(server, Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
       ),
     ),
+);
+
+it.effect(
+  "configures LAN direct and APNs credentials over local control without leaking plaintext secrets",
+  () =>
+    Effect.gen(function* () {
+      const ctx = yield* Layer.build(server);
+      const address = Context.get(ctx, HttpServer.HttpServer).address;
+      if (!("port" in address)) throw new Error("Expected loopback TCP listener");
+      const origin = "http://127.0.0.1:" + address.port;
+      const sessions = Context.get(ctx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+      const { admin, pairDevice } = httpClient(origin, owner.token);
+      const { privateKey } = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+      const deviceToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+      yield* Effect.promise(async () => {
+        expect((await admin({ action: "enable" }, owner.token)).status).toBe(200);
+
+        const lanOn = await (
+          await admin({ action: "configure-lan-direct", enabled: true }, owner.token)
+        ).json();
+        expect(lanOn).toMatchObject({
+          lanDirect: {
+            enabled: true,
+            candidateWindowSeconds: 60,
+            endpointCount: 1,
+            fingerprint: expect.stringMatching(/^sha256:/u),
+          },
+        });
+
+        const apnsSavedRes = await admin(
+          {
+            action: "configure-apns",
+            enabled: true,
+            teamId: "TEAM123456",
+            keyId: "KEY1234567",
+            bundleId: "dev.cobyte.ios",
+            environment: "sandbox",
+            privateKeyPem,
+          },
+          owner.token,
+        );
+        expect(apnsSavedRes.status).toBe(200);
+        const apnsSaved = await apnsSavedRes.json();
+        expect(JSON.stringify(apnsSaved)).not.toContain("BEGIN PRIVATE KEY");
+        expect(apnsSaved).toMatchObject({
+          apns: {
+            enabled: true,
+            configured: true,
+            hasPrivateKey: true,
+            environment: "sandbox",
+            teamId: "TEAM123456",
+            keyId: "KEY1234567",
+            bundleId: "dev.cobyte.ios",
+            registeredDeviceCount: 0,
+          },
+        });
+
+        const pair = await pairDevice("chat");
+        const offer = (await pair.send("lan.candidates", {})) as {
+          enabled: boolean;
+          nonce: string;
+          fingerprint: string;
+          candidates: Array<{ address: string; port: number }>;
+        };
+        expect(offer.enabled).toBe(true);
+        expect(offer.candidates).toHaveLength(1);
+        expect(
+          await pair.send("lan.probe", { nonce: offer.nonce, fingerprint: offer.fingerprint }),
+        ).toMatchObject({ ok: true, fingerprint: offer.fingerprint, nonce: offer.nonce });
+
+        expect(
+          await pair.send("push.register", {
+            apnsToken: deviceToken,
+            apnsEnv: "sandbox",
+            bundleId: "dev.cobyte.ios",
+          }),
+        ).toEqual({ ok: true, status: "registered", apnsEnv: "sandbox" });
+
+        const afterReg = await (await admin({ action: "status" }, owner.token)).json();
+        expect(JSON.stringify(afterReg)).not.toContain(deviceToken);
+        expect(JSON.stringify(afterReg)).not.toContain("BEGIN PRIVATE KEY");
+        expect(afterReg).toMatchObject({
+          apns: { registeredDeviceCount: 1 },
+          devices: [expect.objectContaining({ pushTokenStatus: "registered" })],
+        });
+
+        // Disable LAN direct -> immediately clears offer and rejects lan.probe.
+        expect(
+          (await admin({ action: "configure-lan-direct", enabled: false }, owner.token)).status,
+        ).toBe(200);
+        const probeWire = await sealRequest(pair.session, "lan.probe", {
+          nonce: offer.nonce,
+          fingerprint: offer.fingerprint,
+        });
+        expect(
+          (
+            await fetch(origin + "/v1/remote/exchange", {
+              method: "POST",
+              body: JSON.stringify(probeWire),
+              headers: { "Content-Type": "application/json" },
+            })
+          ).status,
+        ).toBe(403);
+      });
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

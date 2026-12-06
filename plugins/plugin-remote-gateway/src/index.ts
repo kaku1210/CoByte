@@ -17,8 +17,71 @@ import {
 import { readRemoteMedia, type MediaSource, type ThumbnailCache } from "./media.ts";
 import { listRemoteUiModules, loadSignedRemoteUiModule } from "./modules.ts";
 import { connectRelay, type RelayOptions, type RelayTunnelState } from "./relay.ts";
+import {
+  ApnsDirectClient,
+  OneTimeActionTokenStore,
+  validateApnsBundleId,
+  validateApnsDeviceToken,
+  type ApnsDeliveryResult,
+  type ApnsDeviceRegistration,
+  type ApnsEnvironment,
+  type ApnsPushEventInput,
+  type ApnsTokenStatus,
+  type IssuedActionTokenRecord,
+} from "./apns.ts";
+import {
+  buildLanCandidateOffer,
+  deriveHostKeyFingerprint,
+  verifyLanProbe,
+  type LanCandidateExchangePayload,
+  type LanDirectRawEndpoint,
+} from "./lan.ts";
 
 export type { RelayTunnelState } from "./relay.ts";
+export {
+  ApnsDirectClient,
+  OneTimeActionTokenStore,
+  apnsOriginForEnvironment,
+  buildApnsWirePayload,
+  defaultApnsHttp2Transport,
+  openPushDetail,
+  sealPushDetail,
+  signApnsProviderJwt,
+  validateApnsBundleId,
+  validateApnsDeviceToken,
+  validateApnsPrivateKeyPem,
+  validateApnsProviderConfig,
+  validateApnsTeamOrKeyId,
+  type ApnsDeliveryResult,
+  type ApnsDeviceRegistration,
+  type ApnsDirectClientOptions,
+  type ApnsEnvironment,
+  type ApnsHttp2Request,
+  type ApnsHttp2Response,
+  type ApnsHttp2Transport,
+  type ApnsProviderConfig,
+  type ApnsPushDetail,
+  type ApnsPushEventInput,
+  type ApnsPushEventType,
+  type ApnsTokenStatus,
+  type ApnsWirePayload,
+  type IssuedActionTokenRecord,
+} from "./apns.ts";
+export {
+  LAN_CANDIDATE_WINDOW_MS,
+  LAN_CANDIDATE_WINDOW_SECONDS,
+  LAN_DIRECT_FALLBACK_BUDGET_MS,
+  LAN_DIRECT_MAX_RETRIES,
+  buildLanCandidateOffer,
+  deriveHostKeyFingerprint,
+  isPrivateLanAddress,
+  verifyLanProbe,
+  type LanAddressFamily,
+  type LanCandidateEndpoint,
+  type LanCandidateExchangePayload,
+  type LanDirectRawEndpoint,
+  type LanProbeReply,
+} from "./lan.ts";
 export {
   classifyRelayTransportKind,
   createDefaultDiagnosticProbe,
@@ -57,6 +120,11 @@ const operations = [
   "push.config",
   "push.subscribe",
   "push.unsubscribe",
+  "push.register",
+  "push.revoke",
+  "push.action.consume",
+  "lan.candidates",
+  "lan.probe",
 ] as const;
 export type RemoteOperation = (typeof operations)[number];
 export interface RemoteContext {
@@ -76,6 +144,18 @@ export interface GatewayPushAdapter {
   ) => Promise<void>;
   readonly unsubscribe?: (deviceId: string, endpoint?: string) => Promise<void>;
 }
+export interface GatewayLanDirectAdapter {
+  readonly isEnabled: () => boolean | Promise<boolean>;
+  readonly listEndpoints: () => Promise<ReadonlyArray<LanDirectRawEndpoint>>;
+  readonly ttlMs?: number | undefined;
+}
+export interface GatewayApnsAdapter {
+  readonly registerDevice: (registration: ApnsDeviceRegistration) => Promise<void>;
+  readonly revokeDevice: (deviceId: string) => Promise<void>;
+  readonly markTokenInvalid?: (deviceId: string) => Promise<void>;
+  readonly defaultBundleId?: string | undefined;
+  readonly client?: ApnsDirectClient | undefined;
+}
 export interface GatewayOptions {
   thumbnails?: ThumbnailCache;
   /** Optional bounded invite lifetime in milliseconds (always capped at 60,000 ms). */
@@ -86,6 +166,8 @@ export interface GatewayOptions {
   readMedia?: (attachmentId: string, context: RemoteContext) => Promise<MediaSource>;
   hostInfo?: () => Promise<GatewayHostInfo>;
   push?: GatewayPushAdapter;
+  lanDirect?: GatewayLanDirectAdapter;
+  apns?: GatewayApnsAdapter;
 }
 interface Device {
   session: RemoteSession;
@@ -99,6 +181,8 @@ interface Device {
   nonces: Map<string, number>;
   activeStreams: number;
   pushSubscription?: WebPushSubscriptionPayload | undefined;
+  apnsRegistration?: ApnsDeviceRegistration | undefined;
+  pushTokenStatus: ApnsTokenStatus;
 }
 
 export class RemoteError extends Error {
@@ -147,6 +231,8 @@ export class RemoteGateway {
   private signing: ReturnType<typeof moduleSigningKeys> | undefined;
   private offer: { invite: RemoteInvite; privateKey: RemoteCryptoKey } | undefined;
   private readonly devices = new Map<string, Device>();
+  private readonly actionTokens = new OneTimeActionTokenStore();
+  private lanOffer: LanCandidateExchangePayload | undefined;
   private tunnel: AbortController | undefined;
   private relayState: RelayTunnelState | undefined;
   constructor(options: GatewayOptions) {
@@ -163,6 +249,8 @@ export class RemoteGateway {
     this.lifecycle = undefined;
     this.signing = undefined;
     this.offer = undefined;
+    this.lanOffer = undefined;
+    this.actionTokens.clear();
     this.tunnel?.abort();
     this.tunnel = undefined;
     this.relayState = undefined;
@@ -173,9 +261,77 @@ export class RemoteGateway {
           ?.unsubscribe?.(device.session.deviceId, device.pushSubscription.endpoint)
           .catch(() => undefined);
       }
+      if (device.apnsRegistration) {
+        await this.options.apns?.revokeDevice(device.session.deviceId).catch(() => undefined);
+      }
     }
     this.devices.clear();
     await this.options.audit("remote.paused");
+  }
+  clearLanOffer() {
+    this.lanOffer = undefined;
+  }
+  async hostKeyFingerprint(): Promise<string | null> {
+    if (!this.signing) return null;
+    const spki = await publicKey((await this.signing).publicKey);
+    return deriveHostKeyFingerprint(spki);
+  }
+  issuePushActionToken(input: {
+    readonly deviceId: string;
+    readonly eventId: string;
+    readonly actionOp: IssuedActionTokenRecord["actionOp"];
+    readonly targetId: string;
+    readonly ttlMs?: number | undefined;
+  }): { readonly actionToken: string; readonly expiresAt: number } {
+    this.active();
+    const device = this.devices.get(input.deviceId);
+    if (!device || device.state !== "paired") {
+      throw new RemoteError(404, "Device unavailable");
+    }
+    if (device.access !== "chat") {
+      throw new RemoteError(403, "Read-only device");
+    }
+    return this.actionTokens.issue(input);
+  }
+  async notifyDeviceApns(deviceId: string, event: ApnsPushEventInput): Promise<ApnsDeliveryResult> {
+    this.active();
+    const device = this.devices.get(deviceId);
+    if (!device || device.state !== "paired" || !device.apnsRegistration) {
+      return {
+        ok: false,
+        status: 404,
+        eventId: event.eventId,
+        invalidToken: false,
+        reason: "device_not_registered",
+      };
+    }
+    const client = this.options.apns?.client;
+    if (!client) {
+      return {
+        ok: false,
+        status: 503,
+        eventId: event.eventId,
+        invalidToken: false,
+        reason: "apns_not_configured",
+      };
+    }
+    const result = await client.send({
+      device: device.apnsRegistration,
+      toClientKey: device.session.writeKey,
+      event,
+    });
+    if (result.invalidToken) {
+      device.apnsRegistration = undefined;
+      device.pushTokenStatus = "push_token_invalid";
+      await this.options.apns?.revokeDevice(deviceId).catch(() => undefined);
+      await this.options.apns?.markTokenInvalid?.(deviceId).catch(() => undefined);
+      await this.options.audit("remote.push.token_invalid", deviceId);
+    } else if (result.ok) {
+      await this.options.audit("remote.push.apns.delivered", deviceId);
+    } else {
+      await this.options.audit(`remote.push.apns.failed.${result.status}`, deviceId);
+    }
+    return result;
   }
   stopRelay() {
     this.tunnel?.abort();
@@ -286,6 +442,7 @@ export class RemoteGateway {
         lastSeen: d.lastSeen,
         streaming: d.activeStreams > 0,
         pushSubscribed: Boolean(d.pushSubscription),
+        pushTokenStatus: d.pushTokenStatus,
         ...(d.state === "pending" ? { sas: d.sas } : {}),
       })),
     };
@@ -295,10 +452,14 @@ export class RemoteGateway {
     if (!device) throw new RemoteError(404, "Unknown device");
     device.abort.abort();
     this.devices.delete(deviceId);
+    this.actionTokens.revokeForDevice(deviceId);
     if (device.pushSubscription) {
       await this.options.push
         ?.unsubscribe?.(deviceId, device.pushSubscription.endpoint)
         .catch(() => undefined);
+    }
+    if (device.apnsRegistration) {
+      await this.options.apns?.revokeDevice(deviceId).catch(() => undefined);
     }
     await this.options.audit("remote.device.revoked", deviceId);
   }
@@ -367,6 +528,7 @@ export class RemoteGateway {
       abort: new AbortController(),
       nonces: new Map(),
       activeStreams: 0,
+      pushTokenStatus: "none",
     });
     return { ok: true };
   }
@@ -409,6 +571,7 @@ export class RemoteGateway {
         "approval.respond",
         "question.respond",
         "host.approval.respond",
+        "push.action.consume",
       ].includes(req.op)
     ) {
       return this.deny(403, "Read-only device", "remote.operation.denied", wire.deviceId);
@@ -491,6 +654,128 @@ export class RemoteGateway {
       device.pushSubscription = undefined;
       await this.options.audit("remote.push.unsubscribed", wire.deviceId);
       result = { ok: true, subscribed: false };
+    } else if (op === "push.register") {
+      if (!record(params)) throw new RemoteError(400, "Invalid push registration payload.");
+      if (
+        typeof params.deviceId === "string" &&
+        params.deviceId.trim().length > 0 &&
+        params.deviceId !== wire.deviceId
+      ) {
+        return this.deny(
+          403,
+          "Device identity mismatch",
+          "remote.push.register.denied",
+          wire.deviceId,
+        );
+      }
+      const rawToken =
+        typeof params.apnsToken === "string"
+          ? params.apnsToken
+          : typeof params.token === "string"
+            ? params.token
+            : undefined;
+      const rawEnv = params.apnsEnv === "sandbox" ? "sandbox" : "production";
+      const rawBundle =
+        typeof params.bundleId === "string" && params.bundleId.trim().length > 0
+          ? params.bundleId
+          : (this.options.apns?.defaultBundleId ?? "dev.cobyte.ios");
+      let apnsToken: string;
+      let bundleId: string;
+      try {
+        apnsToken = validateApnsDeviceToken(rawToken);
+        bundleId = validateApnsBundleId(rawBundle);
+      } catch (error) {
+        throw new RemoteError(
+          400,
+          error instanceof Error ? error.message : "Invalid APNs registration",
+        );
+      }
+      const registration: ApnsDeviceRegistration = {
+        deviceId: wire.deviceId,
+        apnsToken,
+        apnsEnv: rawEnv as ApnsEnvironment,
+        bundleId,
+        registeredAt: Date.now(),
+        status: "registered",
+      };
+      await this.options.apns?.registerDevice(registration);
+      device.apnsRegistration = registration;
+      device.pushTokenStatus = "registered";
+      await this.options.audit("remote.push.apns.registered", wire.deviceId);
+      result = { ok: true, status: "registered", apnsEnv: registration.apnsEnv };
+    } else if (op === "push.revoke") {
+      await this.options.apns?.revokeDevice(wire.deviceId);
+      device.apnsRegistration = undefined;
+      device.pushTokenStatus = "none";
+      this.actionTokens.revokeForDevice(wire.deviceId);
+      await this.options.audit("remote.push.apns.revoked", wire.deviceId);
+      result = { ok: true, status: "none" };
+    } else if (op === "push.action.consume") {
+      if (
+        !record(params) ||
+        typeof params.eventId !== "string" ||
+        typeof params.actionToken !== "string"
+      ) {
+        return this.deny(
+          400,
+          "Invalid action token payload",
+          "remote.push.action.denied",
+          wire.deviceId,
+        );
+      }
+      const consumed = this.actionTokens.consume(wire.deviceId, params.eventId, params.actionToken);
+      if (!consumed) {
+        return this.deny(
+          403,
+          "Invalid or expired action token",
+          "remote.push.action.denied",
+          wire.deviceId,
+        );
+      }
+      const forwardedParams = record(params.payload)
+        ? { ...params.payload, targetId: consumed.targetId, eventId: consumed.eventId }
+        : {
+            targetId: consumed.targetId,
+            eventId: consumed.eventId,
+            ...(typeof params.decision === "string" ? { decision: params.decision } : {}),
+            ...(typeof params.text === "string" ? { text: params.text } : {}),
+          };
+      result = await this.options.dispatch(consumed.actionOp, forwardedParams, context);
+      await this.options.audit("remote.push.action.consumed", wire.deviceId);
+    } else if (op === "lan.candidates") {
+      const enabled = (await this.options.lanDirect?.isEnabled()) === true;
+      const hostInfo = this.options.hostInfo
+        ? await this.options.hostInfo()
+        : { environmentId: "local", label: "CoByte Host" };
+      const fingerprint = (await this.hostKeyFingerprint()) ?? "";
+      const endpoints = enabled
+        ? await (this.options.lanDirect?.listEndpoints() ?? Promise.resolve([]))
+        : [];
+      const offer = buildLanCandidateOffer({
+        enabled,
+        hostId: hostInfo.environmentId,
+        fingerprint,
+        endpoints,
+        ttlMs: this.options.lanDirect?.ttlMs,
+      });
+      this.lanOffer = enabled ? offer : undefined;
+      await this.options.audit(
+        enabled ? "remote.lan.candidates.issued" : "remote.lan.candidates.disabled",
+        wire.deviceId,
+      );
+      result = offer;
+    } else if (op === "lan.probe") {
+      const enabled = (await this.options.lanDirect?.isEnabled()) === true;
+      if (!enabled) {
+        this.lanOffer = undefined;
+        return this.deny(403, "LAN direct is disabled", "remote.lan.probe.denied", wire.deviceId);
+      }
+      const verified = verifyLanProbe(this.lanOffer, params);
+      if (!verified.ok) {
+        return this.deny(403, verified.reason, "remote.lan.probe.denied", wire.deviceId);
+      }
+      await this.options.audit("remote.lan.probe.verified", wire.deviceId);
+      result = verified.reply;
     } else if (op === "media.thumb" || op === "media.chunk") {
       const read = this.options.readMedia;
       if (!record(params) || typeof params.attachmentId !== "string" || !read)

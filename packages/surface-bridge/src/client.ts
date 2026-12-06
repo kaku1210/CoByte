@@ -1,5 +1,6 @@
 // @effect-diagnostics globalDate:off globalFetch:off globalTimers:off cryptoRandomUUID:off extendsNativeError:off -- Zero-dependency E2EE/PoP relay client connector shared by Node/Electron and web surfaces.
 import {
+  base64url,
   beginPair,
   isAllowedRemoteOrigin,
   openReply,
@@ -46,10 +47,38 @@ export interface RelayOutboxItem {
   lastError?: string;
 }
 
+export type RelayTransportMode = "relay" | "lan-direct";
+
+export interface RelayLanCandidateEndpoint {
+  readonly hostId: string;
+  readonly family: "ipv4" | "ipv6";
+  readonly address: string;
+  readonly port: number;
+  readonly scheme: "https" | "http";
+  readonly fingerprint: string;
+  readonly nonce: string;
+  readonly expiresAt: number;
+}
+
+export interface RelayLanCandidateOffer {
+  readonly enabled: boolean;
+  readonly hostId: string;
+  readonly windowSeconds: number;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly nonce: string;
+  readonly fingerprint: string;
+  readonly candidates: ReadonlyArray<RelayLanCandidateEndpoint>;
+}
+
 export interface RelayClientSnapshot {
   readonly connectionId: string;
   readonly deviceId: string;
   readonly endpointOrigin: string;
+  readonly activeOrigin: string;
+  readonly transportMode: RelayTransportMode;
+  readonly lanDirectEnabled: boolean;
+  readonly lanDirectFallbackReason: string | null;
   readonly hasRouteToken: boolean;
   readonly label: string;
   readonly environmentId: string | null;
@@ -90,6 +119,7 @@ export interface RelayClientConnectorOptions {
   readonly label?: string;
   readonly heartbeatIntervalMs?: number;
   readonly requestTimeoutMs?: number;
+  readonly lanProbeTimeoutMs?: number;
   readonly maxReconnectDelayMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly onEvent?: (event: RelayClientEvent) => void;
@@ -129,10 +159,53 @@ export class RelayHttpError extends Error {
 
 const DEFAULT_HEARTBEAT_MS = 12_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_LAN_PROBE_TIMEOUT_MS = 3_000;
+const LAN_DIRECT_FALLBACK_TIMEOUT_MS = 5_000;
+const LAN_DIRECT_MAX_PROBE_ATTEMPTS = 3;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_OUTBOX_ITEMS = 100;
 const MAX_SSE_BUFFER_BYTES = 1024 * 1024;
+const textEncoder = new TextEncoder();
+
+async function expectedHostFingerprint(signingKeySpki: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(signingKeySpki));
+  return `sha256:${base64url(digest)}`;
+}
+
+function isPrivateLanCandidateHost(address: string): boolean {
+  const host = address
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "");
+  if (!host) return false;
+  if (host === "localhost" || host === "::1") return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/u.test(host)) {
+    const parts = host.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a = -1, b = -1] = parts;
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  return host.startsWith("fc") || host.startsWith("fd");
+}
+
+function formatLanCandidateOrigin(candidate: RelayLanCandidateEndpoint): string | null {
+  if (!isPrivateLanCandidateHost(candidate.address)) return null;
+  const port = Math.trunc(candidate.port);
+  if (port < 1 || port > 65535) return null;
+  const scheme = candidate.scheme === "https" ? "https" : "http";
+  const host =
+    candidate.family === "ipv6" && !candidate.address.startsWith("[")
+      ? `[${candidate.address}]`
+      : candidate.address;
+  try {
+    return new URL(`${scheme}://${host}:${port}`).origin;
+  } catch {
+    return null;
+  }
+}
 
 function isTransientRelayError(error: unknown, manuallyAborted = false): boolean {
   if (manuallyAborted) return false;
@@ -156,12 +229,18 @@ export class RelayClientConnector {
   private readonly fetchImpl: typeof fetch;
   private readonly heartbeatIntervalMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly lanProbeTimeoutMs: number;
   private readonly maxReconnectDelayMs: number;
   private readonly onEvent: ((event: RelayClientEvent) => void) | undefined;
   private readonly lifecycle = new AbortController();
 
   private connectionId: string;
   private endpointOrigin = "";
+  private directOrigin: string | null = null;
+  private lanDirectEnabled = false;
+  private lanDirectFallbackReason: string | null = null;
+  private lanProbeAbort: AbortController | undefined;
+  private cachedLanOffer: RelayLanCandidateOffer | null = null;
   private routeToken = "";
   private session: RemoteSession | undefined;
   private label: string;
@@ -193,6 +272,10 @@ export class RelayClientConnector {
     this.label = options.label?.trim() || "Remote CoByte Host";
     this.heartbeatIntervalMs = Math.max(3_000, options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS);
     this.requestTimeoutMs = Math.max(2_000, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+    this.lanProbeTimeoutMs = Math.min(
+      DEFAULT_LAN_PROBE_TIMEOUT_MS,
+      Math.max(200, options.lanProbeTimeoutMs ?? DEFAULT_LAN_PROBE_TIMEOUT_MS),
+    );
     this.maxReconnectDelayMs = Math.max(
       INITIAL_RECONNECT_DELAY_MS,
       options.maxReconnectDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
@@ -206,6 +289,10 @@ export class RelayClientConnector {
       connectionId: this.connectionId,
       deviceId: this.session?.deviceId ?? "",
       endpointOrigin: this.endpointOrigin,
+      activeOrigin: this.directOrigin ?? this.endpointOrigin,
+      transportMode: this.directOrigin ? "lan-direct" : "relay",
+      lanDirectEnabled: this.lanDirectEnabled,
+      lanDirectFallbackReason: this.lanDirectFallbackReason,
       hasRouteToken: this.routeToken.length > 0,
       label: this.label,
       environmentId: this.environmentId,
@@ -272,9 +359,9 @@ export class RelayClientConnector {
     return parsed.origin;
   }
 
-  private buildHeaders(contentType: string): Record<string, string> {
+  private buildHeaders(contentType: string, includeRouteToken: boolean): Record<string, string> {
     const headers: Record<string, string> = { "Content-Type": contentType };
-    if (this.routeToken) {
+    if (includeRouteToken && this.routeToken) {
       headers.Authorization = `Bearer ${this.routeToken}`;
     }
     if (this.session?.deviceId) {
@@ -288,20 +375,40 @@ export class RelayClientConnector {
     body: BodyInit,
     contentType: string,
     signal: AbortSignal,
+    originOverride?: string,
   ) {
-    if (!this.endpointOrigin) {
+    const targetOrigin = originOverride ?? this.directOrigin ?? this.endpointOrigin;
+    if (!targetOrigin) {
       throw new Error("Relay endpoint is not configured.");
     }
-    return this.fetchImpl(`${this.endpointOrigin}/v1/remote/${route}`, {
+    const isRelayTarget = targetOrigin === this.endpointOrigin;
+    return this.fetchImpl(`${targetOrigin}/v1/remote/${route}`, {
       method: "POST",
       body,
-      headers: this.buildHeaders(contentType),
+      headers: this.buildHeaders(contentType, isRelayTarget),
       signal,
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
       referrerPolicy: "no-referrer",
     });
+  }
+
+  private clearLanDirectState(reason: string | null = null): boolean {
+    this.lanProbeAbort?.abort();
+    this.lanProbeAbort = undefined;
+    this.cachedLanOffer = null;
+    const hadDirect = this.directOrigin !== null;
+    this.directOrigin = null;
+    this.lanDirectFallbackReason = reason;
+    return hadDirect;
+  }
+
+  private fallbackToRelay(reason: string): void {
+    const wasDirect = this.clearLanDirectState(reason);
+    if (wasDirect) {
+      this.emitState();
+    }
   }
 
   private resetConnectionGeneration(): number {
@@ -496,6 +603,7 @@ export class RelayClientConnector {
     this.resetConnectionGeneration();
     this.clearTimers();
     this.stopThreadStream();
+    this.clearLanDirectState(null);
     this.reconnectAttempt = 0;
     if (this.phase !== "revoked") {
       this.setPhase("disconnected");
@@ -507,13 +615,129 @@ export class RelayClientConnector {
     this.resetConnectionGeneration();
     this.clearTimers();
     this.stopThreadStream();
+    this.lanDirectEnabled = false;
+    this.clearLanDirectState(null);
     this.lifecycle.abort();
     this.session = undefined;
     this.routeToken = "";
     this.outbox.length = 0;
   }
 
-  /** Execute an E2EE + PoP compact-binary RPC over `/v1/remote/exchange`. */
+  /**
+   * Toggle LAN direct mode. Disabling immediately tears down direct state and falls back to Relay.
+   * Enabling exchanges bounded 60s LAN candidates over Relay and probes up to 3 attempts with full E2EE+PoP.
+   */
+  async configureLanDirect(enabled: boolean): Promise<RelayClientSnapshot> {
+    if (this.lifecycle.signal.aborted) throw new Error("Connector is closed.");
+    if (!enabled) {
+      this.lanDirectEnabled = false;
+      const wasDirect = this.clearLanDirectState(null);
+      const resumeThread = this.desiredThreadId;
+      if (wasDirect && resumeThread && this.phase === "connected") {
+        this.teardownActiveStream();
+        void this.openThreadStream(resumeThread).catch(() => undefined);
+      }
+      this.emitState();
+      return this.getSnapshot();
+    }
+
+    const session = this.session;
+    if (!session || !this.endpointOrigin) {
+      throw new Error("Pair with the remote host first.");
+    }
+    this.lanDirectEnabled = true;
+    this.lanDirectFallbackReason = null;
+    this.lanProbeAbort?.abort();
+    const probeController = new AbortController();
+    this.lanProbeAbort = probeController;
+    this.emitState();
+
+    const fallback = (reason: string) => {
+      if (this.lanProbeAbort === probeController) {
+        this.lanProbeAbort = undefined;
+      }
+      this.cachedLanOffer = null;
+      this.directOrigin = null;
+      this.lanDirectFallbackReason = reason;
+      this.emitState();
+      return this.getSnapshot();
+    };
+
+    try {
+      const offer = await this.call<RelayLanCandidateOffer>(
+        "lan.candidates",
+        {},
+        { originOverride: this.endpointOrigin, signal: probeController.signal },
+      );
+      if (probeController.signal.aborted || !this.lanDirectEnabled) {
+        return this.getSnapshot();
+      }
+      const expectedFp = await expectedHostFingerprint(session.signingKey);
+      if (
+        !offer.enabled ||
+        offer.expiresAt <= Date.now() ||
+        offer.fingerprint !== expectedFp ||
+        offer.candidates.length === 0
+      ) {
+        return fallback("Direct LAN unavailable; switched to relay.");
+      }
+
+      this.cachedLanOffer = offer;
+      let attempts = 0;
+      for (const candidate of offer.candidates) {
+        if (attempts >= LAN_DIRECT_MAX_PROBE_ATTEMPTS) break;
+        if (probeController.signal.aborted || !this.lanDirectEnabled) {
+          return this.getSnapshot();
+        }
+        if (candidate.expiresAt <= Date.now() || candidate.fingerprint !== expectedFp) {
+          continue;
+        }
+        const candidateOrigin = formatLanCandidateOrigin(candidate);
+        if (!candidateOrigin) continue;
+        attempts += 1;
+        try {
+          const probe = await this.call<{
+            readonly ok: boolean;
+            readonly fingerprint: string;
+            readonly nonce: string;
+          }>(
+            "lan.probe",
+            { nonce: candidate.nonce, fingerprint: expectedFp },
+            {
+              originOverride: candidateOrigin,
+              timeoutOverrideMs: this.lanProbeTimeoutMs,
+              signal: probeController.signal,
+            },
+          );
+          if (
+            probe.ok &&
+            probe.fingerprint === expectedFp &&
+            probe.nonce === candidate.nonce &&
+            !probeController.signal.aborted &&
+            this.lanDirectEnabled
+          ) {
+            this.directOrigin = candidateOrigin;
+            this.lanDirectFallbackReason = null;
+            if (this.lanProbeAbort === probeController) {
+              this.lanProbeAbort = undefined;
+            }
+            this.emitState();
+            return this.getSnapshot();
+          }
+        } catch {
+          // Bounded retry (<= 3 total attempts) before automatic relay fallback.
+        }
+      }
+      return fallback("Direct LAN unavailable; switched to relay.");
+    } catch {
+      if (probeController.signal.aborted || !this.lanDirectEnabled) {
+        return this.getSnapshot();
+      }
+      return fallback("Direct LAN unavailable; switched to relay.");
+    }
+  }
+
+  /** Execute an E2EE + PoP compact-binary RPC over `/v1/remote/exchange` with automatic LAN-to-Relay failover. */
   async call<T>(
     op: string,
     params: unknown,
@@ -521,6 +745,8 @@ export class RelayClientConnector {
       readonly freshProof?: boolean;
       readonly allowUnpaired?: boolean;
       readonly signal?: AbortSignal;
+      readonly originOverride?: string;
+      readonly timeoutOverrideMs?: number;
     },
   ): Promise<T> {
     const session = this.session;
@@ -531,20 +757,57 @@ export class RelayClientConnector {
     }
     const generation = this.sessionGeneration;
     const freshProof = options?.freshProof !== false;
+    const usingDirectPath =
+      options?.originOverride === undefined &&
+      this.directOrigin !== null &&
+      this.directOrigin !== this.endpointOrigin;
+    const targetOrigin = options?.originOverride ?? this.directOrigin ?? this.endpointOrigin;
+    const effectiveTimeoutMs =
+      options?.timeoutOverrideMs ??
+      (usingDirectPath
+        ? Math.min(this.requestTimeoutMs, LAN_DIRECT_FALLBACK_TIMEOUT_MS)
+        : this.requestTimeoutMs);
     const wire = await sealRequest(session, op, params);
     const body = encodeRemoteRequest(wire);
-    const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs);
+    const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
     const signals = [this.lifecycle.signal, this.connectionAbort.signal, timeoutSignal];
     if (options?.signal) signals.push(options.signal);
     const signal = AbortSignal.any(signals);
 
-    const response = await this.postRaw("exchange", body, "application/octet-stream", signal);
+    let response: Response;
+    try {
+      response = await this.postRaw(
+        "exchange",
+        body,
+        "application/octet-stream",
+        signal,
+        targetOrigin,
+      );
+    } catch (error) {
+      if (
+        usingDirectPath &&
+        generation === this.sessionGeneration &&
+        !this.lifecycle.signal.aborted &&
+        !options?.signal?.aborted
+      ) {
+        this.fallbackToRelay("Direct LAN unavailable; switched to relay.");
+        return this.call<T>(op, params, { ...options, originOverride: this.endpointOrigin });
+      }
+      throw error;
+    }
     if (generation !== this.sessionGeneration || this.lifecycle.signal.aborted) {
       const staleError = new Error("Connection state changed before reply arrived.");
       staleError.name = "AbortError";
       throw staleError;
     }
     if (!response.ok) {
+      if (
+        usingDirectPath &&
+        (response.status === 404 || response.status === 408 || response.status >= 500)
+      ) {
+        this.fallbackToRelay("Direct LAN unavailable; switched to relay.");
+        return this.call<T>(op, params, { ...options, originOverride: this.endpointOrigin });
+      }
       // Retry once with a fresh nonce in case an interrupted transport retried an old request.
       if (response.status === 401 && !allowUnpaired && freshProof) {
         return this.call<T>(op, params, { ...options, freshProof: false });
@@ -572,6 +835,37 @@ export class RelayClientConnector {
       this.setPhase("connected");
     }
     return decoded;
+  }
+
+  async registerApnsToken(input: {
+    readonly apnsToken: string;
+    readonly apnsEnv: "production" | "sandbox";
+    readonly bundleId: string;
+  }): Promise<{ readonly ok: boolean; readonly status: string; readonly apnsEnv: string }> {
+    return this.call("push.register", {
+      deviceId: this.session?.deviceId,
+      apnsToken: input.apnsToken,
+      apnsEnv: input.apnsEnv,
+      bundleId: input.bundleId,
+    });
+  }
+
+  async revokeApnsToken(): Promise<{ readonly ok: boolean; readonly status: string }> {
+    return this.call("push.revoke", {});
+  }
+
+  async consumePushAction(input: {
+    readonly eventId: string;
+    readonly actionToken: string;
+    readonly decision?: string | undefined;
+    readonly text?: string | undefined;
+  }): Promise<unknown> {
+    return this.call("push.action.consume", {
+      eventId: input.eventId,
+      actionToken: input.actionToken,
+      ...(input.decision !== undefined ? { decision: input.decision } : {}),
+      ...(input.text !== undefined ? { text: input.text } : {}),
+    });
   }
 
   async heartbeat(): Promise<RelayHeartbeatReply> {
@@ -937,12 +1231,12 @@ export class RelayClientConnector {
           await reader.cancel().catch(() => {});
         }
       } catch (error) {
-        if (
-          !signal.aborted &&
-          generation === this.sessionGeneration &&
-          isTransientRelayError(error)
-        ) {
-          this.handleTransportFailure(error, "stream.thread", generation);
+        if (!signal.aborted && generation === this.sessionGeneration) {
+          if (this.directOrigin !== null && this.directOrigin !== this.endpointOrigin) {
+            this.fallbackToRelay("Direct LAN unavailable; switched to relay.");
+          } else if (isTransientRelayError(error)) {
+            this.handleTransportFailure(error, "stream.thread", generation);
+          }
         }
       } finally {
         if (this.streamController === controller) {

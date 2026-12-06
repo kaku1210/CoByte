@@ -263,3 +263,91 @@ it("aborts and discards an in-flight diagnostics refresh when Hide diagnostics i
     .element(screen.getByText("Connectivity & security diagnostics"))
     .not.toBeInTheDocument();
 });
+
+it("toggles LAN direct and saves APNs credentials without echoing the private key", async () => {
+  using _desktop = desktopAt("http://127.0.0.1:3773");
+  let status: RemoteControlStatus = {
+    enabled: true,
+    lanDirect: {
+      enabled: false,
+      candidateWindowSeconds: 60,
+      endpointCount: 0,
+      fingerprint: "sha256:test",
+    },
+    apns: {
+      enabled: false,
+      configured: false,
+      hasPrivateKey: false,
+      environment: "production",
+      teamId: null,
+      keyId: null,
+      bundleId: null,
+      registeredDeviceCount: 0,
+      invalidTokenDeviceCount: 0,
+    },
+    devices: [],
+  };
+  const calls: RemoteControlAction[] = [];
+  vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    const request = JSON.parse(String(init.body)) as RemoteControlAction;
+    calls.push(request);
+    if (request.action === "configure-lan-direct") {
+      status = {
+        ...status,
+        lanDirect: {
+          enabled: request.enabled,
+          candidateWindowSeconds: 60,
+          endpointCount: request.enabled ? 1 : 0,
+          fingerprint: "sha256:test",
+        },
+      };
+    } else if (request.action === "configure-apns") {
+      status = {
+        ...status,
+        apns: {
+          enabled: request.enabled,
+          configured: Boolean(
+            request.teamId && request.keyId && request.bundleId && request.privateKeyPem,
+          ),
+          hasPrivateKey: Boolean(request.privateKeyPem) && !request.clearPrivateKey,
+          environment: request.environment ?? "production",
+          teamId: request.teamId ?? null,
+          keyId: request.keyId ?? null,
+          bundleId: request.bundleId ?? null,
+          registeredDeviceCount: 0,
+          invalidTokenDeviceCount: 0,
+        },
+      };
+    }
+    return Response.json(status);
+  });
+
+  await using screen = await render(<RemoteControlPanel />);
+  await screen.getByRole("button", { name: "Enable LAN direct" }).click();
+  expect(calls).toContainEqual({ action: "configure-lan-direct", enabled: true });
+  await expect.element(screen.getByRole("button", { name: "Disable LAN direct" })).toBeVisible();
+
+  await screen.getByRole("button", { name: "Configure APNs" }).click();
+  await screen.getByPlaceholder("ABCDE12345").fill("TEAM123456");
+  await screen.getByPlaceholder("12345ABCDE").fill("KEY1234567");
+  await screen
+    .getByRole("textbox", { name: "APNs .p8 private key" })
+    .fill("-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----");
+  await screen.getByRole("checkbox", { name: "Enable direct APNs notifications" }).click();
+  await screen.getByRole("button", { name: "Save APNs" }).click();
+
+  expect(calls).toContainEqual(
+    expect.objectContaining({
+      action: "configure-apns",
+      enabled: true,
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      bundleId: "dev.cobyte.ios",
+      environment: "production",
+    }),
+  );
+  await expect
+    .element(screen.getByRole("textbox", { name: "APNs .p8 private key" }))
+    .toHaveValue("");
+  await expect.element(screen.getByText("APNs settings saved securely.")).toBeVisible();
+});
