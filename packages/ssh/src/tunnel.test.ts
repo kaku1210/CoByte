@@ -1889,7 +1889,7 @@ const canBind = (port) =>
       const home = `${root}/home`;
       const target = `${root}/shared/t3`;
       yield* fs.makeDirectory(home, { recursive: true });
-      yield* fs.symlink(target, `${home}/.t3`);
+      yield* fs.symlink(target, `${home}/.cobyte`);
       const launch = `${root}/launch.sh`;
       yield* fs.writeFileString(
         launch,

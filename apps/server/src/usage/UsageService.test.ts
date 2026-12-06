@@ -2687,6 +2687,8 @@ describe("UsageService", () => {
     "keeps a newer cached read when a slower scan of another window finishes later",
     () =>
       Effect.gen(function* () {
+        // Keep the 7-day subscription scan floor after BEFORE_NARROW_WINDOW so the narrow read skips the FIFO gates.
+        yield* TestClock.setTime(Date.parse("2026-09-15T00:00:00Z"));
         const { transcript, settings, home } = yield* setup;
         const dir = NodePath.dirname(transcript);
         const probe = NodePath.join(dir, "probe.jsonl");
