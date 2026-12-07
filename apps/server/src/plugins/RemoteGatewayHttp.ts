@@ -63,10 +63,22 @@ const LAN_DIRECT_ENABLED_SECRET_NAME = "remote-gateway-lan-direct-enabled";
 const APNS_CONFIG_SECRET_NAME = "remote-gateway-apns-config";
 const APNS_DEVICES_META_SECRET_NAME = "remote-gateway-apns-devices-meta";
 const REMOTE_DEVICES_META_SECRET_NAME = "remote-gateway-devices-meta";
+const REMOTE_VAULT_SECRET_NAME = "remote-gateway-vault";
+const REMOTE_VAULT_KEY_SECRET_NAME = "remote-gateway-vault-key";
+const REMOTE_VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
+const REMOTE_VAULT_IV_BYTES = 12;
+const REMOTE_VAULT_TAG_BYTES = 16;
+const RUNTIME_VAULT_KEY_PREFIXES = [
+  "device-session:",
+  "apns-device-token:",
+  "signing-key:",
+  "route-token:",
+] as const;
 const RELAY_KEYRING_SERVICE = "cobyte-remote-relay";
 const ROUTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/u;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const REMOTE_VAULT_AAD = textEncoder.encode("cobyte.remote-vault.v1");
 const testRelayKeyring = new Map<string, string>();
 
 interface StoredRemoteDeviceMeta {
@@ -162,11 +174,70 @@ function relayKeyringAccount(environmentId: string, origin: string): string {
   return `host-token:${digest}`;
 }
 
+function sealVaultMap(key: Uint8Array, entries: Readonly<Record<string, string>>): Uint8Array {
+  const iv = NodeCrypto.randomBytes(REMOTE_VAULT_IV_BYTES);
+  const cipher = NodeCrypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(REMOTE_VAULT_AAD);
+  const plaintext = textEncoder.encode(JSON.stringify(entries));
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const out = new Uint8Array(
+    REMOTE_VAULT_MAGIC.byteLength +
+      REMOTE_VAULT_IV_BYTES +
+      REMOTE_VAULT_TAG_BYTES +
+      encrypted.byteLength,
+  );
+  let offset = 0;
+  out.set(REMOTE_VAULT_MAGIC, offset);
+  offset += REMOTE_VAULT_MAGIC.byteLength;
+  out.set(iv, offset);
+  offset += REMOTE_VAULT_IV_BYTES;
+  out.set(tag, offset);
+  offset += REMOTE_VAULT_TAG_BYTES;
+  out.set(encrypted, offset);
+  return out;
+}
+
+function openVaultMap(key: Uint8Array, bytes: Uint8Array): Record<string, string> {
+  const headerLength =
+    REMOTE_VAULT_MAGIC.byteLength + REMOTE_VAULT_IV_BYTES + REMOTE_VAULT_TAG_BYTES;
+  if (bytes.byteLength < headerLength) {
+    throw new Error("Corrupted remote vault header.");
+  }
+  for (let i = 0; i < REMOTE_VAULT_MAGIC.byteLength; i++) {
+    if (bytes[i] !== REMOTE_VAULT_MAGIC[i]) {
+      throw new Error("Unsupported remote vault format.");
+    }
+  }
+  const ivStart = REMOTE_VAULT_MAGIC.byteLength;
+  const tagStart = ivStart + REMOTE_VAULT_IV_BYTES;
+  const bodyStart = tagStart + REMOTE_VAULT_TAG_BYTES;
+  const iv = bytes.subarray(ivStart, tagStart);
+  const tag = bytes.subarray(tagStart, bodyStart);
+  const ciphertext = bytes.subarray(bodyStart);
+  const decipher = NodeCrypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAAD(REMOTE_VAULT_AAD);
+  decipher.setAuthTag(tag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const parsed = JSON.parse(textDecoder.decode(plaintext)) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [entryKey, entryValue] of Object.entries(parsed)) {
+    if (typeof entryValue === "string" && entryValue.length > 0) {
+      out[entryKey] = entryValue;
+    }
+  }
+  return out;
+}
+
 // A single-executable server resolves native packages on disk only through `require`.
 const requireExternal = NodeModule.createRequire(import.meta.url);
 
 async function readKeyringToken(account: string): Promise<string | undefined> {
   if (process.env.VITEST !== undefined) {
+    if (process.env.COBYTE_TEST_FAIL_KEYRING === "1") return undefined;
     return testRelayKeyring.get(account);
   }
   try {
@@ -180,6 +251,11 @@ async function readKeyringToken(account: string): Promise<string | undefined> {
 
 async function writeKeyringToken(account: string, token: string | null): Promise<void> {
   if (process.env.VITEST !== undefined) {
+    if (process.env.COBYTE_TEST_FAIL_KEYRING === "1") {
+      throw new Error(
+        "OS credential store is unavailable. Configure COBYTE_RELAY_HOST_TOKEN via your environment instead of writing plaintext credentials to disk.",
+      );
+    }
     if (token === null) {
       testRelayKeyring.delete(account);
     } else {
@@ -285,6 +361,138 @@ const routes = Effect.gen(function* () {
     await run(secretStore.value.set(name, textEncoder.encode(value.trim())));
   };
 
+  let persistenceChain: Promise<void> = Promise.resolve();
+  const serializePersistence = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = persistenceChain.then(fn, fn);
+    persistenceChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const readVaultMapUnlocked = async (
+    providedKey?: Uint8Array,
+  ): Promise<Record<string, string>> => {
+    if (Option.isNone(secretStore)) return {};
+    const raw = await run(
+      secretStore.value
+        .get(REMOTE_VAULT_SECRET_NAME)
+        .pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    if (Option.isNone(raw) || raw.value.byteLength === 0) return {};
+    let key = providedKey;
+    if (!key) {
+      const keyOpt = await run(
+        secretStore.value
+          .get(REMOTE_VAULT_KEY_SECRET_NAME)
+          .pipe(Effect.orElseSucceed(() => Option.none())),
+      );
+      if (Option.isNone(keyOpt) || keyOpt.value.byteLength !== 32) return {};
+      key = keyOpt.value;
+    }
+    try {
+      return openVaultMap(key, raw.value);
+    } catch {
+      return {};
+    }
+  };
+
+  const readVaultSecret = async (account: string): Promise<string | undefined> => {
+    if (Option.isNone(secretStore)) return undefined;
+    await persistenceChain;
+    const entries = await readVaultMapUnlocked();
+    const value = entries[account]?.trim();
+    return value && value.length > 0 ? value : undefined;
+  };
+
+  const mutateVaultMap = (mutator: (entries: Record<string, string>) => boolean): Promise<void> =>
+    serializePersistence(async () => {
+      if (Option.isNone(secretStore)) {
+        throw new Error("Server secret store unavailable.");
+      }
+      const key = await run(secretStore.value.getOrCreateRandom(REMOTE_VAULT_KEY_SECRET_NAME, 32));
+      const entries = await readVaultMapUnlocked(key);
+      if (!mutator(entries)) return;
+      if (Object.keys(entries).length === 0) {
+        await run(secretStore.value.remove(REMOTE_VAULT_SECRET_NAME));
+        return;
+      }
+      await run(secretStore.value.set(REMOTE_VAULT_SECRET_NAME, sealVaultMap(key, entries)));
+    });
+
+  const writeVaultSecret = (account: string, value: string | null): Promise<void> =>
+    mutateVaultMap((entries) => {
+      const trimmed = value?.trim();
+      if (!trimmed) {
+        if (!(account in entries)) return false;
+        delete entries[account];
+        return true;
+      }
+      if (entries[account] === trimmed) return false;
+      entries[account] = trimmed;
+      return true;
+    });
+
+  // Runtime gateway secrets (device sessions, route tokens, signing keys, APNs device tokens)
+  // live in the AES-256-GCM local vault so OS credential quota limits never break persistence.
+  const readRuntimeSecret = async (account: string): Promise<string | undefined> => {
+    if (Option.isSome(secretStore)) {
+      const fromVault = await readVaultSecret(account);
+      if (fromVault !== undefined) return fromVault;
+    }
+    return readKeyringToken(account);
+  };
+
+  const writeRuntimeSecret = async (account: string, value: string | null): Promise<void> => {
+    if (Option.isSome(secretStore)) {
+      await writeVaultSecret(account, value);
+      if (value === null || value.trim().length === 0) {
+        await writeKeyringToken(account, null).catch(() => undefined);
+      }
+      return;
+    }
+    await writeKeyringToken(account, value);
+  };
+
+  // Operator credentials (relay host token, APNs .p8) prefer OS keyring and fall back to the
+  // encrypted local vault if the OS credential store is unavailable or full.
+  const readOperatorSecret = async (account: string): Promise<string | undefined> => {
+    if (Option.isSome(secretStore)) {
+      const fromVault = await readVaultSecret(account);
+      if (fromVault !== undefined) return fromVault;
+    }
+    return readKeyringToken(account);
+  };
+
+  const writeOperatorSecret = async (account: string, value: string | null): Promise<void> => {
+    const trimmed = value?.trim() ?? null;
+    if (!trimmed) {
+      await writeKeyringToken(account, null).catch(() => undefined);
+      if (Option.isSome(secretStore)) {
+        await writeVaultSecret(account, null);
+      }
+      return;
+    }
+    try {
+      await writeKeyringToken(account, trimmed);
+      if (Option.isSome(secretStore)) {
+        await writeVaultSecret(account, null).catch(() => undefined);
+      }
+    } catch (error) {
+      if (Option.isNone(secretStore)) {
+        throw error;
+      }
+      await writeKeyringToken(account, null).catch(() => undefined);
+      await writeVaultSecret(account, trimmed);
+      await run(
+        Effect.logWarning(
+          "OS credential store unavailable; stored remote operator credential in encrypted local vault.",
+        ),
+      ).catch(() => undefined);
+    }
+  };
+
   const resolveHostInfo = async () => {
     if (Option.isSome(serverEnvironment)) {
       const descriptor = await run(serverEnvironment.value.getDescriptor);
@@ -317,13 +525,13 @@ const routes = Effect.gen(function* () {
     if (allowMigration && legacyPlaintextToken) {
       if (storedUrl) {
         try {
-          await writeKeyringToken(
+          await writeOperatorSecret(
             relayKeyringAccount(host.environmentId, storedUrl),
             legacyPlaintextToken,
           );
           await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null);
         } catch {
-          // Leave migration retryable if keyring is locked; do not silently destroy user credential.
+          // Leave migration retryable if storage is locked; do not silently destroy user credential.
         }
       } else {
         await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null).catch(() => undefined);
@@ -332,7 +540,7 @@ const routes = Effect.gen(function* () {
 
     if (storedUrl) {
       const account = relayKeyringAccount(host.environmentId, storedUrl);
-      const storedToken = await readKeyringToken(account);
+      const storedToken = await readOperatorSecret(account);
       // Only reuse the process environment token if it was configured for this exact same normalized origin.
       const boundEnvToken = envUrl && envUrl === storedUrl ? envToken : undefined;
       return {
@@ -433,7 +641,7 @@ const routes = Effect.gen(function* () {
     }
   };
 
-  const readApnsDevicesMeta = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
+  const readApnsDevicesMetaUnlocked = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
     const raw = await readSecretString(APNS_DEVICES_META_SECRET_NAME);
     if (!raw) return {};
     try {
@@ -444,11 +652,25 @@ const routes = Effect.gen(function* () {
     }
   };
 
-  const writeApnsDevicesMeta = async (map: Record<string, StoredApnsDeviceMeta>) => {
-    await writeSecretString(APNS_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+  const readApnsDevicesMeta = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
+    await persistenceChain;
+    return readApnsDevicesMetaUnlocked();
   };
 
-  const readDevicesMeta = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
+  const updateApnsDevicesMeta = (
+    mutator: (map: Record<string, StoredApnsDeviceMeta>) => boolean,
+  ): Promise<void> =>
+    serializePersistence(async () => {
+      const map = await readApnsDevicesMetaUnlocked();
+      if (!mutator(map)) return;
+      if (Object.keys(map).length === 0) {
+        await writeSecretString(APNS_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+        return;
+      }
+      await writeSecretString(APNS_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+    });
+
+  const readDevicesMetaUnlocked = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
     const raw = await readSecretString(REMOTE_DEVICES_META_SECRET_NAME);
     if (!raw) return {};
     try {
@@ -472,17 +694,27 @@ const routes = Effect.gen(function* () {
     }
   };
 
-  const writeDevicesMeta = async (map: Record<string, StoredRemoteDeviceMeta>) => {
-    if (Object.keys(map).length === 0) {
-      await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
-      return;
-    }
-    await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+  const readDevicesMeta = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
+    await persistenceChain;
+    return readDevicesMetaUnlocked();
   };
+
+  const updateDevicesMeta = (
+    mutator: (map: Record<string, StoredRemoteDeviceMeta>) => boolean,
+  ): Promise<void> =>
+    serializePersistence(async () => {
+      const map = await readDevicesMetaUnlocked();
+      if (!mutator(map)) return;
+      if (Object.keys(map).length === 0) {
+        await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+        return;
+      }
+      await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+    });
 
   const loadOrCreateHostSigningKeys = async (environmentId: string) => {
     const account = hostSigningKeyKeyringAccount(environmentId);
-    const stored = await readKeyringToken(account);
+    const stored = await readRuntimeSecret(account);
     if (stored) {
       try {
         const parsed = JSON.parse(stored) as Partial<SerializedModuleSigningKeys>;
@@ -506,7 +738,16 @@ const routes = Effect.gen(function* () {
     }
     const generated = await moduleSigningKeys(true);
     const serialized = await exportModuleSigningKeys(generated);
-    await writeKeyringToken(account, JSON.stringify(serialized)).catch(() => undefined);
+    try {
+      await writeRuntimeSecret(account, JSON.stringify(serialized));
+    } catch (error) {
+      await audit("remote.persistence.failed").catch(() => undefined);
+      await run(
+        Effect.logError("Failed to persist remote host signing keys.", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      ).catch(() => undefined);
+    }
     return await importModuleSigningKeys(serialized, { extractable: false });
   };
 
@@ -520,13 +761,22 @@ const routes = Effect.gen(function* () {
       if (activeRelay?.url === relayUrl && ROUTE_TOKEN_PATTERN.test(routeToken)) {
         return routeToken;
       }
-      const persisted = await readKeyringToken(account);
+      const persisted = await readRuntimeSecret(account);
       if (persisted && ROUTE_TOKEN_PATTERN.test(persisted)) {
         return persisted;
       }
     }
     const generated = NodeCrypto.randomBytes(32).toString("base64url");
-    await writeKeyringToken(account, generated).catch(() => undefined);
+    try {
+      await writeRuntimeSecret(account, generated);
+    } catch (error) {
+      await audit("remote.persistence.failed").catch(() => undefined);
+      await run(
+        Effect.logError("Failed to persist remote relay route token.", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      ).catch(() => undefined);
+    }
     return generated;
   };
 
@@ -534,47 +784,76 @@ const routes = Effect.gen(function* () {
     environmentId: string,
   ): GatewaySessionPersistenceAdapter => ({
     saveDevice: async (record) => {
-      await writeKeyringToken(
-        deviceSessionKeyringAccount(environmentId, record.session.deviceId),
-        JSON.stringify(record.session),
-      );
-      const devicesMeta = await readDevicesMeta();
-      devicesMeta[record.session.deviceId] = {
-        access: record.access,
-        lastSeen: record.lastSeen,
-      };
-      await writeDevicesMeta(devicesMeta);
+      try {
+        await writeRuntimeSecret(
+          deviceSessionKeyringAccount(environmentId, record.session.deviceId),
+          JSON.stringify(record.session),
+        );
+        await updateDevicesMeta((devicesMeta) => {
+          devicesMeta[record.session.deviceId] = {
+            access: record.access,
+            lastSeen: record.lastSeen,
+          };
+          return true;
+        });
+      } catch (error) {
+        await run(
+          Effect.logError("Failed to persist paired remote device session.", {
+            deviceId: record.session.deviceId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        ).catch(() => undefined);
+        throw error;
+      }
     },
     updateDeviceMetadata: async ({ deviceId, access, lastSeen }) => {
-      const devicesMeta = await readDevicesMeta();
-      if (!(deviceId in devicesMeta)) return;
-      devicesMeta[deviceId] = { access, lastSeen };
-      await writeDevicesMeta(devicesMeta);
+      await updateDevicesMeta((devicesMeta) => {
+        if (!(deviceId in devicesMeta)) return false;
+        devicesMeta[deviceId] = { access, lastSeen };
+        return true;
+      });
     },
     deleteDevice: async (deviceId) => {
-      await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
+      await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
         () => undefined,
       );
-      const devicesMeta = await readDevicesMeta();
-      if (deviceId in devicesMeta) {
+      await updateDevicesMeta((devicesMeta) => {
+        if (!(deviceId in devicesMeta)) return false;
         delete devicesMeta[deviceId];
-        await writeDevicesMeta(devicesMeta);
-      }
+        return true;
+      });
     },
     clearAllDevices: async () => {
       const devicesMeta = await readDevicesMeta();
+      if (Option.isSome(secretStore)) {
+        await mutateVaultMap((entries) => {
+          let changed = false;
+          for (const key of Object.keys(entries)) {
+            if (key.startsWith("device-session:")) {
+              delete entries[key];
+              changed = true;
+            }
+          }
+          return changed;
+        }).catch(() => undefined);
+      }
       for (const deviceId of Object.keys(devicesMeta)) {
         await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
           () => undefined,
         );
       }
-      await writeDevicesMeta({});
+      await updateDevicesMeta((currentMeta) => {
+        const keys = Object.keys(currentMeta);
+        if (keys.length === 0) return false;
+        for (const key of keys) delete currentMeta[key];
+        return true;
+      });
     },
     loadDevices: async () => {
       const [devicesMeta, apnsMeta] = await Promise.all([readDevicesMeta(), readApnsDevicesMeta()]);
       const records: PersistedRemoteDeviceRecord[] = [];
       for (const [deviceId, meta] of Object.entries(devicesMeta)) {
-        const rawSession = await readKeyringToken(
+        const rawSession = await readRuntimeSecret(
           deviceSessionKeyringAccount(environmentId, deviceId),
         );
         if (!rawSession) continue;
@@ -608,7 +887,7 @@ const routes = Effect.gen(function* () {
         if (deviceApnsMeta) {
           pushTokenStatus = deviceApnsMeta.status;
           if (deviceApnsMeta.status === "registered") {
-            const apnsToken = await readKeyringToken(
+            const apnsToken = await readRuntimeSecret(
               apnsDeviceKeyringAccount(environmentId, deviceId),
             );
             if (apnsToken) {
@@ -640,6 +919,19 @@ const routes = Effect.gen(function* () {
   const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
     const [devicesMeta, apnsMeta] = await Promise.all([readDevicesMeta(), readApnsDevicesMeta()]);
     const allDeviceIds = new Set([...Object.keys(devicesMeta), ...Object.keys(apnsMeta)]);
+    if (Option.isSome(secretStore)) {
+      // Wipe only runtime session/key/token entries while preserving operator credentials (host-token, apns-p8).
+      await mutateVaultMap((entries) => {
+        let changed = false;
+        for (const key of Object.keys(entries)) {
+          if (RUNTIME_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+            delete entries[key];
+            changed = true;
+          }
+        }
+        return changed;
+      }).catch(() => undefined);
+    }
     for (const deviceId of allDeviceIds) {
       await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
         () => undefined,
@@ -648,8 +940,14 @@ const routes = Effect.gen(function* () {
         () => undefined,
       );
     }
-    await writeDevicesMeta({});
-    await writeSecretString(APNS_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+    await updateDevicesMeta((currentMeta) => {
+      for (const key of Object.keys(currentMeta)) delete currentMeta[key];
+      return true;
+    });
+    await updateApnsDevicesMeta((currentMeta) => {
+      for (const key of Object.keys(currentMeta)) delete currentMeta[key];
+      return true;
+    });
     await writeKeyringToken(hostSigningKeyKeyringAccount(environmentId), null).catch(
       () => undefined,
     );
@@ -709,7 +1007,7 @@ const routes = Effect.gen(function* () {
     const fingerprint = (await current?.hostKeyFingerprint()) ?? null;
     const apnsMeta = await readApnsConfigMeta();
     const apnsHasPrivateKey = Boolean(
-      await readKeyringToken(apnsProviderKeyringAccount(environmentId)),
+      await readOperatorSecret(apnsProviderKeyringAccount(environmentId)),
     );
     const apnsDevices = await readApnsDevicesMeta();
     const apnsDeviceList = Object.values(apnsDevices);
@@ -1332,7 +1630,7 @@ const routes = Effect.gen(function* () {
       getConfig: async () => {
         const meta = await readApnsConfigMeta();
         if (!meta.enabled || !meta.teamId || !meta.keyId || !meta.bundleId) return null;
-        const privateKeyPem = await readKeyringToken(
+        const privateKeyPem = await readOperatorSecret(
           apnsProviderKeyringAccount(host.environmentId),
         );
         if (!privateKeyPem) return null;
@@ -1372,38 +1670,40 @@ const routes = Effect.gen(function* () {
       },
       apns: {
         registerDevice: async (registration: ApnsDeviceRegistration) => {
-          await writeKeyringToken(
+          await writeRuntimeSecret(
             apnsDeviceKeyringAccount(host.environmentId, registration.deviceId),
             registration.apnsToken,
           );
-          const devicesMeta = await readApnsDevicesMeta();
-          devicesMeta[registration.deviceId] = {
-            apnsEnv: registration.apnsEnv,
-            bundleId: registration.bundleId,
-            registeredAt: registration.registeredAt,
-            status: "registered",
-          };
-          await writeApnsDevicesMeta(devicesMeta);
+          await updateApnsDevicesMeta((devicesMeta) => {
+            devicesMeta[registration.deviceId] = {
+              apnsEnv: registration.apnsEnv,
+              bundleId: registration.bundleId,
+              registeredAt: registration.registeredAt,
+              status: "registered",
+            };
+            return true;
+          });
         },
         revokeDevice: async (deviceId: string) => {
-          await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
-          const devicesMeta = await readApnsDevicesMeta();
-          if (deviceId in devicesMeta) {
+          await writeRuntimeSecret(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
+          await updateApnsDevicesMeta((devicesMeta) => {
+            if (!(deviceId in devicesMeta)) return false;
             delete devicesMeta[deviceId];
-            await writeApnsDevicesMeta(devicesMeta);
-          }
+            return true;
+          });
         },
         markTokenInvalid: async (deviceId: string) => {
-          await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
-          const devicesMeta = await readApnsDevicesMeta();
-          const existing = devicesMeta[deviceId];
-          devicesMeta[deviceId] = {
-            apnsEnv: existing?.apnsEnv ?? "production",
-            bundleId: existing?.bundleId ?? "eat.didyou.cobyte",
-            registeredAt: existing?.registeredAt ?? 0,
-            status: "push_token_invalid",
-          };
-          await writeApnsDevicesMeta(devicesMeta);
+          await writeRuntimeSecret(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
+          await updateApnsDevicesMeta((devicesMeta) => {
+            const existing = devicesMeta[deviceId];
+            devicesMeta[deviceId] = {
+              apnsEnv: existing?.apnsEnv ?? "production",
+              bundleId: existing?.bundleId ?? "eat.didyou.cobyte",
+              registeredAt: existing?.registeredAt ?? 0,
+              status: "push_token_invalid",
+            };
+            return true;
+          });
         },
         defaultBundleId: "eat.didyou.cobyte",
         client: directApnsClient,
@@ -1468,7 +1768,13 @@ const routes = Effect.gen(function* () {
       isAutoResume: true,
       onLocalReady: () => resolveLocalReady(),
     })
-      .catch(() => undefined)
+      .catch((error: unknown) =>
+        run(
+          Effect.logError("Failed to auto-resume remote gateway on startup.", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        ).catch(() => undefined),
+      )
       .finally(() => resolveLocalReady());
   }
 
@@ -1548,9 +1854,9 @@ const routes = Effect.gen(function* () {
       }));
       const keyringAccount = apnsProviderKeyringAccount(host.environmentId);
       if (clearPrivateKey) {
-        await writeKeyringToken(keyringAccount, null);
+        await writeOperatorSecret(keyringAccount, null);
       } else if (rawPem !== null) {
-        await writeKeyringToken(keyringAccount, rawPem);
+        await writeOperatorSecret(keyringAccount, rawPem);
       }
       apnsClient?.invalidateJwtCache();
 
@@ -1595,7 +1901,7 @@ const routes = Effect.gen(function* () {
         const envToken = process.env.COBYTE_RELAY_HOST_TOKEN?.trim() || undefined;
         const account = relayKeyringAccount(previousConfig.environmentId, nextUrl);
         const existingForNextOrigin =
-          (await readKeyringToken(account)) ?? (envUrl === nextUrl ? envToken : undefined);
+          (await readOperatorSecret(account)) ?? (envUrl === nextUrl ? envToken : undefined);
         if (!existingForNextOrigin) {
           throw new Error("A host token is required when switching to a different relay URL.");
         }
@@ -1614,7 +1920,7 @@ const routes = Effect.gen(function* () {
               ? envToken
               : undefined
             : (suppliedToken ??
-              (targetAccount ? await readKeyringToken(targetAccount) : undefined) ??
+              (targetAccount ? await readOperatorSecret(targetAccount) : undefined) ??
               (envUrl === nextUrl ? envToken : undefined));
 
       if (current && nextUrl !== null && !effectiveToken) {
@@ -1637,14 +1943,14 @@ const routes = Effect.gen(function* () {
         }
       }
 
-      // Commit token to OS keyring first, then persist normalized relay origin metadata.
+      // Commit token to secure operator storage first, then persist normalized relay origin metadata.
       if (nextUrl === null) {
         if (previousUrl) {
-          await writeKeyringToken(
+          await writeOperatorSecret(
             relayKeyringAccount(previousConfig.environmentId, previousUrl),
             null,
           );
-          await writeKeyringToken(
+          await writeRuntimeSecret(
             relayRouteTokenKeyringAccount(previousConfig.environmentId, previousUrl),
             null,
           ).catch(() => undefined);
@@ -1658,9 +1964,9 @@ const routes = Effect.gen(function* () {
         }
       } else {
         if (clearHostToken && targetAccount) {
-          await writeKeyringToken(targetAccount, null);
+          await writeOperatorSecret(targetAccount, null);
         } else if (suppliedToken !== null && targetAccount) {
-          await writeKeyringToken(targetAccount, suppliedToken);
+          await writeOperatorSecret(targetAccount, suppliedToken);
         }
         await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null).catch(() => undefined);
         await writeSecretString(RELAY_URL_SECRET_NAME, nextUrl);
@@ -1741,7 +2047,16 @@ const routes = Effect.gen(function* () {
         signingKey: invite.signingKey,
         expiresAt: String(invite.expiresAt),
       });
-      if (routeToken) fragment.set("routeToken", routeToken);
+      const inviteRouteToken =
+        routeToken ||
+        (relayConfig.url && host?.environmentId
+          ? await readRuntimeSecret(
+              relayRouteTokenKeyringAccount(host.environmentId, relayConfig.url),
+            )
+          : undefined);
+      if (inviteRouteToken && ROUTE_TOKEN_PATTERN.test(inviteRouteToken)) {
+        fragment.set("routeToken", inviteRouteToken);
+      }
       if (host?.label) fragment.set("hostLabel", host.label);
       if (host?.environmentId) fragment.set("environmentId", host.environmentId);
       const relay = relayConfig.url;

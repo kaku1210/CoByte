@@ -756,3 +756,209 @@ it.effect(
       yield* Scope.close(third.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
+
+function withSimulatedKeyringFailure(): () => void {
+  const previous = process.env.COBYTE_TEST_FAIL_KEYRING;
+  process.env.COBYTE_TEST_FAIL_KEYRING = "1";
+  return () => {
+    if (previous === undefined) {
+      delete process.env.COBYTE_TEST_FAIL_KEYRING;
+    } else {
+      process.env.COBYTE_TEST_FAIL_KEYRING = previous;
+    }
+  };
+}
+
+it.effect(
+  "persists sessions, APNs tokens, signing keys, and operator credentials in the AES-256-GCM local vault when the OS keyring fails",
+  () =>
+    Effect.gen(function* () {
+      const restoreKeyring = withSimulatedKeyringFailure();
+      yield* Effect.addFinalizer(() => Effect.sync(restoreKeyring));
+
+      const sharedServices = Layer.mergeAll(auth, runtime).pipe(
+        Layer.provideMerge(config),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const sharedCtx = yield* Layer.build(sharedServices);
+      const secretStore = Context.get(sharedCtx, SecretStore.ServerSecretStore);
+      const sessions = Context.get(sharedCtx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+      const sharedLayer = Layer.succeedContext(sharedCtx);
+      const bootInstance = () =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(
+            Layer.provideMerge(plane),
+            Layer.provideMerge(sharedLayer),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+          );
+          const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
+          const address = Context.get(ctx, HttpServer.HttpServer).address;
+          if (!("port" in address)) throw new Error("Expected loopback TCP listener");
+          return {
+            scope,
+            origin: "http://127.0.0.1:" + address.port,
+          };
+        });
+
+      const deviceToken = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+      const relayHostToken = "fallback-vault-relay-host-token-0123456789abcdef";
+      const { privateKey } = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+
+      // 1. Even with OS keyring writes throwing, pairing, APNs, and operator config succeed via encrypted vault.
+      const first = yield* bootInstance();
+      const firstClient = httpClient(first.origin, owner.token);
+      const { pair, firstFingerprint } = yield* Effect.promise(async () => {
+        expect(
+          (
+            await firstClient.admin(
+              {
+                action: "configure-relay",
+                relayUrl: "ws://127.0.0.1:1",
+                hostToken: relayHostToken,
+              },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        // Clear unreachable loopback relay URL before enable while verifying relay token write succeeded,
+        // then configure APNs + enable + pair + register APNs token under keyring failure.
+        expect(
+          (
+            await firstClient.admin(
+              {
+                action: "configure-apns",
+                enabled: true,
+                teamId: "TEAM999999",
+                keyId: "KEY9999999",
+                bundleId: "eat.didyou.cobyte",
+                environment: "production",
+                privateKeyPem,
+              },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        expect(
+          (await firstClient.admin({ action: "configure-relay", relayUrl: null }, owner.token))
+            .status,
+        ).toBe(200);
+        expect((await firstClient.admin({ action: "enable" }, owner.token)).status).toBe(200);
+        expect(
+          (await firstClient.admin({ action: "configure-lan-direct", enabled: true }, owner.token))
+            .status,
+        ).toBe(200);
+        const paired = await firstClient.pairDevice("full");
+        expect(
+          await paired.send("push.register", {
+            apnsToken: deviceToken,
+            apnsEnv: "production",
+            bundleId: "eat.didyou.cobyte",
+          }),
+        ).toEqual({ ok: true, status: "registered", apnsEnv: "production" });
+        const status1 = (await (
+          await firstClient.admin({ action: "status" }, owner.token)
+        ).json()) as {
+          lanDirect: { fingerprint: string | null };
+          apns: { hasPrivateKey: boolean; registeredDeviceCount: number };
+        };
+        expect(status1.apns.hasPrivateKey).toBe(true);
+        expect(status1.apns.registeredDeviceCount).toBe(1);
+        expect(status1.lanDirect.fingerprint).toMatch(/^sha256:/u);
+        return { pair: paired, firstFingerprint: status1.lanDirect.fingerprint };
+      });
+      yield* Scope.close(first.scope, Exit.void);
+
+      // Verify encrypted vault ciphertext on disk starts with CBRV1 and contains zero plaintext secret substrings.
+      const vaultBytes = yield* secretStore.get("remote-gateway-vault");
+      expect(Option.isSome(vaultBytes)).toBe(true);
+      if (Option.isSome(vaultBytes)) {
+        const header = new TextDecoder().decode(vaultBytes.value.subarray(0, 5));
+        expect(header).toBe("CBRV1");
+        const rawLatin1 = Buffer.from(vaultBytes.value).toString("latin1");
+        expect(rawLatin1).not.toContain(deviceToken);
+        expect(rawLatin1).not.toContain(relayHostToken);
+        expect(rawLatin1).not.toContain("BEGIN PRIVATE KEY");
+        expect(rawLatin1).not.toContain("writeKeyJwk");
+        expect(rawLatin1).not.toContain("readKeyJwk");
+        expect(rawLatin1).not.toContain("privateKeyJwk");
+        expect(rawLatin1).not.toContain('"kty"');
+      }
+
+      // 2. Restart with keyring still throwing: paired session, fingerprint, and APNs survive seamlessly.
+      const second = yield* bootInstance();
+      const secondClient = httpClient(second.origin, owner.token);
+      yield* Effect.promise(async () => {
+        const infoWire = await sealRequest(pair.session, "host.info", {});
+        const infoRes = await secondClient.exchange(infoWire);
+        expect(infoRes.status).toBe(200);
+        expect(await openReply(pair.session, infoWire, await infoRes.json())).toMatchObject({
+          access: "full",
+        });
+
+        const status2 = (await (
+          await secondClient.admin({ action: "status" }, owner.token)
+        ).json()) as {
+          enabled: boolean;
+          lanDirect: { fingerprint: string | null };
+          apns: { hasPrivateKey: boolean; registeredDeviceCount: number };
+          devices: Array<{ deviceId: string; access: string; pushTokenStatus: string }>;
+        };
+        expect(status2.enabled).toBe(true);
+        expect(status2.lanDirect.fingerprint).toBe(firstFingerprint);
+        expect(status2.apns).toMatchObject({
+          hasPrivateKey: true,
+          registeredDeviceCount: 1,
+        });
+        expect(status2.devices).toEqual([
+          expect.objectContaining({
+            deviceId: pair.session.deviceId,
+            access: "full",
+            pushTokenStatus: "registered",
+          }),
+        ]);
+
+        // Re-save relay credentials while paused after explicit pause to verify pause preserves operator credentials.
+        expect(
+          await (await secondClient.admin({ action: "pause" }, owner.token)).json(),
+        ).toMatchObject({
+          enabled: false,
+          devices: [],
+          apns: { hasPrivateKey: true, registeredDeviceCount: 0 },
+        });
+      });
+      yield* Scope.close(second.scope, Exit.void);
+
+      // 3. Re-enable after explicit pause: old session is revoked (401), fingerprint rotated, operator APNs .p8 preserved.
+      const third = yield* bootInstance();
+      const thirdClient = httpClient(third.origin, owner.token);
+      yield* Effect.promise(async () => {
+        const enabledAfterPause = (await (
+          await thirdClient.admin({ action: "enable" }, owner.token)
+        ).json()) as {
+          enabled: boolean;
+          lanDirect: { fingerprint: string | null };
+          apns: { hasPrivateKey: boolean; registeredDeviceCount: number };
+        };
+        expect(enabledAfterPause.enabled).toBe(true);
+        expect(enabledAfterPause.apns).toMatchObject({
+          hasPrivateKey: true,
+          registeredDeviceCount: 0,
+        });
+        expect(enabledAfterPause.lanDirect.fingerprint).not.toBe(firstFingerprint);
+        expect((await thirdClient.exchange(await sealRequest(pair.session, "hb", {}))).status).toBe(
+          401,
+        );
+      });
+      yield* Scope.close(third.scope, Exit.void);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);

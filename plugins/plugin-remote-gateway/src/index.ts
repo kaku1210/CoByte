@@ -736,7 +736,10 @@ export class RemoteGateway {
               pushTokenStatus: device.pushTokenStatus,
             });
           } catch {
-            // Keep pairing functional in memory even if OS credential store persistence is unavailable.
+            // Keep pairing functional in memory while surfacing persistence failure in audit logs.
+            await this.options
+              .audit("remote.persistence.failed", wire.deviceId)
+              .catch(() => undefined);
           }
         }
       }
