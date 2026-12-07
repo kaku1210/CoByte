@@ -185,6 +185,108 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
   );
 });
 
+it.effect("accepts text-only and combined HTTP quota windows and rejects empty ones", () => {
+  let payload: unknown = {
+    version: 1,
+    accounts: [
+      {
+        id: "relay-balance",
+        label: "Balance Channel",
+        providerInstanceId: "work-claude",
+        modelIds: ["model-a"],
+        windows: [
+          {
+            id: "balance",
+            kind: "other",
+            label: "Balance",
+            displayValue: "$482.10",
+            tone: "ok",
+            detail: "Updated 1m ago",
+          },
+          {
+            id: "daily",
+            kind: "other",
+            label: "Daily",
+            usedPercent: 18,
+            displayValue: "$41.00 left",
+            resetsAt: "2026-12-08T00:00:00Z",
+          },
+        ],
+      },
+      {
+        id: "relay-unlimited",
+        label: "Unlimited Channel",
+        providerInstanceId: "work-claude",
+        modelIds: ["model-b"],
+        windows: [
+          {
+            id: "status",
+            kind: "other",
+            label: "Quota",
+            displayValue: "Unlimited",
+            tone: "ok",
+          },
+        ],
+      },
+    ],
+  };
+  const client = HttpClient.make((request) =>
+    Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify(payload)))),
+  );
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.refresh;
+    const [snapshot] = yield* sources.current;
+    expect(snapshot?.error).toBeUndefined();
+    expect(snapshot?.quotaAccounts).toHaveLength(2);
+    expect(snapshot?.quotaAccounts?.[0]?.windows[0]).toMatchObject({
+      id: "balance",
+      displayValue: "$482.10",
+      tone: "ok",
+      detail: "Updated 1m ago",
+    });
+    expect(snapshot?.quotaAccounts?.[0]?.windows[0]?.usedPercent).toBeUndefined();
+
+    payload = {
+      version: 1,
+      accounts: [
+        {
+          id: "invalid",
+          label: "Empty Window",
+          windows: [{ id: "empty", kind: "other", label: "Broken" }],
+        },
+      ],
+    };
+    yield* sources.refresh;
+    const [failed] = yield* sources.current;
+    expect(failed?.error).toBe("Could not read the HTTP quota source.");
+    expect(failed?.quotaAccounts).toBeUndefined();
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [UsageLimitSourceId.make("quota")]: {
+            kind: "http",
+            url: "https://quota.test/v1/quota",
+            managementKey: "test-token",
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
 it.effect("reads a management key from its secret provider", () => {
   const authorizations: Array<string | undefined> = [];
   const keySource = (reference: string) => ({

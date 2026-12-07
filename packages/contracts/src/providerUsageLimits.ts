@@ -107,19 +107,37 @@ export const UsageLimitSourceAccount = Schema.Struct({
 });
 export type UsageLimitSourceAccount = typeof UsageLimitSourceAccount.Type;
 
+export const HttpQuotaWindow = Schema.Struct({
+  id: ServerProviderUsageWindow.fields.id,
+  kind: ServerProviderUsageWindow.fields.kind,
+  label: ServerProviderUsageWindow.fields.label,
+  /** When present, this row applies only when the thread's active model matches. */
+  modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** Optional usage percentage (0..100). Omit for text-only balance or unlimited rows. */
+  usedPercent: Schema.optional(ServerProviderUsageWindow.fields.usedPercent),
+  /** Optional formatted right-hand value (e.g. "$482.10", "$44 left", "Unlimited"). */
+  displayValue: Schema.optional(TrimmedNonEmptyString),
+  /** Optional visual tone overriding default percentage thresholds. */
+  tone: Schema.optional(Schema.Literals(["ok", "warning", "error"])),
+  /** Optional detail line displayed in the hover tooltip. */
+  detail: Schema.optional(TrimmedNonEmptyString),
+  resetsAt: ServerProviderUsageWindow.fields.resetsAt,
+}).check(
+  Schema.makeFilter((window) =>
+    window.usedPercent !== undefined || window.displayValue !== undefined
+      ? true
+      : "HTTP quota window requires usedPercent or displayValue.",
+  ),
+);
+export type HttpQuotaWindow = typeof HttpQuotaWindow.Type;
+
 export const HttpQuotaAccount = Schema.Struct({
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   providerInstanceId: Schema.optional(ProviderInstanceId),
-  windows: Schema.Array(
-    Schema.Struct({
-      id: ServerProviderUsageWindow.fields.id,
-      kind: ServerProviderUsageWindow.fields.kind,
-      label: ServerProviderUsageWindow.fields.label,
-      usedPercent: ServerProviderUsageWindow.fields.usedPercent,
-      resetsAt: ServerProviderUsageWindow.fields.resetsAt,
-    }),
-  ),
+  /** When present, this account applies only when the thread's active model matches. */
+  modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  windows: Schema.Array(HttpQuotaWindow),
 });
 
 export const HttpQuotaResponse = Schema.Struct({

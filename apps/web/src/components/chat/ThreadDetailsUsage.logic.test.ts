@@ -175,4 +175,71 @@ describe("resolveThreadHttpQuotas", () => {
     ).toEqual(["Work plan"]);
     expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
   });
+
+  it("filters quota accounts and windows by the active model when modelIds are declared", () => {
+    const source: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("relay"),
+      kind: "http",
+      label: "Relay",
+      checkedAt,
+      accounts: [],
+      quotaAccounts: [
+        {
+          id: "paid-channel",
+          label: "Paid Channel",
+          providerInstanceId: instanceId,
+          modelIds: ["model-paid"],
+          windows: [
+            { id: "balance", kind: "other", label: "Balance", displayValue: "$120.00" },
+            {
+              id: "daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 25,
+              displayValue: "$37.50",
+            },
+          ],
+        },
+        {
+          id: "unlimited-channel",
+          label: "Unlimited Channel",
+          providerInstanceId: instanceId,
+          modelIds: ["model-unlimited"],
+          windows: [{ id: "quota", kind: "other", label: "Quota", displayValue: "Unlimited" }],
+        },
+        {
+          id: "shared-channel",
+          label: "Shared",
+          providerInstanceId: instanceId,
+          windows: [
+            { id: "global", kind: "other", label: "Global", displayValue: "OK" },
+            {
+              id: "scoped-window",
+              kind: "other",
+              label: "Scoped",
+              modelIds: ["model-paid"],
+              displayValue: "$5.00",
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(
+      resolveThreadHttpQuotas(instanceId, [source], "model-paid").map((q) => q.window.id),
+    ).toEqual(["balance", "daily", "global", "scoped-window"]);
+    expect(
+      resolveThreadHttpQuotas(instanceId, [source], "model-paid[1m]").map((q) => q.window.id),
+    ).toEqual(["balance", "daily", "global", "scoped-window"]);
+    expect(
+      resolveThreadHttpQuotas(instanceId, [source], "model-unlimited").map((q) => q.window.id),
+    ).toEqual(["quota", "global"]);
+    expect(resolveThreadHttpQuotas(instanceId, [source], null).map((q) => q.window.id)).toEqual([
+      "balance",
+      "daily",
+      "quota",
+      "global",
+      "scoped-window",
+    ]);
+  });
 });

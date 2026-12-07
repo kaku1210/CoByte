@@ -1,4 +1,5 @@
 import type {
+  HttpQuotaWindow,
   ProviderInstanceId,
   ServerProvider,
   ServerProviderUsageLimits,
@@ -65,7 +66,7 @@ export function ThreadDetailsUsage({
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
-  const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
+  const quotas = resolveThreadHttpQuotas(providerInstanceId, sources, model);
   if (!resolved && quotas.length === 0) return null;
 
   return (
@@ -82,7 +83,7 @@ export function ThreadDetailsUsage({
               <InstanceRows limits={resolved.limits} now={now} />
             )}
         {quotas.map(({ key, accountLabel, window }) => (
-          <LimitRow key={key} window={window} now={now} accountLabel={accountLabel} />
+          <HttpQuotaRow key={key} window={window} now={now} accountLabel={accountLabel} />
         ))}
       </div>
     </ThreadDetailsSection>
@@ -191,14 +192,84 @@ export function ThreadDetailsContext(props: ContextWindowDetailsProps) {
   );
 }
 
-function LimitRow({
+function httpQuotaTone(tone: HttpQuotaWindow["tone"], left: number | null): UsageTone {
+  if (tone === "error" || tone === "warning") return tone;
+  if (tone === "ok") return null;
+  return left !== null ? limitTone(left) : null;
+}
+
+function HttpQuotaRow({
   window,
   now,
   accountLabel,
 }: {
-  readonly window: ServerProviderUsageWindow;
+  readonly window: HttpQuotaWindow;
   readonly now: number;
   readonly accountLabel?: string;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const percentWindow: ServerProviderUsageWindow | null =
+    window.usedPercent !== undefined
+      ? {
+          id: window.id,
+          kind: window.kind,
+          label: window.label,
+          usedPercent: window.usedPercent,
+          ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+        }
+      : null;
+  const left = percentWindow ? remainingPercent(percentWindow) : null;
+  const pace = percentWindow ? paceOf(percentWindow, now) : null;
+  const timeLeft = percentWindow ? paceRemainingPercent(percentWindow, now) : null;
+  const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+  const value = window.displayValue ?? (left !== null ? `${left}%` : "");
+  const ariaValue = window.displayValue ?? (left !== null ? gt("{left}% left", { left }) : "");
+  return (
+    <UsageRow
+      label={window.label}
+      fill={left}
+      tone={httpQuotaTone(window.tone, left)}
+      tick={timeLeft}
+      value={value}
+      ariaValue={ariaValue}
+      tooltip={
+        <>
+          <span className="text-foreground">
+            {window.displayValue
+              ? gt("{label}: {value}", { label: window.label, value: window.displayValue })
+              : left !== null
+                ? gt("{label}: {left}% left", { label: window.label, left })
+                : window.label}
+          </span>
+          {window.detail ? <span className="text-muted-foreground">{window.detail}</span> : null}
+          {accountLabel ? <span className="text-muted-foreground">{accountLabel}</span> : null}
+          {pace && timeLeft !== null ? (
+            <span className="text-muted-foreground">
+              {m(PACE_LABEL[pace])} · {gt("{timeLeft}% of the window left", { timeLeft })}
+            </span>
+          ) : null}
+          {window.resetsAt && resetsAt > now ? (
+            <span className="text-muted-foreground">
+              {gt("Resets in {duration} · {time}", {
+                duration: formatDuration(resetsAt - now, m),
+                time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m),
+              })}
+            </span>
+          ) : null}
+        </>
+      }
+    />
+  );
+}
+
+function LimitRow({
+  window,
+  now,
+}: {
+  readonly window: ServerProviderUsageWindow;
+  readonly now: number;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -220,7 +291,6 @@ function LimitRow({
           <span className="text-foreground">
             {gt("{label}: {left}% left", { label: window.label, left })}
           </span>
-          {accountLabel ? <span className="text-muted-foreground">{accountLabel}</span> : null}
           {pace && timeLeft !== null ? (
             <span className="text-muted-foreground">
               {m(PACE_LABEL[pace])} · {gt("{timeLeft}% of the window left", { timeLeft })}

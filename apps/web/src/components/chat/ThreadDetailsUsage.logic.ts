@@ -46,20 +46,37 @@ export function resolveThreadDetailsLimits(
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
 }
 
+function matchesHttpQuotaModel(
+  modelIds: ReadonlyArray<string> | undefined,
+  model: string | null,
+): boolean {
+  if (!modelIds || modelIds.length === 0 || !model) return true;
+  const normalized = model.replace(/\[1m\]$/i, "");
+  return modelIds.includes(model) || modelIds.includes(normalized);
+}
+
 export function resolveThreadHttpQuotas(
   providerInstanceId: ProviderInstanceId | null,
   sources: UsageLimitSourceSnapshots,
+  model: string | null = null,
 ) {
   if (providerInstanceId === null) return [];
   return sources.flatMap((source) =>
     source.kind === "http"
       ? (source.quotaAccounts ?? []).flatMap((account) =>
-          account.providerInstanceId === providerInstanceId
-            ? account.windows.map((window) => ({
-                key: JSON.stringify([source.id, account.id, window.id]),
-                accountLabel: account.label,
-                window,
-              }))
+          account.providerInstanceId === providerInstanceId &&
+          matchesHttpQuotaModel(account.modelIds, model)
+            ? account.windows.flatMap((window) =>
+                matchesHttpQuotaModel(window.modelIds, model)
+                  ? [
+                      {
+                        key: JSON.stringify([source.id, account.id, window.id]),
+                        accountLabel: account.label,
+                        window,
+                      },
+                    ]
+                  : [],
+              )
             : [],
         )
       : [],
