@@ -11,14 +11,27 @@ public protocol KeychainStorage: Sendable {
 
 /// Default Apple `Security` framework Keychain backend (`kSecClassGenericPassword`).
 public struct SecurityKeychainStorage: KeychainStorage {
-    public init() {}
+    public let accessGroup: String?
 
-    public func save(data: Data, service: String, account: String, accessible: String) throws {
-        let query: [String: Any] = [
+    public init(accessGroup: String? = nil) {
+        let trimmed = accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accessGroup = (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    private func baseQuery(service: String, account: String) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+        return query
+    }
+
+    public func save(data: Data, service: String, account: String, accessible: String) throws {
+        let query = baseQuery(service: service, account: account)
         var attributes = query
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = accessible as CFString
@@ -42,13 +55,9 @@ public struct SecurityKeychainStorage: KeychainStorage {
     }
 
     public func load(service: String, account: String) throws -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = baseQuery(service: service, account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -65,11 +74,7 @@ public struct SecurityKeychainStorage: KeychainStorage {
     }
 
     public func delete(service: String, account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+        let query = baseQuery(service: service, account: account)
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw SessionKeychainError.unhandledStatus(status)
@@ -112,6 +117,9 @@ public struct RelayConnectionMetadata: Codable, Equatable, Sendable {
 public struct SessionKeychain: Sendable {
     public static let defaultService = "com.cobyte.ios.remote-session"
     public static let defaultAccessibility: String = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+    /// Required so the Notification Service Extension can decrypt APNs `c.d` while the iPhone is locked.
+    public static let lockScreenAccessibility: String =
+        kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
 
     private static let currentSessionPointerAccount = "session.current"
     private static let currentConnectionMetadataAccount = "session.current.connection"
@@ -138,6 +146,18 @@ public struct SessionKeychain: Sendable {
         self.service = service
         self.accessibility = accessibility
         self.storage = storage
+    }
+
+    public init(
+        service: String = SessionKeychain.defaultService,
+        accessibility: String = SessionKeychain.lockScreenAccessibility,
+        accessGroup: String?
+    ) {
+        self.init(
+            service: service,
+            accessibility: accessibility,
+            storage: SecurityKeychainStorage(accessGroup: accessGroup)
+        )
     }
 
     /// Builds a stable Keychain account key scoped to device and optional invite identifier.
