@@ -106,10 +106,28 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
     public let running: Bool?
     public let updatedAtMs: UInt64?
     public let preview: String?
+    public let parentThreadId: String?
+    public let rootThreadId: String?
+    public let relationshipToParent: String?
+    public let sideChat: Bool?
+    public let workflowStep: Bool?
+    public let archived: Bool?
+    public let isChild: Bool?
     public let runtimeMode: String?
     public let interactionMode: String?
     public let model: RelayModelSummary?
     public let coordinator: RelayCoordinatorSummary?
+
+    /// True for subagents, subtasks, sidechats, and workflow steps that belong under their parent thread rather than the top-level list.
+    public var isChildThread: Bool {
+        if isChild == true || sideChat == true || workflowStep == true {
+            return true
+        }
+        if relationshipToParent == "subagent" || relationshipToParent == "subtask" {
+            return true
+        }
+        return id.hasPrefix("thread:delegated-task:")
+    }
 
     public init(
         id: String,
@@ -118,6 +136,13 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
         running: Bool? = nil,
         updatedAtMs: UInt64? = nil,
         preview: String? = nil,
+        parentThreadId: String? = nil,
+        rootThreadId: String? = nil,
+        relationshipToParent: String? = nil,
+        sideChat: Bool? = nil,
+        workflowStep: Bool? = nil,
+        archived: Bool? = nil,
+        isChild: Bool? = nil,
         runtimeMode: String? = nil,
         interactionMode: String? = nil,
         model: RelayModelSummary? = nil,
@@ -129,6 +154,13 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
         self.running = running
         self.updatedAtMs = updatedAtMs
         self.preview = preview
+        self.parentThreadId = parentThreadId
+        self.rootThreadId = rootThreadId
+        self.relationshipToParent = relationshipToParent
+        self.sideChat = sideChat
+        self.workflowStep = workflowStep
+        self.archived = archived
+        self.isChild = isChild
         self.runtimeMode = runtimeMode
         self.interactionMode = interactionMode
         self.model = model

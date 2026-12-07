@@ -1238,4 +1238,66 @@ final class RelayClientConnectorTests: XCTestCase {
             ]
         )
     }
+
+    func testShellDecodesChildSubagentAndSidechatLineageFields() throws {
+        let json = #"""
+        {
+          "seq": 42,
+          "threads": [
+            {
+              "id": "thread-root",
+              "projectId": "proj-1",
+              "title": "Main Conversation",
+              "updatedAtMs": 3000
+            },
+            {
+              "id": "thread-fork",
+              "projectId": "proj-1",
+              "title": "Plain Fork",
+              "parentThreadId": "thread-root",
+              "relationshipToParent": "fork",
+              "updatedAtMs": 2900
+            },
+            {
+              "id": "thread-sidechat",
+              "projectId": "proj-1",
+              "title": "Quick Sidechat",
+              "parentThreadId": "thread-root",
+              "rootThreadId": "thread-root",
+              "relationshipToParent": "fork",
+              "sideChat": true,
+              "isChild": true,
+              "updatedAtMs": 2800
+            },
+            {
+              "id": "thread-subagent",
+              "projectId": "proj-1",
+              "title": "Research Subagent",
+              "parentThreadId": "thread-root",
+              "rootThreadId": "thread-root",
+              "relationshipToParent": "subagent",
+              "isChild": true,
+              "updatedAtMs": 2700
+            },
+            {
+              "id": "thread:delegated-task:legacy-fallback",
+              "projectId": "proj-1",
+              "title": "Legacy Delegated Subagent",
+              "updatedAtMs": 2600
+            }
+          ]
+        }
+        """#
+        let decoded = try JSONDecoder().decode(RelayShellSnapshotReply.self, from: Data(json.utf8))
+        let threads = try XCTUnwrap(decoded.threads)
+        XCTAssertEqual(threads.count, 5)
+        XCTAssertFalse(threads[0].isChildThread)
+        XCTAssertFalse(threads[1].isChildThread)
+        XCTAssertTrue(threads[2].isChildThread)
+        XCTAssertEqual(threads[2].sideChat, true)
+        XCTAssertEqual(threads[2].parentThreadId, "thread-root")
+        XCTAssertTrue(threads[3].isChildThread)
+        XCTAssertEqual(threads[3].relationshipToParent, "subagent")
+        XCTAssertTrue(threads[4].isChildThread)
+    }
 }

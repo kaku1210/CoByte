@@ -102,13 +102,19 @@ public struct MessageStreamView: View {
     public let initialCoordinator: RelayCoordinatorSummary?
     public let availableModels: [RelayAvailableModel]
     public let deviceAccess: String?
+    public let childThreads: [ThreadSummary]
+    public let isChildThread: Bool
     public let connector: RelayClientConnector?
     public let onSendMessage: (String) -> Void
     public let onRespondApproval: ((ApprovalPrompt, Bool) -> Void)?
+    public let onSelectChildThread: ((ThreadSummary) -> Void)?
+    public let onThreadsUpdated: (([ThreadSummary]) -> Void)?
 
     @State private var draftText = ""
     @State private var syncedMessages: [StreamMessage] = []
     @State private var syncedApprovals: [ApprovalPrompt] = []
+    @State private var syncedChildThreads: [ThreadSummary] = []
+    @State private var hasLoadedChildThreads = false
     @State private var currentRuntimeMode: String
     @State private var currentModel: RelayModelSummary?
     @State private var currentCoordinator: RelayCoordinatorSummary?
@@ -119,6 +125,8 @@ public struct MessageStreamView: View {
     @State private var isSending = false
     @State private var isUpdatingControl = false
     @State private var isModelPickerPresented = false
+    @State private var isSubagentsSheetPresented = false
+    @State private var isRefreshingSubagents = false
     @State private var draftSelectedModelId = ""
     @State private var draftReasoningEffort = ""
     @State private var resolvingApprovalIds: Set<String> = []
@@ -134,9 +142,13 @@ public struct MessageStreamView: View {
         initialCoordinator: RelayCoordinatorSummary? = nil,
         availableModels: [RelayAvailableModel] = [],
         deviceAccess: String? = nil,
+        childThreads: [ThreadSummary] = [],
+        isChildThread: Bool = false,
         connector: RelayClientConnector? = nil,
         onSendMessage: @escaping (String) -> Void = { _ in },
         onRespondApproval: ((ApprovalPrompt, Bool) -> Void)? = nil,
+        onSelectChildThread: ((ThreadSummary) -> Void)? = nil,
+        onThreadsUpdated: (([ThreadSummary]) -> Void)? = nil,
         onUnpair: (() -> Void)? = nil
     ) {
         self.threadId = threadId
@@ -148,9 +160,13 @@ public struct MessageStreamView: View {
         self.initialCoordinator = initialCoordinator
         self.availableModels = availableModels
         self.deviceAccess = deviceAccess
+        self.childThreads = childThreads
+        self.isChildThread = isChildThread
         self.connector = connector
         self.onSendMessage = onSendMessage
         self.onRespondApproval = onRespondApproval
+        self.onSelectChildThread = onSelectChildThread
+        self.onThreadsUpdated = onThreadsUpdated
         _ = onUnpair
 
         _currentRuntimeMode = State(initialValue: initialRuntimeMode ?? "approval-required")
@@ -166,6 +182,18 @@ public struct MessageStreamView: View {
 
     private var displayedApprovals: [ApprovalPrompt] {
         connector != nil ? syncedApprovals : pendingApprovals
+    }
+
+    private var displayedChildThreads: [ThreadSummary] {
+        hasLoadedChildThreads ? syncedChildThreads : childThreads
+    }
+
+    private var hasRunningChildThread: Bool {
+        displayedChildThreads.contains(where: \.isRunning)
+    }
+
+    private var subagentsPillLabel: String {
+        displayedChildThreads.isEmpty ? "Subagents" : "Subagents · \(displayedChildThreads.count)"
     }
 
     private var activeModels: [RelayAvailableModel] {
@@ -283,6 +311,9 @@ public struct MessageStreamView: View {
         .sheet(isPresented: $isModelPickerPresented) {
             modelPickerSheet
         }
+        .sheet(isPresented: $isSubagentsSheetPresented) {
+            subagentsSheet
+        }
         .task(id: streamTaskKey) {
             await observeThreadStream()
         }
@@ -346,6 +377,37 @@ public struct MessageStreamView: View {
                     pillLabel(icon: "person.2.wave.2", text: coordinatorPillLabel)
                 }
                 .disabled(connector == nil || isUpdatingControl)
+
+                // 4. Subagents & Sidechats
+                if onSelectChildThread != nil && (!isChildThread || !displayedChildThreads.isEmpty) {
+                    Button {
+                        isSubagentsSheetPresented = true
+                        Task {
+                            await refreshChildThreads()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if hasRunningChildThread {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 6, height: 6)
+                            }
+                            Image(systemName: "square.stack.3d.up")
+                                .font(.caption2)
+                            Text(subagentsPillLabel)
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(Color.secondary.opacity(0.14))
+                        )
+                        .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if isUpdatingControl {
                     ProgressView()
@@ -489,6 +551,104 @@ public struct MessageStreamView: View {
             draftReasoningEffort = selected?.defaultReasoning ?? selected?.reasoningOptions?.first?.id ?? ""
         }
         isModelPickerPresented = true
+    }
+
+    @ViewBuilder
+    private var subagentsSheet: some View {
+        NavigationStack {
+            List {
+                if isRefreshingSubagents && displayedChildThreads.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading subagents...")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                } else if displayedChildThreads.isEmpty {
+                    Text("No subagents or sidechats in this conversation yet.")
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
+                } else {
+                    ForEach(displayedChildThreads) { child in
+                        Button {
+                            isSubagentsSheetPresented = false
+                            onSelectChildThread?(child)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    if child.isRunning {
+                                        Circle()
+                                            .fill(Color.green)
+                                            .frame(width: 8, height: 8)
+                                    }
+                                    Text(child.title)
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if child.updatedAtMs > 0 {
+                                        Text(Self.formatRelativeTime(ms: child.updatedAtMs))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                HStack(spacing: 6) {
+                                    Text(child.childKindLabel)
+                                        .font(.caption2)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule()
+                                                .fill(Color.accentColor.opacity(0.14))
+                                        )
+                                        .foregroundStyle(Color.accentColor)
+                                    if let modelName = child.model?.model, !modelName.isEmpty {
+                                        Text(modelName)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                if !child.preview.isEmpty {
+                                    Text(child.preview)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("Subagents")
+            .refreshable {
+                await refreshChildThreads()
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        isSubagentsSheetPresented = false
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func refreshChildThreads() async {
+        guard let connector, let threadId, !threadId.isEmpty else { return }
+        isRefreshingSubagents = true
+        defer { isRefreshingSubagents = false }
+        if let shell = try? await connector.fetchShellSnapshot(),
+           let rawThreads = shell.threads
+        {
+            let all = rawThreads.map(ThreadSummary.init(from:))
+            syncedChildThreads = ThreadSummary.childThreads(of: threadId, in: all)
+            hasLoadedChildThreads = true
+            onThreadsUpdated?(all)
+        }
     }
 
     @ViewBuilder
@@ -717,10 +877,16 @@ public struct MessageStreamView: View {
                     }
                 }
                 var approvals = (snapshot.cards ?? []).compactMap(ApprovalPrompt.init(from:))
-                if let shell = try? await connector.fetchShellSnapshot(),
-                   let rawHostApprovals = shell.hostApprovals
-                {
-                    approvals.append(contentsOf: rawHostApprovals.compactMap(ApprovalPrompt.init(from:)))
+                if let shell = try? await connector.fetchShellSnapshot() {
+                    if let rawHostApprovals = shell.hostApprovals {
+                        approvals.append(contentsOf: rawHostApprovals.compactMap(ApprovalPrompt.init(from:)))
+                    }
+                    if let rawThreads = shell.threads {
+                        let all = rawThreads.map(ThreadSummary.init(from:))
+                        syncedChildThreads = ThreadSummary.childThreads(of: threadId, in: all)
+                        hasLoadedChildThreads = true
+                        onThreadsUpdated?(all)
+                    }
                 }
                 syncedApprovals = approvals
             }
@@ -814,5 +980,12 @@ public struct MessageStreamView: View {
             byId[message.id] = message
         }
         return order.compactMap { byId[$0] }
+    }
+
+    private static func formatRelativeTime(ms: UInt64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }

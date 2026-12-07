@@ -164,6 +164,15 @@ export interface RelayThreadRow {
   projectId: string;
   title: string;
   running: boolean;
+  updatedAtMs?: number;
+  preview?: string;
+  parentThreadId?: string;
+  rootThreadId?: string;
+  relationshipToParent?: "fork" | "subagent" | "subtask";
+  sideChat?: boolean;
+  workflowStep?: boolean;
+  archived?: boolean;
+  isChild?: boolean;
   model?: RelayModelSummary;
   coordinator?: RelayCoordinatorSummary;
   runtimeMode?: string;

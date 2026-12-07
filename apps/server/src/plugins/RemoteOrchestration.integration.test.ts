@@ -11,6 +11,7 @@ import {
   ProviderDriverKind,
   ProviderSessionId,
   RuntimeRequestId,
+  ThreadId,
   TurnItemId,
 } from "@cobyte/contracts";
 import * as DateTime from "effect/DateTime";
@@ -679,12 +680,57 @@ it.effect(
       expect(created.projectId).toBe("project:remote-sync");
       expect(created.runtimeMode).toBe("full-access");
 
+      // Fork a sidechat and a subtask child to verify sync.shell lineage metadata separates children from top-level threads.
+      const sideChatId = ThreadId.make("thread:remote-sidechat-1");
+      const subtaskId = ThreadId.make("thread:remote-subtask-1");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("pc:fork-sidechat"),
+        sourceThreadId: threadId,
+        targetThreadId: sideChatId,
+        sourcePoint: { type: "latest_stable" },
+        title: "Quick Sidechat",
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("pc:fork-subtask"),
+        sourceThreadId: threadId,
+        targetThreadId: subtaskId,
+        sourcePoint: { type: "latest_stable" },
+        title: "Worker Subtask",
+        subtask: true,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+
       const shell = (yield* Effect.promise(() => fullIos("sync.shell"))) as {
         deviceAccess?: string;
-        threads: Array<{ id: string; updatedAtMs: number }>;
+        threads: Array<{
+          id: string;
+          updatedAtMs: number;
+          parentThreadId?: string;
+          relationshipToParent?: string;
+          sideChat?: boolean;
+          isChild?: boolean;
+        }>;
       };
       expect(shell.deviceAccess).toBe("full");
-      expect(shell.threads.length).toBeGreaterThanOrEqual(2);
+      expect(shell.threads.length).toBeGreaterThanOrEqual(4);
       expect(shell.threads[0]!.updatedAtMs).toBeGreaterThanOrEqual(shell.threads[1]!.updatedAtMs);
+      expect(shell.threads.find((t) => t.id === threadId)?.isChild).toBeUndefined();
+      expect(shell.threads.find((t) => t.id === created.threadId)?.isChild).toBeUndefined();
+      expect(shell.threads.find((t) => t.id === sideChatId)).toMatchObject({
+        parentThreadId: threadId,
+        sideChat: true,
+        isChild: true,
+      });
+      expect(shell.threads.find((t) => t.id === subtaskId)).toMatchObject({
+        parentThreadId: threadId,
+        relationshipToParent: "subtask",
+        isChild: true,
+      });
     }).pipe(Effect.provide(layer)),
 );

@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+  isListedThreadLineage,
   isRuntimeModeAbove,
   MessageId,
   ProjectId,
@@ -308,6 +309,7 @@ function shellRow(
 ) {
   const rawPreview = t.latestVisibleMessage?.text?.trim().replace(/\s+/gu, " ") ?? "";
   const preview = rawPreview.length > 120 ? `${rawPreview.slice(0, 120)}...` : rawPreview;
+  const listed = isListedThreadLineage(t.lineage);
   return {
     id: t.id,
     projectId: t.projectId,
@@ -315,6 +317,15 @@ function shellRow(
     running: t.activeRunId !== null,
     updatedAtMs: DateTime.toEpochMillis(t.updatedAt),
     ...(preview ? { preview } : {}),
+    ...(t.lineage.parentThreadId ? { parentThreadId: t.lineage.parentThreadId } : {}),
+    ...(t.lineage.rootThreadId !== t.id ? { rootThreadId: t.lineage.rootThreadId } : {}),
+    ...(t.lineage.relationshipToParent
+      ? { relationshipToParent: t.lineage.relationshipToParent }
+      : {}),
+    ...(t.lineage.sideChat === true ? { sideChat: true } : {}),
+    ...(t.lineage.workflowStep === true ? { workflowStep: true } : {}),
+    ...(t.archivedAt !== null ? { archived: true } : {}),
+    ...(!listed ? { isChild: true } : {}),
     model: summarizeModel(t.modelSelection, providers, settings),
     coordinator: summarizeCoordinator(t, providers, settings),
     runtimeMode: t.runtimeMode,
@@ -590,7 +601,13 @@ export function makeRemoteOrchestration(
         const sortedThreads = [...snapshot.threads].toSorted(
           (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
         );
-        const latestRegisteredThread = sortedThreads.find((t) => validProjectIds.has(t.projectId));
+        const latestRegisteredThread =
+          sortedThreads.find(
+            (t) =>
+              t.archivedAt === null &&
+              isListedThreadLineage(t.lineage) &&
+              validProjectIds.has(t.projectId),
+          ) ?? sortedThreads.find((t) => validProjectIds.has(t.projectId));
         const fallbackProjectId =
           latestRegisteredThread?.projectId ?? shells[0]?.id ?? sortedThreads[0]?.projectId;
         if (!fallbackProjectId) throw new RemoteError(400, "No project available on the host.");

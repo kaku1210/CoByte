@@ -9,9 +9,39 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
     public let preview: String
     public let isRunning: Bool
     public let updatedAtMs: UInt64
+    public let parentThreadId: String?
+    public let rootThreadId: String?
+    public let relationshipToParent: String?
+    public let sideChat: Bool
+    public let workflowStep: Bool
+    public let archived: Bool
+    public let isChild: Bool
     public let runtimeMode: String?
     public let model: RelayModelSummary?
     public let coordinator: RelayCoordinatorSummary?
+
+    /// True for subagents, subtasks, sidechats, and workflow steps excluded from the top-level conversation list.
+    public var isChildThread: Bool {
+        isChild
+            || sideChat
+            || workflowStep
+            || relationshipToParent == "subagent"
+            || relationshipToParent == "subtask"
+            || id.hasPrefix("thread:delegated-task:")
+    }
+
+    public var childKindLabel: String {
+        if sideChat {
+            return "Sidechat"
+        }
+        if workflowStep {
+            return "Workflow"
+        }
+        if relationshipToParent == "subtask" {
+            return "Subtask"
+        }
+        return "Subagent"
+    }
 
     public init(
         id: String,
@@ -20,6 +50,13 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
         preview: String = "",
         isRunning: Bool = false,
         updatedAtMs: UInt64 = 0,
+        parentThreadId: String? = nil,
+        rootThreadId: String? = nil,
+        relationshipToParent: String? = nil,
+        sideChat: Bool = false,
+        workflowStep: Bool = false,
+        archived: Bool = false,
+        isChild: Bool = false,
         runtimeMode: String? = nil,
         model: RelayModelSummary? = nil,
         coordinator: RelayCoordinatorSummary? = nil
@@ -30,6 +67,13 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
         self.preview = preview
         self.isRunning = isRunning
         self.updatedAtMs = updatedAtMs
+        self.parentThreadId = parentThreadId
+        self.rootThreadId = rootThreadId
+        self.relationshipToParent = relationshipToParent
+        self.sideChat = sideChat
+        self.workflowStep = workflowStep
+        self.archived = archived
+        self.isChild = isChild
         self.runtimeMode = runtimeMode
         self.model = model
         self.coordinator = coordinator
@@ -54,10 +98,36 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
             preview: derivedPreview,
             isRunning: running,
             updatedAtMs: item.updatedAtMs ?? 0,
+            parentThreadId: item.parentThreadId,
+            rootThreadId: item.rootThreadId,
+            relationshipToParent: item.relationshipToParent,
+            sideChat: item.sideChat ?? false,
+            workflowStep: item.workflowStep ?? false,
+            archived: item.archived ?? false,
+            isChild: item.isChildThread,
             runtimeMode: item.runtimeMode,
             model: item.model,
             coordinator: item.coordinator
         )
+    }
+
+    public static func childThreads(of parentId: String, in allThreads: [ThreadSummary]) -> [ThreadSummary] {
+        allThreads
+            .filter { candidate in
+                candidate.id != parentId
+                    && candidate.isChildThread
+                    && !candidate.archived
+                    && (candidate.parentThreadId == parentId || candidate.rootThreadId == parentId)
+            }
+            .sorted { lhs, rhs in
+                if lhs.isRunning != rhs.isRunning {
+                    return lhs.isRunning && !rhs.isRunning
+                }
+                if lhs.updatedAtMs != rhs.updatedAtMs {
+                    return lhs.updatedAtMs > rhs.updatedAtMs
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
     }
 }
 
@@ -69,6 +139,7 @@ public struct ThreadsListView: View {
     public let hostLabel: String?
     public let relayEndpoint: String?
     public let onShellSynced: (([RelayAvailableModel], String?) -> Void)?
+    public let onThreadsUpdated: (([ThreadSummary]) -> Void)?
     public let onUnpair: (() -> Void)?
     public let onSelectThread: (ThreadSummary) -> Void
 
@@ -90,6 +161,7 @@ public struct ThreadsListView: View {
         hostLabel: String? = nil,
         relayEndpoint: String? = nil,
         onShellSynced: (([RelayAvailableModel], String?) -> Void)? = nil,
+        onThreadsUpdated: (([ThreadSummary]) -> Void)? = nil,
         onUnpair: (() -> Void)? = nil,
         onSelectThread: @escaping (ThreadSummary) -> Void = { _ in }
     ) {
@@ -100,13 +172,15 @@ public struct ThreadsListView: View {
         self.hostLabel = hostLabel
         self.relayEndpoint = relayEndpoint
         self.onShellSynced = onShellSynced
+        self.onThreadsUpdated = onThreadsUpdated
         self.onUnpair = onUnpair
         self.onSelectThread = onSelectThread
     }
 
     private var displayedThreads: [ThreadSummary] {
         let base = (connector != nil && hasLoaded) ? syncedThreads : threads
-        return Self.sortNewestFirst(base)
+        let topLevel = base.filter { !$0.isChildThread && !$0.archived }
+        return Self.sortNewestFirst(topLevel)
     }
 
     private var streamTaskKey: String {
@@ -295,6 +369,7 @@ public struct ThreadsListView: View {
                 runtimeMode: reply.runtimeMode
             )
             syncedThreads = Self.mergeThreads(existing: syncedThreads, updates: [created], removedIds: [])
+            onThreadsUpdated?(syncedThreads)
             hasLoaded = true
             onSelectThread(created)
         } catch {
@@ -329,6 +404,7 @@ public struct ThreadsListView: View {
                         updates: updates,
                         removedIds: payload.removedThreadIds ?? []
                     )
+                    onThreadsUpdated?(syncedThreads)
                     hasLoaded = true
                 } else {
                     _ = await refreshThreads()
@@ -372,6 +448,7 @@ public struct ThreadsListView: View {
                 } else {
                     syncedThreads = mapped
                 }
+                onThreadsUpdated?(syncedThreads)
             }
             hasLoaded = true
             errorMessage = nil

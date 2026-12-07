@@ -22,6 +22,7 @@ public struct CoByteRootView: View {
 
     @State private var navigationPath: [CoByteRoute]
     @State private var availableModels: [RelayAvailableModel] = []
+    @State private var allSyncedThreads: [ThreadSummary] = []
     @State private var deviceAccess: String?
 
     public init(
@@ -80,6 +81,9 @@ public struct CoByteRootView: View {
                                 deviceAccess = access
                             }
                         },
+                        onThreadsUpdated: { updated in
+                            allSyncedThreads = updated
+                        },
                         onUnpair: onUnpair,
                         onSelectThread: { thread in
                             navigationPath.append(.messages(thread))
@@ -111,11 +115,15 @@ public struct CoByteRootView: View {
                                 deviceAccess = access
                             }
                         },
+                        onThreadsUpdated: { updated in
+                            allSyncedThreads = updated
+                        },
                         onUnpair: onUnpair
                     ) { thread in
                         navigationPath.append(.messages(thread))
                     }
                 case .messages(let thread):
+                    let sourceThreads = allSyncedThreads.isEmpty ? threads : allSyncedThreads
                     MessageStreamView(
                         threadId: thread.id,
                         threadTitle: thread.title,
@@ -125,9 +133,17 @@ public struct CoByteRootView: View {
                         initialCoordinator: thread.coordinator,
                         availableModels: availableModels,
                         deviceAccess: deviceAccess,
+                        childThreads: ThreadSummary.childThreads(of: thread.id, in: sourceThreads),
+                        isChildThread: thread.isChildThread,
                         connector: connector,
                         onSendMessage: { text in
                             onSendMessage(thread, text)
+                        },
+                        onSelectChildThread: { child in
+                            navigationPath.append(.messages(child))
+                        },
+                        onThreadsUpdated: { updated in
+                            allSyncedThreads = updated
                         }
                     )
                 }
@@ -153,6 +169,7 @@ public struct CoByteRootView: View {
                 }
             } else {
                 availableModels = []
+                allSyncedThreads = []
                 deviceAccess = nil
                 navigationPath = []
             }
