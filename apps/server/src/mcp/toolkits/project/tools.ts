@@ -165,7 +165,7 @@ const ProjectCloneTool = Tool.make("cobyte_project_clone", {
 const ThreadLaunchTool = Tool.make("cobyte_thread_launch", {
   ...shared,
   description:
-    "Create a top-level thread in its workspace. Task in `message` (omit with `attachments` for idle). Omit `projectId`, model, modes to inherit (outside a thread, pass `projectId` or `scratch`). Reuse `clientRequestId` on retry. Mention its `link`.",
+    "Create a top-level thread. Pass `message` to start (omit for idle). Omit `projectId`/model/modes to inherit (pass `projectId` or `scratch` outside a thread). Mention `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

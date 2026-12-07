@@ -1,5 +1,6 @@
 import * as Predicate from "effect/Predicate";
-import { Tool } from "effect/ai";
+import * as Schema from "effect/Schema";
+import { Tool, Toolkit } from "effect/ai";
 
 type Json = unknown;
 type JsonObject = { [key: string]: Json };
@@ -187,57 +188,91 @@ const compact = (schema: Json, optional: boolean): Json => {
 
 const REVIEW_MODE_HINT = "('auto'|'off'|'single_turn'|'deep')";
 
+const MODEL_SELECTION_COMPACT: JsonObject = {
+  type: "object",
+  description: "{model,provider?,instanceId?,options?}",
+};
+
+const PROJECT_SCRIPTS_COMPACT: JsonObject = {
+  type: "array",
+  items: { type: "object" },
+  description:
+    "[{id,name,command,icon,runOnWorktreeCreate,runOnSettle?,stopOnSettle?,async?,previewUrl?,autoOpenPreview?}]",
+};
+
+const COMPACT_ADVERTISED_SCHEMAS: Readonly<Record<string, JsonObject>> = {
+  // The full 46-field flat schema exceeds ACP clients' eager per-tool size cap; runtime still
+  // validates every flat and `payload` field against CoByteCoordinatorRouteFlatParams.
+  cobyte_coordinator_route: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "select_route",
+          "record_review",
+          "dispatch_review",
+          "update_review_policy",
+          "get_review_state",
+        ],
+      },
+      payload: {
+        type: "object",
+        description: "Action fields (also accepted top-level).",
+      },
+    },
+    required: ["action"],
+  },
+};
+
 const COMPACT_ADVERTISED_PROPERTIES: Readonly<
   Record<string, Readonly<Record<string, JsonObject>>>
 > = {
-  // Deeply nested webhook config and peer-forwarding metadata push these tools over ACP clients'
-  // 2 KB per-tool schema cap; full decoding still validates the complete Effect Schema.
+  // Deeply nested config and verbose field metadata push these tools over ACP clients' ~1.3 KB
+  // eager tool budget; runtime decoding still validates the complete Effect Schema.
+  delegate_task: {
+    target: {
+      type: "object",
+      description: "{providerInstanceId?,model?,options?,environmentId?,projectId?}",
+    },
+    role: { type: "string" },
+    isolation: { type: "string", enum: ["shared", "worktree"] },
+    mode: { type: "string", enum: ["async", "wait"] },
+    timeoutMs: { type: "number" },
+    plannedPaths: { type: "array", items: { type: "string" } },
+    runtimeMode: { type: "string" },
+    interactionMode: { type: "string" },
+  },
   schedule_task: {
-    "schedule.signature": {
+    schedule: {
       type: "object",
       description:
-        "HMAC-SHA256 check: {header, encoding:'hex'|'base64', prefix, secret|secretRef}. Omit for URL token only.",
+        "{type:'interval',everyMs(>=60000)} | {type:'fixed_time',timeOfDay,weekdays?(0=Sun..6)} | {type:'once',runAt} | {type:'webhook',signature?,dedupe?,filters?,maxDeliveryAgeMinutes?}",
     },
-    "schedule.dedupe": {
-      type: "object",
-      description: "Webhook {replayKey?, coalesceKey?, coalesceWindowSeconds?(10-3600, def 120)}.",
-    },
-    "schedule.filters": {
-      type: "array",
-      items: { type: "object" },
-      description:
-        "Webhook filters (max 16, all must match; []: clear): [{path, op:'equals'|'notEquals'|'startsWith'|'in'|'exists', value?}].",
-    },
+    enabled: { type: "boolean" },
+    bindToCurrentThread: { type: "boolean", description: "Post here vs new thread (def true)." },
+    freshSession: { type: "boolean", description: "Fresh session per run." },
   },
   cobyte_thread_launch: {
     delegatedFrom: { type: "object" },
     workflowRun: { type: "object" },
-    modelSelection: {
-      type: "object",
-      description: "{model, provider?, instanceId?, options?}",
-    },
+    scratch: { type: "boolean" },
+    modelSelection: MODEL_SELECTION_COMPACT,
     coordinator: {
       type: "object",
+      description: "{enabled?,strategy?,templateId?,planReview?,deliveryReview?}",
+    },
+    workspaceStrategy: {
+      type: "object",
       description:
-        "{enabled?,strategy?,templateId?,tierModelOverrides?,planReview?,deliveryReview?}",
+        "{type:'root'|'worktree'|'existing_worktree',branch?,worktreePath?,baseRef?,startFromOrigin?,repositories?:[{path}]}",
     },
-    "workspaceStrategy.repositories": {
-      type: "array",
-      items: { type: "object" },
-      description: "Tracked Git folders [{path}]. Default: all (or none >8).",
-    },
-    attachments: {
-      type: "array",
-      items: { type: "object" },
-      maxItems: 8,
-      description: "Uploaded [{type:'image'|'file', id, name, mimeType, sizeBytes}].",
-    },
+    message: { type: "string" },
+    attachments: { type: "array", items: { type: "object" } },
+    outputSchema: { type: "object" },
   },
   cobyte_thread_configure: {
-    modelSelection: {
-      type: "object",
-      description: "{model, provider?, instanceId?, options?}",
-    },
+    modelSelection: MODEL_SELECTION_COMPACT,
     coordinator: {
       type: "object",
       description: `{enabled?,strategy?('off'|'auto'|'background_split'),templateId?,tierModelOverrides?,planReview?${REVIEW_MODE_HINT},deliveryReview?${REVIEW_MODE_HINT},reviewScope?('task'|'thread')}`,
@@ -249,14 +284,79 @@ const COMPACT_ADVERTISED_PROPERTIES: Readonly<
       description: `{enabled?,strategy?,templateId?,tierModelOverrides?,planReview?${REVIEW_MODE_HINT},deliveryReview?${REVIEW_MODE_HINT},reviewScope?}`,
     },
   },
-  cobyte_coordinator_route: {
-    oneTimeOverride: {
+  cobyte_project_update: {
+    defaultModelSelection: MODEL_SELECTION_COMPACT,
+    projectIcon: {
       type: "object",
-      description: "{stage:'design'|'delivery', method?:'single_turn'|'deep', artifactScope?}",
+      description: "{kind:'lucide'|'emoji'|'monogram',name?,color?,emoji?,text?}",
     },
-    dependencyVersions: {
+    scripts: PROJECT_SCRIPTS_COMPACT,
+    trackedFolders: {
+      type: "array",
+      items: { type: "object" },
+      description: "[{path,name}] (replaces list).",
+    },
+  },
+  cobyte_project_create: {
+    defaultModelSelection: MODEL_SELECTION_COMPACT,
+    scripts: PROJECT_SCRIPTS_COMPACT,
+    trackedFolders: {
+      type: "array",
+      items: { type: "object" },
+      description: "[{path,name}]",
+    },
+  },
+  preview_open: {
+    url: { type: "string", description: "First page URL (http(s) or bare host). Omit for blank." },
+    open: { type: "boolean", description: "Show preview (def true)." },
+    show: { type: "boolean", description: "Alias for open." },
+    reuseExistingTab: { type: "boolean", description: "Reuse tab (def true; false=new)." },
+    profileId: { type: "string", description: "Profile id/name from preview_status." },
+    target: {
       type: "object",
-      description: "Map of dependency name to observed version string.",
+      description: "{kind:'environment-port',port,protocol?:'http'|'https',path?}",
+    },
+  },
+  preview_navigate: {
+    url: { type: "string", description: "Website URL (http(s) or bare host)." },
+    target: {
+      type: "object",
+      description:
+        "{kind:'url',url} | {kind:'environment-port',port,protocol?:'http'|'https',path?}",
+    },
+  },
+  request_secret: {
+    url: { type: "string", description: "Sign-in/setup page button URL." },
+    delivery: {
+      type: "string",
+      enum: ["secretRef", "file"],
+      description: "secretRef (def) or file.",
+    },
+    fields: {
+      type: "array",
+      items: { type: "object" },
+      description:
+        "Multi-field card [{name,label,placeholder?,secret?}] (1-8, delivery:'file'; returns files).",
+    },
+    timeoutMs: { type: "integer" },
+  },
+  cobyte_worktree_coordinate: {
+    action: {
+      type: "string",
+      enum: ["inspect", "declare_plan", "reserve_paths", "release_paths", "write_file"],
+    },
+  },
+  cobyte_thread_send: {
+    reportKind: {
+      type: "string",
+      enum: ["interim", "final"],
+      description: "Child report: interim (progress) or final (deduped).",
+    },
+    freshContext: { type: "boolean", description: "New session like /clear. Never steers." },
+    outputSchema: {
+      type: "object",
+      description:
+        "JSON Schema for structured `output` (read via `cobyte_thread_wait`). Never steers.",
     },
   },
 };
@@ -291,9 +391,64 @@ const applyCompactOverrides = (
  * Decoding still uses the full schema, so each tag's own required fields still apply.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) => {
+  const schemaOverride = COMPACT_ADVERTISED_SCHEMAS[tool.name];
+  if (schemaOverride !== undefined) {
+    return schemaOverride as ReturnType<typeof Tool.getJsonSchema>;
+  }
   const compacted = compact(Tool.getJsonSchema(tool), false);
   const overrides = COMPACT_ADVERTISED_PROPERTIES[tool.name];
   return (
     overrides === undefined ? compacted : applyCompactOverrides(compacted, overrides)
   ) as ReturnType<typeof Tool.getJsonSchema>;
 };
+
+/** Top-level argument names accepted at runtime, including fields folded into a compact schema. */
+const acceptedToolArgumentNames = (tool: Tool.Any): ReadonlySet<string> => {
+  const accepted = new Set<string>();
+  const addProperties = (schema: Json) => {
+    if (Predicate.isObject(schema) && Predicate.isObject(schema.properties)) {
+      for (const key of Object.keys(schema.properties)) accepted.add(key);
+    }
+  };
+  addProperties(compact(Tool.getJsonSchema(tool), false));
+  addProperties(advertisedJsonSchema(tool));
+  return accepted;
+};
+
+const MAX_NAMED_ARGUMENTS = 5;
+const MAX_ARGUMENT_NAME_CHARS = 64;
+
+const cutArgumentName = (text: string) => {
+  if (text.length <= MAX_ARGUMENT_NAME_CHARS) return text;
+  const last = text.charCodeAt(MAX_ARGUMENT_NAME_CHARS - 1);
+  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? MAX_ARGUMENT_NAME_CHARS - 1 : MAX_ARGUMENT_NAME_CHARS)}…`;
+};
+
+/**
+ * Decodes toolkit inputs against the full Effect Schema while permitting every top-level key
+ * declared in the raw schema, even when `COMPACT_ADVERTISED_SCHEMAS` advertises a smaller shape.
+ */
+export const decodeToolkitWithAcceptedArguments = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.Toolkit<Tools>,
+): Toolkit.Toolkit<Tools> =>
+  Toolkit.make(
+    ...Object.values(toolkit.tools).map((tool) => {
+      const accepted = acceptedToolArgumentNames(tool);
+      const acceptedText = [...accepted].join(", ") || "none";
+      const guard = Schema.Record(Schema.String, Schema.Unknown).check(
+        Schema.makeFilter((input) => {
+          const unknown = Object.keys(input).filter((key) => !accepted.has(key));
+          if (unknown.length === 0) return undefined;
+          const named = unknown
+            .slice(0, MAX_NAMED_ARGUMENTS)
+            .map((key) => JSON.stringify(cutArgumentName(key)));
+          const more =
+            unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
+          return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+        }),
+      );
+      return tool.setParameters(
+        guard.pipe(Schema.decodeTo(Schema.toCodecJson(tool.parametersSchema))),
+      );
+    }),
+  ) as unknown as Toolkit.Toolkit<Tools>;

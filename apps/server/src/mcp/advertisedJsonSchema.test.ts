@@ -3,11 +3,20 @@ import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import { CoByteControlToolkit } from "./toolkits/cobyteControl/tools.ts";
+import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
+import { HtmlToolkit } from "./toolkits/html/tools.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import { PreviewToolkit } from "./toolkits/preview/tools.ts";
+import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
-import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
   const Every = Schema.Struct({ ms: Schema.Int });
@@ -105,26 +114,53 @@ it("merges multi-value disjoint tagged unions and redundant primitive/range unio
   });
 });
 
-it("keeps schedule_task, cobyte_thread_launch, cobyte_thread_configure, cobyte_settings_control, and delegate_task under 2 KB without anyOf", () => {
-  const tools = [
+const ALL_ADVERTISED_TOOLS: ReadonlyArray<Tool.Any> = [
+  ...Object.values(PreviewToolkit.tools),
+  ...Object.values(OrchestratorToolkit.tools),
+  ...Object.values(ThreadToolkit.tools),
+  ...Object.values(AttachmentToolkit.tools),
+  ...Object.values(ProjectToolkit.tools),
+  ...Object.values(EnvironmentToolkit.tools),
+  ...Object.values(ThemeToolkit.tools),
+  ...Object.values(PreviewControlsToolkit.tools),
+  ...Object.values(WorktreeToolkit.tools),
+  ...Object.values(PullRequestsToolkit.tools),
+  ...Object.values(IssuesToolkit.tools),
+  ...Object.values(HtmlToolkit.tools),
+  ...Object.values(MessageToolkit.tools),
+  ...Object.values(CoByteControlToolkit.tools),
+];
+
+const serializeAdvertisedTool = (tool: Tool.Any) =>
+  JSON.stringify({
+    name: tool.name,
+    description: Tool.getDescription(tool),
+    parameters: advertisedJsonSchema(tool),
+  });
+
+it("keeps every layerTools and CoByteControlToolkit tool <= 1200 B and core routing tools <= 850 B", () => {
+  expect(ALL_ADVERTISED_TOOLS.length).toBeGreaterThanOrEqual(100);
+  const oversized: Array<string> = [];
+  for (const tool of ALL_ADVERTISED_TOOLS) {
+    const serialized = serializeAdvertisedTool(tool);
+    const bytes = Buffer.byteLength(serialized, "utf8");
+    const limit =
+      tool.name === "delegate_task" || tool.name === "cobyte_coordinator_route" ? 850 : 1_200;
+    if (bytes > limit) {
+      oversized.push(`${tool.name} (${bytes} B > ${limit} B)`);
+    }
+  }
+  expect(oversized).toEqual([]);
+
+  for (const tool of [
     OrchestratorToolkit.tools.schedule_task,
     ProjectToolkit.tools.cobyte_thread_launch,
     ThreadToolkit.tools.cobyte_thread_configure,
     CoByteControlToolkit.tools.cobyte_settings_control,
+    CoByteControlToolkit.tools.cobyte_coordinator_route,
     OrchestratorToolkit.tools.delegate_task,
-  ];
-  for (const tool of tools) {
-    const schema = advertisedJsonSchema(tool);
-    const serialized = JSON.stringify({
-      name: tool.name,
-      description: tool.description,
-      parameters: schema,
-    });
-    expect(
-      Buffer.byteLength(serialized, "utf8"),
-      `${tool.name} (${serialized.length}B)`,
-    ).toBeLessThan(2048);
-    expect(serialized, tool.name).not.toContain('"anyOf"');
+  ]) {
+    expect(serializeAdvertisedTool(tool), tool.name).not.toContain('"anyOf"');
   }
 });
 

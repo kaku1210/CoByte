@@ -196,7 +196,15 @@ describe("Antigravity Auto", () => {
       });
       for (const cobyteCall of [
         request("Run mcp_cobyte_cobyte_thread_list?"),
+        request("Run mcp_cobyte_cobyte_coordinator_route?"),
+        request("Run mcp_cobyte_cobyte_subtask_escalate?"),
+        request("Run mcp_cobyte_cobyte_worktree_coordinate?"),
+        request("Run mcp_cobyte_cobyte_plugin_action?"),
         request("MCP Tool delegate_task", { ServerName: "cobyte", ToolName: "delegate_task" }),
+        request("MCP Tool cobyte_coordinator_route", {
+          ServerName: "cobyte",
+          ToolName: "cobyte_coordinator_route",
+        }),
       ]) {
         expect(antigravityPermissionDisposition(policy, cobyteCall)).toBe("allow");
         expect(

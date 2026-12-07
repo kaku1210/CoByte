@@ -59,6 +59,7 @@ import * as ExternalLauncher from "../process/externalLauncher.ts"; // cobyte-se
 import * as TerminalManager from "../terminal/Manager.ts"; // cobyte-seam-import:mcp-dynamic-bridge
 import { CoByteControlToolkit } from "./toolkits/cobyteControl/tools.ts"; // cobyte-seam-import:mcp-dynamic-bridge
 import * as CoByteControlHandlers from "./toolkits/cobyteControl/handlers.ts"; // cobyte-seam-import:mcp-dynamic-bridge
+import { decodeToolkitWithAcceptedArguments } from "./advertisedJsonSchema.ts"; // cobyte-seam-import:mcp-dynamic-bridge
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@cobyte/shared/htmlRender";
 import { compactCoByteMcpToolOutput } from "@cobyte/shared/toolOutput";
@@ -1337,7 +1338,7 @@ const layerToolExposure = Layer.effect(
           withToolSpans(
             withAdvertisedSchemas(
               CoByteControlToolkit,
-              McpServer.registerToolkit(decodeAsAdvertised(CoByteControlToolkit)),
+              McpServer.registerToolkit(decodeToolkitWithAcceptedArguments(CoByteControlToolkit)),
             ),
           ),
         ).pipe(Effect.provide(controlPlaneLayer));

@@ -29,6 +29,7 @@ import { createModelSelection } from "@cobyte/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { appendCoordinatorRouteDecision } from "../../../orchestration-v2/coordinatorRouting.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -50,7 +51,7 @@ import { TextGeneratorRequestError } from "../../../textGeneration/textGenerator
 import * as TextGenerators from "../../../textGeneration/TextGenerators.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, type Caller } from "../../threadAccess.ts";
-import { CoByteControlToolkit } from "./tools.ts";
+import { CoByteCoordinatorRouteFlatParams, CoByteControlToolkit } from "./tools.ts";
 
 function toConfigDiagnostic(d: PluginControlPlane.ConfigDiagnostic) {
   return {
@@ -192,6 +193,45 @@ const READ_ONLY_ACTOR: PluginControlPlane.ControlPlaneActor = {
   reason: "read-only-query",
   actorId: "mcp:read-only",
 };
+
+const COORDINATOR_ROUTE_FLAT_KEYS: ReadonlySet<string> = new Set(
+  Object.keys(CoByteCoordinatorRouteFlatParams.fields),
+);
+const decodeCoordinatorRouteFlatParams = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(CoByteCoordinatorRouteFlatParams),
+);
+
+const resolveCoordinatorRouteParams = Effect.fn("cobyteControl.resolveCoordinatorRouteParams")(
+  function* (
+    rawParams: typeof CoByteCoordinatorRouteFlatParams.Type & {
+      readonly payload?: Readonly<Record<string, unknown>>;
+    },
+  ) {
+    const { payload, ...topLevel } = rawParams;
+    if (payload === undefined) {
+      return topLevel;
+    }
+    const unknownKeys = Object.keys(payload).filter((key) => !COORDINATOR_ROUTE_FLAT_KEYS.has(key));
+    if (unknownKeys.length > 0) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Unknown cobyte_coordinator_route payload argument(s): ${unknownKeys.join(", ")}.`,
+      });
+    }
+    const definedTopLevel = Object.fromEntries(
+      Object.entries(topLevel).filter(([, value]) => value !== undefined),
+    );
+    return yield* decodeCoordinatorRouteFlatParams({ ...payload, ...definedTopLevel }).pipe(
+      Effect.mapError(
+        (error) =>
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Invalid cobyte_coordinator_route payload: ${String(error)}`,
+          }),
+      ),
+    );
+  },
+);
 
 export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
   cobyte_config_read: McpToolAccess.reads(() =>
@@ -518,8 +558,9 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
       ),
     ),
   ),
-  cobyte_coordinator_route: McpToolAccess.writes((params) =>
+  cobyte_coordinator_route: McpToolAccess.writes((rawParams) =>
     Effect.gen(function* () {
+      const params = yield* resolveCoordinatorRouteParams(rawParams);
       const caller = yield* readCaller();
       yield* assertLiveCaller(caller);
       if (caller.scope.thread === undefined || caller.caller === undefined) {

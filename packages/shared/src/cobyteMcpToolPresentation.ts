@@ -491,6 +491,62 @@ const COBYTE_MCP_TOOLS: Readonly<Record<string, CoByteMcpToolDefinition>> = {
     ["Clear", "Clearing", "Cleared", "the task list"],
     "task-list-update",
   ),
+  cobyte_subtask_escalate: tool(
+    ["Escalate", "Escalating", "Escalated", "a subtask"],
+    "thread-send",
+  ),
+  cobyte_worktree_coordinate: tool(
+    ["Coordinate", "Coordinating", "Coordinated", "shared worktree edits"],
+    "worktree-status",
+  ),
+  cobyte_thread_move_to_no_project: tool(
+    ["Move", "Moving", "Moved", "thread out of project"],
+    "thread-update",
+  ),
+  cobyte_thread_move_to_project: tool(
+    ["Move", "Moving", "Moved", "thread to a project"],
+    "thread-update",
+  ),
+  cobyte_config_read: tool(
+    ["Read", "Reading", "Read", "CoByte plugin configuration"],
+    "environment-read",
+  ),
+  cobyte_plugin_set_enabled: tool(
+    ["Toggle", "Toggling", "Toggled", "a CoByte plugin"],
+    "environment-update",
+  ),
+  cobyte_plugin_config_patch: tool(
+    ["Update", "Updating", "Updated", "CoByte plugin configuration"],
+    "environment-update",
+  ),
+  cobyte_plugins_reload: tool(
+    ["Reload", "Reloading", "Reloaded", "CoByte plugins"],
+    "environment-update",
+  ),
+  cobyte_capabilities_catalog: tool(
+    ["List", "Listing", "Listed", "CoByte control capabilities"],
+    "capabilities",
+  ),
+  cobyte_settings_control: tool(
+    ["Manage", "Managing", "Managed", "CoByte settings"],
+    "environment-update",
+  ),
+  cobyte_plugin_action: tool(
+    ["Run", "Running", "Ran", "a CoByte plugin action"],
+    "environment-update",
+  ),
+  cobyte_ui_control: tool(
+    ["Control", "Controlling", "Controlled", "the CoByte UI"],
+    "environment-update",
+  ),
+  cobyte_system_control: tool(
+    ["Control", "Controlling", "Controlled", "CoByte host system"],
+    "environment-update",
+  ),
+  cobyte_coordinator_route: tool(
+    ["Route", "Routing", "Routed", "coordinator execution"],
+    "thread-configure",
+  ),
 };
 
 export const COBYTE_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(COBYTE_MCP_TOOLS));

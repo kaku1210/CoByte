@@ -16,10 +16,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import { McpSchema, McpServer } from "effect/ai";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as HostControlService from "../../../plugins/HostControlService.ts";
 import * as PluginControlPlane from "../../../plugins/PluginControlPlane.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -241,5 +243,82 @@ it.effect(
       });
       expect(manualResult).toMatchObject({ code: "capability_denied" });
       expect(dispatched).toHaveLength(1);
+    }),
+);
+
+it.effect(
+  "cobyte_coordinator_route accepts both flat arguments and compact payload through McpHttpServer decoding",
+  () =>
+    Effect.gen(function* () {
+      const dispatched: Array<unknown> = [];
+      const baseLayer = makeLayer(dispatched);
+      const serverLayer = McpHttpServer.layerToolSearch.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(baseLayer),
+      );
+
+      const client = McpSchema.McpServerClient.of({
+        clientId: 1,
+        protocolVersion: "2025-06-18",
+        clientCapabilities: {},
+        clientInfo: { name: "cobyte-route-test", version: "0.1.0" },
+        initializePayload: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "cobyte-route-test", version: "0.1.0" },
+        },
+        getClient: Effect.die("unused"),
+      });
+
+      const callViaMcp = (args: Record<string, unknown>) =>
+        Effect.gen(function* () {
+          const mcp = yield* McpServer.McpServer;
+          return yield* mcp
+            .callTool({ name: "cobyte_coordinator_route", arguments: args })
+            .pipe(Effect.provideService(McpSchema.McpServerClient, client));
+        });
+
+      const sharedReviewFields = {
+        reviewPhase: "delivery",
+        reviewMethod: "deep",
+        artifactVersion: "sha256:branch-v1",
+        currentArtifactFingerprint: "sha256:branch-v1",
+        reviewStatus: "passed",
+        reviewRunId: REVIEW_SUBAGENT_ID,
+        providerInstanceId: REVIEWER_INSTANCE_ID,
+        model: "claude-opus-4-6",
+      };
+
+      yield* Effect.gen(function* () {
+        const flatRes = yield* callViaMcp({
+          action: "record_review",
+          ...sharedReviewFields,
+          summary: "Flat arguments passed.",
+        });
+        expect(flatRes.isError).toBeFalsy();
+        expect((flatRes.structuredContent as { readonly applied?: boolean }).applied).toBe(true);
+
+        const payloadRes = yield* callViaMcp({
+          action: "record_review",
+          payload: {
+            ...sharedReviewFields,
+            summary: "Payload arguments passed.",
+          },
+        });
+        expect(payloadRes.isError).toBeFalsy();
+        expect((payloadRes.structuredContent as { readonly applied?: boolean }).applied).toBe(true);
+
+        const unknownPayloadRes = yield* callViaMcp({
+          action: "record_review",
+          payload: { bogusKey: 123 },
+        });
+        expect(unknownPayloadRes.isError).toBe(true);
+
+        const invalidPayloadRes = yield* callViaMcp({
+          action: "record_review",
+          payload: { reviewPhase: "invalid_phase" },
+        });
+        expect(invalidPayloadRes.isError).toBe(true);
+      }).pipe(Effect.provide(serverLayer));
     }),
 );
