@@ -16,6 +16,7 @@ import { sortModelsForProviderInstance } from "../../modelOrdering";
 import { MAX_CUSTOM_MODEL_LENGTH } from "../../modelSelection";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { RefreshIcon } from "../ui/refresh-icon";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { CustomModelEditor } from "./CustomModelEditor";
@@ -121,6 +122,8 @@ interface ProviderModelsSectionProps {
   readonly onFavoriteModelsChange: (next: ReadonlyArray<string>) => void;
   readonly onToggleFavorite: (model: string) => void;
   readonly onModelOrderChange: (next: ReadonlyArray<string>) => void;
+  readonly onRefreshModels?: (() => void) | undefined;
+  readonly isRefreshingModels?: boolean | undefined;
 }
 
 export function ProviderModelsSection({
@@ -138,6 +141,8 @@ export function ProviderModelsSection({
   onFavoriteModelsChange,
   onToggleFavorite,
   onModelOrderChange,
+  onRefreshModels,
+  isRefreshingModels = false,
 }: ProviderModelsSectionProps) {
   const gt = useGT();
   const [input, setInput] = useState("");
@@ -400,18 +405,34 @@ export function ProviderModelsSection({
               : ""}
           </span>
         </div>
-        {driverKind !== "antigravity" && !isAdding ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            // The ghost padding would inset the label from the column edge the toggles align to.
-            className="-me-2 ml-auto"
-            onClick={() => setIsAdding(true)}
-          >
-            <PlusIcon className="size-3" />
-            <T>Add custom model</T>
-          </Button>
+        {onRefreshModels || (driverKind !== "antigravity" && !isAdding) ? (
+          // The ghost padding would inset the label from the column edge the toggles align to.
+          <div className="-me-2 ml-auto flex items-center gap-1">
+            {onRefreshModels ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost-muted"
+                disabled={isRefreshingModels}
+                aria-busy={isRefreshingModels}
+                onClick={onRefreshModels}
+              >
+                <RefreshIcon refreshing={isRefreshingModels} />
+                <T>Refresh models</T>
+              </Button>
+            ) : null}
+            {driverKind !== "antigravity" && !isAdding ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost-muted"
+                onClick={() => setIsAdding(true)}
+              >
+                <PlusIcon className="size-3" />
+                <T>Add custom model</T>
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </div>
       <div

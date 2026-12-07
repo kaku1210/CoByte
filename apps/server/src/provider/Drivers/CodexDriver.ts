@@ -281,6 +281,7 @@ export const CodexDriver: ProviderDriver<
       ),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
       Effect.provideService(Path.Path, pathService),
     );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);

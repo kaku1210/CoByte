@@ -41,6 +41,10 @@ import {
 import { resolveSpawnCommand } from "@cobyte/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 import {
+  fetchCustomEndpointModels,
+  mergeDiscoveredCustomEndpointModels,
+} from "./CustomEndpointModels.ts";
+import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
   DEFAULT_TIMEOUT_MS,
@@ -162,6 +166,7 @@ const CODEX_PRESENTATION = {
 export interface CodexAppServerProviderSnapshot {
   readonly account: CodexSchema.V2GetAccountResponse;
   readonly endpoint?: string | undefined;
+  readonly endpointBaseUrl?: string | undefined;
   readonly nativeUsage?: boolean;
   readonly rateLimits?: CodexRateLimitsProbe;
   readonly version: string | undefined;
@@ -818,9 +823,13 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   );
 
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
+  const customEndpointOrigin = config ? codexCustomEndpoint(config) : undefined;
+  const customEndpointBaseUrl =
+    customEndpointOrigin && config ? (codexRouteBaseUrl(config) ?? undefined) : undefined;
   return {
     account: accountResponse,
-    endpoint: config ? codexCustomEndpoint(config) : undefined,
+    endpoint: customEndpointOrigin,
+    ...(customEndpointBaseUrl ? { endpointBaseUrl: customEndpointBaseUrl } : {}),
     nativeUsage,
     ...(rateLimits ? { rateLimits } : {}),
     version,
@@ -1166,12 +1175,41 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
             checkedAt,
           });
 
+  const customBaseUrl = !managedAuth
+    ? (snapshot.endpointBaseUrl ?? resolvedEnvironment.OPENAI_BASE_URL)
+    : undefined;
+  const discoveredEndpointModels = customBaseUrl
+    ? yield* fetchCustomEndpointModels({
+        baseUrl: customBaseUrl,
+        excludedHosts: ["api.openai.com", "chatgpt.com"],
+        authToken:
+          resolvedEnvironment.OPENAI_API_KEY?.trim() ||
+          resolvedEnvironment.CODEX_API_KEY?.trim() ||
+          undefined,
+        protocol: "openai",
+      })
+    : undefined;
+  const nativeModels = snapshot.models ?? [];
+  const baseModels =
+    discoveredEndpointModels && discoveredEndpointModels.length > 0
+      ? mergeDiscoveredCustomEndpointModels({
+          discovered: discoveredEndpointModels,
+          matchKnownModel: (slug) =>
+            nativeModels.find((candidate) => candidate.slug === slug) ??
+            nativeModels.find((candidate) => candidate.slug.toLowerCase() === slug.toLowerCase()),
+          defaultCapabilities: null,
+        })
+      : nativeModels;
+  const hasModels =
+    (discoveredEndpointModels !== undefined && discoveredEndpointModels.length > 0) ||
+    snapshot.models !== undefined;
+
   return buildServerProvider({
     presentation: CODEX_PRESENTATION,
     enabled: codexSettings.enabled,
     checkedAt,
     models: pipe(
-      appendCustomCodexModels(snapshot.models ?? [], codexSettings.customModels),
+      appendCustomCodexModels(baseModels, codexSettings.customModels),
       applyPreferredCodexDefaultModel,
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
@@ -1193,13 +1231,13 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     probe: {
       installed: true,
       version: snapshot.version ?? null,
-      status: snapshot.models === undefined ? "warning" : accountStatus.status,
+      status: !hasModels ? "warning" : accountStatus.status,
       auth: snapshot.endpoint
         ? { ...accountStatus.auth, endpoint: snapshot.endpoint }
         : accountStatus.auth,
       ...(accountStatus.message
         ? { message: accountStatus.message }
-        : snapshot.models === undefined
+        : !hasModels
           ? { message: "Codex did not return its model catalog in time." }
           : {}),
       ...(managedAuth ? {} : { usageLimits }),

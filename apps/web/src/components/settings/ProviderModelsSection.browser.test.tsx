@@ -220,3 +220,17 @@ it("clears the model filter on Escape without closing Settings", async () => {
   await userEvent.keyboard("{Escape}");
   await expect.element(settings).not.toBeInTheDocument();
 });
+
+it("triggers model refresh and disables the button while refreshing", async () => {
+  const onRefreshModels = vi.fn();
+  await using screen = await render(section({ onRefreshModels, isRefreshingModels: false }));
+  const refresh = screen.getByRole("button", { name: "Refresh models" });
+  await expect.element(refresh).toBeEnabled();
+  await refresh.click();
+  expect(onRefreshModels).toHaveBeenCalledTimes(1);
+
+  await using busyScreen = await render(section({ onRefreshModels, isRefreshingModels: true }));
+  const busyRefresh = busyScreen.getByRole("button", { name: "Refresh models" });
+  await expect.element(busyRefresh).toBeDisabled();
+  await expect.element(busyRefresh).toHaveAttribute("aria-busy", "true");
+});

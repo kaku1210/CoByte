@@ -77,10 +77,15 @@ import {
   type ClaudeModelCatalog,
   claudeReportedModels,
   formatClaudeVersionUpgradeMessage,
+  resolveClaudeCatalogModel,
   resolveClaudeModelsForVersion,
   resolveClaudeUpdateRequiredModels,
   withUltracodeToggle,
 } from "./ClaudeModelCatalog.ts";
+import {
+  fetchCustomEndpointModels,
+  mergeDiscoveredCustomEndpointModels,
+} from "./CustomEndpointModels.ts";
 
 const DEFAULT_CLAUDE_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [],
@@ -819,18 +824,57 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const updateRequiredModels = resolveClaudeUpdateRequiredModels(modelCatalog, parsedVersion);
   const versionUpgradeMessage = formatClaudeVersionUpgradeMessage(modelCatalog, parsedVersion);
 
-  const probeResult = resolveCapabilities
-    ? yield* resolveCapabilities(claudeSettings).pipe(Effect.result)
-    : undefined;
+  // First-party account fields cannot verify custom endpoint credentials.
+  const settingsEnv = yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment);
+  const baseUrl = settingsEnv.ANTHROPIC_BASE_URL ?? resolvedEnvironment.ANTHROPIC_BASE_URL;
+  const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
+  const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
+  const customEndpointAuthToken =
+    resolvedEnvironment.ANTHROPIC_AUTH_TOKEN?.trim() ||
+    resolvedEnvironment.ANTHROPIC_API_KEY?.trim() ||
+    undefined;
+
+  const [probeResult, discoveredEndpointModels] = yield* Effect.all(
+    [
+      resolveCapabilities
+        ? resolveCapabilities(claudeSettings).pipe(Effect.result)
+        : Effect.undefined,
+      customApiEndpoint
+        ? fetchCustomEndpointModels({
+            baseUrl,
+            excludedHosts: ["api.anthropic.com"],
+            authToken: customEndpointAuthToken,
+            protocol: "anthropic",
+          })
+        : Effect.undefined,
+    ],
+    { concurrency: "unbounded" },
+  );
   const capabilities =
     probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
   const probeFailure =
     probeResult && Result.isFailure(probeResult) ? probeResult.failure : undefined;
+  const versionModels = resolveClaudeModelsForVersion(modelCatalog, parsedVersion);
+  const discoveredServerModels =
+    discoveredEndpointModels && discoveredEndpointModels.length > 0
+      ? mergeDiscoveredCustomEndpointModels({
+          discovered: discoveredEndpointModels,
+          matchKnownModel: (slug) => {
+            const stripped = slug.replace(/-\d{8}$/u, "");
+            return (
+              versionModels.find((candidate) => candidate.slug === slug) ??
+              resolveClaudeCatalogModel(modelCatalog, slug)?.model ??
+              resolveClaudeCatalogModel(modelCatalog, stripped)?.model
+            );
+          },
+          defaultCapabilities: DEFAULT_CLAUDE_MODEL_CAPABILITIES,
+        })
+      : undefined;
   const models = capClaudeCatalogEffort(
     modelCatalog,
     claudeProviderModels(
-      [
-        ...resolveClaudeModelsForVersion(modelCatalog, parsedVersion),
+      discoveredServerModels ?? [
+        ...versionModels,
         ...claudeReportedModels(modelCatalog, claudeSettings.customModels, capabilities?.models),
       ],
       claudeSettings.customModels,
@@ -864,12 +908,6 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  // First-party account fields cannot verify custom endpoint credentials.
-  const baseUrl =
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
-    resolvedEnvironment.ANTHROPIC_BASE_URL;
-  const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
-  const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
   if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
     const path = yield* Path.Path;
     const configDir = (yield* makeClaudeEnvironment(claudeSettings, resolvedEnvironment))

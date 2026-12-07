@@ -619,8 +619,12 @@ export function EnvironmentProviderSettings({
   const [updatingProviderInstanceIds, setUpdatingProviderInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
+  const [refreshingModelInstanceIds, setRefreshingModelInstanceIds] = useState<
+    ReadonlySet<ProviderInstanceId>
+  >(() => new Set());
   const refreshingRef = useRef(false);
   const updatingInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
+  const refreshingModelInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
 
   const acceptUrlAuthentication = useStableCallback(
     (instanceId: ProviderInstanceId, action: AcpRegistryUrlAuthAction) => {
@@ -689,6 +693,40 @@ export function EnvironmentProviderSettings({
       }
     })();
   };
+
+  const refreshInstanceModels = useStableCallback(async (instanceId: ProviderInstanceId) => {
+    if (
+      refreshingModelInstanceIdsRef.current.has(instanceId) ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationReadScope)
+    ) {
+      return;
+    }
+    refreshingModelInstanceIdsRef.current.add(instanceId);
+    setRefreshingModelInstanceIds((previous) => new Set(previous).add(instanceId));
+
+    const result = await refreshServerProviders({
+      environmentId,
+      input: { instanceId, refreshModels: true, reloadSecrets: true },
+    });
+
+    refreshingModelInstanceIdsRef.current.delete(instanceId);
+    setRefreshingModelInstanceIds((previous) => {
+      if (!previous.has(instanceId)) {
+        return previous;
+      }
+      const next = new Set(previous);
+      next.delete(instanceId);
+      return next;
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      console.warn("Failed to refresh provider models", {
+        operation: "refresh-provider-models",
+        environmentId,
+        instanceId,
+        ...safeErrorLogAttributes(squashAtomCommandFailure(result)),
+      });
+    }
+  });
 
   const runProviderUpdate = useStableCallback(
     async (
@@ -969,6 +1007,7 @@ export function EnvironmentProviderSettings({
   const stableToggleModelFavorite = useStableCallback(toggleModelFavorite);
   const actions: ProviderInstanceRowActions = {
     acceptUrlAuthentication,
+    refreshInstanceModels,
     runProviderUpdate,
     updateInstance,
     enableInstance,
@@ -1000,8 +1039,10 @@ export function EnvironmentProviderSettings({
         selected={mode === "list" && selectedRow?.instanceId === row.instanceId}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
+        canRefreshModels={canRefreshProviders}
         liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
+        isRefreshingModels={isRefreshingProviders || refreshingModelInstanceIds.has(row.instanceId)}
         showProjectOverride={showProjectOverride}
         projectOverrideValue={
           showProjectOverride
@@ -1277,6 +1318,7 @@ interface ProviderInstanceRowActions {
     instanceId: ProviderInstanceId,
     action: AcpRegistryUrlAuthAction,
   ) => void;
+  readonly refreshInstanceModels: (instanceId: ProviderInstanceId) => Promise<void>;
   readonly runProviderUpdate: (
     candidate: Pick<ProviderSettingsUpdateCandidate, "driver" | "instanceId">,
     targetVersion?: string,
@@ -1319,8 +1361,10 @@ function ProviderInstanceRow({
   selected,
   readOnly,
   canWriteSettings,
+  canRefreshModels,
   liveProvider,
   isUpdateDispatching,
+  isRefreshingModels,
   showProjectOverride,
   projectOverrideValue,
   projectOverrideEffectiveEnabled,
@@ -1340,8 +1384,10 @@ function ProviderInstanceRow({
   readonly selected: boolean;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
+  readonly canRefreshModels: boolean;
   readonly liveProvider: ServerProvider | undefined;
   readonly isUpdateDispatching: boolean;
+  readonly isRefreshingModels: boolean;
   readonly showProjectOverride: boolean;
   readonly projectOverrideValue: boolean | undefined;
   readonly projectOverrideEffectiveEnabled: boolean;
@@ -1539,6 +1585,10 @@ function ProviderInstanceRow({
           : undefined
       }
       isUpdating={isInstanceUpdateRunning}
+      onRefreshModels={
+        canRefreshModels ? () => void actions.refreshInstanceModels(instanceId) : undefined
+      }
+      isRefreshingModels={isRefreshingModels}
     />
   );
 }
