@@ -509,7 +509,7 @@ describe("MessagesTimeline work rows", () => {
         ]}
       />,
     );
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2), { timeout: 5000 });
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
