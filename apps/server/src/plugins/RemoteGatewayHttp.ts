@@ -875,7 +875,6 @@ const routes = Effect.gen(function* () {
 
   const startApnsEventWatcher = (gateway: RemoteGateway) => {
     apnsWatcherAbort?.abort();
-    // @effect-diagnostics-next-line abortControllerInEffect:off -- Lifecycle controller cancelled on pause() and scope finalizer.
     const controller = new AbortController();
     apnsWatcherAbort = controller;
     const seenEventIds = new Set<string>();
