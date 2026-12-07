@@ -1455,11 +1455,31 @@ const routes = Effect.gen(function* () {
       for (const device of registered) {
         if (controller.signal.aborted || current !== gateway) break;
         const input = buildInput(device.deviceId, device.access);
-        await gateway.notifyDeviceApns(device.deviceId, input).catch(() => undefined);
+        const delivery = await gateway.notifyDeviceApns(device.deviceId, input).catch((error) => {
+          void run(
+            Effect.logWarning("APNs notification dispatch threw unexpectedly.", {
+              deviceId: device.deviceId,
+              eventId: input.eventId,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          ).catch(() => undefined);
+          return null;
+        });
+        if (delivery && !delivery.ok) {
+          void run(
+            Effect.logWarning("APNs notification delivery failed.", {
+              deviceId: device.deviceId,
+              eventId: delivery.eventId,
+              status: delivery.status,
+              ...(delivery.reason ? { reason: delivery.reason } : {}),
+            }),
+          ).catch(() => undefined);
+        }
       }
     };
 
-    const reader = Stream.toReadableStream(orchestrator.streamStoredEvents).getReader();
+    // Subscribe strictly from the latest sequence so restarts never replay historical runs as stale pushes.
+    const reader = Stream.toReadableStream(orchestrator.streamDomainEvents).getReader();
     const cancelReader = () => {
       void reader.cancel().catch(() => undefined);
     };
@@ -1470,8 +1490,7 @@ const routes = Effect.gen(function* () {
         while (!controller.signal.aborted && current === gateway) {
           const next = await reader.read();
           if (next.done || controller.signal.aborted || current !== gateway) break;
-          const stored = next.value;
-          const event = stored.event;
+          const event = next.value;
 
           if (
             event.type === "run.updated" &&
@@ -1551,8 +1570,14 @@ const routes = Effect.gen(function* () {
             });
           }
         }
-      } catch {
-        // Ignore stream shutdown errors when gateway pauses or server stops.
+      } catch (error) {
+        if (!controller.signal.aborted && current === gateway) {
+          void run(
+            Effect.logWarning("APNs event watcher stopped unexpectedly.", {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          ).catch(() => undefined);
+        }
       } finally {
         controller.signal.removeEventListener("abort", cancelReader);
         await reader.cancel().catch(() => undefined);

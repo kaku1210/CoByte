@@ -1,7 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- Direct Apple APNs HTTP/2 client with ES256 JWT auth, E2EE payload sealing, and one-time action tokens.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp2 from "node:http2";
-import type * as NodeNet from "node:net";
+import * as NodeNet from "node:net";
+import * as NodeTls from "node:tls";
 import { base64url, fromBase64url, type RemoteCryptoKey } from "@cobyte/surface-bridge/remote";
 
 export type ApnsEnvironment = "production" | "sandbox";
@@ -303,33 +304,156 @@ export function signApnsProviderJwt(
   return `${signingInput}.${signature.toString("base64url")}`;
 }
 
-/** Default zero-dependency Node HTTP/2 transport directly to Apple APNs (never follows redirects or stores cookies). */
-export const defaultApnsHttp2Transport: ApnsHttp2Transport = async (request) => {
-  const parsed = new URL(request.origin);
-  if (
-    parsed.protocol !== "https:" ||
-    (parsed.hostname !== "api.push.apple.com" && parsed.hostname !== "api.sandbox.push.apple.com")
-  ) {
-    throw new Error("Refused non-Apple APNs destination.");
+const APNS_ALTERNATE_PORT = 2197;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const bare = hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+  return bare === "localhost" || bare === "127.0.0.1" || bare === "::1";
+}
+
+function isHostExcludedByNoProxy(hostname: string, noProxyRaw: string | undefined): boolean {
+  if (!noProxyRaw) return false;
+  const target = hostname.toLowerCase();
+  for (const rawEntry of noProxyRaw.split(",")) {
+    const entry = rawEntry.trim().toLowerCase().replace(/:\d+$/u, "");
+    if (!entry) continue;
+    if (entry === "*") return true;
+    const normalized = entry.startsWith(".") ? entry.slice(1) : entry;
+    if (target === normalized || target.endsWith(`.${normalized}`)) return true;
   }
+  return false;
+}
+
+function resolveHttpsProxyForApns(hostname: string): URL | null {
+  if (isHostExcludedByNoProxy(hostname, process.env.NO_PROXY ?? process.env.no_proxy)) {
+    return null;
+  }
+  const raw = (process.env.HTTPS_PROXY ?? process.env.https_proxy)?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" || !parsed.hostname) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function openProxyConnectTlsSocket(input: {
+  readonly proxy: URL;
+  readonly targetHost: string;
+  readonly targetPort: number;
+  readonly timeoutMs: number;
+  readonly lookup?: NodeNet.LookupFunction | undefined;
+}): Promise<NodeTls.TLSSocket> {
+  return new Promise<NodeTls.TLSSocket>((resolve, reject) => {
+    const proxyHost = input.proxy.hostname.replace(/^\[|\]$/gu, "");
+    const proxyPort = input.proxy.port ? Number.parseInt(input.proxy.port, 10) : 80;
+    const socket = NodeNet.connect({
+      host: proxyHost,
+      port: proxyPort,
+      ...(!isLoopbackHostname(proxyHost) && input.lookup ? { lookup: input.lookup } : {}),
+    });
+    let settled = false;
+    let tlsSocket: NodeTls.TLSSocket | undefined;
+    let responseBuffer = "";
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      tlsSocket?.destroy();
+      socket.destroy();
+      reject(error);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error("APNs HTTPS proxy CONNECT timed out."));
+    }, input.timeoutMs);
+
+    const onSocketError = (error: Error) => fail(error);
+    const onSocketClose = () => fail(new Error("APNs HTTPS proxy closed before tunnel ready."));
+
+    const onData = (chunk: Buffer) => {
+      responseBuffer += chunk.toString("latin1");
+      if (responseBuffer.length > 8192) {
+        fail(new Error("APNs HTTPS proxy CONNECT headers too large."));
+        return;
+      }
+      const headerEnd = responseBuffer.indexOf("\r\n\r\n");
+      if (headerEnd === -1) return;
+      socket.off("data", onData);
+      const statusLine = responseBuffer.slice(0, responseBuffer.indexOf("\r\n"));
+      if (!/^HTTP\/1\.[01] 200\b/u.test(statusLine)) {
+        fail(new Error(`APNs HTTPS proxy CONNECT refused (${statusLine.slice(0, 64)}).`));
+        return;
+      }
+      const upgraded = NodeTls.connect({
+        socket,
+        servername: input.targetHost,
+        ALPNProtocols: ["h2"],
+        rejectUnauthorized: true,
+      });
+      tlsSocket = upgraded;
+      const onTlsError = (error: Error) => fail(error);
+      upgraded.once("error", onTlsError);
+      upgraded.once("secureConnect", () => {
+        if (settled) {
+          upgraded.destroy();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        upgraded.off("error", onTlsError);
+        socket.off("error", onSocketError);
+        socket.off("close", onSocketClose);
+        resolve(upgraded);
+      });
+    };
+
+    socket.once("error", onSocketError);
+    socket.once("close", onSocketClose);
+    socket.on("data", onData);
+    socket.once("connect", () => {
+      const target = `${input.targetHost}:${input.targetPort}`;
+      const headerLines = [
+        `CONNECT ${target} HTTP/1.1`,
+        `Host: ${target}`,
+        "Proxy-Connection: Keep-Alive",
+      ];
+      if (input.proxy.username || input.proxy.password) {
+        const creds = Buffer.from(
+          `${decodeURIComponent(input.proxy.username)}:${decodeURIComponent(input.proxy.password)}`,
+          "utf8",
+        ).toString("base64");
+        headerLines.push(`Proxy-Authorization: Basic ${creds}`);
+      }
+      socket.write(`${headerLines.join("\r\n")}\r\n\r\n`);
+    });
+  });
+}
+
+function sendOverHttp2Session(input: {
+  readonly client: NodeHttp2.ClientHttp2Session;
+  readonly request: ApnsHttp2Request;
+  readonly timeoutMs: number;
+}): Promise<ApnsHttp2Response> {
   return new Promise<ApnsHttp2Response>((resolve, reject) => {
-    const client = request.lookup
-      ? NodeHttp2.connect(request.origin, { lookup: request.lookup })
-      : NodeHttp2.connect(request.origin);
+    const { client, request } = input;
     let settled = false;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       client.close();
       fn();
     };
     const timer = setTimeout(() => {
       client.destroy();
       finish(() => reject(new Error("APNs HTTP/2 request timed out.")));
-    }, request.timeoutMs);
+    }, input.timeoutMs);
 
     client.on("error", (error) => {
-      clearTimeout(timer);
       finish(() => reject(error));
     });
 
@@ -355,7 +479,10 @@ export const defaultApnsHttp2Transport: ApnsHttp2Transport = async (request) => 
       chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
     });
     req.on("end", () => {
-      clearTimeout(timer);
+      if (status <= 0) {
+        finish(() => reject(new Error("APNs HTTP/2 stream ended without response status.")));
+        return;
+      }
       finish(() =>
         resolve({
           status,
@@ -365,11 +492,78 @@ export const defaultApnsHttp2Transport: ApnsHttp2Transport = async (request) => 
       );
     });
     req.on("error", (error) => {
-      clearTimeout(timer);
       finish(() => reject(error));
     });
     req.end(request.body);
   });
+}
+
+/**
+ * Default zero-dependency Node HTTP/2 transport directly to Apple APNs (never follows redirects or stores cookies).
+ * Supports HTTPS_PROXY CONNECT tunnels and falls back to Apple's official port 2197 when port 443 resets.
+ */
+export const defaultApnsHttp2Transport: ApnsHttp2Transport = async (request) => {
+  const parsed = new URL(request.origin);
+  if (
+    parsed.protocol !== "https:" ||
+    (parsed.hostname !== "api.push.apple.com" && parsed.hostname !== "api.sandbox.push.apple.com")
+  ) {
+    throw new Error("Refused non-Apple APNs destination.");
+  }
+  const hostname = parsed.hostname;
+  const proxy = resolveHttpsProxyForApns(hostname);
+  const attempts: Array<(attemptTimeoutMs: number) => Promise<ApnsHttp2Response>> = [];
+
+  if (proxy) {
+    attempts.push(async (attemptTimeoutMs) => {
+      const startedAt = Date.now();
+      const tlsSocket = await openProxyConnectTlsSocket({
+        proxy,
+        targetHost: hostname,
+        targetPort: 443,
+        timeoutMs: attemptTimeoutMs,
+        lookup: request.lookup,
+      });
+      const remaining = Math.max(1_000, attemptTimeoutMs - (Date.now() - startedAt));
+      const client = NodeHttp2.connect(request.origin, {
+        createConnection: () => tlsSocket,
+      });
+      return sendOverHttp2Session({ client, request, timeoutMs: remaining });
+    });
+  }
+
+  attempts.push((attemptTimeoutMs) => {
+    const client = request.lookup
+      ? NodeHttp2.connect(request.origin, { lookup: request.lookup })
+      : NodeHttp2.connect(request.origin);
+    return sendOverHttp2Session({ client, request, timeoutMs: attemptTimeoutMs });
+  });
+
+  attempts.push((attemptTimeoutMs) => {
+    const altOrigin = `https://${hostname}:${APNS_ALTERNATE_PORT}`;
+    const client = NodeHttp2.connect(altOrigin, {
+      servername: hostname,
+      ...(request.lookup ? { lookup: request.lookup } : {}),
+    });
+    return sendOverHttp2Session({ client, request, timeoutMs: attemptTimeoutMs });
+  });
+
+  const deadline = Date.now() + Math.max(1_500, request.timeoutMs);
+  let lastError: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const attemptsLeft = attempts.length - i;
+    const remaining = Math.max(1_000, deadline - Date.now());
+    const attemptTimeoutMs =
+      attemptsLeft > 1
+        ? Math.min(remaining, Math.max(2_500, Math.floor(remaining / attemptsLeft)))
+        : remaining;
+    try {
+      return await attempts[i]!(attemptTimeoutMs);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("APNs HTTP/2 request failed.");
 };
 
 export interface ApnsDirectClientOptions {
@@ -448,21 +642,33 @@ export class ApnsDirectClient {
         : Math.floor(Date.now() / 1000) + 300;
     const topic = input.device.bundleId || config.bundleId;
     const transport = this.options.transport ?? defaultApnsHttp2Transport;
-    const response = await transport({
-      origin,
-      path,
-      headers: {
-        authorization: `bearer ${jwt}`,
-        "apns-topic": topic,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
-        "apns-expiration": String(expiration),
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(wirePayload),
-      lookup: this.options.lookup,
-      timeoutMs: this.options.timeoutMs ?? DEFAULT_APNS_TIMEOUT_MS,
-    });
+    let response: ApnsHttp2Response;
+    try {
+      response = await transport({
+        origin,
+        path,
+        headers: {
+          authorization: `bearer ${jwt}`,
+          "apns-topic": topic,
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+          "apns-expiration": String(expiration),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(wirePayload),
+        lookup: this.options.lookup,
+        timeoutMs: this.options.timeoutMs ?? DEFAULT_APNS_TIMEOUT_MS,
+      });
+    } catch (error) {
+      const rawReason = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        status: 502,
+        eventId: input.event.eventId,
+        invalidToken: false,
+        reason: rawReason.replace(/[\r\n]+/gu, " ").slice(0, 120) || "apns_transport_error",
+      };
+    }
 
     if (response.status >= 300 && response.status < 400) {
       return {

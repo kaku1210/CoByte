@@ -6,6 +6,7 @@ import {
   ApnsDirectClient,
   RemoteGateway,
   buildApnsWirePayload,
+  defaultApnsHttp2Transport,
   openPushDetail,
   sealPushDetail,
   signApnsProviderJwt,
@@ -355,5 +356,72 @@ describe("PC host direct APNs client & E2EE payload protection", () => {
     );
     await gateway.kick(chatDevice.session.deviceId);
     expect(revoked).toContain(chatDevice.session.deviceId);
+  });
+
+  it("reports APNs transport failures as auditable 502 results without purging the device token and refuses non-Apple origins", async () => {
+    const { privateKeyPem } = generateTestApnsP8();
+    const apnsClient = new ApnsDirectClient({
+      getConfig: async () => ({
+        teamId: "TEAM123456",
+        keyId: "KEY1234567",
+        bundleId: "eat.didyou.cobyte",
+        environment: "production",
+        privateKeyPem,
+      }),
+      authorizeEgress: async () => {},
+      transport: async () => {
+        throw new Error("read ECONNRESET");
+      },
+    });
+    const revoked: string[] = [];
+    const audit = vi.fn<GatewayOptions["audit"]>(async () => {});
+    const gateway = new RemoteGateway({
+      audit,
+      dispatch: async () => ({ ok: true }),
+      apns: {
+        registerDevice: async () => {},
+        revokeDevice: async (id) => {
+          revoked.push(id);
+        },
+        client: apnsClient,
+      },
+    });
+
+    const { session } = await pairDevice(gateway, "chat");
+    await gateway.handle(
+      await sealRequest(session, "push.register", {
+        apnsToken: VALID_DEVICE_TOKEN,
+        apnsEnv: "production",
+        bundleId: "eat.didyou.cobyte",
+      }),
+    );
+
+    const result = await gateway.notifyDeviceApns(session.deviceId, {
+      eventId: "evt-net-err",
+      eventType: "task_completed",
+      title: "CoByte",
+      body: "Task completed",
+      detail: { eventType: "task_completed", summary: "Done" },
+    });
+    expect(result).toEqual({
+      ok: false,
+      status: 502,
+      eventId: "evt-net-err",
+      invalidToken: false,
+      reason: "read ECONNRESET",
+    });
+    expect(revoked).toEqual([]);
+    expect(gateway.listApnsRegisteredDevices()).toHaveLength(1);
+    expect(audit).toHaveBeenCalledWith("remote.push.apns.failed.502", session.deviceId);
+
+    await expect(
+      defaultApnsHttp2Transport({
+        origin: "https://evil.example.com",
+        path: `/3/device/${VALID_DEVICE_TOKEN}`,
+        headers: {},
+        body: "{}",
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toThrow("Refused non-Apple APNs destination.");
   });
 });
