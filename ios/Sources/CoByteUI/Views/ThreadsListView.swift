@@ -143,9 +143,12 @@ public struct ThreadsListView: View {
     public let onUnpair: (() -> Void)?
     public let onSelectThread: (ThreadSummary) -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var syncedThreads: [ThreadSummary] = []
     @State private var hasLoaded = false
     @State private var lastShellSequence: UInt64 = 0
+    @State private var refreshNonce = 0
     @State private var isLoading = false
     @State private var isCreatingThread = false
     @State private var deviceAccess: String?
@@ -185,7 +188,7 @@ public struct ThreadsListView: View {
 
     private var streamTaskKey: String {
         let connectorId = connector.map { String(describing: ObjectIdentifier($0)) } ?? "static"
-        return "\(connectorId)::\(projectId ?? "all")"
+        return "\(connectorId)::\(projectId ?? "all")::\(refreshNonce)"
     }
 
     public var body: some View {
@@ -298,7 +301,15 @@ public struct ThreadsListView: View {
             settingsSheet
         }
         .refreshable {
-            await refreshThreads()
+            await refreshThreads(forceFull: true)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                refreshNonce &+= 1
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { _ in
+            refreshNonce &+= 1
         }
         .task(id: streamTaskKey) {
             await observeRelayThreads()
@@ -380,7 +391,13 @@ public struct ThreadsListView: View {
     @MainActor
     private func observeRelayThreads() async {
         guard let connector else { return }
-        guard await refreshThreads(), !Task.isCancelled else { return }
+        var synced = await refreshThreads()
+        if !synced, !Task.isCancelled, scenePhase == .active {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if Task.isCancelled { return }
+            synced = await refreshThreads()
+        }
+        guard synced, !Task.isCancelled else { return }
 
         let targetThreadId = displayedThreads.first(where: { $0.isRunning })?.id
             ?? displayedThreads.first?.id
@@ -421,12 +438,12 @@ public struct ThreadsListView: View {
 
     @MainActor
     @discardableResult
-    private func refreshThreads() async -> Bool {
+    private func refreshThreads(forceFull: Bool = false) async -> Bool {
         guard let connector else { return false }
         isLoading = true
         defer { isLoading = false }
         do {
-            let afterSeq: UInt64? = lastShellSequence > 0 ? lastShellSequence : nil
+            let afterSeq: UInt64? = (!forceFull && lastShellSequence > 0) ? lastShellSequence : nil
             let snapshot = try await connector.fetchShellSnapshot(afterSequence: afterSeq)
             lastShellSequence = max(lastShellSequence, snapshot.seq)
             if let access = snapshot.deviceAccess {

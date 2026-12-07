@@ -110,6 +110,8 @@ public struct MessageStreamView: View {
     public let onSelectChildThread: ((ThreadSummary) -> Void)?
     public let onThreadsUpdated: (([ThreadSummary]) -> Void)?
 
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var draftText = ""
     @State private var syncedMessages: [StreamMessage] = []
     @State private var syncedApprovals: [ApprovalPrompt] = []
@@ -122,6 +124,9 @@ public struct MessageStreamView: View {
     @State private var currentDeviceAccess: String?
     @State private var lastThreadSequence: UInt64 = 0
     @State private var isLoading = false
+    @State private var isThreadRunning = false
+    @State private var awaitingReplyAfterSend = false
+    @State private var streamSessionNonce = 0
     @State private var isSending = false
     @State private var isUpdatingControl = false
     @State private var isModelPickerPresented = false
@@ -202,7 +207,12 @@ public struct MessageStreamView: View {
 
     private var streamTaskKey: String {
         let connectorId = connector.map { String(describing: ObjectIdentifier($0)) } ?? "static"
-        return "\(connectorId)::\(threadId ?? "none")"
+        return "\(connectorId)::\(threadId ?? "none")::\(streamSessionNonce)"
+    }
+
+    private var scrollBottomSignature: String {
+        let last = displayedMessages.last
+        return "\(displayedMessages.count)::\(last?.id ?? "")::\(last?.text.count ?? 0)::\(isThreadRunning ? 1 : 0)"
     }
 
     private var modelPillLabel: String {
@@ -259,12 +269,28 @@ public struct MessageStreamView: View {
                                 messageRow(message)
                                     .id(message.id)
                             }
+                            if isThreadRunning {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Thinking...")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 4)
+                                .id("cobyte-running-indicator")
+                            }
                         }
                     }
                     .padding()
                 }
-                .onChange(of: displayedMessages.count) { _, _ in
-                    if let lastId = displayedMessages.last?.id {
+                .refreshable {
+                    await refreshThreadState(forceFull: true)
+                }
+                .onChange(of: scrollBottomSignature) { _, _ in
+                    if isThreadRunning {
+                        proxy.scrollTo("cobyte-running-indicator", anchor: .bottom)
+                    } else if let lastId = displayedMessages.last?.id {
                         proxy.scrollTo(lastId, anchor: .bottom)
                     }
                 }
@@ -313,6 +339,14 @@ public struct MessageStreamView: View {
         }
         .sheet(isPresented: $isSubagentsSheetPresented) {
             subagentsSheet
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                streamSessionNonce &+= 1
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { _ in
+            streamSessionNonce &+= 1
         }
         .task(id: streamTaskKey) {
             await observeThreadStream()
@@ -801,57 +835,104 @@ public struct MessageStreamView: View {
     @MainActor
     private func observeThreadStream() async {
         guard let connector, let threadId, !threadId.isEmpty else { return }
-        guard await refreshThreadState(), !Task.isCancelled else { return }
 
-        do {
-            let stream = try await connector.streamThreadEvents(
-                threadId: threadId,
-                afterSequence: lastThreadSequence,
-                reconnectOnCleanEOF: false
-            )
-            for try await event in stream {
-                if Task.isCancelled { break }
-                if let payload = try? JSONDecoder().decode(RelayStreamEventPayload.self, from: event.payload),
-                   payload.messages != nil || payload.cards != nil || payload.hostApprovals != nil
-                {
-                    lastThreadSequence = max(lastThreadSequence, payload.seq)
-                    if let rawMessages = payload.messages {
-                        syncedMessages = Self.mergeMessages(
-                            existing: syncedMessages,
-                            updates: rawMessages.map(StreamMessage.init(from:))
-                        )
+        // On iOS unlock, the first request can transiently fail while sockets wake; retry once cleanly.
+        var synced = await refreshThreadState()
+        if !synced, !Task.isCancelled, scenePhase == .active {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if Task.isCancelled { return }
+            synced = await refreshThreadState()
+        }
+        guard synced, !Task.isCancelled else { return }
+
+        var idleStartupChecks = 0
+        var reconnectBackoffNs: UInt64 = 500_000_000
+
+        while !Task.isCancelled && scenePhase == .active && (isThreadRunning || awaitingReplyAfterSend) {
+            var sawEvents = false
+            do {
+                let stream = try await connector.streamThreadEvents(
+                    threadId: threadId,
+                    afterSequence: lastThreadSequence,
+                    reconnectOnCleanEOF: false
+                )
+                for try await event in stream {
+                    if Task.isCancelled { return }
+                    sawEvents = true
+                    reconnectBackoffNs = 500_000_000
+                    if let payload = try? JSONDecoder().decode(RelayStreamEventPayload.self, from: event.payload),
+                       payload.messages != nil || payload.cards != nil || payload.hostApprovals != nil
+                    {
+                        lastThreadSequence = max(lastThreadSequence, payload.seq)
+                        if let rawMessages = payload.messages {
+                            syncedMessages = Self.mergeMessages(
+                                existing: syncedMessages,
+                                updates: rawMessages.map(StreamMessage.init(from:))
+                            )
+                        }
+                        if payload.cards != nil || payload.hostApprovals != nil {
+                            let cardApprovals = (payload.cards ?? []).compactMap(ApprovalPrompt.init(from:))
+                            let hostApprovals = (payload.hostApprovals ?? []).compactMap(ApprovalPrompt.init(from:))
+                            syncedApprovals = cardApprovals + hostApprovals
+                        }
+                    } else {
+                        _ = await refreshThreadState()
                     }
-                    if payload.cards != nil || payload.hostApprovals != nil {
-                        let cardApprovals = (payload.cards ?? []).compactMap(ApprovalPrompt.init(from:))
-                        let hostApprovals = (payload.hostApprovals ?? []).compactMap(ApprovalPrompt.init(from:))
-                        syncedApprovals = cardApprovals + hostApprovals
-                    }
-                } else {
-                    _ = await refreshThreadState()
                 }
+            } catch is CancellationError {
+                return
+            } catch RelayClientConnectorError.cancelled {
+                return
+            } catch {
+                // If the screen is locking or backgrounding, wait for the next foreground resume instead of showing stale errors.
+                if scenePhase != .active || Task.isCancelled {
+                    return
+                }
+                errorMessage = error.localizedDescription
             }
-        } catch is CancellationError {
-            return
-        } catch RelayClientConnectorError.cancelled {
-            return
-        } catch {
-            errorMessage = error.localizedDescription
+
+            if Task.isCancelled || scenePhase != .active { return }
+
+            // Always catch up once after stream EOF or error so the final committed assistant reply renders immediately.
+            let refreshed = await refreshThreadState()
+            if Task.isCancelled || scenePhase != .active { return }
+
+            if !isThreadRunning {
+                if awaitingReplyAfterSend && !sawEvents && idleStartupChecks < 6 {
+                    idleStartupChecks += 1
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    continue
+                }
+                awaitingReplyAfterSend = false
+                break
+            }
+
+            idleStartupChecks = 0
+            if !refreshed || !sawEvents {
+                try? await Task.sleep(nanoseconds: reconnectBackoffNs)
+                reconnectBackoffNs = min(4_000_000_000, reconnectBackoffNs * 2)
+            }
         }
     }
 
     @MainActor
     @discardableResult
-    private func refreshThreadState() async -> Bool {
+    private func refreshThreadState(forceFull: Bool = false) async -> Bool {
         guard let connector, let threadId, !threadId.isEmpty else { return false }
         isLoading = true
         defer { isLoading = false }
         do {
-            let afterSeq: UInt64? = lastThreadSequence > 0 ? lastThreadSequence : nil
+            let previousAssistantCount = syncedMessages.filter { $0.role == .assistant }.count
+            let previousLastAssistantText = syncedMessages.last(where: { $0.role == .assistant })?.text
+            let afterSeq: UInt64? = (!forceFull && lastThreadSequence > 0) ? lastThreadSequence : nil
             let snapshot = try await connector.fetchThreadSnapshot(
                 threadId: threadId,
                 afterSequence: afterSeq
             )
             lastThreadSequence = max(lastThreadSequence, snapshot.seq)
+            if let running = snapshot.running {
+                isThreadRunning = running
+            }
             if let access = snapshot.deviceAccess {
                 currentDeviceAccess = access
             }
@@ -875,6 +956,13 @@ public struct MessageStreamView: View {
                     } else {
                         syncedMessages = mapped
                     }
+                }
+                let nextAssistantCount = syncedMessages.filter { $0.role == .assistant }.count
+                let nextLastAssistantText = syncedMessages.last(where: { $0.role == .assistant })?.text
+                if !isThreadRunning,
+                   nextAssistantCount > previousAssistantCount || nextLastAssistantText != previousLastAssistantText
+                {
+                    awaitingReplyAfterSend = false
                 }
                 var approvals = (snapshot.cards ?? []).compactMap(ApprovalPrompt.init(from:))
                 if let shell = try? await connector.fetchShellSnapshot() {
@@ -922,7 +1010,9 @@ public struct MessageStreamView: View {
                 commandId: commandId
             )
             onSendMessage(text)
-            await refreshThreadState()
+            awaitingReplyAfterSend = true
+            isThreadRunning = true
+            streamSessionNonce &+= 1
         } catch {
             syncedMessages.removeAll { $0.id == commandId }
             if draftText.isEmpty {

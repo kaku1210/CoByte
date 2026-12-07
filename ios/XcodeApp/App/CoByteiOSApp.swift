@@ -146,6 +146,12 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: CoByteUINotifications.pushNotificationOpened,
+                object: nil
+            )
+        }
         completionHandler([.banner, .list, .sound])
     }
 
@@ -164,24 +170,49 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             decision = nil
         }
 
-        guard
-            let decision,
-            let custom = response.notification.request.content.userInfo["c"] as? [AnyHashable: Any],
-            let eventId = custom["eventId"] as? String,
-            let actionToken = custom["actionToken"] as? String
-        else {
-            completionHandler()
+        if let decision,
+           let custom = response.notification.request.content.userInfo["c"] as? [AnyHashable: Any],
+           let eventId = custom["eventId"] as? String,
+           let actionToken = custom["actionToken"] as? String
+        {
+            Task {
+                await CoBytePushCoordinator.shared.handleLockScreenAction(
+                    eventId: eventId,
+                    actionToken: actionToken,
+                    decision: decision
+                )
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(
+                        name: CoByteUINotifications.pushNotificationOpened,
+                        object: nil
+                    )
+                }
+                completionHandler()
+            }
             return
         }
 
-        Task {
-            await CoBytePushCoordinator.shared.handleLockScreenAction(
-                eventId: eventId,
-                actionToken: actionToken,
-                decision: decision
+        let content = response.notification.request.content
+        let session = try? CoBytePushConstants.makeSharedKeychain().loadCurrentSession()
+        let decrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: content.userInfo,
+            session: session,
+            fallbackTitle: content.title,
+            fallbackBody: content.body
+        )
+        let targetThreadId = decrypted.detail?.threadId
+        DispatchQueue.main.async {
+            var userInfo: [AnyHashable: Any] = [:]
+            if let targetThreadId, !targetThreadId.isEmpty {
+                userInfo[CoByteUINotifications.threadIdUserInfoKey] = targetThreadId
+            }
+            NotificationCenter.default.post(
+                name: CoByteUINotifications.pushNotificationOpened,
+                object: nil,
+                userInfo: userInfo
             )
-            completionHandler()
         }
+        completionHandler()
     }
 
     private func registerNotificationCategories(center: UNUserNotificationCenter) {

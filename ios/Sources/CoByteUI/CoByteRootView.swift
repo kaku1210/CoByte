@@ -1,5 +1,11 @@
 import CoByteCore
+import Foundation
 import SwiftUI
+
+public enum CoByteUINotifications {
+    public static let pushNotificationOpened = Notification.Name("CoBytePushNotificationOpened")
+    public static let threadIdUserInfoKey = "threadId"
+}
 
 public enum CoByteRoute: Hashable, Sendable {
     case threads(ProjectSummary)
@@ -172,6 +178,34 @@ public struct CoByteRootView: View {
                 allSyncedThreads = []
                 deviceAccess = nil
                 navigationPath = []
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
+            guard hasActiveSession else { return }
+            guard let targetThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String,
+                  !targetThreadId.isEmpty
+            else {
+                return
+            }
+            if case .messages(let activeThread) = navigationPath.last, activeThread.id == targetThreadId {
+                return
+            }
+            let currentPool = allSyncedThreads.isEmpty ? threads : allSyncedThreads
+            if let matched = currentPool.first(where: { $0.id == targetThreadId }) {
+                navigationPath = [.messages(matched)]
+                return
+            }
+            guard let connector else { return }
+            Task { @MainActor in
+                if let shell = try? await connector.fetchShellSnapshot(),
+                   let rawThreads = shell.threads
+                {
+                    let mapped = rawThreads.map(ThreadSummary.init(from:))
+                    allSyncedThreads = mapped
+                    if let matched = mapped.first(where: { $0.id == targetThreadId }) {
+                        navigationPath = [.messages(matched)]
+                    }
+                }
             }
         }
     }
