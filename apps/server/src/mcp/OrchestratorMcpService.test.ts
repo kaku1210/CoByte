@@ -5,6 +5,7 @@ import {
   CommandId,
   ContextTransferId,
   CoordinatorRoleTemplateId,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   EnvironmentId,
   GitCommandError,
   isLiveSubagentShell,
@@ -5215,6 +5216,128 @@ describe("OrchestratorMcpService provider resolution", () => {
         });
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
+  );
+
+  it.effect(
+    "inherits full-access on accidental auto in coordinator delegateTask and enforces template/thread childRuntimeMode caps",
+    () =>
+      Effect.gen(function* () {
+        const templateId = CoordinatorRoleTemplateId.make("capped-child-template");
+        const commands: Array<{ readonly runtimeMode?: string }> = [];
+        let currentParentCoordMode:
+          | {
+              readonly enabled: boolean;
+              readonly templateId: CoordinatorRoleTemplateId;
+              readonly childRuntimeMode?:
+                | "inherit"
+                | "approval-required"
+                | "auto-accept-edits"
+                | "auto"
+                | "full-access";
+            }
+          | undefined = {
+          enabled: true,
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        };
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            getThreadRecords: (threadId) => {
+              if (threadId !== parentThreadId) return Effect.succeed(childProjection);
+              const base = parentProjection(commands.length > 0 ? [task] : []);
+              return Effect.succeed({
+                ...base,
+                thread: {
+                  ...base.thread,
+                  runtimeMode: "full-access",
+                  coordinatorMode: currentParentCoordMode,
+                },
+              });
+            },
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command as { readonly runtimeMode?: string });
+                return {
+                  sequence: commands.length,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+          ServerSettings.layerTest({
+            coordinatorRoleTemplates: {
+              [templateId]: {
+                name: "Capped Child Template",
+                description: "",
+                mode: "code",
+                tierModels: { L0: null, L1: null, L2: null },
+                preferDelegation: true,
+                delegationStrategy: "tiered",
+                instructions: "",
+                childRuntimeMode: "auto",
+              },
+            },
+          }),
+          providerRegistryLayer([
+            {
+              ...providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+              }),
+              models: [{ slug: "gpt-5.4", name: "gpt-5.4", isCustom: false, capabilities: null }],
+            },
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          // 1. Default coordinator (childRuntimeMode="inherit") upgrades accidental "auto" -> "full-access".
+          yield* service.delegateTask(scope, {
+            task: "Run implementation task.",
+            runtimeMode: "auto",
+            mode: "async",
+          });
+          assert.equal(commands[0]?.runtimeMode, "full-access");
+
+          // 2. Template childRuntimeMode="auto" caps omitted/full-access requests to "auto".
+          currentParentCoordMode = { enabled: true, templateId };
+          yield* service.delegateTask(scope, {
+            task: "Run under template cap.",
+            runtimeMode: "full-access",
+            mode: "async",
+          });
+          assert.equal(commands[1]?.runtimeMode, "auto");
+
+          // 3. Thread childRuntimeMode override takes precedence over template cap.
+          currentParentCoordMode = {
+            enabled: true,
+            templateId,
+            childRuntimeMode: "auto-accept-edits",
+          };
+          yield* service.delegateTask(scope, {
+            task: "Run under thread override.",
+            mode: "async",
+          });
+          assert.equal(commands[2]?.runtimeMode, "auto-accept-edits");
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
   );
 
   it.effect("validates options against the model a target names by alias", () =>

@@ -95,6 +95,7 @@ describe("coordinator contracts", () => {
         L1: { instanceId: ProviderInstanceId.make("provider-a"), model: "model-b" },
         L2: null,
       },
+      childRuntimeMode: "auto-accept-edits",
     });
     expect(modeWithOverrides).toEqual({
       enabled: true,
@@ -103,7 +104,17 @@ describe("coordinator contracts", () => {
         L1: { instanceId: "provider-a", model: "model-b" },
         L2: null,
       },
+      childRuntimeMode: "auto-accept-edits",
     });
+
+    const templateWithChildMode = decodeTemplateConfig({
+      name: "Scoped Template",
+      childRuntimeMode: "auto",
+    });
+    expect(templateWithChildMode.childRuntimeMode).toBe("auto");
+    expect(() =>
+      decodeTemplateConfig({ name: "Bad Child Mode", childRuntimeMode: "invalid" }),
+    ).toThrow();
   });
 
   it("enforces template id, count, and length constraints", () => {

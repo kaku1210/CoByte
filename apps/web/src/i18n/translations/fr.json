@@ -12272,5 +12272,9 @@
   "9c607fb36c574d1d": "Envoi du test...",
   "ddd76a99f4f4cf96": "Envoyer une notification de test",
   "3bed67c2abdf0613": "Contrôle total",
-  "76c662a2e7ea2237": "Accès de l'appareil associé"
+  "76c662a2e7ea2237": "Accès de l'appareil associé",
+  "1e8b364d280c6268": "Intensité de raisonnement pour {role}",
+  "8179076eeba2d291": "Identique au parent ({mode})",
+  "d1bf917e8af7171e": "Identique au parent",
+  "62bf105f19db6154": "Autorisation des sous-tâches"
 }

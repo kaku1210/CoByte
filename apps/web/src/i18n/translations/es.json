@@ -12270,5 +12270,9 @@
   "9c607fb36c574d1d": "Enviando prueba...",
   "ddd76a99f4f4cf96": "Enviar notificación de prueba",
   "3bed67c2abdf0613": "Control total",
-  "76c662a2e7ea2237": "Permiso del dispositivo vinculado"
+  "76c662a2e7ea2237": "Permiso del dispositivo vinculado",
+  "1e8b364d280c6268": "Intensidad de razonamiento para {role}",
+  "8179076eeba2d291": "Igual que el principal ({mode})",
+  "d1bf917e8af7171e": "Igual que el principal",
+  "62bf105f19db6154": "Permiso de subtarea"
 }

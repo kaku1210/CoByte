@@ -3044,4 +3044,89 @@ describe("composerDraftStore checkout pull request", () => {
       nextModel,
     );
   });
+
+  it("persists childRuntimeMode and tier/resident options across draft reload and syncs options updates", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      resetComposerDraftStore();
+      const draftId = DraftId.make("draft-coordinator-child-runtime-persist");
+      const residentWithEffort = createModelSelection(
+        defaultInstanceIdForDriver(CODEX_DRIVER),
+        "gpt-5.4",
+        [{ id: "reasoningEffort", value: "high" }],
+      );
+      const l1WithEffort = createModelSelection(
+        defaultInstanceIdForDriver(CLAUDE_AGENT_DRIVER),
+        "claude-opus-4-6",
+        [{ id: "effort", value: "max" }],
+      );
+      store().setProjectDraftThreadId(projectRef, draftId, {
+        threadId: ThreadId.make("thread-coord-child-runtime"),
+        branch: "main",
+      });
+      store().setDraftThreadContext(draftId, {
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          childRuntimeMode: "auto-accept-edits",
+          residentMainModelSelection: residentWithEffort,
+          tierModelOverrides: {
+            L1: l1WithEffort,
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(300);
+
+      // Updating childRuntimeMode is detected by draftThreadsEqual.
+      store().setDraftThreadContext(draftId, {
+        coordinatorMode: {
+          ...store().getDraftSession(draftId)!.coordinatorMode!,
+          childRuntimeMode: "approval-required",
+        },
+      });
+      expect(store().getDraftSession(draftId)?.coordinatorMode?.childRuntimeMode).toBe(
+        "approval-required",
+      );
+
+      // Updating provider model options syncs residentMainModelSelection.options on draft threads.
+      store().setProviderModelOptions(
+        draftId,
+        CODEX_DRIVER,
+        [{ id: "reasoningEffort", value: "low" }],
+        {
+          instanceId: defaultInstanceIdForDriver(CODEX_DRIVER),
+          model: "gpt-5.4",
+        },
+      );
+      expect(store().getDraftSession(draftId)?.coordinatorMode?.residentMainModelSelection).toEqual(
+        {
+          instanceId: defaultInstanceIdForDriver(CODEX_DRIVER),
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "low" }],
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(300);
+      const persisted = partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId];
+      expect(persisted?.coordinatorMode?.childRuntimeMode).toBe("approval-required");
+      expect(persisted?.coordinatorMode?.tierModelOverrides?.L1).toEqual(l1WithEffort);
+      expect(persisted?.coordinatorMode?.residentMainModelSelection?.options).toEqual([
+        { id: "reasoningEffort", value: "low" },
+      ]);
+
+      await useComposerDraftStore.persist.rehydrate();
+      const restored = store().getDraftSession(draftId)?.coordinatorMode;
+      expect(restored?.childRuntimeMode).toBe("approval-required");
+      expect(restored?.tierModelOverrides?.L1).toEqual(l1WithEffort);
+      expect(restored?.residentMainModelSelection?.options).toEqual([
+        { id: "reasoningEffort", value: "low" },
+      ]);
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+      resetComposerDraftStore();
+    }
+  });
 });

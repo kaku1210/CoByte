@@ -1,3 +1,4 @@
+import type { RuntimeMode } from "@cobyte/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as FileSystem from "effect/FileSystem";
@@ -12,6 +13,26 @@ function isInsideRoot(path: Path.Path, root: string, candidate: string): boolean
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
+function isRestrictiveSandboxPolicy(sandboxPolicy: unknown): boolean {
+  if (sandboxPolicy === undefined || sandboxPolicy === null) return false;
+  if (typeof sandboxPolicy === "object" && "type" in sandboxPolicy) {
+    return (sandboxPolicy as { readonly type?: unknown }).type !== "dangerFullAccess";
+  }
+  return true;
+}
+
+function allowsOutsideWorkspaceReads(input: {
+  readonly runtimeMode?: RuntimeMode | undefined;
+  readonly sandboxPolicy?: unknown;
+  readonly approvalPolicy?: unknown;
+}): boolean {
+  return (
+    input.runtimeMode === "full-access" &&
+    (input.approvalPolicy === undefined || input.approvalPolicy === "never") &&
+    !isRestrictiveSandboxPolicy(input.sandboxPolicy)
+  );
+}
+
 /** Resolve all symlinks, including the final component, before checking workspace containment. */
 const resolveClientFilePath = Effect.fn("AntigravityClientFiles.resolveClientFilePath")(
   function* (input: {
@@ -19,9 +40,16 @@ const resolveClientFilePath = Effect.fn("AntigravityClientFiles.resolveClientFil
     readonly path: Path.Path;
     readonly allowedRoots: ReadonlyArray<string>;
     readonly requestPath: string;
+    readonly runtimeMode?: RuntimeMode | undefined;
+    readonly sandboxPolicy?: unknown;
+    readonly approvalPolicy?: unknown;
   }) {
     const { path } = input;
     const resolved = path.resolve(input.requestPath);
+    if (allowsOutsideWorkspaceReads(input)) {
+      // Unrestricted full-access allows reading files outside the session workspace.
+      return yield* input.fileSystem.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+    }
     const outside = EffectAcpErrors.AcpRequestError.invalidParams(
       `Path '${input.requestPath}' is outside the session workspace.`,
     );
@@ -62,6 +90,9 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     readonly path: Path.Path;
     readonly allowedRoots: ReadonlyArray<string>;
     readonly request: EffectAcpSchema.ReadTextFileRequest;
+    readonly runtimeMode?: RuntimeMode | undefined;
+    readonly sandboxPolicy?: unknown;
+    readonly approvalPolicy?: unknown;
   }): Effect.fn.Return<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError> {
     const filePath = yield* resolveClientFilePath({ ...input, requestPath: input.request.path });
     const info = yield* input.fileSystem

@@ -851,6 +851,16 @@ const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
 );
 
+function isUnrestrictedCodexFullAccess(
+  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+): boolean {
+  return (
+    runtimePolicy.runtimeMode === "full-access" &&
+    runtimePolicy.approvalPolicy === undefined &&
+    (runtimePolicy.sandboxPolicy === undefined || runtimePolicy.sandboxPolicy === null)
+  );
+}
+
 function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
   readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval;
   readonly approvalsReviewer: CodexSchema.V2TurnStartParams__ApprovalsReviewer;
@@ -6321,9 +6331,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
             if (
-              context.input.runtimePolicy.runtimeMode === "full-access" &&
-              context.input.runtimePolicy.approvalPolicy === undefined &&
-              context.input.runtimePolicy.sandboxPolicy === undefined &&
+              isUnrestrictedCodexFullAccess(context.input.runtimePolicy) &&
               payload.networkApprovalContext == null &&
               (payload.proposedNetworkPolicyAmendments ?? []).length === 0
             ) {
@@ -6401,6 +6409,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            // Unrestricted full-access auto-approves file edits (including out-of-workspace patches).
+            if (isUnrestrictedCodexFullAccess(context.input.runtimePolicy)) {
+              return {
+                decision: "accept",
+              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {
               return {
@@ -6473,6 +6487,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+            // Unrestricted full-access auto-grants requested permissions when no sandbox restricts them.
+            if (isUnrestrictedCodexFullAccess(context.input.runtimePolicy)) {
+              return permissionsResponseFromDecision({
+                decision: "accept",
+                permissions: payload.permissions,
+              });
             }
 
             const requestKind = providerRequestKindFromPermissions(payload.permissions);

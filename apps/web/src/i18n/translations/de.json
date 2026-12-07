@@ -12275,5 +12275,9 @@
   "9c607fb36c574d1d": "Test wird gesendet...",
   "ddd76a99f4f4cf96": "Test-Push senden",
   "3bed67c2abdf0613": "Vollzugriff",
-  "76c662a2e7ea2237": "Berechtigung des gekoppelten Geräts"
+  "76c662a2e7ea2237": "Berechtigung des gekoppelten Geräts",
+  "1e8b364d280c6268": "Denkintensität für {role}",
+  "8179076eeba2d291": "Wie übergeordneter Thread ({mode})",
+  "d1bf917e8af7171e": "Wie übergeordneter Thread",
+  "62bf105f19db6154": "Unteraufgaben-Berechtigung"
 }

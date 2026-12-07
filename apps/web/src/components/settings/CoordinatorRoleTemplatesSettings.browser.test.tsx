@@ -280,4 +280,51 @@ describe("CoordinatorRoleTemplatesSettings", () => {
       .element(page.getByTestId("settings-coordinator-preview-source-L1"))
       .toHaveTextContent("Follows current");
   });
+
+  it("preserves childRuntimeMode and tierModels options when editing and saving a template", async () => {
+    const customId = CoordinatorRoleTemplateId.make("carbon-resident");
+    const alphaId = ProviderInstanceId.make("inst-alpha");
+    const l0WithEffort = createModelSelection(alphaId, "vendor-flagship-pro", [
+      { id: "reasoningEffort", value: "high" },
+    ]);
+
+    await using _screen = await setup({
+      coordinatorRoleTemplates: {
+        [customId]: {
+          name: "Carbon Resident",
+          description: "Preserve options and childRuntimeMode",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          childRuntimeMode: "auto-accept-edits",
+          tierModels: {
+            L0: l0WithEffort,
+            L1: null,
+            L2: null,
+          },
+          instructions: "",
+        },
+      },
+    });
+
+    await userEvent.click(page.getByTestId(`coordinator-template-edit-${customId}`));
+    await expect.element(page.getByTestId("coordinator-template-editor-dialog")).toBeVisible();
+    await expect
+      .element(page.getByTestId("coordinator-template-child-runtime-mode-select"))
+      .toHaveTextContent("Auto-accept edits");
+
+    await userEvent.click(page.getByTestId("coordinator-template-save-button"));
+
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      coordinatorRoleTemplates: {
+        [customId]: expect.objectContaining({
+          name: "Carbon Resident",
+          childRuntimeMode: "auto-accept-edits",
+          tierModels: expect.objectContaining({
+            L0: l0WithEffort,
+          }),
+        }),
+      },
+    });
+  });
 });

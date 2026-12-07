@@ -33,6 +33,7 @@ import {
   resolveCoordinatorReviewTarget,
   resolveCoordinatorRoleTemplate,
   resolveCoordinatorRoleTemplates,
+  resolveEffectiveCoordinatorChildRuntimeMode,
   type CoordinatorResolutionSettingsSlice,
 } from "./coordinator.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
@@ -1190,5 +1191,75 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
     expect(shouldSuppressAutoRoutingAdvisory(state, 3, 18_002, 1)).toBe(false);
     expect(shouldSuppressAutoRoutingAdvisory(state, 4, 12_001, 1)).toBe(false);
     expect(shouldSuppressAutoRoutingAdvisory(state, 3, 12_001, 2)).toBe(false);
+  });
+
+  it("resolves and preserves coordinator childRuntimeMode across template lookup and config merges", () => {
+    const templateId = CoordinatorRoleTemplateId.make("strict-template");
+    const settings = settingsWith({
+      coordinatorRoleTemplates: {
+        [templateId]: {
+          name: "Strict Template",
+          description: "",
+          mode: "code",
+          tierModels: { L0: null, L1: null, L2: null },
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          childRuntimeMode: "auto-accept-edits",
+        },
+      },
+    });
+
+    const lookup = resolveCoordinatorRoleTemplate(settings, templateId);
+    expect(lookup.template.childRuntimeMode).toBe("auto-accept-edits");
+    expect(
+      resolveCoordinatorRoleTemplates(settings).find((entry) => entry.id === templateId)
+        ?.childRuntimeMode,
+    ).toBe("auto-accept-edits");
+
+    // Thread override takes precedence over template, template over default "inherit".
+    expect(
+      resolveEffectiveCoordinatorChildRuntimeMode({
+        coordinatorMode: { templateId, childRuntimeMode: "approval-required" },
+        template: lookup.template,
+      }),
+    ).toBe("approval-required");
+    expect(
+      resolveEffectiveCoordinatorChildRuntimeMode({
+        coordinatorMode: { templateId },
+        template: lookup.template,
+      }),
+    ).toBe("auto-accept-edits");
+    expect(
+      resolveEffectiveCoordinatorChildRuntimeMode({
+        coordinatorMode: { templateId },
+        settings,
+      }),
+    ).toBe("auto-accept-edits");
+    expect(
+      resolveEffectiveCoordinatorChildRuntimeMode({
+        coordinatorMode: { templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID },
+        settings,
+      }),
+    ).toBe("inherit");
+
+    // buildThreadCoordinatorModeFromConfig preserves and overrides childRuntimeMode.
+    const initial = buildThreadCoordinatorModeFromConfig({
+      config: { enabled: true, templateId, childRuntimeMode: "auto" },
+      settings,
+    });
+    expect(initial.childRuntimeMode).toBe("auto");
+    const preserved = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "background_split" },
+      currentMode: initial,
+      settings,
+    });
+    expect(preserved.childRuntimeMode).toBe("auto");
+    const updated = buildThreadCoordinatorModeFromConfig({
+      config: { childRuntimeMode: "inherit" },
+      currentMode: preserved,
+      settings,
+    });
+    expect(updated.childRuntimeMode).toBe("inherit");
   });
 });

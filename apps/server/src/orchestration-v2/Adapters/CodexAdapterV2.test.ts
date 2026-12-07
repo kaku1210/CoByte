@@ -2102,6 +2102,132 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect.each([
+    {
+      name: "unrestricted full-access auto-approves fileChange and permissions",
+      sandboxPolicy: undefined,
+      asks: false,
+    },
+    {
+      name: "full-access with restrictive workspaceWrite sandbox still asks",
+      sandboxPolicy: { type: "workspaceWrite" as const },
+      asks: true,
+    },
+  ] as const)("Codex $name", ({ sandboxPolicy, asks }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "full-access-file-perms-thread";
+      const nativeTurnId = "full-access-file-perms-turn";
+      const prompt = "Edit an out-of-workspace file.";
+      const permissions = {
+        fileSystem: { write: ["/outside/file.ts"] },
+      } satisfies CodexSchema.PermissionsRequestApprovalParams["permissions"];
+      const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `full-access-file-perms-${asks ? "sandboxed" : "unrestricted"}`,
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId,
+              prompt,
+              ...(sandboxPolicy === undefined ? {} : { turnPolicy: { sandboxPolicy } }),
+            }),
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 0,
+                method: "item/fileChange/requestApproval",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "outside-patch",
+                  startedAtMs: 0,
+                  reason: "Edit file outside workspace",
+                  grantRoot: "/outside",
+                },
+              },
+            },
+            ...(asks
+              ? []
+              : ([
+                  { type: "expect_outbound", frame: { id: 0, result: { decision: "accept" } } },
+                  {
+                    type: "emit_inbound",
+                    frame: {
+                      id: 1,
+                      method: "item/permissions/requestApproval",
+                      params: {
+                        threadId: nativeThreadId,
+                        turnId: nativeTurnId,
+                        itemId: "outside-perms",
+                        cwd: "/workspace",
+                        startedAtMs: 1,
+                        reason: "Write outside workspace",
+                        permissions,
+                      },
+                    },
+                  },
+                  {
+                    type: "expect_outbound",
+                    frame: { id: 1, result: { permissions, scope: "turn" } },
+                  },
+                  {
+                    type: "emit_inbound",
+                    frame: {
+                      method: "turn/completed",
+                      params: {
+                        threadId: nativeThreadId,
+                        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                      },
+                    },
+                  },
+                ] as const)),
+          ],
+        }),
+        (event) =>
+          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+            ? Queue.offer(pending, event.runtimeRequest)
+            : Effect.void,
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("full-access-file-perms-attempt"),
+        text: prompt,
+      });
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        runtimePolicy: {
+          ...turnInput.runtimePolicy,
+          runtimeMode: "full-access",
+          ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
+        },
+      });
+      const request = yield* Effect.raceFirst(
+        harness.firstTerminal.pipe(Effect.as(undefined)),
+        Queue.take(pending),
+      );
+      assert.equal(request?.kind, asks ? "file-change" : undefined);
+      if (!asks) {
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each(["native", "ordinary"] as const)(
     "resumes Codex without a prompt only for an existing conversation (%s)",
     (mode) =>
@@ -13451,22 +13577,35 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario,
-            entries: [...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }), ...entries],
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                turnPolicy: {
+                  approvalPolicy: "on-request",
+                  sandboxPolicy: { type: "workspaceWrite" },
+                },
+              }),
+              ...entries,
+            ],
           }),
           (event) =>
             event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
               ? Queue.offer(pending, event.runtimeRequest)
               : Effect.void,
         );
-        yield* harness.runtime.startTurn(
-          makeCodexTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make(`${scenario}-attempt`),
-            text: prompt,
-          }),
-        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`${scenario}-attempt`),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "auto-accept-edits" },
+        });
         return {
           harness,
           answerNext: Queue.take(pending).pipe(

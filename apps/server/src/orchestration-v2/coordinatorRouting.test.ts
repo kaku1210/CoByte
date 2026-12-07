@@ -523,4 +523,71 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
     expect(attemptFields.billingAccountIdAtInvocation).toBe("acct-econ");
     expect(attemptFields.connectionRateSnapshot?.rateVersion).toBe("econ-v3");
   });
+
+  it("preserves childRuntimeMode across strategy switches, review updates, and model_auto relays", () => {
+    const thread = {
+      id: ThreadId.make("thread:child-mode-preserve"),
+      modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5" },
+      coordinatorMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        strategy: "model_relay",
+        childRuntimeMode: "auto-accept-edits",
+        policyVersion: 2,
+      },
+    } as unknown as OrchestrationV2AppThread;
+
+    // Strategy switch omitting childRuntimeMode preserves prior setting.
+    const switched = evaluateCoordinatorModeSwitch({
+      thread,
+      nextMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        strategy: "background_split",
+      },
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(switched.coordinatorMode?.childRuntimeMode).toBe("auto-accept-edits");
+
+    // model_auto metadata/relay updates must never overwrite or clear user-owned childRuntimeMode.
+    const modelAuto = evaluateCoordinatorModeSwitch({
+      thread: { ...thread, coordinatorMode: switched.coordinatorMode },
+      nextMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        strategy: "background_split",
+        source: "model_auto",
+        childRuntimeMode: "full-access",
+        activeRoute: "background_split",
+      },
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(modelAuto.coordinatorMode?.childRuntimeMode).toBe("auto-accept-edits");
+
+    // Explicit user update changes childRuntimeMode without emitting a mid-run steer.
+    const explicitUpdate = evaluateCoordinatorModeSwitch({
+      thread: { ...thread, coordinatorMode: modelAuto.coordinatorMode },
+      nextMode: {
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        strategy: "background_split",
+        childRuntimeMode: "approval-required",
+      },
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(explicitUpdate.coordinatorMode?.childRuntimeMode).toBe("approval-required");
+    expect(explicitUpdate.steeringInstruction).toBeNull();
+  });
 });

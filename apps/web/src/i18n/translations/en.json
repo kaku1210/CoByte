@@ -12300,5 +12300,9 @@
   "9c607fb36c574d1d": "Sending test...",
   "ddd76a99f4f4cf96": "Send test push",
   "3bed67c2abdf0613": "Full control",
-  "76c662a2e7ea2237": "Paired device access"
+  "76c662a2e7ea2237": "Paired device access",
+  "1e8b364d280c6268": "Reasoning intensity for {role}",
+  "8179076eeba2d291": "Same as parent ({mode})",
+  "d1bf917e8af7171e": "Same as parent",
+  "62bf105f19db6154": "Subtask permission"
 }

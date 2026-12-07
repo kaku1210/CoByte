@@ -663,4 +663,285 @@ describe("CoordinatorModeControl", () => {
       .toHaveTextContent("Follows current");
     expect(document.querySelector('[data-testid="coordinator-preview-fallback-L0"]')).toBeNull();
   });
+
+  it("renders L0/L1/L2 effort selectors, preserves options across tier model switches, enforces parent runtimeMode ceiling on childRuntimeMode, and syncs root L0 model+options on 1-click template switch", async () => {
+    const antigravityId = ProviderInstanceId.make("inst-antigravity");
+    const claudeId = ProviderInstanceId.make("inst-claude");
+    const carbonTemplateId = CoordinatorRoleTemplateId.make("carbon-resident");
+    const fableTemplateId = CoordinatorRoleTemplateId.make("fable-resident");
+
+    const carbonSelection = createModelSelection(antigravityId, "gemini-4-carbon", [
+      { id: "thought_level", value: "high" },
+    ]);
+    const fableSelection = createModelSelection(claudeId, "claude-fable-5-2", [
+      { id: "effort", value: "max" },
+    ]);
+    const neonDefaultSelection = createModelSelection(antigravityId, "gemini-4-neon");
+
+    const richProviders: ReadonlyArray<ServerProvider> = [
+      {
+        ...makeProvider({
+          instanceId: "inst-antigravity",
+          displayName: "Antigravity",
+          models: [],
+        }),
+        driver: ProviderDriverKind.make("antigravity"),
+        models: [
+          {
+            slug: "gemini-4-carbon",
+            name: "Gemini 4 Carbon",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  role: "reasoning",
+                  label: "Thinking",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                    { id: "xhigh", label: "Extra High" },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  role: "reasoning",
+                  label: "Thinking",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                    { id: "xhigh", label: "Extra High" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        ...makeProvider({
+          instanceId: "inst-claude",
+          displayName: "Claude",
+          models: [],
+        }),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        models: [
+          {
+            slug: "claude-fable-5-2",
+            name: "Fable 5.2",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  role: "reasoning",
+                  label: "Effort",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                    { id: "max", label: "Max" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+
+    const settingsWithResidentTemplates: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorRoleTemplates: {
+        [carbonTemplateId]: {
+          name: "Gemini 4 Carbon Resident Auto-Coordinator",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: {
+            L0: carbonSelection,
+            L1: createModelSelection(antigravityId, "gemini-4-neon", [
+              { id: "thought_level", value: "medium" },
+            ]),
+            L2: neonDefaultSelection,
+          },
+        },
+        [fableTemplateId]: {
+          name: "Fable 5.2 Resident Auto-Coordinator",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: {
+            L0: fableSelection,
+            L1: createModelSelection(antigravityId, "gemini-4-neon", [
+              { id: "thought_level", value: "high" },
+            ]),
+            L2: null,
+          },
+        },
+      },
+    };
+
+    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
+    const onChangeRootModelSelection = vi.fn();
+
+    await using screen = await render(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: carbonTemplateId,
+            residentMainModelSelection: carbonSelection,
+          }}
+          settings={settingsWithResidentTemplates}
+          providers={richProviders}
+          projectId={null}
+          rootModelSelection={carbonSelection}
+          runtimeMode="auto-accept-edits"
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+        />
+      </EnWrapper>,
+    );
+
+    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
+    await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
+
+    // 1) Template selector & Subtask permission are surfaced directly in the main popover (Advanced still collapsed!).
+    await expect.element(page.getByTestId("coordinator-template-select")).toBeVisible();
+    await expect
+      .element(page.getByTestId("coordinator-child-runtime-mode-select"))
+      .toHaveTextContent("Same as parent (Auto-accept edits)");
+
+    // 2) Subtask permission respects parent runtimeMode ceiling ("auto-accept-edits").
+    await userEvent.click(page.getByTestId("coordinator-child-runtime-mode-select"));
+    await expect
+      .element(page.getByTestId("coordinator-child-runtime-mode-option-full-access"))
+      .toHaveAttribute("data-disabled");
+    await expect
+      .element(page.getByTestId("coordinator-child-runtime-mode-option-auto"))
+      .toHaveAttribute("data-disabled");
+    await userEvent.click(
+      page.getByTestId("coordinator-child-runtime-mode-option-approval-required"),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        strategy: "auto",
+        templateId: carbonTemplateId,
+        childRuntimeMode: "approval-required",
+      }),
+    );
+
+    // 3) 1-click template switch syncs BOTH residentMainModelSelection AND root modelSelection (with options).
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await userEvent.click(page.getByTestId("coordinator-template-select"));
+    await userEvent.click(page.getByTestId(`coordinator-template-option-${fableTemplateId}`));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        strategy: "auto",
+        templateId: fableTemplateId,
+        tierModelOverrides: undefined,
+        residentMainModelSelection: fableSelection,
+      }),
+    );
+    expect(onChangeRootModelSelection).toHaveBeenCalledWith(fableSelection);
+
+    // 4) Expand Advanced -> verify L0/L1/L2 effort selectors and updates.
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
+    await expect
+      .element(page.getByTestId("coordinator-preview-effort-L0"))
+      .toHaveTextContent("High");
+    await expect
+      .element(page.getByTestId("coordinator-preview-effort-L1"))
+      .toHaveTextContent("Medium");
+    await expect
+      .element(page.getByTestId("coordinator-preview-effort-L2"))
+      .toHaveTextContent("Medium");
+
+    // Changing L0 effort calls root model selection handler AND updates residentMainModelSelection.
+    await userEvent.click(page.getByTestId("coordinator-preview-effort-L0"));
+    await userEvent.click(page.getByTestId("coordinator-preview-effort-option-L0-xhigh"));
+    const expectedCarbonXhigh = createModelSelection(antigravityId, "gemini-4-carbon", [
+      { id: "thought_level", value: "xhigh" },
+    ]);
+    expect(onChangeRootModelSelection).toHaveBeenCalledWith(expectedCarbonXhigh);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        residentMainModelSelection: expectedCarbonXhigh,
+      }),
+    );
+
+    // Changing L1 effort stores tierModelOverrides.L1 with updated options.
+    onChange.mockClear();
+    await userEvent.click(page.getByTestId("coordinator-preview-effort-L1"));
+    await userEvent.click(page.getByTestId("coordinator-preview-effort-option-L1-high"));
+    const expectedL1High = createModelSelection(antigravityId, "gemini-4-neon", [
+      { id: "thought_level", value: "high" },
+    ]);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tierModelOverrides: {
+          L1: expectedL1High,
+        },
+      }),
+    );
+
+    // Rerender with L1 override (thought_level: high) -> switching L1 to Claude Fable 5.2 preserves compatible effort ("high").
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: carbonTemplateId,
+            residentMainModelSelection: carbonSelection,
+            tierModelOverrides: { L1: expectedL1High },
+          }}
+          settings={settingsWithResidentTemplates}
+          providers={richProviders}
+          projectId={null}
+          rootModelSelection={carbonSelection}
+          runtimeMode="full-access"
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+        />
+      </EnWrapper>,
+    );
+    onChange.mockClear();
+    await userEvent.click(page.getByTestId("coordinator-preview-picker-L1"));
+    await userEvent.click(
+      page.getByTestId(`coordinator-preview-option-L1-${claudeId}-claude-fable-5-2`),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tierModelOverrides: {
+          L1: createModelSelection(claudeId, "claude-fable-5-2", [{ id: "effort", value: "high" }]),
+        },
+      }),
+    );
+  });
 });

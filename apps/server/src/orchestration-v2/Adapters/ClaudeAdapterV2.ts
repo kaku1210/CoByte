@@ -3969,6 +3969,28 @@ function requiresClaudeApproval(context: ActiveClaudeTurnContext): boolean {
   return policy.installPermissionCallback || policy.permissionMode === "bypassPermissions";
 }
 
+/** True when Claude runs unrestricted full-access without bypass downgrade or restrictive sandbox. */
+function isUnrestrictedClaudeFullAccess(
+  context: ActiveClaudeTurnContext,
+  activePermissionMode: PermissionMode,
+): boolean {
+  const runtimePolicy = context.input.runtimePolicy;
+  const sandboxKind = sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy);
+  const hasRestrictiveSandbox =
+    runtimePolicy.sandboxPolicy !== undefined &&
+    runtimePolicy.sandboxPolicy !== null &&
+    sandboxKind !== "dangerFullAccess";
+  return (
+    runtimePolicy.runtimeMode === "full-access" &&
+    runtimePolicy.interactionMode !== "plan" &&
+    runtimePolicy.approvalPolicy === undefined &&
+    !hasRestrictiveSandbox &&
+    !context.queryPolicy.installPermissionCallback &&
+    context.queryPolicy.permissionMode === "bypassPermissions" &&
+    activePermissionMode === "bypassPermissions"
+  );
+}
+
 function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
   return JSON.stringify({
     permissionMode: policy.permissionMode,
@@ -13242,6 +13264,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return {
               behavior: "deny",
               message: `Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why. Warning: ${safetyReason}`,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
+          // Unrestricted full-access auto-allows non-interactive tool requests (including out-of-workspace
+          // file/shell operations) while preserving explicit ask rules and interactive tools above.
+          if (
+            callbackOptions.matchedAskRule === undefined &&
+            isUnrestrictedClaudeFullAccess(context, activePermissionMode)
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }

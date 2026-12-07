@@ -1,4 +1,5 @@
 import {
+  type CoordinatorChildRuntimeMode,
   type ModelSelection,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
@@ -23,6 +24,25 @@ export function runtimeModeRank(mode: RuntimeMode): number {
   }
 }
 
+function minRuntimeMode(left: RuntimeMode, right: RuntimeMode): RuntimeMode {
+  return runtimeModeRank(left) <= runtimeModeRank(right) ? left : right;
+}
+
+/** True when an explicit sandboxPolicy restricts execution beyond dangerFullAccess. */
+export function hasRestrictiveSandboxPolicy(sandboxPolicy: unknown): boolean {
+  if (sandboxPolicy === undefined || sandboxPolicy === null) return false;
+  if (typeof sandboxPolicy === "object" && "type" in sandboxPolicy) {
+    return (sandboxPolicy as { readonly type?: unknown }).type !== "dangerFullAccess";
+  }
+  return true;
+}
+
+export interface ResolveCoordinatorRuntimeModeOptions {
+  readonly enabled: boolean;
+  readonly configuredChildMode?: CoordinatorChildRuntimeMode | undefined;
+  readonly hasRestrictiveSandboxPolicy?: boolean | undefined;
+}
+
 /** How much an interaction mode allows: plan, then default. */
 export function interactionModeRank(mode: ProviderInteractionMode): number {
   return mode === "plan" ? 0 : 1;
@@ -30,8 +50,8 @@ export function interactionModeRank(mode: ProviderInteractionMode): number {
 
 /**
  * The mode a child runs at: the one asked for, never broader than its parent's.
- * An inherited mode the target provider does not offer steps down to the
- * broadest one it does; an explicitly requested one is refused instead.
+ * In coordinator mode, applies the configured child mode cap and upgrades accidental
+ * `"auto"` requests under an unrestricted `full-access` coordinator target to `full-access`.
  */
 export function resolveRuntimeMode(
   parentMode: RuntimeMode,
@@ -40,22 +60,46 @@ export function resolveRuntimeMode(
     readonly modelSelection: ModelSelection;
     readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   },
+  coordinator?: ResolveCoordinatorRuntimeModeOptions,
 ): Effect.Effect<RuntimeMode, OrchestratorMcpFailure> {
   const inherited = requested === undefined || requested === "inherit";
-  const resolved = inherited ? parentMode : requested;
-  if (runtimeModeRank(resolved) > runtimeModeRank(parentMode)) {
+  if (!inherited && runtimeModeRank(requested) > runtimeModeRank(parentMode)) {
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "runtime_mode_escalation_denied",
-        message: `Child runtime mode ${resolved} is broader than parent mode ${parentMode}.`,
+        message: `Child runtime mode ${requested} is broader than parent mode ${parentMode}.`,
       }),
     );
   }
+
+  let resolved: RuntimeMode;
+  let allowProviderStepDown: boolean;
+  if (coordinator?.enabled === true) {
+    const configuredChildMode = coordinator.configuredChildMode ?? "inherit";
+    const coordinatorTargetMode: RuntimeMode =
+      configuredChildMode === "inherit"
+        ? parentMode
+        : minRuntimeMode(parentMode, configuredChildMode);
+    // LLMs often pass "auto" thinking it means inherit; keep full-access unless sandboxed or narrowed.
+    const autoUpgradedToFullAccess =
+      coordinatorTargetMode === "full-access" &&
+      requested === "auto" &&
+      coordinator.hasRestrictiveSandboxPolicy !== true;
+    resolved =
+      inherited || autoUpgradedToFullAccess
+        ? coordinatorTargetMode
+        : minRuntimeMode(requested, coordinatorTargetMode);
+    allowProviderStepDown = inherited || autoUpgradedToFullAccess || resolved !== requested;
+  } else {
+    resolved = inherited ? parentMode : requested;
+    allowProviderStepDown = inherited;
+  }
+
   const supported = target?.supportedRuntimeModes;
   if (supported === undefined || supported.length === 0 || supported.includes(resolved)) {
     return Effect.succeed(resolved);
   }
-  if (!inherited) {
+  if (!allowProviderStepDown) {
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "invalid_request",

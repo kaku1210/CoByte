@@ -12282,5 +12282,9 @@
   "9c607fb36c574d1d": "Skickar test...",
   "ddd76a99f4f4cf96": "Skicka testnotis",
   "3bed67c2abdf0613": "Full kontroll",
-  "76c662a2e7ea2237": "Behörighet för parkopplad enhet"
+  "76c662a2e7ea2237": "Behörighet för parkopplad enhet",
+  "1e8b364d280c6268": "Resonemangsintensitet för {role}",
+  "8179076eeba2d291": "Samma som överordnad ({mode})",
+  "d1bf917e8af7171e": "Samma som överordnad",
+  "62bf105f19db6154": "Behörighet för deluppgift"
 }

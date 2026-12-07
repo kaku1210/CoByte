@@ -9,6 +9,7 @@ import {
   isProviderTextGenerationCapable,
   resolveProviderInstanceEnabled,
   type CoordinatorAdvisoryState,
+  type CoordinatorChildRuntimeMode,
   type CoordinatorModelProfile,
   type CoordinatorReviewEnforcedAccessMode,
   type CoordinatorReviewMethod,
@@ -169,7 +170,35 @@ function toRoleTemplate(
     delegationStrategy: config.delegationStrategy,
     instructions: config.instructions,
     externalCompactionTriggerTokens: config.externalCompactionTriggerTokens ?? null,
+    ...(config.childRuntimeMode !== undefined ? { childRuntimeMode: config.childRuntimeMode } : {}),
   };
+}
+
+/**
+ * Resolves the effective child runtime mode for coordinator delegations:
+ * thread override takes precedence over template config, defaulting to `"inherit"`.
+ */
+export function resolveEffectiveCoordinatorChildRuntimeMode(input: {
+  readonly coordinatorMode?:
+    | Pick<ThreadCoordinatorMode, "templateId" | "childRuntimeMode">
+    | null
+    | undefined;
+  readonly template?: Pick<CoordinatorRoleTemplateConfig, "childRuntimeMode"> | null | undefined;
+  readonly settings?: CoordinatorTemplateSettingsSlice | null | undefined;
+}): CoordinatorChildRuntimeMode {
+  if (input.coordinatorMode?.childRuntimeMode !== undefined) {
+    return input.coordinatorMode.childRuntimeMode;
+  }
+  if (input.template !== undefined) {
+    return input.template?.childRuntimeMode ?? "inherit";
+  }
+  if (input.settings != null) {
+    return (
+      resolveCoordinatorRoleTemplate(input.settings, input.coordinatorMode?.templateId).template
+        .childRuntimeMode ?? "inherit"
+    );
+  }
+  return "inherit";
 }
 
 /** Whether a template id exists in settings (or names a built-in template). */
@@ -1468,6 +1497,8 @@ export function buildThreadCoordinatorModeFromConfig(input: {
         ? normalizeCoordinatorTierModelOverrides(config.tierModelOverrides)
         : currentMode?.tierModelOverrides;
 
+  const childRuntimeMode = config.childRuntimeMode ?? currentMode?.childRuntimeMode;
+
   const hasReviewUpdate =
     config.planReview !== undefined ||
     config.deliveryReview !== undefined ||
@@ -1517,6 +1548,7 @@ export function buildThreadCoordinatorModeFromConfig(input: {
     ...(tierModelOverrides !== undefined
       ? { tierModelOverrides }
       : { tierModelOverrides: undefined }),
+    ...(childRuntimeMode !== undefined ? { childRuntimeMode } : {}),
     ...(residentMainModelSelection !== undefined ? { residentMainModelSelection } : {}),
     ...(preferredLocale !== undefined ? { preferredLocale } : {}),
     ...(reviewSettings !== undefined ? { reviewSettings } : {}),

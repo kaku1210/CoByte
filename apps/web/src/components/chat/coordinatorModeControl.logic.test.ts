@@ -14,7 +14,12 @@ import { createModelSelection } from "@cobyte/shared/model";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildCoordinatorChildRuntimeModeChangeMode,
+  buildCoordinatorResidentModelUpdateMode,
+  buildCoordinatorReviewSettingsMode,
+  buildCoordinatorStrategyChangeMode,
   buildCoordinatorTemplateSwitchMode,
+  buildCoordinatorTierModelSelection,
   buildCoordinatorTierOverrideMode,
   buildCoordinatorToggleMode,
   COORDINATOR_TIER_OPTION_FOLLOW,
@@ -30,9 +35,13 @@ import {
   encodeCoordinatorTierModelOption,
   formatCoordinatorModelSelectionLabel,
   formatCoordinatorModelShortName,
+  isCoordinatorChildRuntimeModeAllowed,
   isThreadCoordinatorControlVisible,
   resolveCoordinatorControlState,
   resolveCoordinatorControlTier,
+  resolveCoordinatorModelEffortControl,
+  resolveCoordinatorTemplateL0SyncTarget,
+  updateModelSelectionEffort,
 } from "./coordinatorModeControl.logic";
 
 function makeProvider(input: {
@@ -443,5 +452,326 @@ describe("resolveCoordinatorControlState", () => {
     expect(decodeCoordinatorTierOption(COORDINATOR_TIER_OPTION_FOLLOW)).toEqual({
       kind: "follow",
     });
+  });
+
+  it("resolves model effort controls, preserves compatible options on tier switches, enforces childRuntimeMode ceiling, and resolves L0 template sync targets", () => {
+    const antigravityId = ProviderInstanceId.make("antigravity");
+    const claudeId = ProviderInstanceId.make("claude");
+    const codexId = ProviderInstanceId.make("codex");
+    const providersWithCaps: ReadonlyArray<ServerProvider> = [
+      {
+        ...makeProvider({
+          instanceId: "antigravity",
+          displayName: "Antigravity",
+          models: [],
+        }),
+        driver: ProviderDriverKind.make("antigravity"),
+        models: [
+          {
+            slug: "gemini-4-carbon",
+            name: "Gemini 4 Carbon",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  role: "reasoning",
+                  label: "Thinking",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                    { id: "xhigh", label: "Extra High" },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  role: "reasoning",
+                  label: "Thinking",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "high", label: "High", isDefault: true },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        ...makeProvider({
+          instanceId: "claude",
+          displayName: "Claude",
+          models: [],
+        }),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        models: [
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  role: "reasoning",
+                  label: "Effort",
+                  type: "select",
+                  promptInjectedValues: ["ultrathink"],
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                    { id: "max", label: "Max" },
+                    { id: "ultrathink", label: "Ultrathink" },
+                  ],
+                },
+                {
+                  id: "fastMode",
+                  label: "Fast",
+                  type: "boolean",
+                  currentValue: false,
+                },
+              ],
+            },
+          },
+          {
+            slug: "claude-single-choice",
+            name: "Claude Single Choice",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Effort",
+                  type: "select",
+                  options: [{ id: "medium", label: "Medium", isDefault: true }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        ...makeProvider({
+          instanceId: "codex",
+          displayName: "Codex",
+          models: [],
+        }),
+        driver: ProviderDriverKind.make("codex"),
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "reasoningEffort",
+                  label: "Reasoning effort",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+
+    // Defaults to model default choice and excludes prompt-injected values.
+    const claudeDefault = createModelSelection(claudeId, "claude-opus-4-6");
+    const claudeEffort = resolveCoordinatorModelEffortControl(claudeDefault, providersWithCaps);
+    expect(claudeEffort?.descriptor.id).toBe("effort");
+    expect(claudeEffort?.currentValue).toBe("medium");
+    expect(claudeEffort?.choices.map((c) => c.id)).toEqual(["low", "medium", "high", "max"]);
+
+    // Models with < 2 selectable choices return null.
+    expect(
+      resolveCoordinatorModelEffortControl(
+        createModelSelection(claudeId, "claude-single-choice"),
+        providersWithCaps,
+      ),
+    ).toBeNull();
+
+    // Updating effort preserves unrelated options like fastMode.
+    const updatedClaude = updateModelSelectionEffort(
+      createModelSelection(claudeId, "claude-opus-4-6", [{ id: "fastMode", value: true }]),
+      providersWithCaps,
+      "high",
+    );
+    expect(updatedClaude.options).toEqual([
+      { id: "fastMode", value: true },
+      { id: "effort", value: "high" },
+    ]);
+
+    // Switching across providers preserves compatible reasoning effort ("high") and drops incompatible ones ("fastMode").
+    const switchedToCodex = buildCoordinatorTierModelSelection({
+      instanceId: codexId,
+      model: "gpt-5.4",
+      previousSelection: updatedClaude,
+      providers: providersWithCaps,
+    });
+    expect(switchedToCodex).toEqual({
+      instanceId: codexId,
+      model: "gpt-5.4",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+
+    // Switching to a model that lacks the previous effort value ("xhigh") falls back cleanly to defaults.
+    const carbonXhigh = createModelSelection(antigravityId, "gemini-4-carbon", [
+      { id: "thought_level", value: "xhigh" },
+    ]);
+    const switchedToNeon = buildCoordinatorTierModelSelection({
+      instanceId: antigravityId,
+      model: "gemini-4-neon",
+      previousSelection: carbonXhigh,
+      providers: providersWithCaps,
+    });
+    expect(switchedToNeon).toEqual({
+      instanceId: antigravityId,
+      model: "gemini-4-neon",
+    });
+
+    // Child runtime mode ceiling check.
+    expect(isCoordinatorChildRuntimeModeAllowed("inherit", "approval-required")).toBe(true);
+    expect(isCoordinatorChildRuntimeModeAllowed("approval-required", "auto-accept-edits")).toBe(
+      true,
+    );
+    expect(isCoordinatorChildRuntimeModeAllowed("auto-accept-edits", "auto-accept-edits")).toBe(
+      true,
+    );
+    expect(isCoordinatorChildRuntimeModeAllowed("auto", "auto-accept-edits")).toBe(false);
+    expect(isCoordinatorChildRuntimeModeAllowed("full-access", "auto")).toBe(false);
+    expect(isCoordinatorChildRuntimeModeAllowed("full-access", "full-access")).toBe(true);
+
+    // childRuntimeMode is preserved across all coordinator preference mutations.
+    const withChildPerm = buildCoordinatorChildRuntimeModeChangeMode({
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      childRuntimeMode: "auto-accept-edits",
+      currentMode: {
+        enabled: true,
+        strategy: "auto",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      },
+    });
+    expect(withChildPerm.childRuntimeMode).toBe("auto-accept-edits");
+
+    expect(
+      buildCoordinatorStrategyChangeMode({
+        strategy: "background_split",
+        templateId: withChildPerm.templateId,
+        tierModelOverrides: withChildPerm.tierModelOverrides,
+        currentMode: withChildPerm,
+      }).childRuntimeMode,
+    ).toBe("auto-accept-edits");
+
+    expect(
+      buildCoordinatorTierOverrideMode({
+        enabled: true,
+        templateId: withChildPerm.templateId,
+        currentOverrides: undefined,
+        tier: "L2",
+        templateTierModel: null,
+        nextValue: switchedToCodex,
+        currentMode: withChildPerm,
+      }).childRuntimeMode,
+    ).toBe("auto-accept-edits");
+
+    expect(
+      buildCoordinatorReviewSettingsMode({
+        enabled: true,
+        templateId: withChildPerm.templateId,
+        currentMode: withChildPerm,
+        reviewSettings: { planReview: "deep", deliveryReview: "auto" },
+      }).childRuntimeMode,
+    ).toBe("auto-accept-edits");
+
+    expect(
+      buildCoordinatorResidentModelUpdateMode({
+        enabled: true,
+        templateId: withChildPerm.templateId,
+        residentMainModelSelection: carbonXhigh,
+        currentMode: withChildPerm,
+      }),
+    ).toMatchObject({
+      childRuntimeMode: "auto-accept-edits",
+      residentMainModelSelection: carbonXhigh,
+    });
+
+    // Template L0 sync target returns sanitized L0 selection (with options) when available, null when unavailable.
+    const carbonTemplateId = CoordinatorRoleTemplateId.make("carbon-resident");
+    const brokenTemplateId = CoordinatorRoleTemplateId.make("broken-l0");
+    const settingsWithL0: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorRoleTemplates: {
+        [carbonTemplateId]: {
+          name: "Gemini 4 Carbon Resident Auto-Coordinator",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: {
+            L0: carbonXhigh,
+            L1: switchedToCodex,
+            L2: null,
+          },
+        },
+        [brokenTemplateId]: {
+          name: "Broken L0",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: {
+            L0: createModelSelection(antigravityId, "missing-model"),
+            L1: null,
+            L2: null,
+          },
+        },
+      },
+    };
+    expect(
+      resolveCoordinatorTemplateL0SyncTarget({
+        settings: settingsWithL0,
+        providers: providersWithCaps,
+        projectId: null,
+        templateId: carbonTemplateId,
+      }),
+    ).toEqual(carbonXhigh);
+    expect(
+      resolveCoordinatorTemplateL0SyncTarget({
+        settings: settingsWithL0,
+        providers: providersWithCaps,
+        projectId: null,
+        templateId: brokenTemplateId,
+      }),
+    ).toBeNull();
+    expect(
+      resolveCoordinatorTemplateL0SyncTarget({
+        settings: settingsWithL0,
+        providers: providersWithCaps,
+        projectId: null,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    ).toBeNull();
   });
 });

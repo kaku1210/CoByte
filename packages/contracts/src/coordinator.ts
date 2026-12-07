@@ -39,6 +39,15 @@ export type CoordinatorSceneMode = typeof CoordinatorSceneMode.Type;
 export const CoordinatorDelegationStrategy = Schema.Literals(["tiered", "inherit_root"]);
 export type CoordinatorDelegationStrategy = typeof CoordinatorDelegationStrategy.Type;
 
+export const CoordinatorChildRuntimeMode = Schema.Literals([
+  "inherit",
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+export type CoordinatorChildRuntimeMode = typeof CoordinatorChildRuntimeMode.Type;
+
 export const CoordinatorTierModelSelections = Schema.Struct({
   L0: Schema.NullOr(ModelSelection).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   L1: Schema.NullOr(ModelSelection).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -79,6 +88,8 @@ export const CoordinatorRoleTemplateConfig = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Optional context-token threshold override for external compaction in coordinator mode. */
   externalCompactionTriggerTokens: Schema.optional(Schema.NullOr(ExternalCompactionTriggerTokens)),
+  /** Optional default child runtime mode for delegated subtasks under this template. */
+  childRuntimeMode: Schema.optional(CoordinatorChildRuntimeMode),
 });
 export type CoordinatorRoleTemplateConfig = typeof CoordinatorRoleTemplateConfig.Type;
 
@@ -637,6 +648,8 @@ export const ThreadCoordinatorMode = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID)),
   ),
   tierModelOverrides: Schema.optional(CoordinatorTierModelOverrides),
+  /** Per-thread child runtime mode override for delegated subtasks (never exceeds parent mode). */
+  childRuntimeMode: Schema.optional(CoordinatorChildRuntimeMode),
   strategy: Schema.optional(CoordinatorStrategy),
   scope: Schema.optional(CoordinatorPolicyScope),
   source: Schema.optional(CoordinatorPolicySource),
@@ -682,6 +695,7 @@ export const CoordinatorThreadConfigInput = Schema.Struct({
   strategy: Schema.optional(CoordinatorStrategy),
   templateId: Schema.optional(CoordinatorRoleTemplateId),
   tierModelOverrides: Schema.optional(Schema.NullOr(CoordinatorTierModelOverrides)),
+  childRuntimeMode: Schema.optional(CoordinatorChildRuntimeMode),
   planReview: Schema.optional(CoordinatorReviewMode),
   deliveryReview: Schema.optional(CoordinatorReviewMode),
   reviewScope: Schema.optional(Schema.Literals(["task", "thread"])),

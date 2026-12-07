@@ -5467,6 +5467,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 signal: new AbortController().signal,
                 toolUseID: `forwarded-before-${phase}`,
                 requestId: `request-forwarded-before-${phase}`,
+                matchedAskRule: {
+                  source: "userSettings",
+                  toolName: "Bash",
+                  ruleContent: "git status",
+                },
               },
             ),
           ).pipe(Effect.forkScoped);
@@ -6077,6 +6082,105 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+    );
+
+    it.effect(
+      "auto-allows non-interactive out-of-workspace tools in unrestricted full-access while gating restrictive sandboxes",
+      () =>
+        Effect.gen(function* () {
+          const unrestrictedHarness = yield* makeWakeHarness;
+          const now = yield* DateTime.now;
+          yield* unrestrictedHarness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: unrestrictedHarness.threadId,
+              providerThread: unrestrictedHarness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-claude-full-access-outside"),
+              text: "Edit an out-of-workspace file.",
+              attachments: [],
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                cwd: "/workspace",
+              }),
+            }),
+          );
+          const canUseTool = unrestrictedHarness.getOpenedOptions()!.canUseTool!;
+          for (const [index, [toolName, toolInput]] of [
+            ["Read", { file_path: "/outside/secret.txt" }],
+            ["Write", { file_path: "/outside/out.txt", content: "ok" }],
+            ["Edit", { file_path: "/outside/out.txt", old_string: "a", new_string: "b" }],
+            ["Bash", { command: "ls /outside" }],
+          ].entries()) {
+            const decision = yield* Effect.promise(() =>
+              canUseTool(toolName as string, toolInput as Record<string, unknown>, {
+                signal: new AbortController().signal,
+                toolUseID: `outside-tool-${index}`,
+                requestId: `outside-request-${index}`,
+              }),
+            );
+            assert.equal(decision?.behavior, "allow");
+          }
+          assert.isEmpty(
+            unrestrictedHarness.events.filter((event) => event.type === "runtime_request.updated"),
+          );
+
+          // Restrictive workspaceWrite sandbox under full-access must still prompt.
+          const sandboxedHarness = yield* makeWakeHarness;
+          yield* sandboxedHarness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: sandboxedHarness.threadId,
+              providerThread: sandboxedHarness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-claude-sandboxed-full-access"),
+              text: "Edit an out-of-workspace file under workspaceWrite sandbox.",
+              attachments: [],
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                cwd: "/workspace",
+                sandboxPolicy: { type: "workspaceWrite" },
+              }),
+            }),
+          );
+          const sandboxedDecision = yield* Effect.promise(() =>
+            sandboxedHarness.getOpenedOptions()!.canUseTool!(
+              "Write",
+              { file_path: "/outside/out.txt", content: "blocked" },
+              {
+                signal: new AbortController().signal,
+                toolUseID: "sandboxed-outside-write",
+                requestId: "sandboxed-outside-write-req",
+              },
+            ),
+          ).pipe(Effect.forkScoped);
+          const sandboxedFirst = yield* Effect.raceFirst(
+            Queue.take(sandboxedHarness.runtimeRequestReceipts).pipe(
+              Effect.map((event) => ({ type: "request", event }) as const),
+            ),
+            Fiber.join(sandboxedDecision).pipe(
+              Effect.map((result) => ({ type: "decision", result }) as const),
+            ),
+          );
+          assert.equal(sandboxedFirst.type, "request");
+          if (sandboxedFirst.type === "request") {
+            yield* sandboxedHarness.runtime.respondToRuntimeRequest({
+              requestId: sandboxedFirst.event.runtimeRequest.id,
+              decision: "decline",
+            });
+            assert.equal((yield* Fiber.join(sandboxedDecision))?.behavior, "deny");
+          }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
     );
   });
 
@@ -6785,6 +6889,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           attemptId: RunAttemptId.make("mcp-presentation"),
           text: "Check the weather",
           attachments: [],
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: "/workspace",
+          }),
         }),
       );
       const toolName = "mcp__weather__get_weather";

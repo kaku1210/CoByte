@@ -1844,10 +1844,19 @@ function coordinatorModesEqual(
   if (
     left.enabled !== right.enabled ||
     left.templateId !== right.templateId ||
+    left.childRuntimeMode !== right.childRuntimeMode ||
     left.strategy !== right.strategy ||
     left.scope !== right.scope ||
     left.source !== right.source ||
     left.preferredLocale !== right.preferredLocale
+  ) {
+    return false;
+  }
+  if (
+    !coordinatorTierOverrideValuesEqual(
+      left.residentMainModelSelection,
+      right.residentMainModelSelection,
+    )
   ) {
     return false;
   }
@@ -2589,6 +2598,9 @@ export function partializeComposerDraftStoreState(
             templateId: coordinatorMode.templateId ?? DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
             ...(coordinatorMode.strategy !== undefined
               ? { strategy: coordinatorMode.strategy }
+              : {}),
+            ...(coordinatorMode.childRuntimeMode !== undefined
+              ? { childRuntimeMode: coordinatorMode.childRuntimeMode }
               : {}),
             ...(coordinatorMode.scope !== undefined ? { scope: coordinatorMode.scope } : {}),
             ...(coordinatorMode.source !== undefined ? { source: coordinatorMode.source } : {}),
@@ -3577,6 +3589,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               : null;
             const needsCoordinatorSync =
               existingDraftThread?.coordinatorMode != null &&
+              existingDraftThread.coordinatorMode.stageModelSelection == null &&
               nextResidentSelection !== null &&
               !Equal.equals(
                 existingDraftThread.coordinatorMode.residentMainModelSelection,
@@ -3733,9 +3746,35 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
+            const existingDraftThread = state.draftThreadsByThreadKey[threadKey];
+            const nextResidentSelection = nextMap[instanceKey] ?? null;
+            const effectiveActiveProvider = options?.instanceId ? instanceKey : base.activeProvider;
+            const needsCoordinatorSync =
+              existingDraftThread?.coordinatorMode != null &&
+              existingDraftThread.coordinatorMode.stageModelSelection == null &&
+              nextResidentSelection !== null &&
+              (effectiveActiveProvider === null || effectiveActiveProvider === instanceKey) &&
+              !Equal.equals(
+                existingDraftThread.coordinatorMode.residentMainModelSelection,
+                nextResidentSelection,
+              );
 
             return {
               draftsByThreadKey: nextDraftsByThreadKey,
+              ...(needsCoordinatorSync && existingDraftThread?.coordinatorMode
+                ? {
+                    draftThreadsByThreadKey: {
+                      ...state.draftThreadsByThreadKey,
+                      [threadKey]: {
+                        ...existingDraftThread,
+                        coordinatorMode: {
+                          ...existingDraftThread.coordinatorMode,
+                          residentMainModelSelection: nextResidentSelection,
+                        },
+                      },
+                    },
+                  }
+                : {}),
               ...(options?.persistSticky === true
                 ? {
                     stickyModelSelectionByProvider: nextStickyMap,

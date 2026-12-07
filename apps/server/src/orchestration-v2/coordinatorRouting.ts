@@ -467,6 +467,11 @@ export function evaluateCoordinatorModeSwitch(
             ...(previousMode.tierModelOverrides !== undefined
               ? { tierModelOverrides: previousMode.tierModelOverrides }
               : {}),
+            ...(previousMode.childRuntimeMode !== undefined
+              ? { childRuntimeMode: previousMode.childRuntimeMode }
+              : nextMode.childRuntimeMode !== undefined
+                ? { childRuntimeMode: undefined }
+                : {}),
             ...(previousMode.scope !== undefined ? { scope: previousMode.scope } : {}),
             ...(previousMode.source !== undefined ? { source: previousMode.source } : {}),
           }
@@ -679,6 +684,11 @@ export function evaluateCoordinatorModeSwitch(
   const nextTierModelOverrides = nextHasTierOverrides
     ? nextMode.tierModelOverrides
     : previousMode?.tierModelOverrides;
+  const nextHasChildRuntimeMode =
+    nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "childRuntimeMode");
+  const nextChildRuntimeMode = nextHasChildRuntimeMode
+    ? nextMode.childRuntimeMode
+    : previousMode?.childRuntimeMode;
 
   const isRouteCompatibleWithStrategy = (
     route: CoordinatorExecutionRoute | null | undefined,
@@ -717,6 +727,11 @@ export function evaluateCoordinatorModeSwitch(
     ...(nextTierModelOverrides === undefined
       ? { tierModelOverrides: undefined }
       : { tierModelOverrides: nextTierModelOverrides }),
+    ...(nextChildRuntimeMode !== undefined
+      ? { childRuntimeMode: nextChildRuntimeMode }
+      : nextHasChildRuntimeMode
+        ? { childRuntimeMode: undefined }
+        : {}),
     ...(!baseEnabled || !relayPermitted
       ? {
           activeStageId: null,

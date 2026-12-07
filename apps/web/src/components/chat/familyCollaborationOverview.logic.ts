@@ -78,6 +78,7 @@ export function buildNodeSubCoordinatorToggleMode(input: {
     enabled: !currentlyEnabled,
     templateId,
     tierModelOverrides: input.node.coordinatorMode?.tierModelOverrides,
+    currentMode: input.node.coordinatorMode,
   });
 }
 

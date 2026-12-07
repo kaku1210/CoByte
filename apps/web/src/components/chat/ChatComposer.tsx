@@ -2537,6 +2537,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         .setDraftThreadContext(composerDraftTarget, { coordinatorMode: next });
     }
   });
+  const handleCoordinatorRootModelSelectionChange = useStableCallback(
+    (nextSelection: ModelSelection) => {
+      if (!canOperateThread) return;
+      if (props.getModelDisabledReason(nextSelection.instanceId, nextSelection.model) !== null) {
+        return;
+      }
+      const draftStore = useComposerDraftStore.getState();
+      draftStore.setModelSelection(composerDraftTarget, nextSelection, {
+        explicit: true,
+        replaceOptions: true,
+      });
+      draftStore.setStickyModelSelection(nextSelection);
+      if (routeKind === "server") {
+        void applyThreadModelPick(composerDraftTarget);
+      }
+    },
+  );
   const composerControls = (
     <ComposerControlsBar
       leadingControls={
@@ -2548,6 +2565,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               providers={providerStatuses}
               projectId={activeProjectId}
               rootModelSelection={selectedModelSelection}
+              runtimeMode={compatibleRuntimeMode}
               callerTier={props.coordinatorControlTier ?? "L0"}
               inheritedRootTemplateId={props.inheritedCoordinatorTemplateId}
               size={composerControlsCollapsed ? "xs" : "sm"}
@@ -2555,6 +2573,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               isRunning={phase === "running" || phase === "connecting"}
               disabled={!canOperateThread || isSendBusy}
               onChange={props.onCoordinatorModeChange}
+              onChangeRootModelSelection={handleCoordinatorRootModelSelectionChange}
             />
           ) : null}
           <AiReviewControl

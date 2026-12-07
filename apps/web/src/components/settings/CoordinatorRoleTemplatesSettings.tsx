@@ -1,5 +1,6 @@
 import {
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+  type CoordinatorChildRuntimeMode,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateConfig,
   type CoordinatorRoleTemplateId,
@@ -15,7 +16,6 @@ import {
   resolveCoordinatorModels,
   resolveCoordinatorRoleTemplates,
 } from "@cobyte/shared/coordinator";
-import { pickModelSelection } from "@cobyte/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { EyeIcon, LayersIcon, PencilIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
@@ -29,10 +29,15 @@ import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { cn } from "~/lib/utils";
 import { CoordinatorTierPreviewList } from "../chat/CoordinatorModeControl";
 import {
+  buildCoordinatorTierModelSelection,
+  COORDINATOR_CHILD_RUNTIME_MODES,
   COORDINATOR_TIERS,
   coordinatorSceneModeLabel,
   coordinatorTierRoleLabel,
+  resolveCoordinatorModelEffortControl,
+  updateModelSelectionEffort,
 } from "../chat/coordinatorModeControl.logic";
+import { runtimeModeConfig } from "../chat/runtimeModeConfig";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import {
   AlertDialog,
@@ -323,42 +328,108 @@ function CoordinatorRoleTemplateEditorDialog({
 
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                         {configured !== null ? (
-                          <>
-                            <ProviderModelPicker
-                              environmentId={environmentId}
-                              activeInstanceId={configured.instanceId}
-                              model={configured.model}
-                              lockedProvider={null}
-                              instanceEntries={instanceEntries}
-                              modelOptionsByInstance={modelOptions}
-                              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                              {...(environmentId
-                                ? {
-                                    onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
-                                      void navigate({
-                                        to: "/settings/providers",
-                                        search: { environmentId, instanceId },
-                                      });
-                                    },
+                          (() => {
+                            const effortControl = resolveCoordinatorModelEffortControl(
+                              configured,
+                              providers,
+                            );
+                            return (
+                              <>
+                                <ProviderModelPicker
+                                  environmentId={environmentId}
+                                  activeInstanceId={configured.instanceId}
+                                  model={configured.model}
+                                  lockedProvider={null}
+                                  instanceEntries={instanceEntries}
+                                  modelOptionsByInstance={modelOptions}
+                                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                                  {...(environmentId
+                                    ? {
+                                        onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
+                                          void navigate({
+                                            to: "/settings/providers",
+                                            search: { environmentId, instanceId },
+                                          });
+                                        },
+                                      }
+                                    : {})}
+                                  onInstanceModelChange={(instanceId, model) =>
+                                    handleTierModelChange(
+                                      tier,
+                                      buildCoordinatorTierModelSelection({
+                                        instanceId,
+                                        model,
+                                        previousSelection: configured,
+                                        providers,
+                                      }),
+                                    )
                                   }
-                                : {})}
-                              onInstanceModelChange={(instanceId, model) =>
-                                handleTierModelChange(
-                                  tier,
-                                  pickModelSelection(configured, instanceId, model),
-                                )
-                              }
-                            />
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              data-testid={`coordinator-template-tier-auto-${tier}`}
-                              onClick={() => handleTierModelChange(tier, null)}
-                            >
-                              {uiText("Follow current")}
-                            </Button>
-                          </>
+                                />
+                                {effortControl !== null ? (
+                                  <Select
+                                    value={effortControl.currentValue}
+                                    onValueChange={(nextEffort) => {
+                                      if (
+                                        nextEffort === null ||
+                                        nextEffort === effortControl.currentValue
+                                      ) {
+                                        return;
+                                      }
+                                      handleTierModelChange(
+                                        tier,
+                                        updateModelSelectionEffort(
+                                          configured,
+                                          providers,
+                                          nextEffort,
+                                        ),
+                                      );
+                                    }}
+                                  >
+                                    <SelectTrigger
+                                      size="sm"
+                                      aria-label={gt("Reasoning intensity for {role}", {
+                                        role: uiText(coordinatorTierRoleLabel(tier)),
+                                      })}
+                                      data-testid={`coordinator-template-tier-effort-${tier}`}
+                                      className="w-auto min-w-0 max-w-28"
+                                    >
+                                      <SelectValue>
+                                        {(value: string | null) =>
+                                          effortControl.choices.find(
+                                            (choice) => choice.id === value,
+                                          )?.label ?? effortControl.currentLabel
+                                        }
+                                      </SelectValue>
+                                    </SelectTrigger>
+                                    <SelectPopup
+                                      align="end"
+                                      alignItemWithTrigger={false}
+                                      matchTriggerWidth={false}
+                                    >
+                                      {effortControl.choices.map((choice) => (
+                                        <SelectItem
+                                          key={choice.id}
+                                          value={choice.id}
+                                          data-testid={`coordinator-template-tier-effort-option-${tier}-${choice.id}`}
+                                        >
+                                          <span className="truncate">{choice.label}</span>
+                                        </SelectItem>
+                                      ))}
+                                    </SelectPopup>
+                                  </Select>
+                                ) : null}
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  data-testid={`coordinator-template-tier-auto-${tier}`}
+                                  onClick={() => handleTierModelChange(tier, null)}
+                                >
+                                  {uiText("Follow current")}
+                                </Button>
+                              </>
+                            );
+                          })()
                         ) : (
                           <div className="flex items-center gap-2">
                             <span
@@ -392,6 +463,52 @@ function CoordinatorRoleTemplateEditorDialog({
                   );
                 })}
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="coordinator-template-child-runtime-mode">
+                {gt("Subtask permission")}
+              </Label>
+              <Select
+                value={draft.childRuntimeMode ?? "inherit"}
+                onValueChange={(value) => {
+                  if (value === null) return;
+                  const nextChildMode = value as CoordinatorChildRuntimeMode;
+                  setDraft((current) => ({
+                    ...current,
+                    childRuntimeMode: nextChildMode,
+                  }));
+                }}
+              >
+                <SelectTrigger
+                  id="coordinator-template-child-runtime-mode"
+                  size="sm"
+                  className="w-full sm:w-56"
+                  aria-label={gt("Subtask permission")}
+                  data-testid="coordinator-template-child-runtime-mode-select"
+                >
+                  <SelectValue>
+                    {(value: CoordinatorChildRuntimeMode | null) =>
+                      value === null || value === "inherit"
+                        ? gt("Same as parent")
+                        : messages(runtimeModeConfig[value].label)
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="start" alignItemWithTrigger={false}>
+                  {COORDINATOR_CHILD_RUNTIME_MODES.map((mode) => (
+                    <SelectItem
+                      key={mode}
+                      value={mode}
+                      data-testid={`coordinator-template-child-runtime-mode-option-${mode}`}
+                    >
+                      {mode === "inherit"
+                        ? gt("Same as parent")
+                        : messages(runtimeModeConfig[mode].label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             </div>
 
             <div className="space-y-1.5">

@@ -6,6 +6,7 @@ import {
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS,
   isBuiltInCoordinatorRoleTemplateId,
+  type CoordinatorChildRuntimeMode,
   type CoordinatorDelegationStrategy,
   type CoordinatorRoleTemplate,
   type CoordinatorSceneMode,
@@ -40,6 +41,7 @@ export interface CoordinatorRoleTemplateDraft {
   readonly instructions: string;
   readonly tierModels: CoordinatorTierModelSelections;
   readonly externalCompactionTriggerTokensInput: string;
+  readonly childRuntimeMode?: CoordinatorChildRuntimeMode | undefined;
 }
 
 export function isBuiltInTemplateCustomized(
@@ -125,6 +127,9 @@ export function createEditCoordinatorTemplateDraft(
       template.externalCompactionTriggerTokens !== null
         ? String(template.externalCompactionTriggerTokens)
         : "",
+    ...(template.childRuntimeMode !== undefined
+      ? { childRuntimeMode: template.childRuntimeMode }
+      : {}),
   };
 }
 
@@ -186,6 +191,7 @@ export function validateCoordinatorTemplateDraft(
     delegationStrategy: draft.delegationStrategy,
     instructions: draft.instructions.trim(),
     externalCompactionTriggerTokens,
+    ...(draft.childRuntimeMode !== undefined ? { childRuntimeMode: draft.childRuntimeMode } : {}),
   });
   if (Option.isNone(decodedConfig)) {
     return {
@@ -253,6 +259,7 @@ export function buildDraftCoordinatorPreviewSettings(
     delegationStrategy: draft.delegationStrategy,
     instructions: draft.instructions.trim(),
     externalCompactionTriggerTokens: parsedPreviewTrigger?.ok ? parsedPreviewTrigger.value : null,
+    ...(draft.childRuntimeMode !== undefined ? { childRuntimeMode: draft.childRuntimeMode } : {}),
   };
   return {
     templateId: previewId,

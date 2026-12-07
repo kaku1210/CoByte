@@ -535,7 +535,7 @@ describe("AntigravityAdapterV2 client file system", () => {
 
       const threadId = ThreadId.make("thread-antigravity-containment");
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
+        runtimeMode: "auto-accept-edits",
         interactionMode: "default",
         cwd: workspace,
       });
@@ -646,6 +646,106 @@ describe("AntigravityAdapterV2 client file system", () => {
       assert.equal(viaInsideLink.content, "inside");
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "allows outside-workspace client reads in unrestricted full-access but blocks them under restrictive sandboxPolicy",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let readTextFile: Parameters<RuntimeService["handleReadTextFile"]>[0] | undefined;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const instanceId = ProviderInstanceId.make("antigravity-full-access-read-test");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: { COBYTE_ACP_ANTIGRAVITY: "1" },
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.map((runtime): RuntimeService => ({
+                ...runtime,
+                handleReadTextFile: (handler) =>
+                  Effect.sync(() => {
+                    readTextFile = handler;
+                  }).pipe(Effect.andThen(runtime.handleReadTextFile(handler))),
+              })),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-fa-ws-",
+        });
+        const outside = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-fa-out-",
+        });
+        const outsideFile = path.join(outside, "external.txt");
+        yield* fileSystem.writeFileString(outsideFile, "external-data");
+
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const context = { requestId: "test-outside-read", method: "fs/read_text_file" };
+
+        // Unrestricted full-access allows reading out-of-workspace files.
+        const fullAccessPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const threadId = ThreadId.make("thread-antigravity-fa-allow");
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-fa-allow"),
+          modelSelection,
+          runtimePolicy: fullAccessPolicy,
+        });
+        yield* session.ensureThread({ threadId, modelSelection, runtimePolicy: fullAccessPolicy });
+        assert.isDefined(readTextFile);
+        const allowed = yield* readTextFile!(
+          { sessionId: "mock-session-1", path: outsideFile },
+          context,
+        );
+        assert.equal(allowed.content, "external-data");
+
+        // Restrictive sandboxPolicy enforces workspace containment even in full-access.
+        const sandboxedPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+          sandboxPolicy: { type: "readOnly" },
+        });
+        const sandboxedThreadId = ThreadId.make("thread-antigravity-fa-sandboxed");
+        const sandboxedSession = yield* adapter.openSession({
+          threadId: sandboxedThreadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-fa-sandboxed"),
+          modelSelection,
+          runtimePolicy: sandboxedPolicy,
+        });
+        yield* sandboxedSession.ensureThread({
+          threadId: sandboxedThreadId,
+          modelSelection,
+          runtimePolicy: sandboxedPolicy,
+        });
+        const blocked = yield* readTextFile!(
+          { sessionId: "mock-session-1", path: outsideFile },
+          context,
+        ).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(blocked));
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapterV2 workspace changes", () => {
@@ -721,7 +821,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
       yield* fileSystem.writeFileString(path.join(workspaceB, "b.txt"), "from b");
       const policyFor = (cwd: string) =>
         ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
+          runtimeMode: "auto-accept-edits",
           interactionMode: "default",
           cwd,
         });
@@ -3836,7 +3936,7 @@ describe("AntigravityAdapterV2 subagent reads", () => {
         defaultModel: Effect.undefined,
       });
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
+        runtimeMode: "auto-accept-edits",
         interactionMode: "default",
         cwd: workspace,
       });
@@ -3862,7 +3962,7 @@ describe("AntigravityAdapterV2 subagent reads", () => {
           title: "Antigravity subagent reads",
           providerInstanceId: instanceId,
           modelSelection,
-          runtimeMode: "full-access",
+          runtimeMode: "auto-accept-edits",
           interactionMode: "default",
           branch: null,
           worktreePath: workspace,

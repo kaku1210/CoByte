@@ -91,6 +91,7 @@ import {
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
   resolveCoordinatorReviewTarget,
+  resolveEffectiveCoordinatorChildRuntimeMode,
   resolveHostDefaultLocale,
   resolveReviewOnlyInstanceIds,
 } from "@cobyte/shared/coordinator";
@@ -168,6 +169,7 @@ import {
 } from "./McpInvocationContext.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import {
+  hasRestrictiveSandboxPolicy,
   interactionModeRank,
   resolveInteractionMode,
   resolveRuntimeMode,
@@ -3589,10 +3591,35 @@ const make = Effect.gen(function* () {
             useCoordinatorTierResolution: true,
             role: input.role === "review" ? "review" : "execution",
           });
+          let coordinatorRuntimeOptions:
+            | {
+                readonly enabled: true;
+                readonly configuredChildMode: ReturnType<
+                  typeof resolveEffectiveCoordinatorChildRuntimeMode
+                >;
+                readonly hasRestrictiveSandboxPolicy: boolean;
+              }
+            | undefined;
+          if (parent.thread.coordinatorMode?.enabled === true) {
+            const delegationSettings = yield* serverSettings.getSettings.pipe(
+              Effect.mapError(() =>
+                failure("orchestration_error", "Unable to read server settings."),
+              ),
+            );
+            coordinatorRuntimeOptions = {
+              enabled: true,
+              configuredChildMode: resolveEffectiveCoordinatorChildRuntimeMode({
+                coordinatorMode: parent.thread.coordinatorMode,
+                settings: delegationSettings,
+              }),
+              hasRestrictiveSandboxPolicy: hasRestrictiveSandboxPolicy(parent.thread.sandboxPolicy),
+            };
+          }
           const runtimeMode = yield* resolveRuntimeMode(
             parent.thread.runtimeMode,
             input.runtimeMode,
             target,
+            coordinatorRuntimeOptions,
           );
           const interactionMode = yield* resolveInteractionMode(
             parent.thread.interactionMode,
