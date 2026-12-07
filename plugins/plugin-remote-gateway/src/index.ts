@@ -110,6 +110,7 @@ const operations = [
   "sync.shell",
   "sync.thread",
   "thread.create",
+  "thread.stop",
   "thread.coordinator.set",
   "thread.runtime-mode.set",
   "thread.model.set",
@@ -688,6 +689,7 @@ export class RemoteGateway {
       device.access === "read" &&
       [
         "thread.create",
+        "thread.stop",
         "thread.coordinator.set",
         "thread.runtime-mode.set",
         "thread.model.set",
@@ -965,7 +967,11 @@ export class RemoteGateway {
     const signal = disconnected
       ? AbortSignal.any([device.abort.signal, disconnected])
       : device.abort.signal;
-    const source = this.options.stream(params, { deviceId: wire.deviceId, signal });
+    const source = this.options.stream(params, {
+      deviceId: wire.deviceId,
+      access: device.access,
+      signal,
+    });
     return (async function* () {
       signal.throwIfAborted();
       device.activeStreams++;

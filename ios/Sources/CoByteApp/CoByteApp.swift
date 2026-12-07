@@ -84,14 +84,15 @@ struct CoByteApp: App {
     }
 
     private func handleSendMessage(_ thread: ThreadSummary, _ text: String) {
-        // MessageStreamView dispatches `message.send` via RelayClientConnector when connected;
-        // mirror the sent message in app state without re-sending duplicates.
-        messages.append(StreamMessage(role: .user, text: text))
+        if connector == nil {
+            messages.append(StreamMessage(role: .user, text: text))
+        }
     }
 
     private func handleUnpair() {
         do {
             try keychain.deleteCurrentSession()
+            LocalSnapshotCache.shared.clearAll()
             connector = nil
             activeSession = nil
             messages = []

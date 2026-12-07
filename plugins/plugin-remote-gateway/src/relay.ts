@@ -148,17 +148,32 @@ async function handleStream(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\n\r\n",
       );
       headersSent = true;
-      for await (const event of iterable) {
-        const frame = Buffer.from("data: " + JSON.stringify(event) + "\n\n");
-        await write(
-          stream,
-          Buffer.concat([
-            Buffer.from(frame.length.toString(16) + "\r\n"),
-            frame,
-            Buffer.from("\r\n"),
-          ]),
-        );
+      let writeChain = Promise.resolve();
+      const enqueueChunk = (payload: Buffer) => {
+        const chunk = Buffer.concat([
+          Buffer.from(payload.length.toString(16) + "\r\n"),
+          payload,
+          Buffer.from("\r\n"),
+        ]);
+        const next = writeChain.then(() => write(stream, chunk));
+        writeChain = next.catch(() => {});
+        return next;
+      };
+      const keepaliveFrame = Buffer.from(": keepalive\n\n");
+      const keepaliveTimer = setInterval(() => {
+        if (!stream.destroyed && !disconnected.signal.aborted) {
+          void enqueueChunk(keepaliveFrame).catch(() => stream.destroy());
+        }
+      }, 20_000);
+      keepaliveTimer.unref?.();
+      try {
+        for await (const event of iterable) {
+          await enqueueChunk(Buffer.from("data: " + JSON.stringify(event) + "\n\n"));
+        }
+      } finally {
+        clearInterval(keepaliveTimer);
       }
+      await writeChain;
       await write(stream, "0\r\n\r\n");
     }
   } catch (e) {

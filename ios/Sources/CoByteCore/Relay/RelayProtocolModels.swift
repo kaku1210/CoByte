@@ -81,20 +81,89 @@ public struct RelayAvailableModel: Codable, Equatable, Hashable, Sendable, Ident
     }
 }
 
+/// Wire summary of a resolved coordinator tier (`L0`, `L1`, `L2`) returned by `sync.shell` or `sync.thread`.
+public struct RelayCoordinatorTierSummary: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let tier: String
+    public let providerLabel: String
+    public let model: String
+    public let reasoningEffort: String?
+    public let source: String?
+
+    public var id: String { tier }
+
+    public init(
+        tier: String,
+        providerLabel: String,
+        model: String,
+        reasoningEffort: String? = nil,
+        source: String? = nil
+    ) {
+        self.tier = tier
+        self.providerLabel = providerLabel
+        self.model = model
+        self.reasoningEffort = reasoningEffort
+        self.source = source
+    }
+}
+
+/// Wire descriptor for a host-configured coordinator role template.
+public struct RelayCoordinatorTemplateItem: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let description: String?
+    public let mode: String?
+    public let childRuntimeMode: String?
+
+    public init(
+        id: String,
+        name: String,
+        description: String? = nil,
+        mode: String? = nil,
+        childRuntimeMode: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.mode = mode
+        self.childRuntimeMode = childRuntimeMode
+    }
+}
+
 /// Wire summary of coordinator mode attached to a remote thread.
 public struct RelayCoordinatorSummary: Codable, Equatable, Hashable, Sendable {
     public let enabled: Bool
     public let strategy: String?
+    public let templateId: String?
     public let templateName: String?
+    public let childRuntimeMode: String?
+    public let activeRoute: String?
+    public let switchStatus: String?
+    public let planReview: String?
+    public let deliveryReview: String?
+    public let tiers: [RelayCoordinatorTierSummary]?
 
     public init(
         enabled: Bool,
         strategy: String? = nil,
-        templateName: String? = nil
+        templateId: String? = nil,
+        templateName: String? = nil,
+        childRuntimeMode: String? = nil,
+        activeRoute: String? = nil,
+        switchStatus: String? = nil,
+        planReview: String? = nil,
+        deliveryReview: String? = nil,
+        tiers: [RelayCoordinatorTierSummary]? = nil
     ) {
         self.enabled = enabled
         self.strategy = strategy
+        self.templateId = templateId
         self.templateName = templateName
+        self.childRuntimeMode = childRuntimeMode
+        self.activeRoute = activeRoute
+        self.switchStatus = switchStatus
+        self.planReview = planReview
+        self.deliveryReview = deliveryReview
+        self.tiers = tiers
     }
 }
 
@@ -253,6 +322,7 @@ public struct RelayShellSnapshotReply: Codable, Equatable, Sendable {
     public let threads: [RelayThreadItem]?
     public let removedThreadIds: [String]?
     public let availableModels: [RelayAvailableModel]?
+    public let coordinatorTemplates: [RelayCoordinatorTemplateItem]?
     public let hostApprovals: [RelayHostApprovalItem]?
     public let approvalVersion: UInt64?
 
@@ -265,6 +335,7 @@ public struct RelayShellSnapshotReply: Codable, Equatable, Sendable {
         threads: [RelayThreadItem]? = nil,
         removedThreadIds: [String]? = nil,
         availableModels: [RelayAvailableModel]? = nil,
+        coordinatorTemplates: [RelayCoordinatorTemplateItem]? = nil,
         hostApprovals: [RelayHostApprovalItem]? = nil,
         approvalVersion: UInt64? = nil
     ) {
@@ -276,6 +347,7 @@ public struct RelayShellSnapshotReply: Codable, Equatable, Sendable {
         self.threads = threads
         self.removedThreadIds = removedThreadIds
         self.availableModels = availableModels
+        self.coordinatorTemplates = coordinatorTemplates
         self.hostApprovals = hostApprovals
         self.approvalVersion = approvalVersion
     }
@@ -291,11 +363,15 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
     public let historyCursor: String?
     public let messages: [RelayThreadMessageItem]?
     public let cards: [RelayPendingCard]?
+    public let childThreads: [RelayThreadItem]?
+    public let hostApprovals: [RelayHostApprovalItem]?
+    public let approvalVersion: UInt64?
     public let model: RelayModelSummary?
     public let coordinator: RelayCoordinatorSummary?
     public let runtimeMode: String?
     public let interactionMode: String?
     public let availableModels: [RelayAvailableModel]?
+    public let coordinatorTemplates: [RelayCoordinatorTemplateItem]?
 
     public init(
         seq: UInt64,
@@ -306,11 +382,15 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
         historyCursor: String? = nil,
         messages: [RelayThreadMessageItem]? = nil,
         cards: [RelayPendingCard]? = nil,
+        childThreads: [RelayThreadItem]? = nil,
+        hostApprovals: [RelayHostApprovalItem]? = nil,
+        approvalVersion: UInt64? = nil,
         model: RelayModelSummary? = nil,
         coordinator: RelayCoordinatorSummary? = nil,
         runtimeMode: String? = nil,
         interactionMode: String? = nil,
-        availableModels: [RelayAvailableModel]? = nil
+        availableModels: [RelayAvailableModel]? = nil,
+        coordinatorTemplates: [RelayCoordinatorTemplateItem]? = nil
     ) {
         self.seq = seq
         self.unchanged = unchanged
@@ -320,40 +400,62 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
         self.historyCursor = historyCursor
         self.messages = messages
         self.cards = cards
+        self.childThreads = childThreads
+        self.hostApprovals = hostApprovals
+        self.approvalVersion = approvalVersion
         self.model = model
         self.coordinator = coordinator
         self.runtimeMode = runtimeMode
         self.interactionMode = interactionMode
         self.availableModels = availableModels
+        self.coordinatorTemplates = coordinatorTemplates
     }
 }
 
 /// Decrypted payload carried inside an SSE `RelayStreamEvent`.
-/// Real CoByte hosts emit `{ "seq": N }` notifications; extended relay streams may also embed entities directly.
+/// Real CoByte hosts emit `{ "seq": N }` notifications or direct entity deltas when `watch: true`.
 public struct RelayStreamEventPayload: Codable, Equatable, Sendable {
     public let seq: UInt64
+    public let running: Bool?
     public let projects: [RelayProjectItem]?
     public let threads: [RelayThreadItem]?
     public let removedThreadIds: [String]?
     public let messages: [RelayThreadMessageItem]?
     public let cards: [RelayPendingCard]?
     public let hostApprovals: [RelayHostApprovalItem]?
+    public let approvalVersion: UInt64?
+    public let model: RelayModelSummary?
+    public let coordinator: RelayCoordinatorSummary?
+    public let runtimeMode: String?
+    public let interactionMode: String?
 
     public init(
         seq: UInt64,
+        running: Bool? = nil,
         projects: [RelayProjectItem]? = nil,
         threads: [RelayThreadItem]? = nil,
         removedThreadIds: [String]? = nil,
         messages: [RelayThreadMessageItem]? = nil,
         cards: [RelayPendingCard]? = nil,
-        hostApprovals: [RelayHostApprovalItem]? = nil
+        hostApprovals: [RelayHostApprovalItem]? = nil,
+        approvalVersion: UInt64? = nil,
+        model: RelayModelSummary? = nil,
+        coordinator: RelayCoordinatorSummary? = nil,
+        runtimeMode: String? = nil,
+        interactionMode: String? = nil
     ) {
         self.seq = seq
+        self.running = running
         self.projects = projects
         self.threads = threads
         self.removedThreadIds = removedThreadIds
         self.messages = messages
         self.cards = cards
         self.hostApprovals = hostApprovals
+        self.approvalVersion = approvalVersion
+        self.model = model
+        self.coordinator = coordinator
+        self.runtimeMode = runtimeMode
+        self.interactionMode = interactionMode
     }
 }

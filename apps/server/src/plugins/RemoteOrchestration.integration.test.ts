@@ -647,7 +647,9 @@ it.effect(
           threadId,
           commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
           enabled: true,
-          strategy: "model_relay",
+          strategy: "background_split",
+          childRuntimeMode: "auto-accept-edits",
+          planReview: "single_turn",
         }),
       );
 
@@ -655,7 +657,12 @@ it.effect(
         deviceAccess?: string;
         runtimeMode?: string;
         model?: { model: string; reasoningEffort?: string };
-        coordinator?: { enabled: boolean; strategy: string };
+        coordinator?: {
+          enabled: boolean;
+          strategy: string;
+          childRuntimeMode?: string;
+          planReview?: string;
+        };
         availableModels?: Array<{ model: string; reasoningOptionId?: string }>;
       };
       expect(snapshot.deviceAccess).toBe("full");
@@ -663,11 +670,45 @@ it.effect(
       expect(snapshot.model?.model).toBe("gpt-5");
       expect(snapshot.model?.reasoningEffort).toBe("high");
       expect(snapshot.coordinator?.enabled).toBe(true);
-      expect(snapshot.coordinator?.strategy).toBe("model_relay");
+      expect(snapshot.coordinator?.strategy).toBe("background_split");
+      expect(snapshot.coordinator?.childRuntimeMode).toBe("auto-accept-edits");
+      expect(snapshot.coordinator?.planReview).toBe("single_turn");
       expect(snapshot.availableModels?.[0]).toMatchObject({
         model: "gpt-5",
         reasoningOptionId: "reasoningEffort",
       });
+
+      // Subtask childRuntimeMode cannot exceed the parent thread's runtimeMode ("auto").
+      yield* Effect.promise(() =>
+        expect(
+          fullIos("thread.coordinator.set", {
+            threadId,
+            commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb0",
+            enabled: true,
+            strategy: "auto",
+            childRuntimeMode: "full-access",
+          }),
+        ).rejects.toThrow(/cannot exceed thread permission mode/i),
+      );
+
+      // Legacy strategy names sent by older clients normalize cleanly to current selectable strategies.
+      yield* Effect.promise(() =>
+        fullIos("thread.coordinator.set", {
+          threadId,
+          commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+          enabled: true,
+          strategy: "model_relay",
+        }),
+      );
+      const legacySnapshot = (yield* Effect.promise(() =>
+        fullIos("sync.thread", { threadId, omitCatalog: true }),
+      )) as {
+        coordinator?: { enabled: boolean; strategy: string };
+        availableModels?: unknown[];
+      };
+      expect(legacySnapshot.coordinator?.enabled).toBe(true);
+      expect(legacySnapshot.coordinator?.strategy).toBe("auto");
+      expect(legacySnapshot.availableModels).toBeUndefined();
 
       // Project-optional thread creation works without passing projectId.
       const created = (yield* Effect.promise(() =>
@@ -732,5 +773,158 @@ it.effect(
         relationshipToParent: "subtask",
         isChild: true,
       });
+
+      // sync.thread with includeChildren=true returns childThreads inline in one round-trip.
+      const inlineThread = (yield* Effect.promise(() =>
+        fullIos("sync.thread", { threadId, includeChildren: true, omitCatalog: true }),
+      )) as {
+        seq: number;
+        childThreads?: Array<{ id: string; relationshipToParent?: string; sideChat?: boolean }>;
+      };
+      expect(inlineThread.childThreads?.map((c) => c.id)).toEqual(
+        expect.arrayContaining([sideChatId, subtaskId]),
+      );
+      const unchangedInline = (yield* Effect.promise(() =>
+        fullIos("sync.thread", {
+          threadId,
+          afterSequence: inlineThread.seq,
+          includeChildren: true,
+          omitCatalog: true,
+        }),
+      )) as { unchanged?: boolean };
+      expect(unchangedInline.unchanged).toBe(true);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "streams live message deltas and coordinator child subtask updates over persistent watch=true SSE even when opened while idle",
+  () =>
+    Effect.gen(function* () {
+      const { threadId, orchestrator } = yield* createThread("thread:remote-live-watch");
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        yield* ProjectStore.ProjectStoreV2,
+        "unused-attachments",
+      );
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+
+      const invite = yield* Effect.promise(() => gateway.invite());
+      const client = yield* Effect.promise(() => beginPair(invite));
+      yield* Effect.promise(async () => {
+        await gateway.handle(client.hello);
+        await gateway.confirm(client.session.deviceId, client.sas, "full");
+        await gateway.handle(
+          await sealRequest(client.session, "pair.confirm", { sas: client.sas }),
+        );
+      });
+
+      const initialSeq = yield* orchestrator.getThreadEventSequence(threadId);
+      // @effect-diagnostics-next-line abortControllerInEffect:off -- Simulates an external client AbortSignal over openEvents.
+      const controller = new AbortController();
+      const streamWire = yield* Effect.promise(() =>
+        sealRequest(client.session, "stream.thread", {
+          threadId,
+          afterSequence: initialSeq,
+          watch: true,
+        }),
+      );
+      const iterator = yield* Effect.promise(() =>
+        gateway.openEvents(streamWire, controller.signal),
+      );
+
+      const nextDecryptedEvent = async () => {
+        const step = await iterator.next();
+        if (step.done) throw new Error("Expected live watch SSE frame, got EOF");
+        return (await openReply(
+          client.session,
+          streamWire,
+          step.value as Parameters<typeof openReply>[2],
+        )) as {
+          seq: number;
+          running?: boolean;
+          messages?: Array<{ id: string; role: string; text: string }>;
+          threads?: Array<{ id: string; relationshipToParent?: string }>;
+        };
+      };
+
+      // 1. User sends a message on an initially idle thread while watch=true stream is already open.
+      const sendWire = yield* Effect.promise(() =>
+        sealRequest(client.session, "message.send", {
+          threadId,
+          commandId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          text: "Hello from iPhone",
+        }),
+      );
+      yield* Effect.promise(() => gateway.handle(sendWire));
+
+      const firstPush = yield* Effect.promise(nextDecryptedEvent);
+      expect(firstPush.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            text: "Hello from iPhone",
+          }),
+        ]),
+      );
+
+      // 2. Assistant streams reply chunks and spawns a coordinator child subtask across an idle delegation gap.
+      const subtaskId = ThreadId.make("thread:watch-subtask-1");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("pc:watch-subtask"),
+        sourceThreadId: threadId,
+        targetThreadId: subtaskId,
+        sourcePoint: { type: "latest_stable" },
+        title: "L1 Specialist Subtask",
+        subtask: true,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("watch:assistant-reply-1"),
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: MessageId.make("assistant-msg-1"),
+              threadId,
+              createdBy: "agent",
+              creationSource: "provider",
+              role: "assistant",
+              text: "Instant pushed reply without extra sync.thread RTT!",
+              runId: null,
+              nodeId: null,
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+              attachments: [],
+            },
+          },
+        ],
+      });
+
+      const seenTexts: string[] = [];
+      const seenChildIds: string[] = [];
+      for (let i = 0; i < 4 && (seenTexts.length === 0 || seenChildIds.length === 0); i += 1) {
+        const frame = yield* Effect.promise(nextDecryptedEvent);
+        for (const msg of frame.messages ?? []) {
+          if (msg.id === "assistant-msg-1") seenTexts.push(msg.text);
+        }
+        for (const child of frame.threads ?? []) {
+          seenChildIds.push(child.id);
+        }
+      }
+
+      controller.abort();
+      yield* Effect.promise(() => iterator.return?.().catch(() => undefined) ?? Promise.resolve());
+
+      expect(seenTexts).toContain("Instant pushed reply without extra sync.thread RTT!");
+      expect(seenChildIds).toContain(subtaskId);
     }).pipe(Effect.provide(layer)),
 );

@@ -1,17 +1,23 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read only message-owned attachments for paired devices.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Read message-owned attachments and coalesce live remote SSE bursts.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
+  CoordinatorRoleTemplateId,
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   isListedThreadLineage,
+  isOlderSettledThreadShell,
   isRuntimeModeAbove,
   MessageId,
+  normalizeCoordinatorStrategy,
   ProjectId,
   ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
   RuntimeRequestId,
   ThreadId,
+  type CoordinatorChildRuntimeMode,
+  type CoordinatorReviewMode,
   type ModelSelection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ConversationMessage,
@@ -25,8 +31,11 @@ import {
 } from "@cobyte/contracts";
 import { RemoteError, type RemoteDeviceAccess } from "@cobyte/plugin-remote-gateway";
 import {
+  hasCoordinatorRoleTemplate,
   resolveCoordinatorModels,
   resolveCoordinatorRoleTemplate,
+  resolveCoordinatorRoleTemplates,
+  resolveEffectiveCoordinatorChildRuntimeMode,
 } from "@cobyte/shared/coordinator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -40,6 +49,7 @@ import {
 import type { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { canResumeShellFrom } from "../orchestration-v2/ShellStream.ts";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
+import type { ActiveShellIndexEntry } from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import {
   buildBoundedThreadProjection,
@@ -105,6 +115,22 @@ const VALID_COORDINATOR_STRATEGIES: ReadonlySet<string> = new Set([
   "background_split",
   "split_and_relay",
 ]);
+const VALID_CHILD_RUNTIME_MODES: ReadonlySet<string> = new Set([
+  "inherit",
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+const VALID_COORDINATOR_REVIEW_MODES: ReadonlySet<string> = new Set([
+  "auto",
+  "off",
+  "single_turn",
+  "deep",
+]);
+const REMOTE_REPLAY_MAX_GAP = 1_000;
+const REMOTE_NEWEST_SETTLED_KEPT = 50;
+const REMOTE_MAX_IDLE_CHILD_SHELLS = 160;
 
 function findReasoningDescriptor(
   providers: ReadonlyArray<ServerProvider>,
@@ -213,16 +239,41 @@ function summarizeModel(
   };
 }
 
+function summarizeCoordinatorTemplates(settings: ServerSettings | null) {
+  if (!settings) return [];
+  return resolveCoordinatorRoleTemplates(settings).map((template) => ({
+    id: template.id,
+    name: template.name,
+    description: template.description,
+    mode: template.mode,
+    childRuntimeMode: template.childRuntimeMode ?? "inherit",
+  }));
+}
+
 function summarizeCoordinator(
   shell: OrchestrationV2ThreadShell,
   providers: ReadonlyArray<ServerProvider>,
   settings: ServerSettings | null,
+  options?: { readonly lightweight?: boolean },
 ) {
   const mode = shell.coordinatorMode ?? null;
   const strategy = resolveThreadCoordinatorStrategy(mode);
   const enabled = mode?.enabled === true && strategy !== "off";
   const templateId = mode?.templateId ?? settings?.defaultCoordinatorRoleTemplateId;
   const review = mode?.reviewSettings ?? settings?.coordinatorReviewDefaults;
+  const childRuntimeMode = resolveEffectiveCoordinatorChildRuntimeMode({
+    coordinatorMode: mode,
+    settings,
+  });
+
+  if (options?.lightweight === true && !enabled) {
+    return {
+      enabled: false,
+      strategy: "off" as const,
+      ...(templateId ? { templateId } : {}),
+      childRuntimeMode,
+    };
+  }
 
   let templateName: string | undefined;
   let tiers:
@@ -230,6 +281,7 @@ function summarizeCoordinator(
         readonly tier: "L0" | "L1" | "L2";
         readonly providerLabel: string;
         readonly model: string;
+        readonly reasoningEffort?: string;
         readonly source: string;
       }>
     | undefined;
@@ -240,6 +292,7 @@ function summarizeCoordinator(
         settings,
         providers,
         projectId: shell.projectId,
+        coordinatorMode: mode,
         templateId,
         tierModelOverrides: mode?.tierModelOverrides,
         rootModelSelection: shell.modelSelection,
@@ -247,12 +300,16 @@ function summarizeCoordinator(
       templateName = resolved.template.name;
       tiers = (["L0", "L1", "L2"] as const).map((tier) => {
         const entry = resolved.tiers[tier];
+        const effort = entry.modelSelection
+          ? readReasoningSelection(entry.modelSelection, providers).effort
+          : undefined;
         return {
           tier,
           providerLabel: entry.modelSelection
             ? resolveProviderLabel(entry.modelSelection.instanceId, providers, settings)
             : "Unavailable",
           model: entry.modelSelection?.model ?? "unavailable",
+          ...(effort ? { reasoningEffort: effort } : {}),
           source: entry.source,
         };
       });
@@ -267,10 +324,75 @@ function summarizeCoordinator(
     strategy,
     ...(templateId ? { templateId } : {}),
     ...(templateName ? { templateName } : {}),
+    childRuntimeMode,
+    ...(mode?.activeRoute ? { activeRoute: mode.activeRoute } : {}),
+    ...(mode?.switchReceipt?.status ? { switchStatus: mode.switchReceipt.status } : {}),
     ...(review?.planReview ? { planReview: review.planReview } : {}),
     ...(review?.deliveryReview ? { deliveryReview: review.deliveryReview } : {}),
     ...(tiers ? { tiers } : {}),
   };
+}
+
+function selectRemoteShellThreadIds(
+  index: ReadonlyArray<ActiveShellIndexEntry>,
+  nowMs: number,
+): ReadonlyArray<ThreadId> | undefined {
+  if (index.length <= REMOTE_NEWEST_SETTLED_KEPT + REMOTE_MAX_IDLE_CHILD_SHELLS) {
+    return undefined;
+  }
+  const settledTimes: number[] = [];
+  for (const entry of index) {
+    if (
+      isListedThreadLineage(entry.lineage) &&
+      entry.settledOverride === "settled" &&
+      entry.settledAt !== null
+    ) {
+      settledTimes.push(DateTime.toEpochMillis(entry.settledAt));
+    }
+  }
+  settledTimes.sort((a, b) => b - a);
+  const olderSettledBeforeMs = settledTimes[REMOTE_NEWEST_SETTLED_KEPT - 1];
+
+  const keptTopLevelIds = new Set<string>();
+  const selectedIds: ThreadId[] = [];
+  const deferredChildEntries: ActiveShellIndexEntry[] = [];
+
+  for (const entry of index) {
+    if (isListedThreadLineage(entry.lineage)) {
+      const snoozedActive =
+        entry.snoozedUntil != null && DateTime.toEpochMillis(entry.snoozedUntil) > nowMs;
+      const keepTop =
+        olderSettledBeforeMs === undefined ||
+        !isOlderSettledThreadShell(entry, olderSettledBeforeMs) ||
+        entry.pinnedAt !== null ||
+        snoozedActive ||
+        entry.mayBeLive ||
+        entry.hasRemoteTasks;
+      if (keepTop) {
+        keptTopLevelIds.add(entry.id);
+        selectedIds.push(entry.id);
+      }
+    } else if (entry.mayBeLive || entry.hasRemoteTasks || entry.lineage.sideChat === true) {
+      selectedIds.push(entry.id);
+    } else {
+      deferredChildEntries.push(entry);
+    }
+  }
+
+  let idleChildrenKept = 0;
+  for (const child of deferredChildEntries) {
+    if (idleChildrenKept >= REMOTE_MAX_IDLE_CHILD_SHELLS) break;
+    const parentId = child.lineage.parentThreadId;
+    if (
+      (parentId !== null && keptTopLevelIds.has(parentId)) ||
+      keptTopLevelIds.has(child.lineage.rootThreadId)
+    ) {
+      selectedIds.push(child.id);
+      idleChildrenKept += 1;
+    }
+  }
+
+  return selectedIds.length < index.length ? selectedIds : undefined;
 }
 
 function summarizeHostDefaults(
@@ -327,7 +449,7 @@ function shellRow(
     ...(t.archivedAt !== null ? { archived: true } : {}),
     ...(!listed ? { isChild: true } : {}),
     model: summarizeModel(t.modelSelection, providers, settings),
-    coordinator: summarizeCoordinator(t, providers, settings),
+    coordinator: summarizeCoordinator(t, providers, settings, { lightweight: true }),
     runtimeMode: t.runtimeMode,
     interactionMode: t.interactionMode,
   };
@@ -483,7 +605,7 @@ export function makeRemoteOrchestration(
       if (
         after === undefined ||
         after <= 0 ||
-        seq - after > 64 ||
+        seq - after > REMOTE_REPLAY_MAX_GAP ||
         !(await run(canResumeShellFrom(events, after, seq)))
       )
         return undefined;
@@ -492,6 +614,25 @@ export function makeRemoteOrchestration(
           events.readApplicationEvents({ afterSequence: after, throughSequence: seq }),
         ),
       );
+    };
+    const loadChildShellRows = async (
+      parentId: ThreadId,
+      providers: ReadonlyArray<ServerProvider>,
+      settings: ServerSettings | null,
+    ) => {
+      const index = await run(orchestrator.listActiveShellIndex());
+      const childIds = index.flatMap((entry) =>
+        entry.id !== parentId &&
+        !isListedThreadLineage(entry.lineage) &&
+        (entry.lineage.parentThreadId === parentId || entry.lineage.rootThreadId === parentId)
+          ? [entry.id]
+          : [],
+      );
+      if (childIds.length === 0) return [];
+      const snapshot = await run(orchestrator.getShellSnapshot({ threadIds: childIds }));
+      return snapshot.threads
+        .map((t) => shellRow(t, providers, settings))
+        .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs);
     };
     if (op === "hb") {
       const [seq, approvalMeta] = await Promise.all([
@@ -509,18 +650,16 @@ export function makeRemoteOrchestration(
       if (seq === after && (afterAv === undefined || afterAv === approvalMeta.approvalVersion)) {
         return { seq, unchanged: true };
       }
+      const omitCatalog = params.omitCatalog === true;
+      const includeCatalog = params.includeCatalog === true;
       const [{ settings, providers }, changed, rows] = await Promise.all([
         loadRuntimeMeta(),
         replay(seq),
         run(projects.listShells()),
       ]);
-      const hostDefaults = summarizeHostDefaults(providers, settings);
-      const availableModels = summarizeAvailableModels(providers, settings);
       const catalog = rows.map((p) => ({ id: p.id, title: p.title }));
-      const approvalFields = {
+      const baseApprovalFields = {
         deviceAccess,
-        ...(availableModels.length > 0 ? { availableModels } : {}),
-        ...(hostDefaults ? { hostDefaults } : {}),
         ...(approvalMeta.hostApprovals.length > 0 || extras?.controlPlane
           ? {
               hostApprovals: approvalMeta.hostApprovals,
@@ -537,23 +676,42 @@ export function makeRemoteOrchestration(
           .map((t) => shellRow(t, providers, settings))
           .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs);
         const present = new Set(threads.map((t) => t.id));
+        const availableModels = includeCatalog ? summarizeAvailableModels(providers, settings) : [];
+        const coordinatorTemplates = includeCatalog ? summarizeCoordinatorTemplates(settings) : [];
         return {
           seq,
           delta: true,
           projects: catalog,
           threads,
           removedThreadIds: ids.filter((id) => !present.has(id)),
-          ...approvalFields,
+          ...baseApprovalFields,
+          ...(availableModels.length > 0 ? { availableModels } : {}),
+          ...(coordinatorTemplates.length > 0 ? { coordinatorTemplates } : {}),
         };
       }
-      const snapshot = await run(orchestrator.getShellSnapshot());
+      const index = await run(orchestrator.listActiveShellIndex());
+      const selectedIds = selectRemoteShellThreadIds(
+        index,
+        DateTime.toEpochMillis(await run(DateTime.now)),
+      );
+      const snapshot = await run(
+        selectedIds
+          ? orchestrator.getShellSnapshot({ threadIds: selectedIds })
+          : orchestrator.getShellSnapshot(),
+      );
+      const hostDefaults = summarizeHostDefaults(providers, settings);
+      const availableModels = omitCatalog ? [] : summarizeAvailableModels(providers, settings);
+      const coordinatorTemplates = omitCatalog ? [] : summarizeCoordinatorTemplates(settings);
       return {
         seq,
         projects: catalog,
         threads: snapshot.threads
           .map((t) => shellRow(t, providers, settings))
           .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs),
-        ...approvalFields,
+        ...baseApprovalFields,
+        ...(hostDefaults ? { hostDefaults } : {}),
+        ...(availableModels.length > 0 ? { availableModels } : {}),
+        ...(coordinatorTemplates.length > 0 ? { coordinatorTemplates } : {}),
       };
     }
 
@@ -686,9 +844,37 @@ export function makeRemoteOrchestration(
           historyCursor: page.nextCursor,
         };
       }
-      const seq = await run(orchestrator.getThreadEventSequence(threadId));
-      if (after === seq) return { seq, unchanged: true };
-      const changed = await replay(seq);
+      const includeChildren = params.includeChildren === true;
+      const omitCatalog = params.omitCatalog === true;
+      const [threadSeq, globalSeq, approvalMeta] = await Promise.all([
+        run(orchestrator.getThreadEventSequence(threadId)),
+        includeChildren ? run(events.latestApplicationSequence) : Promise.resolve(0),
+        includeChildren
+          ? loadPendingHostApprovals()
+          : Promise.resolve({ hostApprovals: [], approvalVersion: 0 }),
+      ]);
+      const effectiveSeq = includeChildren ? Math.max(threadSeq, globalSeq) : threadSeq;
+      const afterAv = sequence(params.afterApprovalVersion);
+      if (
+        after !== undefined &&
+        after >= effectiveSeq &&
+        (!includeChildren || afterAv === undefined || afterAv === approvalMeta.approvalVersion)
+      ) {
+        return { seq: Math.max(effectiveSeq, after), unchanged: true };
+      }
+      if (includeChildren && after !== undefined && after >= threadSeq) {
+        const meta = await loadRuntimeMeta();
+        const childThreads = await loadChildShellRows(threadId, meta.providers, meta.settings);
+        return {
+          seq: Math.max(effectiveSeq, after),
+          delta: true,
+          deviceAccess,
+          childThreads,
+          hostApprovals: approvalMeta.hostApprovals,
+          approvalVersion: approvalMeta.approvalVersion,
+        };
+      }
+      const changed = threadSeq > (after ?? 0) ? await replay(threadSeq) : undefined;
       if (changed) {
         const relevant = changed.flatMap((entry) =>
           "event" in entry && entry.event.threadId === threadId ? [entry.event] : [],
@@ -715,11 +901,22 @@ export function makeRemoteOrchestration(
             run(orchestrator.getThreadShell(threadId)),
             loadRuntimeMeta(),
           ]);
+          const childThreads = includeChildren
+            ? await loadChildShellRows(threadId, meta.providers, meta.settings)
+            : undefined;
           return {
-            seq,
+            seq: effectiveSeq,
             delta: true,
+            deviceAccess,
             running: shell?.activeRunId != null,
             messages: [...messages.values()].map(remoteMessage),
+            ...(childThreads !== undefined
+              ? {
+                  childThreads,
+                  hostApprovals: approvalMeta.hostApprovals,
+                  approvalVersion: approvalMeta.approvalVersion,
+                }
+              : {}),
             ...(shell
               ? {
                   model: summarizeModel(shell.modelSelection, meta.providers, meta.settings),
@@ -742,15 +939,29 @@ export function makeRemoteOrchestration(
         loadRuntimeMeta(),
       ]);
       const bounded = buildBoundedThreadProjection(snapshot);
-      const availableModels = summarizeAvailableModels(meta.providers, meta.settings);
+      const availableModels = omitCatalog
+        ? []
+        : summarizeAvailableModels(meta.providers, meta.settings);
+      const coordinatorTemplates = omitCatalog ? [] : summarizeCoordinatorTemplates(meta.settings);
+      const childThreads = includeChildren
+        ? await loadChildShellRows(threadId, meta.providers, meta.settings)
+        : undefined;
       return {
-        seq,
+        seq: effectiveSeq,
         deviceAccess,
         running: shell?.activeRunId != null,
         historyCursor: bounded.historyCursor,
         messages: bounded.projection.messages.map(remoteMessage),
         cards: pendingCards(bounded.projection, deviceAccess === "full"),
+        ...(childThreads !== undefined
+          ? {
+              childThreads,
+              hostApprovals: approvalMeta.hostApprovals,
+              approvalVersion: approvalMeta.approvalVersion,
+            }
+          : {}),
         ...(availableModels.length > 0 ? { availableModels } : {}),
+        ...(coordinatorTemplates.length > 0 ? { coordinatorTemplates } : {}),
         ...(shell
           ? {
               model: summarizeModel(shell.modelSelection, meta.providers, meta.settings),
@@ -767,6 +978,13 @@ export function makeRemoteOrchestration(
       throw new RemoteError(400, "Invalid command ID.");
     const commandId = CommandId.make(rawId);
     const send = dispatchWithLimit;
+    if (op === "thread.stop") {
+      return send({
+        type: "thread.stop",
+        commandId,
+        threadId,
+      });
+    }
     if (op === "thread.runtime-mode.set") {
       if (typeof params.runtimeMode !== "string" || !VALID_RUNTIME_MODES.has(params.runtimeMode)) {
         throw new RemoteError(400, "Invalid runtime permission mode.");
@@ -857,31 +1075,138 @@ export function makeRemoteOrchestration(
       const nextEnabled = params.enabled;
       const requestedStrategy =
         typeof params.strategy === "string" && VALID_COORDINATOR_STRATEGIES.has(params.strategy)
-          ? (params.strategy as ThreadCoordinatorMode["strategy"])
+          ? normalizeCoordinatorStrategy(
+              params.strategy as ThreadCoordinatorMode["strategy"] & string,
+            )
           : undefined;
+      const prevStrategy = prev?.strategy ? normalizeCoordinatorStrategy(prev.strategy) : undefined;
       const nextStrategy = nextEnabled
         ? requestedStrategy && requestedStrategy !== "off"
           ? requestedStrategy
-          : prev?.strategy && prev.strategy !== "off"
-            ? prev.strategy
+          : prevStrategy && prevStrategy !== "off"
+            ? prevStrategy
             : "auto"
         : "off";
+
+      let nextTemplateId =
+        prev?.templateId ??
+        meta.settings?.defaultCoordinatorRoleTemplateId ??
+        DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID;
+      let templateChanged = false;
+      if (typeof params.templateId === "string" && params.templateId.trim().length > 0) {
+        const candidateId = CoordinatorRoleTemplateId.make(field(params.templateId.trim(), 64));
+        if (meta.settings && !hasCoordinatorRoleTemplate(meta.settings, candidateId)) {
+          throw new RemoteError(400, `Unknown coordinator role template "${candidateId}".`);
+        }
+        templateChanged = candidateId !== prev?.templateId;
+        nextTemplateId = candidateId;
+      }
+
+      let nextChildRuntimeMode = prev?.childRuntimeMode;
+      if (
+        typeof params.childRuntimeMode === "string" &&
+        params.childRuntimeMode.trim().length > 0
+      ) {
+        if (!VALID_CHILD_RUNTIME_MODES.has(params.childRuntimeMode)) {
+          throw new RemoteError(400, "Invalid child runtime permission mode.");
+        }
+        const candidateMode = params.childRuntimeMode as CoordinatorChildRuntimeMode;
+        if (candidateMode !== "inherit") {
+          if (isRuntimeModeAbove(candidateMode, maxRuntimeMode)) {
+            throw new RemoteError(
+              422,
+              `Subtask permission mode (${candidateMode}) requires Full control access on the host PC.`,
+            );
+          }
+          if (isRuntimeModeAbove(candidateMode, shell.runtimeMode)) {
+            throw new RemoteError(
+              422,
+              `Subtask permission mode (${candidateMode}) cannot exceed thread permission mode (${shell.runtimeMode}).`,
+            );
+          }
+        }
+        nextChildRuntimeMode = candidateMode;
+      }
+
+      const planReview =
+        typeof params.planReview === "string" &&
+        VALID_COORDINATOR_REVIEW_MODES.has(params.planReview)
+          ? (params.planReview as CoordinatorReviewMode)
+          : undefined;
+      const deliveryReview =
+        typeof params.deliveryReview === "string" &&
+        VALID_COORDINATOR_REVIEW_MODES.has(params.deliveryReview)
+          ? (params.deliveryReview as CoordinatorReviewMode)
+          : undefined;
+      const nextReviewSettings =
+        planReview !== undefined || deliveryReview !== undefined
+          ? {
+              ...(prev?.reviewSettings ??
+                meta.settings?.coordinatorReviewDefaults ??
+                DEFAULT_COORDINATOR_REVIEW_SETTINGS),
+              ...(planReview !== undefined ? { planReview } : {}),
+              ...(deliveryReview !== undefined ? { deliveryReview } : {}),
+            }
+          : prev?.reviewSettings;
+
+      const preferredLocale =
+        typeof params.preferredLocale === "string" && params.preferredLocale.trim().length > 0
+          ? field(params.preferredLocale.trim(), 32)
+          : prev?.preferredLocale;
+
       const nextMode: ThreadCoordinatorMode = {
         ...prev,
         enabled: nextEnabled,
         strategy: nextStrategy,
         source: "user_menu",
-        templateId:
-          prev?.templateId ??
-          meta.settings?.defaultCoordinatorRoleTemplateId ??
-          DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        templateId: nextTemplateId,
+        ...(nextChildRuntimeMode !== undefined ? { childRuntimeMode: nextChildRuntimeMode } : {}),
+        ...(nextReviewSettings !== undefined ? { reviewSettings: nextReviewSettings } : {}),
+        ...(preferredLocale !== undefined ? { preferredLocale } : {}),
       };
-      return send({
+
+      const coordResult = await send({
         type: "thread.coordinator-mode.set",
         commandId,
         threadId,
         coordinatorMode: nextMode,
+        ...(preferredLocale !== undefined ? { clientLocale: preferredLocale } : {}),
       });
+
+      // Sync pinned L0 model selection when enabling collaboration or switching templates.
+      if (nextEnabled && meta.settings && (prev?.enabled !== true || templateChanged)) {
+        try {
+          const resolved = resolveCoordinatorModels({
+            settings: meta.settings,
+            providers: meta.providers,
+            projectId: shell.projectId,
+            coordinatorMode: nextMode,
+            templateId: nextTemplateId,
+            tierModelOverrides: nextMode.tierModelOverrides,
+            rootModelSelection: shell.modelSelection,
+            allowReviewOnly: false,
+          });
+          const l0 = resolved.tiers.L0;
+          if (
+            (l0.source === "template_configured" || l0.source === "thread_override") &&
+            l0.modelSelection !== null &&
+            JSON.stringify(l0.modelSelection) !== JSON.stringify(shell.modelSelection)
+          ) {
+            const lastHex = rawId.at(-1)!.toLowerCase();
+            const toggledHex = lastHex === "0" ? "1" : "0";
+            const syncModelCommandId = CommandId.make(`${rawId.slice(0, -1)}${toggledHex}`);
+            return await send({
+              type: "thread.model-selection.set",
+              commandId: syncModelCommandId,
+              threadId,
+              modelSelection: l0.modelSelection,
+            });
+          }
+        } catch {
+          // Keep coordinator toggle applied if optional L0 model resolution fails.
+        }
+      }
+      return coordResult;
     }
     if (op === "message.send")
       return send({
@@ -929,28 +1254,278 @@ export function makeRemoteOrchestration(
     throw new RemoteError(422, "Host approval required for this request.");
   };
 
-  async function* stream(input: unknown, context: { signal: AbortSignal }) {
+  async function* stream(
+    input: unknown,
+    context: { deviceId?: string; access?: RemoteDeviceAccess; signal: AbortSignal },
+  ) {
     const params = record(input);
-    const threadId = ThreadId.make(field(params.threadId));
+    const rawTarget = field(params.threadId);
     const afterSequence = sequence(params.afterSequence) ?? 0;
-    const shell = await Effect.runPromise(orchestrator.getThreadShell(threadId), {
-      signal: context.signal,
-    });
-    if (!shell?.activeRunId) return;
-    const source = orchestrator
-      .streamStoredEventsFrom({ threadId, afterSequence })
-      .pipe(Stream.map((e) => ({ seq: e.sequence })));
-    // A cancelled subscription must wake a pending read even if this thread is quiet.
+    const watch = params.watch === true || rawTarget === "shell";
+    const deviceAccess: RemoteDeviceAccess = context.access ?? "chat";
+    const run = <A, E>(task: Effect.Effect<A, E>) =>
+      Effect.runPromise(task, { signal: context.signal });
+    const loadRuntimeMeta = async () => {
+      const [settings, providers] = await Promise.all([
+        extras?.getServerSettings
+          ? extras.getServerSettings().catch(() => null)
+          : Promise.resolve(null),
+        extras?.getProviders ? extras.getProviders().catch(() => []) : Promise.resolve([]),
+      ]);
+      return { settings, providers };
+    };
+    const loadPendingHostApprovals = async () => {
+      if (!extras?.controlPlane) {
+        return { hostApprovals: [], approvalVersion: 0 };
+      }
+      const list = await run(
+        extras.controlPlane.approvals.listApprovals().pipe(Effect.orElseSucceed(() => [])),
+      );
+      const pending = list
+        .filter((entry) => entry.status === "pending")
+        .map((entry) => ({
+          requestId: entry.requestId,
+          kind: entry.kind,
+          pluginId: entry.pluginId,
+          riskLevel: entry.riskLevel,
+          summary: entry.summary,
+          status: entry.status,
+        }));
+      return {
+        hostApprovals: pending,
+        approvalVersion: computeApprovalVersion(pending.map((entry) => entry.requestId)),
+      };
+    };
+
+    if (!watch) {
+      const threadId = ThreadId.make(rawTarget);
+      const shell = await run(orchestrator.getThreadShell(threadId));
+      if (!shell?.activeRunId) return;
+      const source = orchestrator
+        .streamStoredEventsFrom({ threadId, afterSequence })
+        .pipe(Stream.map((e) => ({ seq: e.sequence })));
+      const reader = Stream.toReadableStream(source).getReader();
+      const cancel = () => {
+        void reader.cancel().catch(() => {});
+      };
+      context.signal.addEventListener("abort", cancel, { once: true });
+      try {
+        while (!context.signal.aborted) {
+          const next = await reader.read();
+          if (next.done) break;
+          yield next.value;
+        }
+      } finally {
+        context.signal.removeEventListener("abort", cancel);
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+      return;
+    }
+
+    const source = orchestrator.streamStoredEventsFrom({ afterSequence });
     const reader = Stream.toReadableStream(source).getReader();
     const cancel = () => {
       void reader.cancel().catch(() => {});
     };
     context.signal.addEventListener("abort", cancel, { once: true });
+
+    const isShellWatch = rawTarget === "shell";
+    const targetThreadId = isShellWatch ? null : ThreadId.make(rawTarget);
+    const coalesceMs = isShellWatch ? 60 : 35;
+    const familyCache = new Map<string, "self" | "child" | "other">();
+    if (targetThreadId) {
+      familyCache.set(targetThreadId, "self");
+    }
+
+    const classifyThread = async (candidateId: ThreadId): Promise<"self" | "child" | "other"> => {
+      const cached = familyCache.get(candidateId);
+      if (cached !== undefined) return cached;
+      if (!targetThreadId) return "other";
+      const shell = await run(
+        orchestrator.getThreadShell(candidateId).pipe(Effect.orElseSucceed(() => null)),
+      );
+      if (!shell) return "other";
+      const role =
+        shell.id === targetThreadId
+          ? "self"
+          : !isListedThreadLineage(shell.lineage) &&
+              (shell.lineage.parentThreadId === targetThreadId ||
+                shell.lineage.rootThreadId === targetThreadId)
+            ? "child"
+            : "other";
+      familyCache.set(candidateId, role);
+      if (familyCache.size > 512) {
+        const firstKey = familyCache.keys().next().value;
+        if (firstKey !== undefined && firstKey !== targetThreadId) {
+          familyCache.delete(firstKey);
+        }
+      }
+      return role;
+    };
+
     try {
+      const nextRead = () => reader.read();
+      type ReadStep = Awaited<ReturnType<typeof nextRead>>;
+      type StoredStreamItem = Exclude<ReadStep, { done: true }>["value"];
+      let pendingRead: Promise<ReadStep> | null = nextRead();
       while (!context.signal.aborted) {
-        const next = await reader.read();
-        if (next.done) break;
-        yield next.value;
+        const currentRead: Promise<ReadStep> = pendingRead ?? nextRead();
+        pendingRead = null;
+        const first: ReadStep = await currentRead;
+        if (first.done || context.signal.aborted) break;
+
+        const batch: StoredStreamItem[] = [first.value];
+        const deadline = performance.now() + coalesceMs;
+        while (!context.signal.aborted && batch.length < 128) {
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) break;
+          if (pendingRead === null) {
+            pendingRead = nextRead();
+          }
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const raced = await Promise.race([
+            pendingRead,
+            new Promise<"timeout">((resolve) => {
+              timer = setTimeout(() => resolve("timeout"), remaining);
+            }),
+          ]);
+          if (timer !== undefined) clearTimeout(timer);
+          if (raced === "timeout") break;
+          pendingRead = null;
+          if (raced.done) break;
+          batch.push(raced.value);
+        }
+        if (context.signal.aborted) break;
+
+        let maxSeq = afterSequence;
+        for (const item of batch) {
+          if (item.sequence > maxSeq) maxSeq = item.sequence;
+        }
+
+        if (isShellWatch) {
+          const dirtyIds = [...new Set(batch.map((item) => item.event.threadId))];
+          const [snapshot, meta, approvalMeta] = await Promise.all([
+            dirtyIds.length > 0
+              ? run(orchestrator.getShellSnapshot({ threadIds: dirtyIds }))
+              : Promise.resolve(undefined),
+            loadRuntimeMeta(),
+            loadPendingHostApprovals(),
+          ]);
+          const threads = (snapshot?.threads ?? [])
+            .map((t) => shellRow(t, meta.providers, meta.settings))
+            .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs);
+          const present = new Set(threads.map((t) => t.id));
+          yield {
+            seq: maxSeq,
+            threads,
+            removedThreadIds: dirtyIds.filter((id) => !present.has(id)),
+            ...(approvalMeta.hostApprovals.length > 0 || extras?.controlPlane
+              ? {
+                  hostApprovals: approvalMeta.hostApprovals,
+                  approvalVersion: approvalMeta.approvalVersion,
+                }
+              : {}),
+          };
+          continue;
+        }
+
+        // Thread + child family live push path
+        const messageUpdates = new Map<string, ReturnType<typeof remoteMessage>>();
+        const dirtyChildIds = new Set<ThreadId>();
+        let sawRelevant = false;
+        let needShellMeta = false;
+        let needCards = false;
+        let latestRunRunning: boolean | undefined;
+
+        for (const stored of batch) {
+          const ev = stored.event;
+          const role = await classifyThread(ev.threadId);
+          if (role === "other") continue;
+          sawRelevant = true;
+          if (role === "child") {
+            dirtyChildIds.add(ev.threadId);
+            continue;
+          }
+          if (ev.type === "message.updated") {
+            messageUpdates.set(ev.payload.id, remoteMessage(ev.payload));
+          } else if (ev.type === "run.updated") {
+            const terminal =
+              ev.payload.status === "completed" ||
+              ev.payload.status === "failed" ||
+              ev.payload.status === "cancelled" ||
+              ev.payload.status === "interrupted";
+            if (terminal) {
+              needShellMeta = true;
+            } else {
+              latestRunRunning = true;
+            }
+          } else if (
+            ev.type === "runtime-request.updated" ||
+            (ev.type === "turn-item.updated" &&
+              ["approval_request", "user_input_request"].includes(ev.payload.type))
+          ) {
+            needCards = true;
+            needShellMeta = true;
+          } else if (ev.type.startsWith("thread.") || ev.type.startsWith("checkpoint.")) {
+            needShellMeta = true;
+          }
+        }
+
+        if (!sawRelevant || !targetThreadId) continue;
+
+        const needMeta = needShellMeta || needCards || dirtyChildIds.size > 0;
+        const [shell, meta, childSnapshot, windowSnapshot, approvalMeta] = await Promise.all([
+          needShellMeta ? run(orchestrator.getThreadShell(targetThreadId)) : Promise.resolve(null),
+          needMeta ? loadRuntimeMeta() : Promise.resolve({ settings: null, providers: [] }),
+          dirtyChildIds.size > 0
+            ? run(orchestrator.getShellSnapshot({ threadIds: [...dirtyChildIds] }))
+            : Promise.resolve(undefined),
+          needCards
+            ? run(
+                orchestrator.getThreadSnapshotWindow(targetThreadId, {
+                  rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+                  userTurnLimit: 2,
+                }),
+              )
+            : Promise.resolve(undefined),
+          needCards
+            ? loadPendingHostApprovals()
+            : Promise.resolve({ hostApprovals: undefined, approvalVersion: undefined }),
+        ]);
+
+        const resolvedRunning = needShellMeta ? shell?.activeRunId != null : latestRunRunning;
+        const childRows = (childSnapshot?.threads ?? [])
+          .map((t) => shellRow(t, meta.providers, meta.settings))
+          .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs);
+        const cards = windowSnapshot
+          ? pendingCards(
+              buildBoundedThreadProjection(windowSnapshot).projection,
+              deviceAccess === "full",
+            )
+          : undefined;
+
+        yield {
+          seq: maxSeq,
+          ...(resolvedRunning !== undefined ? { running: resolvedRunning } : {}),
+          ...(messageUpdates.size > 0 ? { messages: [...messageUpdates.values()] } : {}),
+          ...(cards !== undefined ? { cards } : {}),
+          ...(approvalMeta.hostApprovals !== undefined
+            ? {
+                hostApprovals: approvalMeta.hostApprovals,
+                approvalVersion: approvalMeta.approvalVersion,
+              }
+            : {}),
+          ...(childRows.length > 0 ? { threads: childRows } : {}),
+          ...(needShellMeta && shell
+            ? {
+                model: summarizeModel(shell.modelSelection, meta.providers, meta.settings),
+                coordinator: summarizeCoordinator(shell, meta.providers, meta.settings),
+                runtimeMode: shell.runtimeMode,
+                interactionMode: shell.interactionMode,
+              }
+            : {}),
+        };
       }
     } finally {
       context.signal.removeEventListener("abort", cancel);

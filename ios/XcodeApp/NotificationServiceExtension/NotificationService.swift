@@ -17,6 +17,13 @@ final class NotificationService: UNNotificationServiceExtension {
             ?? UNMutableNotificationContent()
         self.bestAttemptContent = mutableContent
 
+        if !PushNotificationPreferences.shared.isPushEnabled {
+            mutableContent.sound = nil
+            mutableContent.badge = nil
+            contentHandler(mutableContent)
+            return
+        }
+
         let session = loadPairedSession()
         let processed = APNsPayloadDecryptor.processNotification(
             userInfo: request.content.userInfo,

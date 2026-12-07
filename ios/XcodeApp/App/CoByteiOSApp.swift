@@ -31,27 +31,75 @@ enum CoBytePushConstants {
     }
 }
 
-/// Bridges APNs device token updates and lock-screen quick actions to the active `RelayClientConnector`.
+/// Bridges APNs device token updates, user notification toggle preferences, and lock-screen quick actions.
 actor CoBytePushCoordinator {
     static let shared = CoBytePushCoordinator()
 
     private var activeConnector: RelayClientConnector?
     private var latestDeviceToken: Data?
+    private var pendingHostRevoke = false
     private let actionStore = ActionTokenStore()
+    private let preferences = PushNotificationPreferences.shared
 
     func updateConnector(_ connector: RelayClientConnector?) async {
         activeConnector = connector
-        await registerLatestTokenIfPossible()
+        await syncRegistrationWithPreferences()
     }
 
     func updateDeviceToken(_ tokenData: Data) async {
         latestDeviceToken = tokenData
+        await syncRegistrationWithPreferences()
+    }
+
+    func setPushEnabled(_ enabled: Bool) async -> PushToggleOutcome {
+        if !enabled {
+            preferences.isPushEnabled = false
+            pendingHostRevoke = true
+            let center = UNUserNotificationCenter.current()
+            center.removeAllDeliveredNotifications()
+            center.removeAllPendingNotificationRequests()
+            await MainActor.run {
+                UIApplication.shared.unregisterForRemoteNotifications()
+            }
+            if let connector = activeConnector ?? Self.restoreConnectorFromKeychain() {
+                if (try? await connector.revokeAPNsToken()) != nil {
+                    pendingHostRevoke = false
+                }
+            }
+            return .updated(enabled: false)
+        }
+
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            guard granted else {
+                preferences.isPushEnabled = false
+                return .systemPermissionDenied
+            }
+        case .denied:
+            preferences.isPushEnabled = false
+            return .systemPermissionDenied
+        case .authorized, .provisional, .ephemeral:
+            break
+        @unknown default:
+            break
+        }
+
+        preferences.isPushEnabled = true
+        pendingHostRevoke = false
+        await MainActor.run {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
         await registerLatestTokenIfPossible()
+        return .updated(enabled: true)
     }
 
     func revokeAndDetach() async {
         let connector = activeConnector
         activeConnector = nil
+        pendingHostRevoke = false
         if let connector {
             _ = try? await connector.revokeAPNsToken()
         }
@@ -77,8 +125,23 @@ actor CoBytePushCoordinator {
         )
     }
 
+    func syncRegistrationWithPreferences() async {
+        if !preferences.isPushEnabled {
+            if pendingHostRevoke, let connector = activeConnector {
+                if (try? await connector.revokeAPNsToken()) != nil {
+                    pendingHostRevoke = false
+                }
+            }
+            return
+        }
+        await registerLatestTokenIfPossible()
+    }
+
     private func registerLatestTokenIfPossible() async {
-        guard let connector = activeConnector, let tokenData = latestDeviceToken else {
+        guard preferences.isPushEnabled,
+              let connector = activeConnector,
+              let tokenData = latestDeviceToken
+        else {
             return
         }
         #if DEBUG
@@ -116,10 +179,12 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerNotificationCategories(center: center)
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            guard granted else { return }
-            DispatchQueue.main.async {
-                application.registerForRemoteNotifications()
+        if PushNotificationPreferences.shared.isPushEnabled {
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                guard granted, PushNotificationPreferences.shared.isPushEnabled else { return }
+                DispatchQueue.main.async {
+                    application.registerForRemoteNotifications()
+                }
             }
         }
         return true
@@ -146,13 +211,32 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        let content = notification.request.content
+        let session = try? CoBytePushConstants.makeSharedKeychain().loadCurrentSession()
+        let decrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: content.userInfo,
+            session: session,
+            fallbackTitle: content.title,
+            fallbackBody: content.body
+        )
+        let targetThreadId = decrypted.detail?.threadId
         DispatchQueue.main.async {
+            var userInfo: [AnyHashable: Any] = [:]
+            if let targetThreadId, !targetThreadId.isEmpty {
+                userInfo[CoByteUINotifications.threadIdUserInfoKey] = targetThreadId
+            }
             NotificationCenter.default.post(
-                name: CoByteUINotifications.pushNotificationOpened,
-                object: nil
+                name: CoByteUINotifications.pushNotificationReceived,
+                object: nil,
+                userInfo: userInfo
             )
         }
-        completionHandler([.banner, .list, .sound])
+
+        if PushNotificationPreferences.shared.shouldPresentForegroundAlert(forThreadId: targetThreadId) {
+            completionHandler([.banner, .list, .sound])
+        } else {
+            completionHandler([])
+        }
     }
 
     nonisolated func userNotificationCenter(
@@ -183,7 +267,7 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
                 )
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(
-                        name: CoByteUINotifications.pushNotificationOpened,
+                        name: CoByteUINotifications.pushNotificationReceived,
                         object: nil
                     )
                 }
@@ -250,7 +334,6 @@ struct CoByteiOSApp: App {
 
     @State private var activeSession: RemoteSession?
     @State private var connector: RelayClientConnector?
-    @State private var messages: [StreamMessage] = []
     @State private var persistenceError: String?
 
     init() {
@@ -289,13 +372,19 @@ struct CoByteiOSApp: App {
             CoByteRootView(
                 hasActiveSession: activeSession != nil,
                 startInMessageStream: false,
-                messages: messages,
+                messages: [],
                 connector: connector,
                 sessionKeychain: keychain,
+                snapshotCache: .shared,
+                cacheScope: activeSession?.deviceId,
+                pushPreferences: .shared,
                 statusBanner: persistenceError,
                 onCompletePairing: handlePairingCompleted,
                 onRelaySessionEstablished: handleRelaySessionEstablished,
-                onSendMessage: handleSendMessage,
+                onSendMessage: { _, _ in },
+                onTogglePushNotifications: { enabled in
+                    await CoBytePushCoordinator.shared.setPushEnabled(enabled)
+                },
                 onUnpair: handleUnpair
             )
             .task(id: activeSession?.deviceId) {
@@ -337,19 +426,19 @@ struct CoByteiOSApp: App {
         }
     }
 
-    private func handleSendMessage(_ thread: ThreadSummary, _ text: String) {
-        messages.append(StreamMessage(role: .user, text: text))
-    }
-
     private func handleUnpair() {
+        let previousDeviceId = activeSession?.deviceId
         Task {
             await CoBytePushCoordinator.shared.revokeAndDetach()
         }
+        if let previousDeviceId {
+            LocalSnapshotCache.shared.clear(scope: previousDeviceId)
+        }
+        LocalSnapshotCache.shared.clearAll()
         do {
             try keychain.deleteCurrentSession()
             connector = nil
             activeSession = nil
-            messages = []
             persistenceError = nil
         } catch {
             persistenceError = "Failed to delete session from Keychain: \(error.localizedDescription)"

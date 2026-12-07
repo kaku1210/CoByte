@@ -1082,11 +1082,24 @@ public actor RelayClientConnector {
     /// Fetches project and thread summaries (`sync.shell`), optionally incrementally from `afterSequence`.
     public func fetchShellSnapshot(
         afterSequence: UInt64? = nil,
+        afterApprovalVersion: UInt64? = nil,
+        omitCatalog: Bool = false,
+        includeCatalog: Bool = false,
         transport mode: RelayTransportMode? = nil
     ) async throws -> RelayShellSnapshotReply {
-        try await sendRequest(
+        var params: [String: RelayJSONValue] = [:]
+        if let afterApprovalVersion {
+            params["afterApprovalVersion"] = .uint(afterApprovalVersion)
+        }
+        if omitCatalog {
+            params["omitCatalog"] = .bool(true)
+        }
+        if includeCatalog {
+            params["includeCatalog"] = .bool(true)
+        }
+        return try await sendRequest(
             op: "sync.shell",
-            params: [:],
+            params: params,
             afterSequence: afterSequence,
             transport: mode,
             as: RelayShellSnapshotReply.self
@@ -1097,14 +1110,50 @@ public actor RelayClientConnector {
     public func fetchThreadSnapshot(
         threadId: String,
         afterSequence: UInt64? = nil,
+        afterApprovalVersion: UInt64? = nil,
+        includeChildren: Bool = false,
+        omitCatalog: Bool = false,
+        historyCursor: String? = nil,
         transport mode: RelayTransportMode? = nil
     ) async throws -> RelayThreadSnapshotReply {
-        try await sendRequest(
+        var params: [String: RelayJSONValue] = ["threadId": .string(threadId)]
+        if let afterApprovalVersion {
+            params["afterApprovalVersion"] = .uint(afterApprovalVersion)
+        }
+        if includeChildren {
+            params["includeChildren"] = .bool(true)
+        }
+        if omitCatalog {
+            params["omitCatalog"] = .bool(true)
+        }
+        if let historyCursor = historyCursor?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !historyCursor.isEmpty
+        {
+            params["historyCursor"] = .string(historyCursor)
+        }
+        return try await sendRequest(
             op: "sync.thread",
-            params: ["threadId": .string(threadId)],
-            afterSequence: afterSequence,
+            params: params,
+            afterSequence: historyCursor == nil ? afterSequence : nil,
             transport: mode,
             as: RelayThreadSnapshotReply.self
+        )
+    }
+
+    /// Stops an active run on a remote thread (`thread.stop`).
+    @discardableResult
+    public func stopThread(
+        threadId: String,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        try await sendCommand(
+            op: "thread.stop",
+            params: [
+                "threadId": .string(threadId),
+            ],
+            commandId: commandId,
+            transport: mode
         )
     }
 
@@ -1198,6 +1247,11 @@ public actor RelayClientConnector {
         threadId: String,
         enabled: Bool,
         strategy: String? = nil,
+        templateId: String? = nil,
+        childRuntimeMode: String? = nil,
+        planReview: String? = nil,
+        deliveryReview: String? = nil,
+        preferredLocale: String? = nil,
         commandId: String = Foundation.UUID().uuidString.lowercased(),
         transport mode: RelayTransportMode? = nil
     ) async throws -> Data {
@@ -1207,6 +1261,27 @@ public actor RelayClientConnector {
         ]
         if let strategy = strategy?.trimmingCharacters(in: .whitespacesAndNewlines), !strategy.isEmpty {
             params["strategy"] = .string(strategy)
+        }
+        if let templateId = templateId?.trimmingCharacters(in: .whitespacesAndNewlines), !templateId.isEmpty {
+            params["templateId"] = .string(templateId)
+        }
+        if let childRuntimeMode = childRuntimeMode?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !childRuntimeMode.isEmpty
+        {
+            params["childRuntimeMode"] = .string(childRuntimeMode)
+        }
+        if let planReview = planReview?.trimmingCharacters(in: .whitespacesAndNewlines), !planReview.isEmpty {
+            params["planReview"] = .string(planReview)
+        }
+        if let deliveryReview = deliveryReview?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !deliveryReview.isEmpty
+        {
+            params["deliveryReview"] = .string(deliveryReview)
+        }
+        if let preferredLocale = preferredLocale?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preferredLocale.isEmpty
+        {
+            params["preferredLocale"] = .string(preferredLocale)
         }
         return try await sendCommand(
             op: "thread.coordinator.set",
@@ -1427,6 +1502,7 @@ public actor RelayClientConnector {
     public func streamThreadEvents(
         threadId: String,
         afterSequence: UInt64? = nil,
+        watch: Bool = false,
         transport mode: RelayTransportMode? = nil,
         reconnectOnCleanEOF: Bool = false
     ) throws -> AsyncThrowingStream<RelayStreamEvent, Swift.Error> {
@@ -1446,8 +1522,10 @@ public actor RelayClientConnector {
         let transportRef = self.transport
         let sleepFn = self.sleep
         let jitterFn = self.jitterProvider
+        let bufferingPolicy: AsyncThrowingStream<RelayStreamEvent, Swift.Error>.Continuation.BufferingPolicy =
+            watch ? .bufferingNewest(bufferLimit) : .bufferingOldest(bufferLimit)
 
-        return AsyncThrowingStream(bufferingPolicy: .bufferingOldest(bufferLimit)) { continuation in
+        return AsyncThrowingStream(bufferingPolicy: bufferingPolicy) { continuation in
             let producerTask = Task.detached { [weak self] in
                 var cursor = initialCursor
                 var reconnectAttempt = 0
@@ -1461,6 +1539,7 @@ public actor RelayClientConnector {
                         let opening = try await self.buildStreamOpeningRequest(
                             threadId: trimmedThreadId,
                             afterSequence: cursor,
+                            watch: watch,
                             transportMode: resolvedMode
                         )
                         let rawChunks = try await transportRef.openEventStream(
@@ -1688,6 +1767,7 @@ public actor RelayClientConnector {
     private func buildStreamOpeningRequest(
         threadId: String,
         afterSequence: UInt64,
+        watch: Bool = false,
         transportMode: RelayTransportMode
     ) throws -> StreamOpeningContext {
         guard let activeSession = session else {
@@ -1695,13 +1775,17 @@ public actor RelayClientConnector {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        var streamParams: [String: RelayJSONValue] = [
+            "threadId": .string(threadId),
+            "afterSequence": .uint(afterSequence),
+        ]
+        if watch {
+            streamParams["watch"] = .bool(true)
+        }
         let payload = try encoder.encode(
             WireOperationPayload(
                 op: "stream.thread",
-                params: [
-                    "threadId": .string(threadId),
-                    "afterSequence": .uint(afterSequence),
-                ]
+                params: streamParams
             )
         )
         let wireRequest = try Envelope.sealRequest(

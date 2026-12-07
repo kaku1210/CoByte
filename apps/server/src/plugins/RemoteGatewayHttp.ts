@@ -5,7 +5,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
-import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@cobyte/contracts";
+import {
+  AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
+  isListedThreadLineage,
+} from "@cobyte/contracts";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
   ApnsDeviceRegistration,
@@ -1501,6 +1505,7 @@ const routes = Effect.gen(function* () {
             const shell = await run(
               orchestrator.getThreadShell(event.threadId).pipe(Effect.orElseSucceed(() => null)),
             ).catch(() => null);
+            if (shell && !isListedThreadLineage(shell.lineage)) continue;
             const threadTitle = shell?.title?.trim() || "CoByte";
             const latestText =
               shell?.latestVisibleMessage?.text?.trim().replace(/\s+/gu, " ") ?? "";
@@ -2250,14 +2255,26 @@ const routes = Effect.gen(function* () {
     const iterator = admitted.success;
     const source = Stream.fromReadableStream({
       evaluate: () => {
+        let pendingNext: ReturnType<typeof iterator.next> | null = null;
         return new ReadableStream<Uint8Array>({
           async pull(sink) {
-            const item = await iterator.next();
-            if (item.done) sink.close();
-            else
-              sink.enqueue(
-                new TextEncoder().encode("data: " + JSON.stringify(item.value) + "\n\n"),
-              );
+            pendingNext ??= iterator.next();
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const raced = await Promise.race([
+              pendingNext,
+              new Promise<"keepalive">((resolve) => {
+                // @effect-diagnostics-next-line globalTimers:off -- Web ReadableStream pull emits a 20s SSE comment keepalive while waiting on AsyncIterator.next().
+                timer = setTimeout(() => resolve("keepalive"), 20_000);
+              }),
+            ]);
+            if (timer !== undefined) clearTimeout(timer);
+            if (raced === "keepalive") {
+              sink.enqueue(textEncoder.encode(": keepalive\n\n"));
+              return;
+            }
+            pendingNext = null;
+            if (raced.done) sink.close();
+            else sink.enqueue(textEncoder.encode("data: " + JSON.stringify(raced.value) + "\n\n"));
           },
           async cancel() {
             controller.abort();
