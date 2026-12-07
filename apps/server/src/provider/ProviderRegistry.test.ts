@@ -1705,6 +1705,52 @@ it.layer(
       },
     );
 
+    it("prunes stale models when a ready customEndpoint claudeAgent probe returns an authoritative list", () => {
+      const customAuth = {
+        status: "authenticated",
+        type: "customEndpoint",
+        label: "Custom API endpoint",
+        endpoint: "https://api.example.com",
+      } as const;
+      const previousProvider = {
+        instanceId: ProviderInstanceId.make("claudeAgent_colab"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: customAuth,
+        checkedAt: "2026-10-30T00:00:00.000Z",
+        version: "2.1.332",
+        models: [
+          {
+            slug: "claude-haiku-4-5",
+            name: "Claude Haiku 4.5",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "colab-flash-next",
+            name: "colab-flash-next",
+            isCustom: false,
+            capabilities: null,
+          },
+          { slug: "colab-35b", name: "colab-35b", isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+      } as const satisfies ServerProvider;
+      const refreshedProvider = {
+        ...previousProvider,
+        checkedAt: "2026-10-30T00:01:00.000Z",
+        models: [{ slug: "colab-35b", name: "colab-35b", isCustom: false, capabilities: null }],
+      } satisfies ServerProvider;
+
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(previousProvider, refreshedProvider).models,
+        [{ slug: "colab-35b", name: "colab-35b", isCustom: false, capabilities: null }],
+      );
+    });
+
     it("retains stale OpenCode models when a refresh fails or lists none", () => {
       const previousProvider = {
         instanceId: ProviderInstanceId.make("opencode"),

@@ -122,6 +122,61 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
     );
   });
 
+  it("does not mix built-in fallback models into cached customEndpoint providers", () => {
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const customAuth = {
+      status: "authenticated",
+      type: "customEndpoint",
+      label: "Custom API endpoint",
+      endpoint: "https://api.example.com",
+    } as const;
+    const discoveredModel = {
+      slug: "colab-35b",
+      name: "colab-35b",
+      isCustom: false,
+      capabilities: emptyCapabilities,
+    } as const;
+    const userCustomModel = {
+      slug: "manual-override",
+      name: "Manual Override",
+      isCustom: true,
+      capabilities: emptyCapabilities,
+    } as const;
+    const cachedCustom = makeProvider(claudeDriver, {
+      instanceId: ProviderInstanceId.make("claudeAgent_colab"),
+      auth: customAuth,
+      models: [
+        discoveredModel,
+        {
+          slug: "removed-custom",
+          name: "removed-custom",
+          isCustom: true,
+          capabilities: emptyCapabilities,
+        },
+      ],
+    });
+    const fallbackCustom = makeProvider(claudeDriver, {
+      instanceId: ProviderInstanceId.make("claudeAgent_colab"),
+      models: [
+        {
+          slug: "claude-haiku-4-5",
+          name: "Claude Haiku 4.5",
+          isCustom: false,
+          capabilities: emptyCapabilities,
+        },
+        userCustomModel,
+      ],
+    });
+
+    assert.deepStrictEqual(
+      hydrateCachedProvider({
+        cachedProvider: cachedCustom,
+        fallbackProvider: fallbackCustom,
+      }).models,
+      [discoveredModel, userCustomModel],
+    );
+  });
+
   it("ignores stale cached enabled state when the provider is now disabled", () => {
     const cachedCodex = makeProvider(CODEX_DRIVER, {
       checkedAt: "2026-04-10T12:00:00.000Z",

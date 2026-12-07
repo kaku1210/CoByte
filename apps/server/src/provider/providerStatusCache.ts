@@ -18,12 +18,21 @@ const decodeProviderStatusCache = Schema.decodeUnknownEffect(
 const mergeProviderModels = (
   fallbackModels: ReadonlyArray<ServerProvider["models"][number]>,
   cachedModels: ReadonlyArray<ServerProvider["models"][number]>,
+  cachedAuthType: ServerProvider["auth"]["type"],
 ): ReadonlyArray<ServerProvider["models"][number]> => {
-  const fallbackSlugs = new Set(fallbackModels.map((model) => model.slug));
   // Settings already supply current custom models; cached rows could resurrect removed ones.
+  const retainedCachedModels = cachedModels.filter((model) => !model.isCustom);
+  if (cachedAuthType === "customEndpoint" && retainedCachedModels.length > 0) {
+    const cachedSlugs = new Set(retainedCachedModels.map((model) => model.slug));
+    return [
+      ...retainedCachedModels,
+      ...fallbackModels.filter((model) => model.isCustom && !cachedSlugs.has(model.slug)),
+    ];
+  }
+  const fallbackSlugs = new Set(fallbackModels.map((model) => model.slug));
   return [
     ...fallbackModels,
-    ...cachedModels.filter((model) => !model.isCustom && !fallbackSlugs.has(model.slug)),
+    ...retainedCachedModels.filter((model) => !fallbackSlugs.has(model.slug)),
   ];
 };
 
@@ -79,7 +88,11 @@ export const hydrateCachedProvider = (input: {
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
-    models: mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models),
+    models: mergeProviderModels(
+      input.fallbackProvider.models,
+      input.cachedProvider.models,
+      input.cachedProvider.auth.type,
+    ),
     installed: input.cachedProvider.installed,
     version: input.cachedProvider.version,
     status: input.cachedProvider.status,
