@@ -63,6 +63,31 @@ export function compareRelease(build: DesktopBuildInfo, version: string): Deskto
   };
 }
 
+const LOCAL_BUILD_VERSION = /^(\d+\.\d+\.\d+)-(plus\.\d{8}\.\d+|preview\.\d+)$/;
+
+function parseLocalBuildVersion(version: string): {
+  readonly core: string;
+  readonly track: "plus" | "preview";
+} | null {
+  const match = LOCAL_BUILD_VERSION.exec(version);
+  if (!match?.[1] || !match[2]) return null;
+  return {
+    core: match[1],
+    track: match[2].startsWith("plus.") ? "plus" : "preview",
+  };
+}
+
+function isCrossTrackSameCore(installedVersion: string, localVersion: string): boolean {
+  const installed = parseLocalBuildVersion(installedVersion);
+  const local = parseLocalBuildVersion(localVersion);
+  return (
+    installed !== null &&
+    local !== null &&
+    installed.core === local.core &&
+    installed.track !== local.track
+  );
+}
+
 /** A package must carry the same immutable source identity; a SHA difference alone is not a release. */
 export function compareLocalPackage(
   build: DesktopBuildInfo,
@@ -81,17 +106,47 @@ export function compareLocalPackage(
       message: "Local installer repository, platform, or architecture does not match this client.",
     };
   }
-  const localBuildVersion = /^\d+\.\d+\.\d+-(?:plus\.\d{8}\.\d+|preview\.\d+)$/;
-  if (
-    !localBuildVersion.test(build.artifactVersion) ||
-    !localBuildVersion.test(local.version) ||
-    target.artifactVersion !== local.version
-  ) {
+  const installedVersion = parseLocalBuildVersion(build.artifactVersion);
+  const localVersion = parseLocalBuildVersion(local.version);
+  if (!installedVersion || !localVersion || target.artifactVersion !== local.version) {
     return {
       ...source,
       status: "unsupported",
       message: "Local installer is missing valid build version metadata. Please rebuild.",
     };
+  }
+  // Semver sorts `-plus.*` lexicographically before `-preview.*` on the same core version,
+  // so cross-track transitions compare source identity and build timestamps instead.
+  if (
+    installedVersion.core === localVersion.core &&
+    installedVersion.track !== localVersion.track
+  ) {
+    if (target.sourceRevision !== null && target.sourceRevision === build.sourceRevision) {
+      if (target.sourceDirty === build.sourceDirty) {
+        return { ...source, status: "current", message: null };
+      }
+      return {
+        ...source,
+        status: target.sourceDirty && !build.sourceDirty ? "available" : "ahead",
+        message: null,
+      };
+    }
+    if (
+      target.sourceRevision !== build.sourceRevision &&
+      target.builtAt !== null &&
+      build.builtAt !== null
+    ) {
+      const localBuiltAt = Date.parse(target.builtAt);
+      const installedBuiltAt = Date.parse(build.builtAt);
+      if (Number.isFinite(localBuiltAt) && Number.isFinite(installedBuiltAt)) {
+        if (localBuiltAt > installedBuiltAt) {
+          return { ...source, status: "available", message: null };
+        }
+        if (localBuiltAt < installedBuiltAt) {
+          return { ...source, status: "ahead", message: null };
+        }
+      }
+    }
   }
   const comparison = compareSemverVersions(local.version, build.artifactVersion);
   return {
@@ -130,7 +185,38 @@ export function compareLocalSource(
   local: DesktopLocalPackageInfo | null,
   source: LocalSourceState,
 ): DesktopUpdateSource {
-  const packaged = local ? compareLocalPackage(build, local) : null;
+  let packaged = local ? compareLocalPackage(build, local) : null;
+  if (
+    local &&
+    packaged &&
+    packaged.status !== "unsupported" &&
+    isCrossTrackSameCore(build.artifactVersion, local.version) &&
+    source.commitsSinceInstalled !== null &&
+    source.commitsSincePackage !== null
+  ) {
+    const target = local.buildInfo;
+    if (
+      target.sourceRevision !== null &&
+      target.sourceRevision === build.sourceRevision &&
+      target.sourceDirty === build.sourceDirty
+    ) {
+      packaged = { ...packaged, status: "current", message: null };
+    } else if (
+      source.commitsSinceInstalled > source.commitsSincePackage ||
+      (source.commitsSinceInstalled === source.commitsSincePackage &&
+        target.sourceDirty &&
+        !build.sourceDirty)
+    ) {
+      packaged = { ...packaged, status: "available", message: null };
+    } else if (
+      source.commitsSinceInstalled < source.commitsSincePackage ||
+      (source.commitsSinceInstalled === source.commitsSincePackage &&
+        !target.sourceDirty &&
+        build.sourceDirty)
+    ) {
+      packaged = { ...packaged, status: "ahead", message: null };
+    }
+  }
   if (packaged?.status === "available") {
     const commits = source.commitsSincePackage ?? 0;
     const dirty = source.dirty && !local!.buildInfo.sourceDirty;

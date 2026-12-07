@@ -158,6 +158,154 @@ describe("update source comparisons", () => {
       "uncommitted changes",
     );
   });
+  it("handles preview <-> plus transitions on the same core version", () => {
+    const installedPreview: DesktopBuildInfo = {
+      ...build,
+      artifactVersion: "0.1.0-preview.25",
+      upstreamVersion: "0.1.0",
+      sourceRevision: "1".repeat(40),
+      sourceDirty: false,
+      builtAt: "2026-12-07T10:00:00Z",
+    };
+    const newerPlus = manifest({
+      artifactVersion: "0.1.0-plus.20261208.1",
+      upstreamVersion: "0.1.0",
+      sourceRevision: "2".repeat(40),
+      sourceDirty: false,
+      builtAt: "2026-12-08T10:00:00Z",
+    });
+    const stalePlusWithNewerTimestamp = manifest({
+      artifactVersion: "0.1.0-plus.20261101.1",
+      upstreamVersion: "0.1.0",
+      sourceRevision: "0".repeat(40),
+      sourceDirty: false,
+      builtAt: "2026-12-08T12:00:00Z",
+    });
+    const stalePlusWithOlderTimestamp = manifest({
+      artifactVersion: "0.1.0-plus.20261101.1",
+      upstreamVersion: "0.1.0",
+      sourceRevision: "0".repeat(40),
+      sourceDirty: false,
+      builtAt: "2026-11-01T10:00:00Z",
+    });
+    const sameCommitPlus = manifest({
+      artifactVersion: "0.1.0-plus.20261208.1",
+      upstreamVersion: "0.1.0",
+      sourceRevision: installedPreview.sourceRevision,
+      sourceDirty: false,
+      builtAt: "2026-12-08T10:00:00Z",
+    });
+    const dirtySameCommitPlus = manifest({
+      artifactVersion: "0.1.0-plus.20261208.1",
+      upstreamVersion: "0.1.0",
+      sourceRevision: installedPreview.sourceRevision,
+      sourceDirty: true,
+      builtAt: "2026-12-08T10:00:00Z",
+    });
+
+    // Standalone compareLocalPackage uses sourceRevision + builtAt for cross-track same-core builds.
+    assert.equal(compareLocalPackage(installedPreview, newerPlus).status, "available");
+    assert.equal(
+      compareLocalPackage(installedPreview, stalePlusWithOlderTimestamp).status,
+      "ahead",
+    );
+    assert.equal(compareLocalPackage(installedPreview, sameCommitPlus).status, "current");
+
+    // compareLocalSource uses Git commit lineage authoritatively (overrides builtAt on stale packages).
+    const availablePlus = compareLocalSource(installedPreview, newerPlus, {
+      dirty: false,
+      commitsSinceInstalled: 2,
+      commitsSincePackage: 0,
+    });
+    assert.equal(availablePlus.status, "available");
+    assert.isNull(availablePlus.message);
+
+    const stalePlus = compareLocalSource(installedPreview, stalePlusWithNewerTimestamp, {
+      dirty: false,
+      commitsSinceInstalled: 0,
+      commitsSincePackage: 3,
+    });
+    assert.equal(stalePlus.status, "ahead");
+
+    assert.equal(
+      compareLocalSource(installedPreview, sameCommitPlus, {
+        dirty: false,
+        commitsSinceInstalled: 0,
+        commitsSincePackage: 0,
+      }).status,
+      "current",
+    );
+    assert.equal(
+      compareLocalSource(installedPreview, dirtySameCommitPlus, {
+        dirty: true,
+        commitsSinceInstalled: 0,
+        commitsSincePackage: 0,
+      }).status,
+      "available",
+    );
+
+    // Same-track preview -> preview and plus -> plus transitions continue to resolve as available.
+    const nextPreview = manifest({
+      artifactVersion: "0.1.0-preview.26",
+      upstreamVersion: "0.1.0",
+      sourceRevision: "3".repeat(40),
+      sourceDirty: false,
+      builtAt: "2026-12-08T11:00:00Z",
+    });
+    assert.equal(compareLocalPackage(installedPreview, nextPreview).status, "available");
+    assert.equal(
+      compareLocalSource(installedPreview, nextPreview, {
+        dirty: false,
+        commitsSinceInstalled: 1,
+        commitsSincePackage: 0,
+      }).status,
+      "available",
+    );
+
+    const installedPlus: DesktopBuildInfo = {
+      ...installedPreview,
+      artifactVersion: "0.1.0-plus.20261207.1",
+      sourceRevision: "1".repeat(40),
+      builtAt: "2026-12-07T10:00:00Z",
+    };
+    assert.equal(compareLocalPackage(installedPlus, newerPlus).status, "available");
+    assert.equal(
+      compareLocalSource(installedPlus, newerPlus, {
+        dirty: false,
+        commitsSinceInstalled: 2,
+        commitsSincePackage: 0,
+      }).status,
+      "available",
+    );
+
+    // Reverse cross-track: plus -> newer preview is available, plus -> stale preview is ahead.
+    assert.equal(
+      compareLocalSource(installedPlus, nextPreview, {
+        dirty: false,
+        commitsSinceInstalled: 2,
+        commitsSincePackage: 0,
+      }).status,
+      "available",
+    );
+    assert.equal(
+      compareLocalSource(
+        installedPlus,
+        manifest({
+          artifactVersion: "0.1.0-preview.25",
+          upstreamVersion: "0.1.0",
+          sourceRevision: "0".repeat(40),
+          sourceDirty: false,
+          builtAt: "2026-12-06T10:00:00Z",
+        }),
+        {
+          dirty: false,
+          commitsSinceInstalled: 0,
+          commitsSincePackage: 2,
+        },
+      ).status,
+      "ahead",
+    );
+  });
   it.each([
     ["version: 0.1.9\nfiles: []", "0.1.9"],
     ["files: []\nversion: '0.1.7-plus.20261113.1'\n", "0.1.7-plus.20261113.1"],
