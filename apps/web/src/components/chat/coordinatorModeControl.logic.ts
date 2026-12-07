@@ -344,6 +344,48 @@ export function resolveCoordinatorTemplateL0SyncTarget(input: {
   return resolved.tiers.L0.modelSelection;
 }
 
+/**
+ * Resolves the available pinned L0 model selection (including options) that Collaboration mode
+ * should sync into the thread/draft root model selection while the outer model picker is locked.
+ * Returns `null` when L0 follows `root_thread` or its pinned model is unavailable.
+ */
+export function resolveCollaborationPinnedL0SyncTarget(input: {
+  readonly settings: CoordinatorResolutionSettingsSlice;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly projectId: ProjectId | null;
+  readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
+  readonly templateId?: CoordinatorRoleTemplateId | undefined;
+  readonly tierModelOverrides?: CoordinatorTierModelOverrides | null | undefined;
+  readonly reviewSettings?: CoordinatorReviewSettings | undefined;
+}): ModelSelection | null {
+  const preResolvedReviewOnlyIds = new Set(
+    input.reviewSettings?.reviewOnlyInstanceIds ??
+      input.coordinatorMode?.reviewSettings?.reviewOnlyInstanceIds ??
+      input.settings.coordinatorReviewDefaults?.reviewOnlyInstanceIds ??
+      [],
+  );
+  const resolved = resolveCoordinatorModels({
+    settings: input.settings,
+    providers: input.providers,
+    projectId: input.projectId,
+    coordinatorMode: input.coordinatorMode,
+    ...(input.templateId !== undefined ? { templateId: input.templateId } : {}),
+    ...(input.tierModelOverrides !== undefined
+      ? { tierModelOverrides: input.tierModelOverrides }
+      : {}),
+    allowReviewOnly: false,
+    extraReviewOnlyInstanceIds: preResolvedReviewOnlyIds,
+  });
+  const l0 = resolved.tiers.L0;
+  if (
+    (l0.source !== "thread_override" && l0.source !== "template_configured") ||
+    l0.modelSelection === null
+  ) {
+    return null;
+  }
+  return l0.modelSelection;
+}
+
 export const COORDINATOR_TIER_OPTION_TEMPLATE = "__template__";
 export const COORDINATOR_TIER_OPTION_FOLLOW = "__follow__";
 export const COORDINATOR_OPTION_AUTO = "__auto__";
@@ -481,6 +523,7 @@ export function buildCoordinatorToggleMode(input: {
   readonly tierModelOverrides: CoordinatorTierModelOverrides | null | undefined;
   readonly currentMode?: ThreadCoordinatorMode | null | undefined;
   readonly rootModelSelection?: ModelSelection | null | undefined;
+  readonly syncedResidentMainModelSelection?: ModelSelection | null | undefined;
   readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   const normalizedOverrides = normalizeCoordinatorTierModelOverrides(input.tierModelOverrides);
@@ -489,6 +532,15 @@ export function buildCoordinatorToggleMode(input: {
       ? normalizeCoordinatorStrategy(input.currentMode.strategy)
       : "auto"
     : "off";
+  const nextResidentMainModelSelection =
+    input.enabled && strategy !== "off"
+      ? input.currentMode?.stageModelSelection != null
+        ? (input.currentMode.residentMainModelSelection ?? input.rootModelSelection ?? undefined)
+        : (input.syncedResidentMainModelSelection ??
+          input.rootModelSelection ??
+          input.currentMode?.residentMainModelSelection ??
+          undefined)
+      : undefined;
   return {
     ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled: input.enabled,
@@ -498,17 +550,8 @@ export function buildCoordinatorToggleMode(input: {
     ...(normalizedOverrides
       ? { tierModelOverrides: normalizedOverrides }
       : { tierModelOverrides: undefined }),
-    ...(input.enabled && (input.rootModelSelection ?? input.currentMode?.residentMainModelSelection)
-      ? {
-          residentMainModelSelection:
-            input.currentMode?.stageModelSelection != null
-              ? (input.currentMode.residentMainModelSelection ??
-                input.rootModelSelection ??
-                undefined)
-              : (input.rootModelSelection ??
-                input.currentMode?.residentMainModelSelection ??
-                undefined),
-        }
+    ...(nextResidentMainModelSelection !== undefined
+      ? { residentMainModelSelection: nextResidentMainModelSelection }
       : {}),
     ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
   };
@@ -520,11 +563,20 @@ export function buildCoordinatorStrategyChangeMode(input: {
   readonly tierModelOverrides: CoordinatorTierModelOverrides | null | undefined;
   readonly currentMode?: ThreadCoordinatorMode | null | undefined;
   readonly rootModelSelection?: ModelSelection | null | undefined;
+  readonly syncedResidentMainModelSelection?: ModelSelection | null | undefined;
   readonly clientLocale?: string | undefined;
 }): ThreadCoordinatorMode {
   const normalizedStrategy = normalizeCoordinatorStrategy(input.strategy);
   const enabled = normalizedStrategy !== "off";
   const normalizedOverrides = normalizeCoordinatorTierModelOverrides(input.tierModelOverrides);
+  const nextResidentMainModelSelection = enabled
+    ? input.currentMode?.stageModelSelection != null
+      ? (input.currentMode.residentMainModelSelection ?? input.rootModelSelection ?? undefined)
+      : (input.syncedResidentMainModelSelection ??
+        input.rootModelSelection ??
+        input.currentMode?.residentMainModelSelection ??
+        undefined)
+    : undefined;
   return {
     ...extractEditableCoordinatorPreferences(input.currentMode),
     enabled,
@@ -534,17 +586,8 @@ export function buildCoordinatorStrategyChangeMode(input: {
     ...(normalizedOverrides
       ? { tierModelOverrides: normalizedOverrides }
       : { tierModelOverrides: undefined }),
-    ...(enabled && (input.rootModelSelection ?? input.currentMode?.residentMainModelSelection)
-      ? {
-          residentMainModelSelection:
-            input.currentMode?.stageModelSelection != null
-              ? (input.currentMode.residentMainModelSelection ??
-                input.rootModelSelection ??
-                undefined)
-              : (input.rootModelSelection ??
-                input.currentMode?.residentMainModelSelection ??
-                undefined),
-        }
+    ...(nextResidentMainModelSelection !== undefined
+      ? { residentMainModelSelection: nextResidentMainModelSelection }
       : {}),
     ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
   };

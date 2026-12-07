@@ -595,4 +595,176 @@ describe("CoordinatorModeControl", () => {
     await expect.element(page.getByTestId("coordinator-template-save-as-form")).toBeVisible();
     await screen.unmount();
   });
+
+  it("auto-syncs root model to pinned L0 on enable/strategy/delete, skips on off/L1/stage-relay", async () => {
+    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
+    const onChangeRootModelSelection = vi.fn();
+    const onUpdateSettings = vi.fn<(patch: ServerSettingsPatch) => void>();
+    const staleModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini");
+    const pinnedL0 = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
+    const defaultPinnedL0 = createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard");
+    const pinnedTemplateId = CoordinatorRoleTemplateId.make("pinned-l0");
+    const settingsWithPinnedTemplates: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultCoordinatorRoleTemplateId: pinnedTemplateId,
+      coordinatorRoleTemplates: {
+        [DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID]: {
+          name: "Default Coordinator",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          tierModels: { L0: defaultPinnedL0, L1: null, L2: null },
+          instructions: "",
+        },
+        [pinnedTemplateId]: {
+          name: "Pinned L0 Team",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          tierModels: { L0: pinnedL0, L1: null, L2: null },
+          instructions: "",
+        },
+      },
+    };
+
+    await using screen = await render(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{ enabled: false, strategy: "off", templateId: pinnedTemplateId }}
+          settings={settingsWithPinnedTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={staleModel}
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
+        />
+      </EnWrapper>,
+    );
+
+    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
+
+    // 1) Toggle ON -> writes pinned L0 to residentMainModelSelection and notifies root model change.
+    await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        strategy: "auto",
+        residentMainModelSelection: pinnedL0,
+      }),
+    );
+    expect(onChangeRootModelSelection).toHaveBeenCalledTimes(1);
+    expect(onChangeRootModelSelection).toHaveBeenLastCalledWith(pinnedL0);
+
+    // 2) Switching strategy off -> Auto -> writes pinned L0 and notifies root model change.
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await userEvent.click(page.getByTestId("coordinator-strategy-option-auto"));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        strategy: "auto",
+        residentMainModelSelection: pinnedL0,
+      }),
+    );
+    expect(onChangeRootModelSelection).toHaveBeenCalledTimes(1);
+    expect(onChangeRootModelSelection).toHaveBeenLastCalledWith(pinnedL0);
+
+    // 3) Switching strategy back to Normal chat (off) does NOT revert root model.
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: pinnedTemplateId,
+            residentMainModelSelection: pinnedL0,
+          }}
+          settings={settingsWithPinnedTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={pinnedL0}
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
+        />
+      </EnWrapper>,
+    );
+    await userEvent.click(page.getByTestId("coordinator-strategy-option-off"));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false, strategy: "off" }),
+    );
+    expect(onChangeRootModelSelection).not.toHaveBeenCalled();
+
+    // 4) Deleting current custom template while enabled syncs root model to fallback default template's pinned L0.
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await userEvent.click(page.getByTestId("coordinator-template-delete"));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        residentMainModelSelection: defaultPinnedL0,
+      }),
+    );
+    expect(onChangeRootModelSelection).toHaveBeenCalledTimes(1);
+    expect(onChangeRootModelSelection).toHaveBeenLastCalledWith(defaultPinnedL0);
+
+    // 5) Stage relay active -> strategy change preserves residentMainModelSelection and skips root model sync.
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: pinnedTemplateId,
+            residentMainModelSelection: defaultPinnedL0,
+            stageModelSelection: staleModel,
+          }}
+          settings={settingsWithPinnedTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={staleModel}
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
+        />
+      </EnWrapper>,
+    );
+    await userEvent.click(page.getByTestId("coordinator-strategy-option-background_split"));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        strategy: "background_split",
+        residentMainModelSelection: defaultPinnedL0,
+      }),
+    );
+    expect(onChangeRootModelSelection).not.toHaveBeenCalled();
+
+    // 6) L1 sub-coordinator toggle never syncs L0 root model.
+    onChange.mockClear();
+    onChangeRootModelSelection.mockClear();
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{ enabled: false, strategy: "off", templateId: pinnedTemplateId }}
+          callerTier="L1"
+          settings={settingsWithPinnedTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={staleModel}
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
+        />
+      </EnWrapper>,
+    );
+    await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChangeRootModelSelection).not.toHaveBeenCalled();
+  });
 });

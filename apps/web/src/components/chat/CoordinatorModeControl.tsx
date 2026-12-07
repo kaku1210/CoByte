@@ -111,6 +111,7 @@ import {
   formatCoordinatorModelShortName,
   isCoordinatorChildRuntimeModeAllowed,
   isCoordinatorOverridableTier,
+  resolveCollaborationPinnedL0SyncTarget,
   resolveCoordinatorControlState,
   resolveCoordinatorModelEffortControl,
   resolveCoordinatorTemplateL0SyncTarget,
@@ -1023,6 +1024,18 @@ export function CoordinatorModeControl({
 
   const handleToggleEnabled = (enabled: boolean) => {
     if (disabled) return;
+    const syncedL0Selection =
+      enabled && !isL1 && coordinatorMode?.stageModelSelection == null
+        ? resolveCollaborationPinnedL0SyncTarget({
+            settings,
+            providers,
+            projectId,
+            coordinatorMode,
+            templateId: state.resolved.template.id,
+            tierModelOverrides: state.tierModelOverrides,
+            reviewSettings: state.reviewSettings,
+          })
+        : null;
     onChange(
       buildCoordinatorToggleMode({
         enabled,
@@ -1030,25 +1043,46 @@ export function CoordinatorModeControl({
         tierModelOverrides: state.tierModelOverrides,
         currentMode: coordinatorMode,
         rootModelSelection,
+        syncedResidentMainModelSelection: syncedL0Selection,
         clientLocale: locale,
       }),
     );
+    if (syncedL0Selection !== null) {
+      onChangeRootModelSelection?.(syncedL0Selection);
+    }
   };
 
   const handleStrategyChange = (nextStrategy: string | null) => {
     if (disabled || nextStrategy === null || (!state.isLegacy && state.strategy === nextStrategy)) {
       return;
     }
+    const typedStrategy = nextStrategy as CoordinatorStrategy;
+    const syncedL0Selection =
+      typedStrategy !== "off" && !isL1 && coordinatorMode?.stageModelSelection == null
+        ? resolveCollaborationPinnedL0SyncTarget({
+            settings,
+            providers,
+            projectId,
+            coordinatorMode,
+            templateId: state.resolved.template.id,
+            tierModelOverrides: state.tierModelOverrides,
+            reviewSettings: state.reviewSettings,
+          })
+        : null;
     onChange(
       buildCoordinatorStrategyChangeMode({
-        strategy: nextStrategy as CoordinatorStrategy,
+        strategy: typedStrategy,
         templateId: state.resolved.template.id,
         tierModelOverrides: state.tierModelOverrides,
         currentMode: coordinatorMode,
         rootModelSelection,
+        syncedResidentMainModelSelection: syncedL0Selection,
         clientLocale: locale,
       }),
     );
+    if (syncedL0Selection !== null) {
+      onChangeRootModelSelection?.(syncedL0Selection);
+    }
   };
 
   const handleTemplateChange = (nextTemplateId: string | null) => {
@@ -1297,6 +1331,16 @@ export function CoordinatorModeControl({
     } catch {
       return;
     }
+    const syncedL0Selection =
+      state.enabled && !isL1 && coordinatorMode?.stageModelSelection == null
+        ? resolveCoordinatorTemplateL0SyncTarget({
+            settings,
+            providers,
+            projectId,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            reviewSettings: state.reviewSettings,
+          })
+        : null;
     setPendingEmptyRoutes([]);
     setSaveAsOpen(false);
     onChange(
@@ -1304,9 +1348,13 @@ export function CoordinatorModeControl({
         enabled: state.enabled,
         templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
         currentMode: coordinatorMode,
+        syncedResidentMainModelSelection: syncedL0Selection,
         clientLocale: locale,
       }),
     );
+    if (syncedL0Selection !== null) {
+      onChangeRootModelSelection?.(syncedL0Selection);
+    }
   };
 
   const handleReviewModeChange = (

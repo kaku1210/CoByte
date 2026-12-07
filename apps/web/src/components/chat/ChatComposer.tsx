@@ -59,7 +59,11 @@ import { scopedThreadKey, scopeThreadRef } from "@cobyte/client-runtime/environm
 import { serializeComposerFileLink } from "@cobyte/shared/composerTrigger";
 import { type FolderDropTarget, folderDropTarget, resolveDroppedFolderPath } from "./folderDrop";
 import { splitTransferredFiles } from "./workspaceFileDrop";
-import { createModelSelection, normalizeModelSlug } from "@cobyte/shared/model";
+import {
+  createModelSelection,
+  draftModelPickMatchesThread,
+  normalizeModelSlug,
+} from "@cobyte/shared/model";
 import { USAGE_LIMITS_COMMAND } from "@cobyte/shared/usageLimits";
 import {
   memo,
@@ -298,7 +302,10 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { CoordinatorModeControl } from "./CoordinatorModeControl";
-import { isCollaborationModelPickerFrozen } from "./coordinatorModeControl.logic";
+import {
+  isCollaborationModelPickerFrozen,
+  resolveCollaborationPinnedL0SyncTarget,
+} from "./coordinatorModeControl.logic";
 import { SharedWorktreeCoordinationBanner } from "./SharedWorktreeCoordinationBanner";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { Kbd } from "../ui/kbd";
@@ -310,6 +317,17 @@ function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
   deadline.current = 0;
   return armed;
+}
+
+function collaborationL0SyncSelectionKey(selection: ModelSelection): string {
+  const options = [...(selection.options ?? [])]
+    .filter((option) => option.id !== "fastMode" || option.value !== false)
+    .sort((left, right) => {
+      const idOrder = left.id.localeCompare(right.id);
+      return idOrder !== 0 ? idOrder : String(left.value).localeCompare(String(right.value));
+    })
+    .map((option) => [option.id, option.value] as const);
+  return JSON.stringify([selection.instanceId, selection.model, options]);
 }
 
 export interface ChatComposerHandle {
@@ -2533,22 +2551,83 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setIsComposerModelPickerOpen(false);
   }
   const handleCoordinatorRootModelSelectionChange = useStableCallback(
-    (nextSelection: ModelSelection) => {
+    (nextSelection: ModelSelection, options?: { readonly persistSticky?: boolean }) => {
       if (!canOperateThread) return;
       if (props.getModelDisabledReason(nextSelection.instanceId, nextSelection.model) !== null) {
         return;
+      }
+      if (routeKind === "draft" && multipleModelSelections !== null) {
+        setMultipleModelSelections(null);
       }
       const draftStore = useComposerDraftStore.getState();
       draftStore.setModelSelection(composerDraftTarget, nextSelection, {
         explicit: true,
         replaceOptions: true,
       });
-      draftStore.setStickyModelSelection(nextSelection);
+      if (options?.persistSticky !== false) {
+        draftStore.setStickyModelSelection(nextSelection);
+      }
       if (routeKind === "server") {
         void applyThreadModelPick(composerDraftTarget);
       }
     },
   );
+  const lastCollaborationL0SyncKeyRef = useRef<string | null>(null);
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- reconciles external Collaboration L0 pins into draft/thread model state while the outer model picker is locked
+  useEffect(() => {
+    if (
+      !collaborationModelPickerFrozen ||
+      props.coordinatorControlTier === "L1" ||
+      !canOperateThread ||
+      !providerCatalogKnown ||
+      props.coordinatorMode?.stageModelSelection != null
+    ) {
+      if (!collaborationModelPickerFrozen) {
+        lastCollaborationL0SyncKeyRef.current = null;
+      }
+      return;
+    }
+    const pinnedL0 = resolveCollaborationPinnedL0SyncTarget({
+      settings,
+      providers: providerStatuses,
+      projectId: activeProjectId,
+      coordinatorMode: props.coordinatorMode,
+    });
+    if (pinnedL0 === null) {
+      lastCollaborationL0SyncKeyRef.current = null;
+      return;
+    }
+    if (getModelDisabledReason(pinnedL0.instanceId, pinnedL0.model) !== null) {
+      return;
+    }
+    const hasDraftMultipleModels = routeKind === "draft" && multipleModelSelections !== null;
+    if (!hasDraftMultipleModels && draftModelPickMatchesThread(selectedModelSelection, pinnedL0)) {
+      return;
+    }
+    const syncKey = `${composerDraftTargetKey}:${collaborationL0SyncSelectionKey(pinnedL0)}:${
+      hasDraftMultipleModels ? "multi" : "single"
+    }`;
+    if (lastCollaborationL0SyncKeyRef.current === syncKey) {
+      return;
+    }
+    lastCollaborationL0SyncKeyRef.current = syncKey;
+    handleCoordinatorRootModelSelectionChange(pinnedL0, { persistSticky: false });
+  }, [
+    activeProjectId,
+    canOperateThread,
+    collaborationModelPickerFrozen,
+    composerDraftTargetKey,
+    getModelDisabledReason,
+    handleCoordinatorRootModelSelectionChange,
+    multipleModelSelections,
+    props.coordinatorControlTier,
+    props.coordinatorMode,
+    providerCatalogKnown,
+    providerStatuses,
+    routeKind,
+    selectedModelSelection,
+    settings,
+  ]);
   const handleCoordinatorUpdateSettings = useStableCallback(
     (patch: ServerSettingsPatch): Promise<void> =>
       new Promise<void>((resolve, reject) => {

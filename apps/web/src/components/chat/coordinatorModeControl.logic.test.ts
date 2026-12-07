@@ -45,6 +45,7 @@ import {
   isCollaborationModelPickerFrozen,
   isCoordinatorChildRuntimeModeAllowed,
   isThreadCoordinatorControlVisible,
+  resolveCollaborationPinnedL0SyncTarget,
   resolveCoordinatorControlState,
   resolveCoordinatorControlTier,
   resolveCoordinatorModelEffortControl,
@@ -906,5 +907,178 @@ describe("resolveCoordinatorControlState", () => {
     });
     expect(switchedToFallback.tierModelOverrides?.L0).toEqual(fallbackSelection);
     expect(switchedToFallback.residentMainModelSelection).toEqual(fallbackSelection);
+  });
+
+  it("resolves pinned L0 sync target for template/thread overrides only and preserves synced resident model on toggle/strategy change", () => {
+    const primaryId = ProviderInstanceId.make("primary");
+    const flagship = createModelSelection(primaryId, "vendor-flagship-pro");
+    const balanced = createModelSelection(primaryId, "vendor-balanced-standard");
+    const fast = createModelSelection(primaryId, "vendor-fast-mini");
+    const missing = createModelSelection(primaryId, "removed-model");
+    const pinnedTemplateId = CoordinatorRoleTemplateId.make("pinned-l0-template");
+    const brokenTemplateId = CoordinatorRoleTemplateId.make("broken-l0-template");
+    const settingsWithPinnedL0: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorRoleTemplates: {
+        [pinnedTemplateId]: {
+          name: "Pinned L0",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: { L0: flagship, L1: balanced, L2: fast },
+        },
+        [brokenTemplateId]: {
+          name: "Broken L0",
+          description: "",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: { L0: missing, L1: null, L2: null },
+        },
+      },
+    };
+
+    // Template-configured pinned L0 resolves to the pinned selection.
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: settingsWithPinnedL0,
+        providers,
+        projectId: null,
+        coordinatorMode: { enabled: true, strategy: "auto", templateId: pinnedTemplateId },
+      }),
+    ).toEqual(flagship);
+
+    // Thread override takes precedence over template pin (and works on unpinned templates too).
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: settingsWithPinnedL0,
+        providers,
+        projectId: null,
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: pinnedTemplateId,
+          tierModelOverrides: { L0: balanced },
+        },
+      }),
+    ).toEqual(balanced);
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: DEFAULT_SERVER_SETTINGS,
+        providers,
+        projectId: null,
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          tierModelOverrides: { L0: fast },
+        },
+      }),
+    ).toEqual(fast);
+
+    // Unpinned template (root_thread), explicit null follow override, unavailable model, or review-only target all return null.
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: DEFAULT_SERVER_SETTINGS,
+        providers,
+        projectId: null,
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: settingsWithPinnedL0,
+        providers,
+        projectId: null,
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: pinnedTemplateId,
+          tierModelOverrides: { L0: null },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: settingsWithPinnedL0,
+        providers,
+        projectId: null,
+        coordinatorMode: { enabled: true, strategy: "auto", templateId: brokenTemplateId },
+      }),
+    ).toBeNull();
+    expect(
+      resolveCollaborationPinnedL0SyncTarget({
+        settings: settingsWithPinnedL0,
+        providers,
+        projectId: null,
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: pinnedTemplateId,
+          reviewSettings: {
+            planReview: "auto",
+            deliveryReview: "auto",
+            reviewOnlyInstanceIds: [primaryId],
+          },
+        },
+      }),
+    ).toBeNull();
+
+    // Enabling via toggle or strategy change writes syncedResidentMainModelSelection instead of stale rootModelSelection.
+    const toggledOn = buildCoordinatorToggleMode({
+      enabled: true,
+      templateId: pinnedTemplateId,
+      tierModelOverrides: undefined,
+      currentMode: { enabled: false, strategy: "off", templateId: pinnedTemplateId },
+      rootModelSelection: fast,
+      syncedResidentMainModelSelection: flagship,
+    });
+    expect(toggledOn.residentMainModelSelection).toEqual(flagship);
+
+    const switchedToAuto = buildCoordinatorStrategyChangeMode({
+      strategy: "auto",
+      templateId: pinnedTemplateId,
+      tierModelOverrides: undefined,
+      currentMode: { enabled: false, strategy: "off", templateId: pinnedTemplateId },
+      rootModelSelection: fast,
+      syncedResidentMainModelSelection: flagship,
+    });
+    expect(switchedToAuto.residentMainModelSelection).toEqual(flagship);
+
+    // Turning off never overwrites residentMainModelSelection with syncedResidentMainModelSelection.
+    const switchedOff = buildCoordinatorStrategyChangeMode({
+      strategy: "off",
+      templateId: pinnedTemplateId,
+      tierModelOverrides: undefined,
+      currentMode: switchedToAuto,
+      rootModelSelection: flagship,
+      syncedResidentMainModelSelection: balanced,
+    });
+    expect(switchedOff.residentMainModelSelection).toEqual(flagship);
+
+    // Active stage relay preserves stored residentMainModelSelection instead of overwriting with synced L0.
+    const stageRelayMode: ThreadCoordinatorMode = {
+      enabled: true,
+      strategy: "auto",
+      templateId: pinnedTemplateId,
+      residentMainModelSelection: balanced,
+      stageModelSelection: fast,
+    };
+    const stageRelaySwitched = buildCoordinatorStrategyChangeMode({
+      strategy: "background_split",
+      templateId: pinnedTemplateId,
+      tierModelOverrides: undefined,
+      currentMode: stageRelayMode,
+      rootModelSelection: fast,
+      syncedResidentMainModelSelection: flagship,
+    });
+    expect(stageRelaySwitched.residentMainModelSelection).toEqual(balanced);
   });
 });
