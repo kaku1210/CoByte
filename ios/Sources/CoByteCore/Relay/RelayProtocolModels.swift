@@ -18,15 +18,83 @@ public struct RelayModelSummary: Codable, Equatable, Hashable, Sendable {
     public let providerInstanceId: String?
     public let providerLabel: String?
     public let model: String?
+    public let reasoningOptionId: String?
+    public let reasoningEffort: String?
 
     public init(
         providerInstanceId: String? = nil,
         providerLabel: String? = nil,
-        model: String? = nil
+        model: String? = nil,
+        reasoningOptionId: String? = nil,
+        reasoningEffort: String? = nil
     ) {
         self.providerInstanceId = providerInstanceId
         self.providerLabel = providerLabel
         self.model = model
+        self.reasoningOptionId = reasoningOptionId
+        self.reasoningEffort = reasoningEffort
+    }
+}
+
+/// Wire summary of a reasoning / thinking effort option for a model.
+public struct RelayReasoningOption: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+/// Wire descriptor for a host-available provider model and its reasoning effort choices.
+public struct RelayAvailableModel: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let providerInstanceId: String
+    public let providerLabel: String
+    public let model: String
+    public let name: String
+    public let reasoningOptionId: String?
+    public let reasoningLabel: String?
+    public let reasoningOptions: [RelayReasoningOption]?
+    public let defaultReasoning: String?
+
+    public var id: String { "\(providerInstanceId)::\(model)" }
+
+    public init(
+        providerInstanceId: String,
+        providerLabel: String,
+        model: String,
+        name: String,
+        reasoningOptionId: String? = nil,
+        reasoningLabel: String? = nil,
+        reasoningOptions: [RelayReasoningOption]? = nil,
+        defaultReasoning: String? = nil
+    ) {
+        self.providerInstanceId = providerInstanceId
+        self.providerLabel = providerLabel
+        self.model = model
+        self.name = name
+        self.reasoningOptionId = reasoningOptionId
+        self.reasoningLabel = reasoningLabel
+        self.reasoningOptions = reasoningOptions
+        self.defaultReasoning = defaultReasoning
+    }
+}
+
+/// Wire summary of coordinator mode attached to a remote thread.
+public struct RelayCoordinatorSummary: Codable, Equatable, Hashable, Sendable {
+    public let enabled: Bool
+    public let strategy: String?
+    public let templateName: String?
+
+    public init(
+        enabled: Bool,
+        strategy: String? = nil,
+        templateName: String? = nil
+    ) {
+        self.enabled = enabled
+        self.strategy = strategy
+        self.templateName = templateName
     }
 }
 
@@ -36,29 +104,35 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
     public let projectId: String
     public let title: String
     public let running: Bool?
+    public let updatedAtMs: UInt64?
     public let preview: String?
     public let runtimeMode: String?
     public let interactionMode: String?
     public let model: RelayModelSummary?
+    public let coordinator: RelayCoordinatorSummary?
 
     public init(
         id: String,
         projectId: String,
         title: String,
         running: Bool? = nil,
+        updatedAtMs: UInt64? = nil,
         preview: String? = nil,
         runtimeMode: String? = nil,
         interactionMode: String? = nil,
-        model: RelayModelSummary? = nil
+        model: RelayModelSummary? = nil,
+        coordinator: RelayCoordinatorSummary? = nil
     ) {
         self.id = id
         self.projectId = projectId
         self.title = title
         self.running = running
+        self.updatedAtMs = updatedAtMs
         self.preview = preview
         self.runtimeMode = runtimeMode
         self.interactionMode = interactionMode
         self.model = model
+        self.coordinator = coordinator
     }
 }
 
@@ -114,14 +188,39 @@ public struct RelayHostApprovalItem: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Decrypted reply payload returned by `thread.create`.
+public struct RelayCreateThreadReply: Codable, Equatable, Sendable {
+    public let threadId: String
+    public let projectId: String?
+    public let title: String?
+    public let runtimeMode: String?
+    public let seq: UInt64
+
+    public init(
+        threadId: String,
+        projectId: String? = nil,
+        title: String? = nil,
+        runtimeMode: String? = nil,
+        seq: UInt64
+    ) {
+        self.threadId = threadId
+        self.projectId = projectId
+        self.title = title
+        self.runtimeMode = runtimeMode
+        self.seq = seq
+    }
+}
+
 /// Decrypted reply payload returned by `sync.shell`.
 public struct RelayShellSnapshotReply: Codable, Equatable, Sendable {
     public let seq: UInt64
     public let unchanged: Bool?
     public let delta: Bool?
+    public let deviceAccess: String?
     public let projects: [RelayProjectItem]?
     public let threads: [RelayThreadItem]?
     public let removedThreadIds: [String]?
+    public let availableModels: [RelayAvailableModel]?
     public let hostApprovals: [RelayHostApprovalItem]?
     public let approvalVersion: UInt64?
 
@@ -129,18 +228,22 @@ public struct RelayShellSnapshotReply: Codable, Equatable, Sendable {
         seq: UInt64,
         unchanged: Bool? = nil,
         delta: Bool? = nil,
+        deviceAccess: String? = nil,
         projects: [RelayProjectItem]? = nil,
         threads: [RelayThreadItem]? = nil,
         removedThreadIds: [String]? = nil,
+        availableModels: [RelayAvailableModel]? = nil,
         hostApprovals: [RelayHostApprovalItem]? = nil,
         approvalVersion: UInt64? = nil
     ) {
         self.seq = seq
         self.unchanged = unchanged
         self.delta = delta
+        self.deviceAccess = deviceAccess
         self.projects = projects
         self.threads = threads
         self.removedThreadIds = removedThreadIds
+        self.availableModels = availableModels
         self.hostApprovals = hostApprovals
         self.approvalVersion = approvalVersion
     }
@@ -151,27 +254,45 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
     public let seq: UInt64
     public let unchanged: Bool?
     public let delta: Bool?
+    public let deviceAccess: String?
     public let running: Bool?
     public let historyCursor: String?
     public let messages: [RelayThreadMessageItem]?
     public let cards: [RelayPendingCard]?
+    public let model: RelayModelSummary?
+    public let coordinator: RelayCoordinatorSummary?
+    public let runtimeMode: String?
+    public let interactionMode: String?
+    public let availableModels: [RelayAvailableModel]?
 
     public init(
         seq: UInt64,
         unchanged: Bool? = nil,
         delta: Bool? = nil,
+        deviceAccess: String? = nil,
         running: Bool? = nil,
         historyCursor: String? = nil,
         messages: [RelayThreadMessageItem]? = nil,
-        cards: [RelayPendingCard]? = nil
+        cards: [RelayPendingCard]? = nil,
+        model: RelayModelSummary? = nil,
+        coordinator: RelayCoordinatorSummary? = nil,
+        runtimeMode: String? = nil,
+        interactionMode: String? = nil,
+        availableModels: [RelayAvailableModel]? = nil
     ) {
         self.seq = seq
         self.unchanged = unchanged
         self.delta = delta
+        self.deviceAccess = deviceAccess
         self.running = running
         self.historyCursor = historyCursor
         self.messages = messages
         self.cards = cards
+        self.model = model
+        self.coordinator = coordinator
+        self.runtimeMode = runtimeMode
+        self.interactionMode = interactionMode
+        self.availableModels = availableModels
     }
 }
 

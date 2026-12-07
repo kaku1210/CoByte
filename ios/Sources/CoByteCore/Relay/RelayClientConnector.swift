@@ -1108,6 +1108,114 @@ public actor RelayClientConnector {
         )
     }
 
+    /// Creates a new conversation thread (`thread.create`). When `projectId` is omitted, the host picks the most recently active project.
+    public func createThread(
+        projectId: String? = nil,
+        title: String? = nil,
+        runtimeMode: String? = nil,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> RelayCreateThreadReply {
+        var params: [String: RelayJSONValue] = [
+            "source": .string("mobile"),
+        ]
+        if let projectId = projectId?.trimmingCharacters(in: .whitespacesAndNewlines), !projectId.isEmpty {
+            params["projectId"] = .string(projectId)
+        }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            params["title"] = .string(title)
+        }
+        if let runtimeMode = runtimeMode?.trimmingCharacters(in: .whitespacesAndNewlines), !runtimeMode.isEmpty {
+            params["runtimeMode"] = .string(runtimeMode)
+        }
+        let data = try await sendCommand(
+            op: "thread.create",
+            params: params,
+            commandId: commandId,
+            transport: mode
+        )
+        return try JSONDecoder().decode(RelayCreateThreadReply.self, from: data)
+    }
+
+    /// Updates a thread's runtime permission mode (`thread.runtime-mode.set`).
+    @discardableResult
+    public func setThreadRuntimeMode(
+        threadId: String,
+        runtimeMode: String,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        try await sendCommand(
+            op: "thread.runtime-mode.set",
+            params: [
+                "threadId": .string(threadId),
+                "runtimeMode": .string(runtimeMode),
+            ],
+            commandId: commandId,
+            transport: mode
+        )
+    }
+
+    /// Updates a thread's model and optional reasoning/thinking effort (`thread.model.set`).
+    @discardableResult
+    public func setThreadModel(
+        threadId: String,
+        providerInstanceId: String? = nil,
+        model: String,
+        reasoningOptionId: String? = nil,
+        reasoningEffort: String? = nil,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        var params: [String: RelayJSONValue] = [
+            "threadId": .string(threadId),
+            "model": .string(model),
+        ]
+        if let providerInstanceId = providerInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !providerInstanceId.isEmpty
+        {
+            params["providerInstanceId"] = .string(providerInstanceId)
+        }
+        if let reasoningOptionId = reasoningOptionId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !reasoningOptionId.isEmpty
+        {
+            params["reasoningOptionId"] = .string(reasoningOptionId)
+        }
+        if let reasoningEffort {
+            params["reasoningEffort"] = .string(reasoningEffort)
+        }
+        return try await sendCommand(
+            op: "thread.model.set",
+            params: params,
+            commandId: commandId,
+            transport: mode
+        )
+    }
+
+    /// Updates a thread's coordinator auto-collaboration mode (`thread.coordinator.set`).
+    @discardableResult
+    public func setThreadCoordinator(
+        threadId: String,
+        enabled: Bool,
+        strategy: String? = nil,
+        commandId: String = Foundation.UUID().uuidString.lowercased(),
+        transport mode: RelayTransportMode? = nil
+    ) async throws -> Data {
+        var params: [String: RelayJSONValue] = [
+            "threadId": .string(threadId),
+            "enabled": .bool(enabled),
+        ]
+        if let strategy = strategy?.trimmingCharacters(in: .whitespacesAndNewlines), !strategy.isEmpty {
+            params["strategy"] = .string(strategy)
+        }
+        return try await sendCommand(
+            op: "thread.coordinator.set",
+            params: params,
+            commandId: commandId,
+            transport: mode
+        )
+    }
+
     /// Dispatches a user message (`message.send`) via idempotent Outbox `sendCommand`.
     @discardableResult
     public func sendMessage(

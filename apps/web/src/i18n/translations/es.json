@@ -12261,5 +12261,13 @@
   "051d2cb572d671f0": "Ajustes de APNs guardados de forma segura.",
   "5a4924b3b13bba8c": "Almacenado en el almacén de credenciales del sistema; nunca se devuelve en texto plano.",
   "e5eb7815eb789027": "Esta compilación {build, select, beta {Beta} internal {Interna} other {Estable}} no puede actualizarse por sí sola desde el canal {saved, select, beta {Beta} internal {Interna} other {Estable}}. Vuelve a poner el canal de actualizaciones en {build, select, beta {Beta} internal {Interna} other {Estable}} o usa Revisar junto a Canal de actualizaciones para reintentar el cambio a {saved, select, beta {Beta} internal {Interna} other {Estable}}.",
-  "b699b8c14a2d32d6": "canal de versiones estable latest beta preliminar"
+  "b699b8c14a2d32d6": "canal de versiones estable latest beta preliminar",
+  "c18a882f76314a87": "Aún no hay ningún dispositivo iOS registrado en APNs conectado.",
+  "5d9d5bfbcab28f2a": "Notificación de prueba enviada a {count} dispositivo(s).",
+  "9004683627516233": "Falló la notificación de prueba ({detail}).",
+  "10a17602fcc781d3": "Error en la solicitud de notificación de prueba.",
+  "9c607fb36c574d1d": "Enviando prueba...",
+  "ddd76a99f4f4cf96": "Enviar notificación de prueba",
+  "3bed67c2abdf0613": "Control total",
+  "76c662a2e7ea2237": "Permiso del dispositivo vinculado"
 }

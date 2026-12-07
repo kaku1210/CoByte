@@ -1,11 +1,13 @@
 import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
+  RemoteControlApnsTestResult,
   RemoteControlDiagnostics,
   RemoteControlInvitation,
   RemoteControlStatus,
   remoteControlEndpoint,
   type RemoteControlAction,
   type RemoteControlRelayStatus,
+  type RemoteDeviceAccess,
   type RemoteDiagnosticChannelStatus,
   type RemoteDiagnosticTransportKind,
 } from "@cobyte/contracts";
@@ -21,6 +23,12 @@ import { QRCodeSvg } from "../ui/qr-code";
 const decodeStatus = Schema.decodeUnknownSync(RemoteControlStatus);
 const decodeInvitation = Schema.decodeUnknownSync(RemoteControlInvitation);
 const decodeDiagnostics = Schema.decodeUnknownSync(RemoteControlDiagnostics);
+const decodeApnsTestResult = Schema.decodeUnknownSync(RemoteControlApnsTestResult);
+
+function parseDeviceAccess(raw: string): RemoteDeviceAccess {
+  if (raw === "read" || raw === "full") return raw;
+  return "chat";
+}
 
 function relayBadgeVariant(
   relay: RemoteControlRelayStatus,
@@ -95,7 +103,7 @@ export function RemoteControlPanel() {
   const [status, setStatus] = useState<RemoteControlStatus | null>(null);
   const [invitation, setInvitation] = useState("");
   const [busy, setBusy] = useState(false);
-  const [access, setAccess] = useState<Record<string, "read" | "chat">>({});
+  const [access, setAccess] = useState<Record<string, RemoteDeviceAccess>>({});
   const [failed, setFailed] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [missingOrigin, setMissingOrigin] = useState(false);
@@ -114,12 +122,18 @@ export function RemoteControlPanel() {
   );
   const [apnsPrivateKeyDraft, setApnsPrivateKeyDraft] = useState("");
   const [apnsConfigSaved, setApnsConfigSaved] = useState(false);
+  const [apnsTesting, setApnsTesting] = useState(false);
+  const [apnsTestFeedback, setApnsTestFeedback] = useState<{
+    readonly ok: boolean;
+    readonly text: string;
+  } | null>(null);
   const [diagnostics, setDiagnostics] = useState<RemoteControlDiagnostics | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
   const read = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
   const diagnosticsAbort = useRef<AbortController | null>(null);
+  const apnsTestAbort = useRef<AbortController | null>(null);
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Poll the local desktop gateway while the control panel is visible; cancel its request and timer on close.
   useEffect(() => {
@@ -152,6 +166,7 @@ export function RemoteControlPanel() {
       read.current?.abort();
       mutation.current?.abort();
       diagnosticsAbort.current?.abort();
+      apnsTestAbort.current?.abort();
     };
   }, []);
 
@@ -250,15 +265,17 @@ export function RemoteControlPanel() {
     setApnsEnabledDraft(status?.apns?.enabled === true);
     setApnsTeamIdDraft(status?.apns?.teamId ?? "");
     setApnsKeyIdDraft(status?.apns?.keyId ?? "");
-    setApnsBundleIdDraft(status?.apns?.bundleId ?? "dev.cobyte.ios");
+    setApnsBundleIdDraft(status?.apns?.bundleId ?? "eat.didyou.cobyte");
     setApnsEnvironmentDraft(status?.apns?.environment ?? "production");
     setApnsPrivateKeyDraft("");
     setApnsConfigSaved(false);
+    setApnsTestFeedback(null);
     setApnsConfigOpen((prev) => !prev);
   };
 
   const saveApnsConfig = () => {
     setApnsConfigSaved(false);
+    setApnsTestFeedback(null);
     const trimmedPem = apnsPrivateKeyDraft.trim();
     void run({
       action: "configure-apns",
@@ -274,11 +291,57 @@ export function RemoteControlPanel() {
   const clearApnsKey = () => {
     setApnsPrivateKeyDraft("");
     setApnsConfigSaved(false);
+    setApnsTestFeedback(null);
     void run({
       action: "configure-apns",
       enabled: false,
       clearPrivateKey: true,
     });
+  };
+
+  const sendTestApns = async () => {
+    apnsTestAbort.current?.abort();
+    const controller = new AbortController();
+    apnsTestAbort.current = controller;
+    setApnsTesting(true);
+    setApnsTestFeedback(null);
+    try {
+      const result = decodeApnsTestResult(
+        await postLocalControl({ action: "test-apns" }, controller.signal, 15_000),
+      );
+      if (controller.signal.aborted) return;
+      if (result.attempted === 0) {
+        setApnsTestFeedback({
+          ok: false,
+          text: gt("No APNs-registered iOS device connected yet."),
+        });
+      } else if (result.ok) {
+        setApnsTestFeedback({
+          ok: true,
+          text: gt("Test push delivered to {count} device(s).", { count: result.delivered }),
+        });
+      } else {
+        const firstErr = result.results.find((entry) => !entry.ok);
+        const detail = firstErr
+          ? `${firstErr.status}${firstErr.reason ? ` ${firstErr.reason}` : ""}`
+          : "unknown";
+        setApnsTestFeedback({
+          ok: false,
+          text: gt("Test push failed ({detail}).", { detail }),
+        });
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setApnsTestFeedback({
+          ok: false,
+          text: gt("Test push request failed."),
+        });
+      }
+    }
+    if (apnsTestAbort.current === controller) {
+      if (!controller.signal.aborted) setApnsTesting(false);
+      apnsTestAbort.current = null;
+    }
   };
 
   const handleCopyInvitation = async () => {
@@ -527,7 +590,7 @@ export function RemoteControlPanel() {
                 size="sm"
                 value={apnsBundleIdDraft}
                 onChange={(event) => setApnsBundleIdDraft(event.target.value)}
-                placeholder="dev.cobyte.ios"
+                placeholder="eat.didyou.cobyte"
                 disabled={busy}
                 spellCheck={false}
               />
@@ -589,11 +652,30 @@ export function RemoteControlPanel() {
                   {gt("Clear APNs key")}
                 </Button>
               ) : null}
+              {apnsStatus?.configured && apnsStatus.enabled ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || apnsTesting}
+                  onClick={() => void sendTestApns()}
+                >
+                  {apnsTesting ? gt("Sending test...") : gt("Send test push")}
+                </Button>
+              ) : null}
               <Button size="xs" variant="outline" disabled={busy} onClick={saveApnsConfig}>
                 {gt("Save APNs")}
               </Button>
             </div>
           </div>
+          {apnsTestFeedback ? (
+            <span
+              className={
+                apnsTestFeedback.ok ? "text-2xs text-foreground" : "text-2xs text-destructive"
+              }
+            >
+              {apnsTestFeedback.text}
+            </span>
+          ) : null}
           <span className="text-2xs text-muted-foreground">
             {apnsConfigSaved
               ? gt("APNs settings saved securely.")
@@ -753,11 +835,12 @@ export function RemoteControlPanel() {
                 onChange={(event) =>
                   setAccess({
                     ...access,
-                    [device.deviceId]: event.currentTarget.value === "read" ? "read" : "chat",
+                    [device.deviceId]: parseDeviceAccess(event.currentTarget.value),
                   })
                 }
               >
                 <option value="chat">{gt("Conversation")}</option>
+                <option value="full">{gt("Full control")}</option>
                 <option value="read">{gt("Read only")}</option>
               </select>
               <Button
@@ -777,19 +860,35 @@ export function RemoteControlPanel() {
               </Button>
             </div>
           ) : (
-            <span className="text-muted-foreground">
-              {device.access && (
-                <>{device.access === "read" ? gt("Read only") : gt("Conversation")} · </>
-              )}
-              {device.streaming
-                ? gt("Live stream")
-                : now - device.lastSeen <= 30_000
-                  ? gt("Recently active")
-                  : gt("Last active")}{" "}
-              <time dateTime={new Date(device.lastSeen).toISOString()}>
-                {new Date(device.lastSeen).toLocaleTimeString()}
-              </time>
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+              <select
+                aria-label={gt("Paired device access")}
+                value={device.access ?? "chat"}
+                disabled={busy}
+                onChange={(event) =>
+                  void run({
+                    action: "set-access",
+                    deviceId: device.deviceId,
+                    access: parseDeviceAccess(event.currentTarget.value),
+                  })
+                }
+                className="h-6 rounded border border-input bg-background px-1.5 text-2xs text-foreground"
+              >
+                <option value="chat">{gt("Conversation")}</option>
+                <option value="full">{gt("Full control")}</option>
+                <option value="read">{gt("Read only")}</option>
+              </select>
+              <span>
+                {device.streaming
+                  ? gt("Live stream")
+                  : now - device.lastSeen <= 30_000
+                    ? gt("Recently active")
+                    : gt("Last active")}{" "}
+                <time dateTime={new Date(device.lastSeen).toISOString()}>
+                  {new Date(device.lastSeen).toLocaleTimeString()}
+                </time>
+              </span>
+            </div>
           )}
           <Button
             size="xs"

@@ -162,7 +162,22 @@ async function handleStream(
   } catch (e) {
     if (!headersSent && !stream.destroyed && !disconnected.signal.aborted) {
       const status = e instanceof RemoteError ? e.status : 400;
-      await write(stream, "HTTP/1.1 " + status + " Request rejected\r\nContent-Length: 0\r\n\r\n");
+      const bodyText =
+        e instanceof RemoteError && (status === 400 || status === 409 || status === 422)
+          ? e.message.replace(/[\r\n]+/gu, " ").slice(0, 256)
+          : "";
+      const bodyBytes = Buffer.from(bodyText, "utf8");
+      await write(
+        stream,
+        "HTTP/1.1 " +
+          status +
+          " Request rejected\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " +
+          bodyBytes.length +
+          "\r\n\r\n",
+      );
+      if (bodyBytes.length > 0) {
+        await write(stream, bodyBytes);
+      }
     }
   } finally {
     clearTimeout(timer);

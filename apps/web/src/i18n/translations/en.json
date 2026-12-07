@@ -12291,5 +12291,13 @@
   "051d2cb572d671f0": "APNs settings saved securely.",
   "5a4924b3b13bba8c": "Stored in the OS credential store; never returned in plaintext.",
   "e5eb7815eb789027": "This {build, select, beta {Beta} internal {Internal} other {Stable}} build can't update from the {saved, select, beta {Beta} internal {Internal} other {Stable}} track on its own. Switch the update track back to {build, select, beta {Beta} internal {Internal} other {Stable}}, or use Review beside Update track to retry the switch to {saved, select, beta {Beta} internal {Internal} other {Stable}}.",
-  "b699b8c14a2d32d6": "release channel stable latest beta prerelease"
+  "b699b8c14a2d32d6": "release channel stable latest beta prerelease",
+  "c18a882f76314a87": "No APNs-registered iOS device connected yet.",
+  "5d9d5bfbcab28f2a": "Test push delivered to {count} device(s).",
+  "9004683627516233": "Test push failed ({detail}).",
+  "10a17602fcc781d3": "Test push request failed.",
+  "9c607fb36c574d1d": "Sending test...",
+  "ddd76a99f4f4cf96": "Send test push",
+  "3bed67c2abdf0613": "Full control",
+  "76c662a2e7ea2237": "Paired device access"
 }

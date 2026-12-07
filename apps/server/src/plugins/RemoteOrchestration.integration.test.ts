@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { expect } from "vite-plus/test";
-import { RemoteGateway } from "@cobyte/plugin-remote-gateway";
+import { RemoteGateway, type RemoteOperation } from "@cobyte/plugin-remote-gateway";
 import { beginPair, openReply, sealRequest } from "@cobyte/surface-bridge/remote";
 import {
   CommandId,
@@ -8,6 +8,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  ProviderDriverKind,
   ProviderSessionId,
   RuntimeRequestId,
   TurnItemId,
@@ -513,5 +514,177 @@ it.effect(
         av?: number;
       };
       expect(hbAfter.av).toBeUndefined();
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "enforces full vs supervised device access on full-access threads and supports runtime, model/reasoning, coordinator, and project-optional thread creation",
+  () =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId } = yield* createThread("thread:full-access-1");
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const events = yield* ApplicationEvents.OrchestrationEventStore;
+
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("raise:full-access-1"),
+        threadId,
+        runtimeMode: "full-access",
+      });
+
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        events,
+        projects,
+        "/tmp/unused-attachments",
+        undefined,
+        {
+          getProviders: async () => [
+            {
+              instanceId,
+              driver: ProviderDriverKind.make("codex"),
+              displayName: "Codex",
+              enabled: true,
+              installed: true,
+              version: "1.0.0",
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-01-01T00:00:00.000Z",
+              models: [
+                {
+                  slug: "gpt-5",
+                  name: "GPT-5",
+                  isCustom: false,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "reasoningEffort",
+                        label: "Reasoning",
+                        type: "select",
+                        role: "reasoning",
+                        currentValue: "medium",
+                        options: [
+                          { id: "low", label: "Low" },
+                          { id: "medium", label: "Medium" },
+                          { id: "high", label: "High" },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+              slashCommands: [],
+              skills: [],
+            },
+          ],
+        },
+      );
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+
+      const pairWithAccess = async (access: "chat" | "full") => {
+        const invite = await gateway.invite();
+        const client = await beginPair(invite);
+        await gateway.handle(client.hello);
+        await gateway.confirm(client.session.deviceId, client.sas, access);
+        await gateway.handle(
+          await sealRequest(client.session, "pair.confirm", { sas: client.sas }),
+        );
+        return async (op: RemoteOperation, params: Record<string, unknown> = {}) => {
+          const req = await sealRequest(client.session, op, params);
+          return openReply(
+            client.session,
+            req,
+            (await gateway.handle(req)) as Parameters<typeof openReply>[2],
+          );
+        };
+      };
+
+      const supervisedIos = yield* Effect.promise(() => pairWithAccess("chat"));
+      const fullIos = yield* Effect.promise(() => pairWithAccess("full"));
+
+      // Supervised device gets an explicit 422 refusal on a full-access thread.
+      yield* Effect.promise(() =>
+        expect(
+          supervisedIos("message.send", {
+            threadId,
+            commandId: "77777777-7777-4777-8777-777777777777",
+            text: "Should be refused",
+          }),
+        ).rejects.toThrow(/Full control/i),
+      );
+
+      // Full-control device succeeds on full-access thread and can update runtime, model + reasoning, and coordinator.
+      const sent = yield* Effect.promise(() =>
+        fullIos("message.send", {
+          threadId,
+          commandId: "88888888-8888-4888-8888-888888888888",
+          text: "Sent from full-control iPhone",
+        }),
+      );
+      expect(sent).toMatchObject({ seq: expect.any(Number) });
+
+      yield* Effect.promise(() =>
+        fullIos("thread.runtime-mode.set", {
+          threadId,
+          commandId: "99999999-9999-4999-8999-999999999999",
+          runtimeMode: "auto",
+        }),
+      );
+      yield* Effect.promise(() =>
+        fullIos("thread.model.set", {
+          threadId,
+          commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          providerInstanceId: instanceId,
+          model: "gpt-5",
+          reasoningOptionId: "reasoningEffort",
+          reasoningEffort: "high",
+        }),
+      );
+      yield* Effect.promise(() =>
+        fullIos("thread.coordinator.set", {
+          threadId,
+          commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          enabled: true,
+          strategy: "model_relay",
+        }),
+      );
+
+      const snapshot = (yield* Effect.promise(() => fullIos("sync.thread", { threadId }))) as {
+        deviceAccess?: string;
+        runtimeMode?: string;
+        model?: { model: string; reasoningEffort?: string };
+        coordinator?: { enabled: boolean; strategy: string };
+        availableModels?: Array<{ model: string; reasoningOptionId?: string }>;
+      };
+      expect(snapshot.deviceAccess).toBe("full");
+      expect(snapshot.runtimeMode).toBe("auto");
+      expect(snapshot.model?.model).toBe("gpt-5");
+      expect(snapshot.model?.reasoningEffort).toBe("high");
+      expect(snapshot.coordinator?.enabled).toBe(true);
+      expect(snapshot.coordinator?.strategy).toBe("model_relay");
+      expect(snapshot.availableModels?.[0]).toMatchObject({
+        model: "gpt-5",
+        reasoningOptionId: "reasoningEffort",
+      });
+
+      // Project-optional thread creation works without passing projectId.
+      const created = (yield* Effect.promise(() =>
+        fullIos("thread.create", {
+          commandId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          title: "Flat Mobile Thread",
+        }),
+      )) as { threadId: string; projectId: string; runtimeMode: string };
+      expect(created.threadId).toContain("remote-");
+      expect(created.projectId).toBe("project:remote-sync");
+      expect(created.runtimeMode).toBe("full-access");
+
+      const shell = (yield* Effect.promise(() => fullIos("sync.shell"))) as {
+        deviceAccess?: string;
+        threads: Array<{ id: string; updatedAtMs: number }>;
+      };
+      expect(shell.deviceAccess).toBe("full");
+      expect(shell.threads.length).toBeGreaterThanOrEqual(2);
+      expect(shell.threads[0]!.updatedAtMs).toBeGreaterThanOrEqual(shell.threads[1]!.updatedAtMs);
     }).pipe(Effect.provide(layer)),
 );

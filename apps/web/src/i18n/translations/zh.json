@@ -12285,5 +12285,13 @@
   "051d2cb572d671f0": "APNs 设置已安全保存。",
   "5a4924b3b13bba8c": "保存在操作系统凭据库中，绝不以明文返回。",
   "e5eb7815eb789027": "此 {build, select, beta {Beta 版} internal {内部版} other {稳定版}} 构建无法自行从 {saved, select, beta {Beta 版} internal {内部版} other {稳定版}} 通道更新。请将更新通道切回 {build, select, beta {Beta 版} internal {内部版} other {稳定版}}，或使用“更新通道”旁的“查看”重新尝试切换到 {saved, select, beta {Beta 版} internal {内部版} other {稳定版}}。",
-  "b699b8c14a2d32d6": "发布渠道 稳定版 latest beta 预发布"
+  "b699b8c14a2d32d6": "发布渠道 稳定版 latest beta 预发布",
+  "c18a882f76314a87": "尚未连接已注册 APNs 的 iOS 设备。",
+  "5d9d5bfbcab28f2a": "测试推送已送达 {count} 台设备。",
+  "9004683627516233": "测试推送失败（{detail}）。",
+  "10a17602fcc781d3": "测试推送请求失败。",
+  "9c607fb36c574d1d": "正在发送测试...",
+  "ddd76a99f4f4cf96": "发送测试推送",
+  "3bed67c2abdf0613": "完全控制",
+  "76c662a2e7ea2237": "已配对设备权限"
 }

@@ -12263,5 +12263,13 @@
   "051d2cb572d671f0": "Paramètres APNs enregistrés en toute sécurité.",
   "5a4924b3b13bba8c": "Stocké dans le gestionnaire d’identifiants du système ; jamais renvoyé en clair.",
   "e5eb7815eb789027": "Cette version {build, select, beta {Bêta} internal {Interne} other {Stable}} ne peut pas se mettre à jour seule depuis le canal {saved, select, beta {Bêta} internal {Interne} other {Stable}}. Remettez le canal de mise à jour sur {build, select, beta {Bêta} internal {Interne} other {Stable}}, ou utilisez Consulter à côté de Canal de mise à jour pour relancer le passage à {saved, select, beta {Bêta} internal {Interne} other {Stable}}.",
-  "b699b8c14a2d32d6": "canal de publication stable latest beta préversion"
+  "b699b8c14a2d32d6": "canal de publication stable latest beta préversion",
+  "c18a882f76314a87": "Aucun appareil iOS enregistré auprès d'APNs n'est encore connecté.",
+  "5d9d5bfbcab28f2a": "Notification de test envoyée à {count} appareil(s).",
+  "9004683627516233": "Échec de la notification de test ({detail}).",
+  "10a17602fcc781d3": "Échec de la requête de notification de test.",
+  "9c607fb36c574d1d": "Envoi du test...",
+  "ddd76a99f4f4cf96": "Envoyer une notification de test",
+  "3bed67c2abdf0613": "Contrôle total",
+  "76c662a2e7ea2237": "Accès de l'appareil associé"
 }

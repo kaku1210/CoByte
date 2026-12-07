@@ -108,6 +108,8 @@ const operations = [
   "sync.thread",
   "thread.create",
   "thread.coordinator.set",
+  "thread.runtime-mode.set",
+  "thread.model.set",
   "message.send",
   "approval.respond",
   "question.respond",
@@ -127,8 +129,10 @@ const operations = [
   "lan.probe",
 ] as const;
 export type RemoteOperation = (typeof operations)[number];
+export type RemoteDeviceAccess = "read" | "chat" | "full";
 export interface RemoteContext {
   deviceId: string;
+  access?: RemoteDeviceAccess;
   signal: AbortSignal;
 }
 export interface GatewayHostInfo {
@@ -160,6 +164,8 @@ export interface GatewayOptions {
   thumbnails?: ThumbnailCache;
   /** Optional bounded invite lifetime in milliseconds (always capped at 60,000 ms). */
   inviteTtlMs?: number;
+  /** Optional bounded extension (<= 300,000 ms) granted after the host confirms SAS so mobile clients can finish pairing. */
+  postConfirmTtlMs?: number;
   audit: (event: string, deviceId?: string) => Promise<void>;
   dispatch: (op: RemoteOperation, params: unknown, context: RemoteContext) => Promise<unknown>;
   stream?: (params: unknown, context: RemoteContext) => AsyncIterable<unknown>;
@@ -173,7 +179,7 @@ interface Device {
   session: RemoteSession;
   sas: string;
   hostConfirmed: boolean;
-  access: "read" | "chat";
+  access: RemoteDeviceAccess;
   state: "pending" | "paired";
   lastSeen: number;
   expiresAt: number;
@@ -288,10 +294,23 @@ export class RemoteGateway {
     if (!device || device.state !== "paired") {
       throw new RemoteError(404, "Device unavailable");
     }
-    if (device.access !== "chat") {
+    if (device.access === "read") {
       throw new RemoteError(403, "Read-only device");
     }
     return this.actionTokens.issue(input);
+  }
+  listApnsRegisteredDevices(): Array<{
+    readonly deviceId: string;
+    readonly access: RemoteDeviceAccess;
+  }> {
+    this.expire();
+    const out: Array<{ readonly deviceId: string; readonly access: RemoteDeviceAccess }> = [];
+    for (const device of this.devices.values()) {
+      if (device.state === "paired" && device.apnsRegistration) {
+        out.push({ deviceId: device.session.deviceId, access: device.access });
+      }
+    }
+    return out;
   }
   async notifyDeviceApns(deviceId: string, event: ApnsPushEventInput): Promise<ApnsDeliveryResult> {
     this.active();
@@ -463,11 +482,11 @@ export class RemoteGateway {
     }
     await this.options.audit("remote.device.revoked", deviceId);
   }
-  async confirm(deviceId: string, sas: string, access: "read" | "chat" = "chat") {
+  async confirm(deviceId: string, sas: string, access: RemoteDeviceAccess = "chat") {
     this.expire();
     const device = this.devices.get(deviceId);
     if (!device || device.state !== "pending") throw new RemoteError(404, "Pairing unavailable");
-    if (access !== "read" && access !== "chat")
+    if (access !== "read" && access !== "chat" && access !== "full")
       throw new RemoteError(400, "Invalid device permission");
     if (device.sas !== sas) {
       await this.kick(deviceId);
@@ -479,6 +498,23 @@ export class RemoteGateway {
       return this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
     device.access = access;
     device.hostConfirmed = true;
+    const postConfirmTtl = this.options.postConfirmTtlMs;
+    if (postConfirmTtl !== undefined && Number.isFinite(postConfirmTtl) && postConfirmTtl > 0) {
+      const capped = Math.min(300_000, Math.max(1, postConfirmTtl));
+      device.expiresAt = Math.max(device.expiresAt, Date.now() + capped);
+    }
+  }
+  async setAccess(deviceId: string, access: RemoteDeviceAccess) {
+    this.expire();
+    const device = this.devices.get(deviceId);
+    if (!device || device.state !== "paired") throw new RemoteError(404, "Unknown device");
+    if (access !== "read" && access !== "chat" && access !== "full")
+      throw new RemoteError(400, "Invalid device permission");
+    device.access = access;
+    if (access === "read") {
+      this.actionTokens.revokeForDevice(deviceId);
+    }
+    await this.options.audit("remote.device.access-updated", deviceId);
   }
   private async deny(
     status: number,
@@ -567,6 +603,8 @@ export class RemoteGateway {
       [
         "thread.create",
         "thread.coordinator.set",
+        "thread.runtime-mode.set",
+        "thread.model.set",
         "message.send",
         "approval.respond",
         "question.respond",
@@ -581,7 +619,11 @@ export class RemoteGateway {
   async handle(input: unknown): Promise<unknown> {
     if (isHello(input)) return this.pair(input);
     const { device, wire, op, params } = await this.authenticate(input);
-    const context = { deviceId: wire.deviceId, signal: device.abort.signal };
+    const context: RemoteContext = {
+      deviceId: wire.deviceId,
+      access: device.access,
+      signal: device.abort.signal,
+    };
     let result: unknown;
     if (op === "pair.confirm") {
       if (!record(params) || params.sas !== device.sas) {

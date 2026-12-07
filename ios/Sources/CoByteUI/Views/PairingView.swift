@@ -135,7 +135,12 @@ public struct PairingView: View {
                             #endif
 
                         HStack(spacing: 12) {
-                            Button("Confirm Pairing") {
+                            Button("Codes Match — Confirm Pairing") {
+                                if let pendingPair,
+                                   manualSASInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                {
+                                    manualSASInput = pendingPair.sas
+                                }
                                 Task {
                                     await confirmSAS()
                                 }
@@ -146,7 +151,6 @@ public struct PairingView: View {
                                     || activeConnector == nil
                                     || isPairing
                                     || isConfirming
-                                    || manualSASInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             )
 
                             if isConfirming {

@@ -12222,5 +12222,13 @@
   "051d2cb572d671f0": "APNs 設定を安全に保存しました。",
   "5a4924b3b13bba8c": "OS の資格情報ストアに保存され、平文で返されることはありません。",
   "e5eb7815eb789027": "この {build, select, beta {ベータ} internal {社内版} other {安定版}} ビルドは {saved, select, beta {ベータ} internal {社内版} other {安定版}} トラックから単独では更新できません。更新トラックを {build, select, beta {ベータ} internal {社内版} other {安定版}} に戻すか、更新トラックの横にある「レビュー」を使って {saved, select, beta {ベータ} internal {社内版} other {安定版}} への切り替えを再試行してください。",
-  "b699b8c14a2d32d6": "リリース チャンネル stable latest beta プレリリース channel"
+  "b699b8c14a2d32d6": "リリース チャンネル stable latest beta プレリリース channel",
+  "c18a882f76314a87": "APNs 登録済みの iOS デバイスがまだ接続されていません。",
+  "5d9d5bfbcab28f2a": "{count} 台のデバイスにテスト通知を送信しました。",
+  "9004683627516233": "テスト通知の送信に失敗しました（{detail}）。",
+  "10a17602fcc781d3": "テスト通知リクエストに失敗しました。",
+  "9c607fb36c574d1d": "テスト送信中...",
+  "ddd76a99f4f4cf96": "テスト通知を送信",
+  "3bed67c2abdf0613": "フルコントロール",
+  "76c662a2e7ea2237": "ペアリング済みデバイスの権限"
 }

@@ -55,22 +55,72 @@ public struct ApprovalPrompt: Identifiable, Hashable, Sendable {
     }
 }
 
+private struct RuntimeModeChoice: Identifiable, Hashable {
+    let id: String
+    let label: String
+
+    static let all: [RuntimeModeChoice] = [
+        RuntimeModeChoice(id: "approval-required", label: "Approval"),
+        RuntimeModeChoice(id: "auto-accept-edits", label: "Auto Edits"),
+        RuntimeModeChoice(id: "auto", label: "Auto"),
+        RuntimeModeChoice(id: "full-access", label: "Full Access"),
+    ]
+
+    static func label(for id: String) -> String {
+        all.first(where: { $0.id == id })?.label ?? id
+    }
+}
+
+private struct CoordinatorChoice: Identifiable, Hashable {
+    let id: String
+    let enabled: Bool
+    let strategy: String
+    let label: String
+
+    static let all: [CoordinatorChoice] = [
+        CoordinatorChoice(id: "off", enabled: false, strategy: "off", label: "Off"),
+        CoordinatorChoice(id: "auto", enabled: true, strategy: "auto", label: "Auto"),
+        CoordinatorChoice(id: "model_relay", enabled: true, strategy: "model_relay", label: "Model Relay"),
+        CoordinatorChoice(id: "background_split", enabled: true, strategy: "background_split", label: "Parallel Split"),
+        CoordinatorChoice(id: "split_and_relay", enabled: true, strategy: "split_and_relay", label: "Split + Relay"),
+    ]
+
+    static func label(enabled: Bool, strategy: String?) -> String {
+        guard enabled else { return "Off" }
+        let key = strategy ?? "auto"
+        return all.first(where: { $0.strategy == key })?.label ?? "Auto"
+    }
+}
+
 public struct MessageStreamView: View {
     public let threadId: String?
     public let threadTitle: String
     public let messages: [StreamMessage]
     public let pendingApprovals: [ApprovalPrompt]
+    public let initialRuntimeMode: String?
+    public let initialModel: RelayModelSummary?
+    public let initialCoordinator: RelayCoordinatorSummary?
+    public let availableModels: [RelayAvailableModel]
+    public let deviceAccess: String?
     public let connector: RelayClientConnector?
     public let onSendMessage: (String) -> Void
     public let onRespondApproval: ((ApprovalPrompt, Bool) -> Void)?
-    public let onUnpair: (() -> Void)?
 
     @State private var draftText = ""
     @State private var syncedMessages: [StreamMessage] = []
     @State private var syncedApprovals: [ApprovalPrompt] = []
+    @State private var currentRuntimeMode: String
+    @State private var currentModel: RelayModelSummary?
+    @State private var currentCoordinator: RelayCoordinatorSummary?
+    @State private var syncedModels: [RelayAvailableModel]
+    @State private var currentDeviceAccess: String?
     @State private var lastThreadSequence: UInt64 = 0
     @State private var isLoading = false
     @State private var isSending = false
+    @State private var isUpdatingControl = false
+    @State private var isModelPickerPresented = false
+    @State private var draftSelectedModelId = ""
+    @State private var draftReasoningEffort = ""
     @State private var resolvingApprovalIds: Set<String> = []
     @State private var errorMessage: String?
 
@@ -79,6 +129,11 @@ public struct MessageStreamView: View {
         threadTitle: String = "Messages",
         messages: [StreamMessage] = [],
         pendingApprovals: [ApprovalPrompt] = [],
+        initialRuntimeMode: String? = nil,
+        initialModel: RelayModelSummary? = nil,
+        initialCoordinator: RelayCoordinatorSummary? = nil,
+        availableModels: [RelayAvailableModel] = [],
+        deviceAccess: String? = nil,
         connector: RelayClientConnector? = nil,
         onSendMessage: @escaping (String) -> Void = { _ in },
         onRespondApproval: ((ApprovalPrompt, Bool) -> Void)? = nil,
@@ -88,10 +143,21 @@ public struct MessageStreamView: View {
         self.threadTitle = threadTitle
         self.messages = messages
         self.pendingApprovals = pendingApprovals
+        self.initialRuntimeMode = initialRuntimeMode
+        self.initialModel = initialModel
+        self.initialCoordinator = initialCoordinator
+        self.availableModels = availableModels
+        self.deviceAccess = deviceAccess
         self.connector = connector
         self.onSendMessage = onSendMessage
         self.onRespondApproval = onRespondApproval
-        self.onUnpair = onUnpair
+        _ = onUnpair
+
+        _currentRuntimeMode = State(initialValue: initialRuntimeMode ?? "approval-required")
+        _currentModel = State(initialValue: initialModel)
+        _currentCoordinator = State(initialValue: initialCoordinator)
+        _syncedModels = State(initialValue: availableModels)
+        _currentDeviceAccess = State(initialValue: deviceAccess)
     }
 
     private var displayedMessages: [StreamMessage] {
@@ -102,9 +168,26 @@ public struct MessageStreamView: View {
         connector != nil ? syncedApprovals : pendingApprovals
     }
 
+    private var activeModels: [RelayAvailableModel] {
+        syncedModels.isEmpty ? availableModels : syncedModels
+    }
+
     private var streamTaskKey: String {
         let connectorId = connector.map { String(describing: ObjectIdentifier($0)) } ?? "static"
         return "\(connectorId)::\(threadId ?? "none")"
+    }
+
+    private var modelPillLabel: String {
+        let modelName = currentModel?.model ?? "Model"
+        if let effort = currentModel?.reasoningEffort, !effort.isEmpty {
+            return "\(modelName) · \(effort)"
+        }
+        return modelName
+    }
+
+    private var coordinatorPillLabel: String {
+        let enabled = currentCoordinator?.enabled ?? false
+        return "Collab: \(CoordinatorChoice.label(enabled: enabled, strategy: currentCoordinator?.strategy))"
     }
 
     public var body: some View {
@@ -135,12 +218,12 @@ public struct MessageStreamView: View {
                         if isLoading && displayedMessages.isEmpty {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("Syncing messages from relay...")
+                                Text("Syncing messages...")
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.vertical, 8)
                         } else if displayedMessages.isEmpty {
-                            Text("No messages in this thread yet.")
+                            Text("No messages yet. Send a message below to start.")
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 8)
                         } else {
@@ -173,6 +256,8 @@ public struct MessageStreamView: View {
 
             Divider()
 
+            controlBar
+
             HStack(spacing: 8) {
                 TextField("Message CoByte...", text: $draftText, axis: .vertical)
                     .lineLimit(1...4)
@@ -190,19 +275,220 @@ public struct MessageStreamView: View {
                         || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
             }
-            .padding()
+            .padding(.horizontal)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
         .navigationTitle(threadTitle)
-        .toolbar {
-            if let onUnpair {
-                ToolbarItem(placement: .automatic) {
-                    Button("Unpair", role: .destructive, action: onUnpair)
-                }
-            }
+        .sheet(isPresented: $isModelPickerPresented) {
+            modelPickerSheet
         }
         .task(id: streamTaskKey) {
             await observeThreadStream()
         }
+    }
+
+    @ViewBuilder
+    private var controlBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // 1. Permission mode (runtimeMode)
+                Menu {
+                    ForEach(RuntimeModeChoice.all) { choice in
+                        Button {
+                            Task {
+                                await updateRuntimeMode(choice.id)
+                            }
+                        } label: {
+                            if currentRuntimeMode == choice.id {
+                                Label(choice.label, systemImage: "checkmark")
+                            } else {
+                                Text(choice.label)
+                            }
+                        }
+                    }
+                } label: {
+                    pillLabel(
+                        icon: "lock.shield",
+                        text: RuntimeModeChoice.label(for: currentRuntimeMode)
+                    )
+                }
+                .disabled(connector == nil || isUpdatingControl)
+
+                // 2. Model + Thinking / Reasoning Effort
+                Button {
+                    openModelPicker()
+                } label: {
+                    pillLabel(icon: "cpu", text: modelPillLabel)
+                }
+                .buttonStyle(.plain)
+                .disabled(connector == nil || isUpdatingControl)
+
+                // 3. Coordinator / Auto-collaboration mode
+                Menu {
+                    ForEach(CoordinatorChoice.all) { choice in
+                        Button {
+                            Task {
+                                await updateCoordinator(enabled: choice.enabled, strategy: choice.strategy)
+                            }
+                        } label: {
+                            let activeStrategy = (currentCoordinator?.enabled ?? false)
+                                ? (currentCoordinator?.strategy ?? "auto")
+                                : "off"
+                            if activeStrategy == choice.strategy {
+                                Label(choice.label, systemImage: "checkmark")
+                            } else {
+                                Text(choice.label)
+                            }
+                        }
+                    }
+                } label: {
+                    pillLabel(icon: "person.2.wave.2", text: coordinatorPillLabel)
+                }
+                .disabled(connector == nil || isUpdatingControl)
+
+                if isUpdatingControl {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
+        }
+    }
+
+    private func pillLabel(icon: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.caption2)
+            Text(text)
+                .font(.caption)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Capsule()
+                .fill(Color.secondary.opacity(0.14))
+        )
+        .foregroundStyle(.primary)
+    }
+
+    @ViewBuilder
+    private var modelPickerSheet: some View {
+        let selectedDescriptor = activeModels.first(where: { $0.id == draftSelectedModelId })
+        let reasoningChoices = selectedDescriptor?.reasoningOptions ?? []
+        let groupedProviders = Dictionary(grouping: activeModels, by: \.providerLabel)
+        let sortedProviders = groupedProviders.keys.sorted()
+
+        NavigationStack {
+            List {
+                if !reasoningChoices.isEmpty {
+                    Section(selectedDescriptor?.reasoningLabel ?? "Thinking Effort") {
+                        ForEach(reasoningChoices) { choice in
+                            Button {
+                                draftReasoningEffort = choice.id
+                            } label: {
+                                HStack {
+                                    Text(choice.label)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if draftReasoningEffort == choice.id {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if activeModels.isEmpty {
+                    Section("Model") {
+                        Text("No models reported by host yet. Pull to refresh the conversation first.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(sortedProviders, id: \.self) { provider in
+                        Section(provider) {
+                            ForEach(groupedProviders[provider] ?? []) { item in
+                                Button {
+                                    draftSelectedModelId = item.id
+                                    if let options = item.reasoningOptions, !options.isEmpty {
+                                        if !options.contains(where: { $0.id == draftReasoningEffort }) {
+                                            draftReasoningEffort = item.defaultReasoning ?? options.first?.id ?? ""
+                                        }
+                                    } else {
+                                        draftReasoningEffort = ""
+                                    }
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.name)
+                                                .foregroundStyle(.primary)
+                                            if item.name != item.model {
+                                                Text(item.model)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        if draftSelectedModelId == item.id {
+                                            Image(systemName: "checkmark")
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Model & Thinking")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isModelPickerPresented = false
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        isModelPickerPresented = false
+                        if let chosen = activeModels.first(where: { $0.id == draftSelectedModelId }) {
+                            Task {
+                                await updateModel(chosen, reasoningEffort: draftReasoningEffort)
+                            }
+                        }
+                    }
+                    .disabled(activeModels.first(where: { $0.id == draftSelectedModelId }) == nil)
+                }
+            }
+        }
+    }
+
+    private func openModelPicker() {
+        if let providerId = currentModel?.providerInstanceId,
+           let modelSlug = currentModel?.model
+        {
+            let targetId = "\(providerId)::\(modelSlug)"
+            if activeModels.contains(where: { $0.id == targetId }) {
+                draftSelectedModelId = targetId
+            } else if let bySlug = activeModels.first(where: { $0.model == modelSlug }) {
+                draftSelectedModelId = bySlug.id
+            } else {
+                draftSelectedModelId = activeModels.first?.id ?? ""
+            }
+        } else {
+            draftSelectedModelId = activeModels.first?.id ?? ""
+        }
+        let selected = activeModels.first(where: { $0.id == draftSelectedModelId })
+        if let currentEffort = currentModel?.reasoningEffort, !currentEffort.isEmpty {
+            draftReasoningEffort = currentEffort
+        } else {
+            draftReasoningEffort = selected?.defaultReasoning ?? selected?.reasoningOptions?.first?.id ?? ""
+        }
+        isModelPickerPresented = true
     }
 
     @ViewBuilder
@@ -218,6 +504,7 @@ public struct MessageStreamView: View {
                     .foregroundStyle(.secondary)
                 Text(message.text)
                     .font(.body)
+                    .textSelection(.enabled)
             }
             .padding(10)
             .background(
@@ -284,6 +571,74 @@ public struct MessageStreamView: View {
     }
 
     @MainActor
+    private func updateRuntimeMode(_ nextMode: String) async {
+        guard let connector, let threadId, !threadId.isEmpty else { return }
+        let previous = currentRuntimeMode
+        currentRuntimeMode = nextMode
+        isUpdatingControl = true
+        errorMessage = nil
+        defer { isUpdatingControl = false }
+        do {
+            try await connector.setThreadRuntimeMode(threadId: threadId, runtimeMode: nextMode)
+            await refreshThreadState()
+        } catch {
+            currentRuntimeMode = previous
+            errorMessage = "Permission update failed: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func updateModel(_ chosen: RelayAvailableModel, reasoningEffort: String) async {
+        guard let connector, let threadId, !threadId.isEmpty else { return }
+        let previous = currentModel
+        let normalizedEffort = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
+        currentModel = RelayModelSummary(
+            providerInstanceId: chosen.providerInstanceId,
+            providerLabel: chosen.providerLabel,
+            model: chosen.model,
+            reasoningOptionId: chosen.reasoningOptionId,
+            reasoningEffort: normalizedEffort.isEmpty ? nil : normalizedEffort
+        )
+        isUpdatingControl = true
+        errorMessage = nil
+        defer { isUpdatingControl = false }
+        do {
+            try await connector.setThreadModel(
+                threadId: threadId,
+                providerInstanceId: chosen.providerInstanceId,
+                model: chosen.model,
+                reasoningOptionId: chosen.reasoningOptionId,
+                reasoningEffort: chosen.reasoningOptions != nil ? normalizedEffort : nil
+            )
+            await refreshThreadState()
+        } catch {
+            currentModel = previous
+            errorMessage = "Model update failed: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func updateCoordinator(enabled: Bool, strategy: String) async {
+        guard let connector, let threadId, !threadId.isEmpty else { return }
+        let previous = currentCoordinator
+        currentCoordinator = RelayCoordinatorSummary(enabled: enabled, strategy: strategy)
+        isUpdatingControl = true
+        errorMessage = nil
+        defer { isUpdatingControl = false }
+        do {
+            try await connector.setThreadCoordinator(
+                threadId: threadId,
+                enabled: enabled,
+                strategy: strategy
+            )
+            await refreshThreadState()
+        } catch {
+            currentCoordinator = previous
+            errorMessage = "Collaboration update failed: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
     private func observeThreadStream() async {
         guard let connector, let threadId, !threadId.isEmpty else { return }
         guard await refreshThreadState(), !Task.isCancelled else { return }
@@ -337,6 +692,21 @@ public struct MessageStreamView: View {
                 afterSequence: afterSeq
             )
             lastThreadSequence = max(lastThreadSequence, snapshot.seq)
+            if let access = snapshot.deviceAccess {
+                currentDeviceAccess = access
+            }
+            if let models = snapshot.availableModels, !models.isEmpty {
+                syncedModels = models
+            }
+            if let mode = snapshot.runtimeMode, !mode.isEmpty {
+                currentRuntimeMode = mode
+            }
+            if let model = snapshot.model {
+                currentModel = model
+            }
+            if let coordinator = snapshot.coordinator {
+                currentCoordinator = coordinator
+            }
             if snapshot.unchanged != true {
                 if let rawMessages = snapshot.messages {
                     let mapped = rawMessages.map(StreamMessage.init(from:))

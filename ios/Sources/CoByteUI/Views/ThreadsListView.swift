@@ -8,19 +8,31 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
     public let title: String
     public let preview: String
     public let isRunning: Bool
+    public let updatedAtMs: UInt64
+    public let runtimeMode: String?
+    public let model: RelayModelSummary?
+    public let coordinator: RelayCoordinatorSummary?
 
     public init(
         id: String,
         projectId: String,
         title: String,
         preview: String = "",
-        isRunning: Bool = false
+        isRunning: Bool = false,
+        updatedAtMs: UInt64 = 0,
+        runtimeMode: String? = nil,
+        model: RelayModelSummary? = nil,
+        coordinator: RelayCoordinatorSummary? = nil
     ) {
         self.id = id
         self.projectId = projectId
         self.title = title
         self.preview = preview
         self.isRunning = isRunning
+        self.updatedAtMs = updatedAtMs
+        self.runtimeMode = runtimeMode
+        self.model = model
+        self.coordinator = coordinator
     }
 
     public init(from item: RelayThreadItem) {
@@ -29,7 +41,7 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
         if let preview = item.preview, !preview.isEmpty {
             derivedPreview = preview
         } else if running {
-            derivedPreview = "Running"
+            derivedPreview = "Running..."
         } else if let model = item.model?.model, !model.isEmpty {
             derivedPreview = model
         } else {
@@ -40,7 +52,11 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
             projectId: item.projectId,
             title: item.title,
             preview: derivedPreview,
-            isRunning: running
+            isRunning: running,
+            updatedAtMs: item.updatedAtMs ?? 0,
+            runtimeMode: item.runtimeMode,
+            model: item.model,
+            coordinator: item.coordinator
         )
     }
 }
@@ -50,33 +66,47 @@ public struct ThreadsListView: View {
     public let projectTitle: String
     public let threads: [ThreadSummary]
     public let connector: RelayClientConnector?
+    public let hostLabel: String?
+    public let relayEndpoint: String?
+    public let onShellSynced: (([RelayAvailableModel], String?) -> Void)?
+    public let onUnpair: (() -> Void)?
     public let onSelectThread: (ThreadSummary) -> Void
 
     @State private var syncedThreads: [ThreadSummary] = []
     @State private var hasLoaded = false
     @State private var lastShellSequence: UInt64 = 0
     @State private var isLoading = false
+    @State private var isCreatingThread = false
+    @State private var deviceAccess: String?
     @State private var errorMessage: String?
+    @State private var isSettingsPresented = false
+    @State private var isConfirmingUnpair = false
 
     public init(
         projectId: String? = nil,
-        projectTitle: String = "Threads",
+        projectTitle: String = "Conversations",
         threads: [ThreadSummary] = [],
         connector: RelayClientConnector? = nil,
+        hostLabel: String? = nil,
+        relayEndpoint: String? = nil,
+        onShellSynced: (([RelayAvailableModel], String?) -> Void)? = nil,
+        onUnpair: (() -> Void)? = nil,
         onSelectThread: @escaping (ThreadSummary) -> Void = { _ in }
     ) {
         self.projectId = projectId
         self.projectTitle = projectTitle
         self.threads = threads
         self.connector = connector
+        self.hostLabel = hostLabel
+        self.relayEndpoint = relayEndpoint
+        self.onShellSynced = onShellSynced
+        self.onUnpair = onUnpair
         self.onSelectThread = onSelectThread
     }
 
     private var displayedThreads: [ThreadSummary] {
-        if connector != nil && hasLoaded {
-            return syncedThreads
-        }
-        return threads
+        let base = (connector != nil && hasLoaded) ? syncedThreads : threads
+        return Self.sortNewestFirst(base)
     }
 
     private var streamTaskKey: String {
@@ -106,26 +136,52 @@ public struct ThreadsListView: View {
             if isLoading && displayedThreads.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Loading threads from relay...")
+                    Text("Loading conversations...")
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)
             } else if displayedThreads.isEmpty {
-                Text("No threads in this project yet.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("No conversations yet.")
+                        .foregroundStyle(.secondary)
+                    if connector != nil {
+                        Button("New Conversation") {
+                            Task {
+                                await createNewThread()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isCreatingThread)
+                    }
+                }
+                .padding(.vertical, 8)
             } else {
                 ForEach(displayedThreads) { thread in
                     Button {
                         onSelectThread(thread)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(thread.title)
-                                .font(.headline)
+                            HStack(spacing: 6) {
+                                if thread.isRunning {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 8, height: 8)
+                                }
+                                Text(thread.title)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if thread.updatedAtMs > 0 {
+                                    Text(Self.formatRelativeTime(ms: thread.updatedAtMs))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             if !thread.preview.isEmpty {
                                 Text(thread.preview)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(2)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,11 +192,113 @@ public struct ThreadsListView: View {
             }
         }
         .navigationTitle(projectTitle)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if connector != nil {
+                    Button {
+                        Task {
+                            await createNewThread()
+                        }
+                    } label: {
+                        if isCreatingThread {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "square.and.pencil")
+                        }
+                    }
+                    .accessibilityLabel("New Conversation")
+                    .disabled(isCreatingThread)
+                }
+
+                if onUnpair != nil {
+                    Button {
+                        isSettingsPresented = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
+        }
+        .sheet(isPresented: $isSettingsPresented) {
+            settingsSheet
+        }
         .refreshable {
             await refreshThreads()
         }
         .task(id: streamTaskKey) {
             await observeRelayThreads()
+        }
+    }
+
+    @ViewBuilder
+    private var settingsSheet: some View {
+        NavigationStack {
+            List {
+                Section("Connection") {
+                    if let hostLabel, !hostLabel.isEmpty {
+                        LabeledContent("Host", value: hostLabel)
+                    }
+                    if let relayEndpoint, !relayEndpoint.isEmpty {
+                        LabeledContent("Relay", value: relayEndpoint)
+                    }
+                    if let deviceAccess, !deviceAccess.isEmpty {
+                        LabeledContent("Permission", value: Self.accessLabel(deviceAccess))
+                    }
+                }
+
+                if let onUnpair {
+                    Section {
+                        Button("Disconnect & Unpair", role: .destructive) {
+                            isConfirmingUnpair = true
+                        }
+                    } footer: {
+                        Text("Disconnecting removes this device's saved encryption session and APNs push registration. You will need to pair again from CoByte desktop.")
+                    }
+                    .alert("Disconnect from Host?", isPresented: $isConfirmingUnpair) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Disconnect", role: .destructive) {
+                            isSettingsPresented = false
+                            onUnpair()
+                        }
+                    } message: {
+                        Text("You will need to scan a new pairing code on your PC to reconnect.")
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        isSettingsPresented = false
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func createNewThread() async {
+        guard let connector, !isCreatingThread else { return }
+        isCreatingThread = true
+        errorMessage = nil
+        defer { isCreatingThread = false }
+        do {
+            let reply = try await connector.createThread(projectId: projectId)
+            let created = ThreadSummary(
+                id: reply.threadId,
+                projectId: reply.projectId ?? projectId ?? "",
+                title: reply.title ?? "New thread",
+                preview: "",
+                isRunning: false,
+                updatedAtMs: UInt64(Date().timeIntervalSince1970 * 1000),
+                runtimeMode: reply.runtimeMode
+            )
+            syncedThreads = Self.mergeThreads(existing: syncedThreads, updates: [created], removedIds: [])
+            hasLoaded = true
+            onSelectThread(created)
+        } catch {
+            errorMessage = "Failed to create conversation: \(error.localizedDescription)"
         }
     }
 
@@ -195,6 +353,14 @@ public struct ThreadsListView: View {
             let afterSeq: UInt64? = lastShellSequence > 0 ? lastShellSequence : nil
             let snapshot = try await connector.fetchShellSnapshot(afterSequence: afterSeq)
             lastShellSequence = max(lastShellSequence, snapshot.seq)
+            if let access = snapshot.deviceAccess {
+                deviceAccess = access
+            }
+            if let models = snapshot.availableModels {
+                onShellSynced?(models, snapshot.deviceAccess)
+            } else if snapshot.deviceAccess != nil {
+                onShellSynced?([], snapshot.deviceAccess)
+            }
             if snapshot.unchanged != true, let rawThreads = snapshot.threads {
                 let mapped = filterThreads(rawThreads.map(ThreadSummary.init(from:)))
                 if snapshot.delta == true {
@@ -227,6 +393,17 @@ public struct ThreadsListView: View {
         return items.filter { $0.projectId == projectId }
     }
 
+    private static func sortNewestFirst(_ items: [ThreadSummary]) -> [ThreadSummary] {
+        items.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.updatedAtMs != rhs.element.updatedAtMs {
+                    return lhs.element.updatedAtMs > rhs.element.updatedAtMs
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
     private static func mergeThreads(
         existing: [ThreadSummary],
         updates: [ThreadSummary],
@@ -245,6 +422,24 @@ public struct ThreadsListView: View {
             }
             byId[thread.id] = thread
         }
-        return order.compactMap { byId[$0] }
+        return sortNewestFirst(order.compactMap { byId[$0] })
+    }
+
+    private static func accessLabel(_ raw: String) -> String {
+        switch raw {
+        case "full":
+            return "Full control"
+        case "read":
+            return "Read only"
+        default:
+            return "Supervised chat"
+        }
+    }
+
+    private static func formatRelativeTime(ms: UInt64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }

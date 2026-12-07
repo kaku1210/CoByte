@@ -14,6 +14,8 @@ export function remoteControlEndpoint(primaryBase: string | URL): URL {
   return endpoint;
 }
 
+export type RemoteDeviceAccess = "read" | "chat" | "full";
+
 export type RemoteControlAction =
   | { readonly action: "status" | "enable" | "pause" | "invite" | "diagnostics" }
   | {
@@ -36,12 +38,18 @@ export type RemoteControlAction =
       readonly privateKeyPem?: string;
       readonly clearPrivateKey?: boolean;
     }
+  | { readonly action: "test-apns"; readonly deviceId?: string }
   | { readonly action: "kick"; readonly deviceId: string }
+  | {
+      readonly action: "set-access";
+      readonly deviceId: string;
+      readonly access: RemoteDeviceAccess;
+    }
   | {
       readonly action: "confirm";
       readonly deviceId: string;
       readonly sas: string;
-      readonly access: "read" | "chat";
+      readonly access: RemoteDeviceAccess;
     };
 
 export const RemoteControlLanDirectStatus = Schema.Struct({
@@ -100,7 +108,7 @@ export const RemoteControlStatus = Schema.Struct({
       state: Schema.Literals(["pending", "paired"]),
       lastSeen: Schema.Number,
       streaming: Schema.optionalKey(Schema.Boolean),
-      access: Schema.optionalKey(Schema.Literals(["read", "chat"])),
+      access: Schema.optionalKey(Schema.Literals(["read", "chat", "full"])),
       sas: Schema.optionalKey(Schema.String),
       pushTokenStatus: Schema.optionalKey(
         Schema.Literals(["registered", "push_token_invalid", "none"]),
@@ -109,6 +117,23 @@ export const RemoteControlStatus = Schema.Struct({
   ),
 });
 export type RemoteControlStatus = typeof RemoteControlStatus.Type;
+
+export const RemoteControlApnsTestDelivery = Schema.Struct({
+  deviceId: Schema.String,
+  ok: Schema.Boolean,
+  status: Schema.Number,
+  invalidToken: Schema.Boolean,
+  reason: Schema.optionalKey(Schema.String),
+});
+export type RemoteControlApnsTestDelivery = typeof RemoteControlApnsTestDelivery.Type;
+
+export const RemoteControlApnsTestResult = Schema.Struct({
+  ok: Schema.Boolean,
+  attempted: Schema.Number,
+  delivered: Schema.Number,
+  results: Schema.Array(RemoteControlApnsTestDelivery),
+});
+export type RemoteControlApnsTestResult = typeof RemoteControlApnsTestResult.Type;
 
 export const RemoteControlInvitation = Schema.Struct({
   clientOrigin: Schema.NullOr(Schema.String),

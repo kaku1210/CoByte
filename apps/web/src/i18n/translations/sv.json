@@ -12273,5 +12273,13 @@
   "051d2cb572d671f0": "APNs-inställningar sparades säkert.",
   "5a4924b3b13bba8c": "Lagras i operativsystemets autentiseringslagring och returneras aldrig i klartext.",
   "e5eb7815eb789027": "Den här {build, select, beta {Beta} internal {Intern} other {Stable}}-versionen kan inte uppdatera sig själv från spåret {saved, select, beta {Beta} internal {Intern} other {Stable}}. Byt tillbaka uppdateringsspåret till {build, select, beta {Beta} internal {Intern} other {Stable}}, eller använd Granska bredvid Uppdateringsspår för att försöka byta till {saved, select, beta {Beta} internal {Intern} other {Stable}} igen.",
-  "b699b8c14a2d32d6": "versionskanal stabil latest beta förhandsversion"
+  "b699b8c14a2d32d6": "versionskanal stabil latest beta förhandsversion",
+  "c18a882f76314a87": "Ingen APNs-registrerad iOS-enhet ansluten ännu.",
+  "5d9d5bfbcab28f2a": "Testnotis levererad till {count} enhet(er).",
+  "9004683627516233": "Testnotis misslyckades ({detail}).",
+  "10a17602fcc781d3": "Begäran om testnotis misslyckades.",
+  "9c607fb36c574d1d": "Skickar test...",
+  "ddd76a99f4f4cf96": "Skicka testnotis",
+  "3bed67c2abdf0613": "Full kontroll",
+  "76c662a2e7ea2237": "Behörighet för parkopplad enhet"
 }

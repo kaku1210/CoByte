@@ -21,7 +21,8 @@ public struct CoByteRootView: View {
     public let onUnpair: () -> Void
 
     @State private var navigationPath: [CoByteRoute]
-    @State private var syncedThreads: [ThreadSummary] = []
+    @State private var availableModels: [RelayAvailableModel] = []
+    @State private var deviceAccess: String?
 
     public init(
         hasActiveSession: Bool = true,
@@ -51,8 +52,8 @@ public struct CoByteRootView: View {
         self.onUnpair = onUnpair
 
         let initialPath: [CoByteRoute]
-        if hasActiveSession && startInMessageStream {
-            initialPath = Self.defaultMessagePath(projects: projects, threads: threads)
+        if hasActiveSession && startInMessageStream, let firstThread = threads.first {
+            initialPath = [.messages(firstThread)]
         } else {
             initialPath = []
         }
@@ -60,18 +61,28 @@ public struct CoByteRootView: View {
     }
 
     public var body: some View {
+        let metadata = try? sessionKeychain.loadConnectionMetadata()
         NavigationStack(path: $navigationPath) {
             Group {
                 if hasActiveSession {
-                    ProjectsListView(
-                        projects: projects,
+                    ThreadsListView(
+                        projectId: nil,
+                        projectTitle: "CoByte",
+                        threads: threads,
                         connector: connector,
-                        onShellSynced: { _, updatedThreads in
-                            syncedThreads = updatedThreads
+                        hostLabel: metadata?.hostLabel,
+                        relayEndpoint: metadata?.baseURL.absoluteString,
+                        onShellSynced: { models, access in
+                            if !models.isEmpty {
+                                availableModels = models
+                            }
+                            if let access {
+                                deviceAccess = access
+                            }
                         },
                         onUnpair: onUnpair,
-                        onSelectProject: { project in
-                            navigationPath.append(.threads(project))
+                        onSelectThread: { thread in
+                            navigationPath.append(.messages(thread))
                         }
                     )
                 } else {
@@ -88,8 +99,19 @@ public struct CoByteRootView: View {
                     ThreadsListView(
                         projectId: project.id,
                         projectTitle: project.title,
-                        threads: threadsForProject(project),
-                        connector: connector
+                        threads: threads.filter { $0.projectId == project.id },
+                        connector: connector,
+                        hostLabel: metadata?.hostLabel,
+                        relayEndpoint: metadata?.baseURL.absoluteString,
+                        onShellSynced: { models, access in
+                            if !models.isEmpty {
+                                availableModels = models
+                            }
+                            if let access {
+                                deviceAccess = access
+                            }
+                        },
+                        onUnpair: onUnpair
                     ) { thread in
                         navigationPath.append(.messages(thread))
                     }
@@ -98,11 +120,15 @@ public struct CoByteRootView: View {
                         threadId: thread.id,
                         threadTitle: thread.title,
                         messages: messages,
+                        initialRuntimeMode: thread.runtimeMode,
+                        initialModel: thread.model,
+                        initialCoordinator: thread.coordinator,
+                        availableModels: availableModels,
+                        deviceAccess: deviceAccess,
                         connector: connector,
                         onSendMessage: { text in
                             onSendMessage(thread, text)
-                        },
-                        onUnpair: onUnpair
+                        }
                     )
                 }
             }
@@ -120,35 +146,16 @@ public struct CoByteRootView: View {
         }
         .onChange(of: hasActiveSession) { _, isActive in
             if isActive {
-                navigationPath = startInMessageStream
-                    ? Self.defaultMessagePath(projects: projects, threads: activeThreads)
-                    : []
+                if startInMessageStream, let firstThread = threads.first {
+                    navigationPath = [.messages(firstThread)]
+                } else {
+                    navigationPath = []
+                }
             } else {
-                syncedThreads = []
+                availableModels = []
+                deviceAccess = nil
                 navigationPath = []
             }
         }
-    }
-
-    private var activeThreads: [ThreadSummary] {
-        syncedThreads.isEmpty ? threads : syncedThreads
-    }
-
-    private func threadsForProject(_ project: ProjectSummary) -> [ThreadSummary] {
-        activeThreads.filter { $0.projectId == project.id }
-    }
-
-    private static func defaultMessagePath(
-        projects: [ProjectSummary],
-        threads: [ThreadSummary]
-    ) -> [CoByteRoute] {
-        guard let project = projects.first else {
-            return []
-        }
-        let matchingThread = threads.first { $0.projectId == project.id } ?? threads.first
-        guard let thread = matchingThread else {
-            return [.threads(project)]
-        }
-        return [.threads(project), .messages(thread)]
     }
 }

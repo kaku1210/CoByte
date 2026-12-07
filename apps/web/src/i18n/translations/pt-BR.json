@@ -12263,5 +12263,13 @@
   "051d2cb572d671f0": "Configurações de APNs salvas com segurança.",
   "5a4924b3b13bba8c": "Armazenado no cofre de credenciais do sistema; nunca retornado em texto simples.",
   "e5eb7815eb789027": "Esta build {build, select, beta {Beta} internal {Interna} other {Estável}} não consegue se atualizar sozinha pelo canal {saved, select, beta {Beta} internal {Interna} other {Estável}}. Volte o canal de atualização para {build, select, beta {Beta} internal {Interna} other {Estável}} ou use Revisar ao lado de Canal de atualização para tentar de novo a mudança para {saved, select, beta {Beta} internal {Interna} other {Estável}}.",
-  "b699b8c14a2d32d6": "canal de versões estável latest beta pré-lançamento"
+  "b699b8c14a2d32d6": "canal de versões estável latest beta pré-lançamento",
+  "c18a882f76314a87": "Nenhum dispositivo iOS registrado no APNs conectado ainda.",
+  "5d9d5bfbcab28f2a": "Push de teste enviado para {count} dispositivo(s).",
+  "9004683627516233": "Falha no push de teste ({detail}).",
+  "10a17602fcc781d3": "Falha na solicitação de push de teste.",
+  "9c607fb36c574d1d": "Enviando teste...",
+  "ddd76a99f4f4cf96": "Enviar push de teste",
+  "3bed67c2abdf0613": "Controle total",
+  "76c662a2e7ea2237": "Permissão do dispositivo pareado"
 }

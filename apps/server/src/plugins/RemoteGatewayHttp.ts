@@ -11,7 +11,9 @@ import type {
   ApnsDeviceRegistration,
   ApnsDirectClient,
   ApnsEnvironment,
+  ApnsPushEventInput,
   LanDirectRawEndpoint,
+  RemoteDeviceAccess,
   RemoteDiagnosticTransportKind,
   RemoteGateway,
   TailscaleDiagnosticSnapshot,
@@ -189,10 +191,17 @@ function responseError(error: unknown) {
     error instanceof Error &&
     "status" in error &&
     typeof error.status === "number" &&
-    [400, 401, 403, 404, 409, 410, 413, 429, 503].includes(error.status)
+    [400, 401, 403, 404, 409, 410, 413, 422, 429, 503].includes(error.status)
       ? error.status
       : 400;
-  return json({ error: "Remote request refused." }, status);
+  const safeMessage =
+    error instanceof Error &&
+    "status" in error &&
+    (status === 400 || status === 409 || status === 422) &&
+    error.message.trim().length > 0
+      ? error.message.replace(/[\r\n]+/gu, " ").slice(0, 256)
+      : "Remote request refused.";
+  return json({ error: safeMessage }, status);
 }
 
 function distDirectory(configured: string | undefined) {
@@ -316,8 +325,9 @@ const routes = Effect.gen(function* () {
     };
   };
 
+  const orchestrator = yield* OrchestratorV2;
   const adapter = makeRemoteOrchestration(
-    yield* OrchestratorV2,
+    orchestrator,
     yield* OrchestrationEventStore,
     yield* ProjectStore.ProjectStoreV2,
     config.attachmentsDir,
@@ -337,6 +347,7 @@ const routes = Effect.gen(function* () {
   );
   let current: RemoteGateway | undefined;
   let apnsClient: ApnsDirectClient | undefined;
+  let apnsWatcherAbort: AbortController | undefined;
   let activeBaseOrigin = "";
   let epoch = 0;
   let routeToken = "";
@@ -862,10 +873,145 @@ const routes = Effect.gen(function* () {
     activeRelay = { url: relayUrl, hostToken };
   };
 
+  const startApnsEventWatcher = (gateway: RemoteGateway) => {
+    apnsWatcherAbort?.abort();
+    // @effect-diagnostics-next-line abortControllerInEffect:off -- Lifecycle controller cancelled on pause() and scope finalizer.
+    const controller = new AbortController();
+    apnsWatcherAbort = controller;
+    const seenEventIds = new Set<string>();
+    const rememberEvent = (eventId: string): boolean => {
+      if (seenEventIds.has(eventId)) return false;
+      seenEventIds.add(eventId);
+      if (seenEventIds.size > 256) {
+        const oldest = seenEventIds.values().next().value;
+        if (oldest !== undefined) seenEventIds.delete(oldest);
+      }
+      return true;
+    };
+
+    const dispatchToRegistered = async (
+      buildInput: (deviceId: string, access: RemoteDeviceAccess) => ApnsPushEventInput,
+    ) => {
+      if (controller.signal.aborted || current !== gateway) return;
+      const registered = gateway.listApnsRegisteredDevices();
+      if (registered.length === 0) return;
+      const meta = await readApnsConfigMeta().catch(() => null);
+      if (!meta?.enabled || !meta.teamId || !meta.keyId || !meta.bundleId) return;
+      for (const device of registered) {
+        if (controller.signal.aborted || current !== gateway) break;
+        const input = buildInput(device.deviceId, device.access);
+        await gateway.notifyDeviceApns(device.deviceId, input).catch(() => undefined);
+      }
+    };
+
+    const reader = Stream.toReadableStream(orchestrator.streamStoredEvents).getReader();
+    const cancelReader = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    controller.signal.addEventListener("abort", cancelReader, { once: true });
+
+    void (async () => {
+      try {
+        while (!controller.signal.aborted && current === gateway) {
+          const next = await reader.read();
+          if (next.done || controller.signal.aborted || current !== gateway) break;
+          const stored = next.value;
+          const event = stored.event;
+
+          if (
+            event.type === "run.updated" &&
+            (event.payload.status === "completed" || event.payload.status === "failed")
+          ) {
+            const eventId = `run:${event.payload.id}:${event.payload.status}`;
+            if (!rememberEvent(eventId)) continue;
+            const shell = await run(
+              orchestrator.getThreadShell(event.threadId).pipe(Effect.orElseSucceed(() => null)),
+            ).catch(() => null);
+            const threadTitle = shell?.title?.trim() || "CoByte";
+            const latestText =
+              shell?.latestVisibleMessage?.text?.trim().replace(/\s+/gu, " ") ?? "";
+            const snippet = latestText.length > 100 ? `${latestText.slice(0, 100)}...` : latestText;
+            const isCompleted = event.payload.status === "completed";
+            const eventType = isCompleted ? "task_completed" : "task_failed";
+            const summary = isCompleted
+              ? snippet
+                ? `${threadTitle}: ${snippet}`
+                : `${threadTitle}: Reply ready`
+              : `${threadTitle}: Task failed`;
+            await dispatchToRegistered(() => ({
+              eventId,
+              eventType,
+              title: "CoByte",
+              body: isCompleted ? "Task completed" : "Task failed",
+              detail: {
+                eventType,
+                threadId: event.threadId,
+                ...(shell?.projectId ? { projectId: shell.projectId } : {}),
+                summary,
+              },
+            }));
+            continue;
+          }
+
+          if (event.type === "runtime-request.updated" && event.payload.status === "pending") {
+            const eventId = `req:${event.payload.id}`;
+            if (!rememberEvent(eventId)) continue;
+            const shell = await run(
+              orchestrator.getThreadShell(event.threadId).pipe(Effect.orElseSucceed(() => null)),
+            ).catch(() => null);
+            const threadTitle = shell?.title?.trim() || "CoByte";
+            const isQuestion = event.payload.kind === "user_input";
+            const eventType = isQuestion ? "question_pending" : "approval_request";
+            const summary = isQuestion
+              ? `${threadTitle}: Question waiting for your input`
+              : `${threadTitle}: Approval required (${event.payload.kind})`;
+            await dispatchToRegistered((deviceId, access) => {
+              let actionToken: string | undefined;
+              if (!isQuestion && event.payload.kind === "file-read" && access !== "read") {
+                try {
+                  actionToken = gateway.issuePushActionToken({
+                    deviceId,
+                    eventId,
+                    actionOp: "approval.respond",
+                    targetId: event.payload.id,
+                  }).actionToken;
+                } catch {
+                  actionToken = undefined;
+                }
+              }
+              return {
+                eventId,
+                eventType,
+                title: "CoByte",
+                body: isQuestion ? "Question waiting for your reply" : "Approval requested",
+                ...(actionToken ? { actionToken } : {}),
+                detail: {
+                  eventType,
+                  threadId: event.threadId,
+                  ...(shell?.projectId ? { projectId: shell.projectId } : {}),
+                  requestId: event.payload.id,
+                  summary,
+                },
+              };
+            });
+          }
+        }
+      } catch {
+        // Ignore stream shutdown errors when gateway pauses or server stops.
+      } finally {
+        controller.signal.removeEventListener("abort", cancelReader);
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      }
+    })();
+  };
+
   const pause = async () => {
     epoch++;
     const gateway = current;
     current = undefined;
+    apnsWatcherAbort?.abort();
+    apnsWatcherAbort = undefined;
     apnsClient?.invalidateJwtCache();
     apnsClient = undefined;
     routeToken = "";
@@ -1128,6 +1274,7 @@ const routes = Effect.gen(function* () {
       apnsClient = directApnsClient;
       const gateway = new RemoteGateway({
         ...adapter,
+        postConfirmTtlMs: 180_000,
         audit,
         thumbnails,
         lanDirect: {
@@ -1163,17 +1310,19 @@ const routes = Effect.gen(function* () {
             const existing = devicesMeta[deviceId];
             devicesMeta[deviceId] = {
               apnsEnv: existing?.apnsEnv ?? "production",
-              bundleId: existing?.bundleId ?? "dev.cobyte.ios",
+              bundleId: existing?.bundleId ?? "eat.didyou.cobyte",
               registeredAt: existing?.registeredAt ?? 0,
               status: "push_token_invalid",
             };
             await writeApnsDevicesMeta(devicesMeta);
           },
+          defaultBundleId: "eat.didyou.cobyte",
           client: directApnsClient,
         },
       });
       gateway.enable();
       current = gateway;
+      startApnsEventWatcher(gateway);
       try {
         await audit("remote.enabled");
         if (current !== gateway) throw new Error("Superseded.");
@@ -1194,6 +1343,57 @@ const routes = Effect.gen(function* () {
     }
     const gateway = current;
     if (!gateway) throw new Error("Remote access is disabled.");
+    if (body.action === "test-apns") {
+      const { RemoteError } = await import("@cobyte/plugin-remote-gateway");
+      const meta = await readApnsConfigMeta();
+      if (!meta.enabled || !meta.teamId || !meta.keyId || !meta.bundleId) {
+        throw new RemoteError(400, "Configure and enable APNs before sending a test push.");
+      }
+      const host = await resolveHostInfo().catch(() => ({
+        environmentId: "local",
+        label: "CoByte Host",
+      }));
+      const requestedDeviceId =
+        "deviceId" in body && typeof body.deviceId === "string" ? body.deviceId : undefined;
+      const targets = gateway
+        .listApnsRegisteredDevices()
+        .filter((device) => !requestedDeviceId || device.deviceId === requestedDeviceId);
+      const results: Array<{
+        deviceId: string;
+        ok: boolean;
+        status: number;
+        invalidToken: boolean;
+        reason?: string;
+      }> = [];
+      for (const target of targets) {
+        const eventId = `test:${NodeCrypto.randomUUID()}`;
+        const delivery = await gateway.notifyDeviceApns(target.deviceId, {
+          eventId,
+          eventType: "task_completed",
+          title: "CoByte",
+          body: "New encrypted notification",
+          detail: {
+            eventType: "task_completed",
+            summary: `Direct E2EE APNs test from ${host.label} decrypted on device.`,
+          },
+        });
+        results.push({
+          deviceId: target.deviceId,
+          ok: delivery.ok,
+          status: delivery.status,
+          invalidToken: delivery.invalidToken,
+          ...(delivery.reason ? { reason: delivery.reason } : {}),
+        });
+      }
+      await audit("remote.apns.tested", requestedDeviceId);
+      const delivered = results.filter((entry) => entry.ok).length;
+      return {
+        ok: delivered > 0,
+        attempted: results.length,
+        delivered,
+        results,
+      };
+    }
     if (body.action === "invite") {
       const invite = await gateway.invite();
       const host = await resolveHostInfo().catch(() => undefined);
@@ -1228,19 +1428,25 @@ const routes = Effect.gen(function* () {
         throw new Error("Trusted HTTPS client origin required.");
       return { fragment: fragment.toString(), clientOrigin: clientUrl.href };
     }
+    const parseAccess = (raw: unknown): RemoteDeviceAccess | null =>
+      raw === "read" || raw === "chat" || raw === "full" ? raw : null;
     if (!("deviceId" in body) || typeof body.deviceId !== "string")
       throw new Error("Device required.");
     if (body.action === "kick") await gateway.kick(body.deviceId);
-    else if (
+    else if (body.action === "set-access") {
+      const nextAccess = "access" in body ? parseAccess(body.access) : null;
+      if (!nextAccess) throw new Error("Invalid device permission.");
+      await gateway.setAccess(body.deviceId, nextAccess);
+    } else if (
       body.action === "confirm" &&
       "sas" in body &&
       typeof body.sas === "string" &&
-      (!("access" in body) || body.access === "read" || body.access === "chat")
+      (!("access" in body) || parseAccess(body.access) !== null)
     )
       await gateway.confirm(
         body.deviceId,
         body.sas,
-        "access" in body && body.access === "read" ? "read" : "chat",
+        "access" in body ? (parseAccess(body.access) ?? "chat") : "chat",
       );
     else throw new Error("Invalid action.");
     return buildStatus();

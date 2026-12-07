@@ -4,8 +4,10 @@ import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+  isRuntimeModeAbove,
   MessageId,
   ProjectId,
+  ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
   RuntimeRequestId,
   ThreadId,
@@ -13,18 +15,27 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
+  type ProviderOptionSelection,
+  type RuntimeMode,
+  type SelectProviderOptionDescriptor,
   type ServerProvider,
   type ServerSettings,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { RemoteError, type RemoteDeviceAccess } from "@cobyte/plugin-remote-gateway";
 import {
   resolveCoordinatorModels,
   resolveCoordinatorRoleTemplate,
 } from "@cobyte/shared/coordinator";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
-import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import {
+  DispatchModeLimit,
+  type DispatchModeRefusal,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import type { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { canResumeShellFrom } from "../orchestration-v2/ShellStream.ts";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
@@ -74,14 +85,116 @@ function resolveProviderLabel(
   return instanceId;
 }
 
-function readReasoningEffort(selection: ModelSelection): string | undefined {
-  const options = selection.options as Readonly<Record<string, unknown>> | undefined;
-  if (!options) return undefined;
-  for (const key of ["reasoningEffort", "effort", "thinkingLevel"]) {
-    const val = options[key];
-    if (typeof val === "string" && val.trim().length > 0) return val.trim();
+const REASONING_OPTION_KEYS = [
+  "thought_level",
+  "reasoningEffort",
+  "effort",
+  "thinkingLevel",
+] as const;
+const VALID_RUNTIME_MODES: ReadonlySet<string> = new Set([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+const VALID_COORDINATOR_STRATEGIES: ReadonlySet<string> = new Set([
+  "off",
+  "auto",
+  "model_relay",
+  "background_split",
+  "split_and_relay",
+]);
+
+function findReasoningDescriptor(
+  providers: ReadonlyArray<ServerProvider>,
+  instanceId: string,
+  modelSlug: string,
+): SelectProviderOptionDescriptor | undefined {
+  const provider = providers.find((p) => p.instanceId === instanceId);
+  const model = provider?.models.find((m) => m.slug === modelSlug);
+  const descriptors = model?.capabilities?.optionDescriptors;
+  if (!descriptors) return undefined;
+  return descriptors.find(
+    (d): d is SelectProviderOptionDescriptor =>
+      d.type === "select" &&
+      (d.role === "reasoning" || (REASONING_OPTION_KEYS as readonly string[]).includes(d.id)),
+  );
+}
+
+function readReasoningSelection(
+  selection: ModelSelection,
+  providers: ReadonlyArray<ServerProvider>,
+): { readonly optionId?: string; readonly effort?: string } {
+  const desc = findReasoningDescriptor(providers, selection.instanceId, selection.model);
+  const candidateKeys = desc ? [desc.id, ...REASONING_OPTION_KEYS] : [...REASONING_OPTION_KEYS];
+  const rawOptions = selection.options as unknown;
+  if (Array.isArray(rawOptions)) {
+    for (const key of candidateKeys) {
+      const hit = (rawOptions as ReadonlyArray<ProviderOptionSelection>).find(
+        (entry) =>
+          entry.id === key && typeof entry.value === "string" && entry.value.trim().length > 0,
+      );
+      if (hit && typeof hit.value === "string") {
+        return { optionId: hit.id, effort: hit.value.trim() };
+      }
+    }
+  } else if (rawOptions && typeof rawOptions === "object") {
+    const rec = rawOptions as Readonly<Record<string, unknown>>;
+    for (const key of candidateKeys) {
+      const val = rec[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        return { optionId: key, effort: val.trim() };
+      }
+    }
   }
-  return undefined;
+  return desc
+    ? { optionId: desc.id, ...(desc.currentValue ? { effort: desc.currentValue } : {}) }
+    : {};
+}
+
+function summarizeAvailableModels(
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings | null,
+) {
+  const out: Array<{
+    readonly providerInstanceId: string;
+    readonly providerLabel: string;
+    readonly model: string;
+    readonly name: string;
+    readonly reasoningOptionId?: string;
+    readonly reasoningLabel?: string;
+    readonly reasoningOptions?: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+    readonly defaultReasoning?: string;
+  }> = [];
+  for (const provider of providers) {
+    if (!provider.enabled || provider.models.length === 0) continue;
+    const providerLabel = resolveProviderLabel(provider.instanceId, providers, settings);
+    for (const model of provider.models) {
+      if (model.isLegacy === true) continue;
+      const reasoningDesc = model.capabilities?.optionDescriptors?.find(
+        (d): d is SelectProviderOptionDescriptor =>
+          d.type === "select" &&
+          (d.role === "reasoning" || (REASONING_OPTION_KEYS as readonly string[]).includes(d.id)),
+      );
+      out.push({
+        providerInstanceId: provider.instanceId,
+        providerLabel,
+        model: model.slug,
+        name: model.name,
+        ...(reasoningDesc
+          ? {
+              reasoningOptionId: reasoningDesc.id,
+              reasoningLabel: reasoningDesc.label,
+              reasoningOptions: reasoningDesc.options.map((o) => ({ id: o.id, label: o.label })),
+              ...(reasoningDesc.currentValue
+                ? { defaultReasoning: reasoningDesc.currentValue }
+                : {}),
+            }
+          : {}),
+      });
+    }
+  }
+  return out;
 }
 
 function summarizeModel(
@@ -89,11 +202,12 @@ function summarizeModel(
   providers: ReadonlyArray<ServerProvider>,
   settings: ServerSettings | null,
 ) {
-  const effort = readReasoningEffort(selection);
+  const { optionId, effort } = readReasoningSelection(selection, providers);
   return {
     providerInstanceId: selection.instanceId,
     providerLabel: resolveProviderLabel(selection.instanceId, providers, settings),
     model: selection.model,
+    ...(optionId ? { reasoningOptionId: optionId } : {}),
     ...(effort ? { reasoningEffort: effort } : {}),
   };
 }
@@ -192,11 +306,15 @@ function shellRow(
   providers: ReadonlyArray<ServerProvider>,
   settings: ServerSettings | null,
 ) {
+  const rawPreview = t.latestVisibleMessage?.text?.trim().replace(/\s+/gu, " ") ?? "";
+  const preview = rawPreview.length > 120 ? `${rawPreview.slice(0, 120)}...` : rawPreview;
   return {
     id: t.id,
     projectId: t.projectId,
     title: t.title,
     running: t.activeRunId !== null,
+    updatedAtMs: DateTime.toEpochMillis(t.updatedAt),
+    ...(preview ? { preview } : {}),
     model: summarizeModel(t.modelSelection, providers, settings),
     coordinator: summarizeCoordinator(t, providers, settings),
     runtimeMode: t.runtimeMode,
@@ -217,7 +335,7 @@ function remoteMessage(message: OrchestrationV2ConversationMessage) {
   };
 }
 
-function pendingCards(projection: OrchestrationV2ThreadProjection) {
+function pendingCards(projection: OrchestrationV2ThreadProjection, includeAllApprovals = false) {
   const pending = new Set(
     projection.runtimeRequests.filter((r) => r.status === "pending").map((r) => r.id),
   );
@@ -243,14 +361,14 @@ function pendingCards(projection: OrchestrationV2ThreadProjection) {
     }
     if (
       item.type === "approval_request" &&
-      item.requestKind === "file-read" &&
+      (includeAllApprovals || item.requestKind === "file-read") &&
       pending.has(item.requestId)
     ) {
       return [
         {
           id: item.requestId,
           kind: "approval",
-          text: item.prompt ?? item.reason ?? "Allow this file read?",
+          text: item.prompt ?? item.reason ?? "Allow this action?",
         },
       ];
     }
@@ -274,12 +392,47 @@ export function makeRemoteOrchestration(
   const dispatch = async (
     op: string,
     input: unknown,
-    context: { deviceId?: string; signal: AbortSignal },
+    context: { deviceId?: string; access?: RemoteDeviceAccess; signal: AbortSignal },
   ) => {
     const params = record(input);
     const after = sequence(params.afterSequence);
+    const deviceAccess: RemoteDeviceAccess = context.access ?? "chat";
+    const maxRuntimeMode: RuntimeMode =
+      deviceAccess === "full" ? "full-access" : "approval-required";
     const run = <A, E>(task: Effect.Effect<A, E>) =>
       Effect.runPromise(task, { signal: context.signal });
+    const dispatchWithLimit = async (
+      command: Parameters<OrchestratorV2Shape["dispatch"]>[0],
+    ): Promise<{ readonly seq: number }> => {
+      const refused = await run(Ref.make<DispatchModeRefusal | undefined>(undefined));
+      try {
+        return await run(
+          orchestrator.dispatch(command).pipe(
+            Effect.provideService(DispatchModeLimit, {
+              runtimeMode: maxRuntimeMode,
+              interactionMode: "default",
+              refused,
+            }),
+            Effect.map((result) => ({ seq: result.sequence })),
+          ),
+        );
+      } catch (error) {
+        const refusal = await run(Ref.get(refused));
+        if (refusal !== undefined) {
+          throw new RemoteError(
+            422,
+            `Thread permission mode (${refusal.runtimeMode}) exceeds this device's access. Grant Full control in CoByte desktop Remote access.`,
+          );
+        }
+        if (error instanceof RemoteError) throw error;
+        throw new RemoteError(
+          400,
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : "Remote command failed.",
+        );
+      }
+    };
     const loadRuntimeMeta = async () => {
       const [settings, providers] = await Promise.all([
         extras?.getServerSettings
@@ -351,8 +504,11 @@ export function makeRemoteOrchestration(
         run(projects.listShells()),
       ]);
       const hostDefaults = summarizeHostDefaults(providers, settings);
+      const availableModels = summarizeAvailableModels(providers, settings);
       const catalog = rows.map((p) => ({ id: p.id, title: p.title }));
       const approvalFields = {
+        deviceAccess,
+        ...(availableModels.length > 0 ? { availableModels } : {}),
         ...(hostDefaults ? { hostDefaults } : {}),
         ...(approvalMeta.hostApprovals.length > 0 || extras?.controlPlane
           ? {
@@ -366,7 +522,9 @@ export function makeRemoteOrchestration(
         const snapshot = ids.length
           ? await run(orchestrator.getShellSnapshot({ threadIds: ids }))
           : undefined;
-        const threads = (snapshot?.threads ?? []).map((t) => shellRow(t, providers, settings));
+        const threads = (snapshot?.threads ?? [])
+          .map((t) => shellRow(t, providers, settings))
+          .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs);
         const present = new Set(threads.map((t) => t.id));
         return {
           seq,
@@ -381,7 +539,9 @@ export function makeRemoteOrchestration(
       return {
         seq,
         projects: catalog,
-        threads: snapshot.threads.map((t) => shellRow(t, providers, settings)),
+        threads: snapshot.threads
+          .map((t) => shellRow(t, providers, settings))
+          .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs),
         ...approvalFields,
       };
     }
@@ -412,52 +572,77 @@ export function makeRemoteOrchestration(
     }
 
     if (op === "thread.create") {
-      const projectId = ProjectId.make(field(params.projectId));
       const rawId = field(params.commandId);
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId))
-        throw new Error("Invalid command ID.");
+        throw new RemoteError(400, "Invalid command ID.");
       const commandId = CommandId.make(rawId);
-      const shells = await run(projects.listShells());
-      const project = shells.find((entry) => entry.id === projectId);
-      if (!project) throw new Error("Unknown project.");
-      let modelSelection = project.defaultModelSelection;
-      if (!modelSelection) {
+      const [shells, meta] = await Promise.all([run(projects.listShells()), loadRuntimeMeta()]);
+      let projectId: ProjectId;
+      let existingThreads: ReadonlyArray<OrchestrationV2ThreadShell> | undefined;
+      let explicitProject = false;
+      if (typeof params.projectId === "string" && params.projectId.trim().length > 0) {
+        projectId = ProjectId.make(field(params.projectId));
+        explicitProject = true;
+      } else {
         const snapshot = await run(orchestrator.getShellSnapshot());
-        const existingThread = snapshot.threads.find((entry) => entry.projectId === projectId);
-        modelSelection = existingThread?.modelSelection ?? null;
+        existingThreads = snapshot.threads;
+        const validProjectIds = new Set(shells.map((entry) => entry.id));
+        const sortedThreads = [...snapshot.threads].toSorted(
+          (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
+        );
+        const latestRegisteredThread = sortedThreads.find((t) => validProjectIds.has(t.projectId));
+        const fallbackProjectId =
+          latestRegisteredThread?.projectId ?? shells[0]?.id ?? sortedThreads[0]?.projectId;
+        if (!fallbackProjectId) throw new RemoteError(400, "No project available on the host.");
+        projectId = fallbackProjectId;
       }
-      if (!modelSelection) throw new Error("Project has no default model configured on the host.");
+      const project = shells.find((entry) => entry.id === projectId);
+      if (explicitProject && !project) throw new RemoteError(400, "Unknown project.");
+      let modelSelection =
+        project?.defaultModelSelection ?? meta.settings?.defaultModelSelection ?? null;
+      if (!modelSelection) {
+        const threads = existingThreads ?? (await run(orchestrator.getShellSnapshot())).threads;
+        const existingThread = threads.find((entry) => entry.projectId === projectId);
+        modelSelection = existingThread?.modelSelection ?? threads[0]?.modelSelection ?? null;
+      }
+      if (!modelSelection)
+        throw new RemoteError(400, "Project has no default model configured on the host.");
+      const requestedMode =
+        typeof params.runtimeMode === "string" && VALID_RUNTIME_MODES.has(params.runtimeMode)
+          ? (params.runtimeMode as RuntimeMode)
+          : undefined;
+      if (requestedMode && isRuntimeModeAbove(requestedMode, maxRuntimeMode)) {
+        throw new RemoteError(
+          422,
+          `Requested permission mode (${requestedMode}) requires Full control access on the host PC.`,
+        );
+      }
+      const initialRuntimeMode: RuntimeMode =
+        requestedMode ??
+        (deviceAccess === "full"
+          ? (meta.settings?.defaultRuntimeMode ?? "full-access")
+          : "approval-required");
       const threadId = ThreadId.make(`remote-${rawId}`);
       const title =
         typeof params.title === "string" && params.title.trim().length > 0
           ? field(params.title.trim(), 200)
           : "New thread";
       const creationSource = params.source === "web" ? "web" : "mobile";
-      const created = await run(
-        orchestrator
-          .dispatch({
-            type: "thread.create",
-            commandId,
-            threadId,
-            projectId,
-            title,
-            modelSelection,
-            runtimeMode: "approval-required",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            createdBy: "user",
-            creationSource,
-          })
-          .pipe(
-            Effect.provideService(DispatchModeLimit, {
-              runtimeMode: "approval-required",
-              interactionMode: "default",
-            }),
-            Effect.map((result) => ({ threadId, seq: result.sequence })),
-          ),
-      );
-      return created;
+      const result = await dispatchWithLimit({
+        type: "thread.create",
+        commandId,
+        threadId,
+        projectId,
+        title,
+        modelSelection,
+        runtimeMode: initialRuntimeMode,
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource,
+      });
+      return { threadId, projectId, title, runtimeMode: initialRuntimeMode, seq: result.seq };
     }
 
     const threadId = ThreadId.make(field(params.threadId));
@@ -540,12 +725,15 @@ export function makeRemoteOrchestration(
         loadRuntimeMeta(),
       ]);
       const bounded = buildBoundedThreadProjection(snapshot);
+      const availableModels = summarizeAvailableModels(meta.providers, meta.settings);
       return {
         seq,
+        deviceAccess,
         running: shell?.activeRunId != null,
         historyCursor: bounded.historyCursor,
         messages: bounded.projection.messages.map(remoteMessage),
-        cards: pendingCards(bounded.projection),
+        cards: pendingCards(bounded.projection, deviceAccess === "full"),
+        ...(availableModels.length > 0 ? { availableModels } : {}),
         ...(shell
           ? {
               model: summarizeModel(shell.modelSelection, meta.providers, meta.settings),
@@ -559,31 +747,107 @@ export function makeRemoteOrchestration(
 
     const rawId = field(params.commandId);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId))
-      throw new Error("Invalid command ID.");
+      throw new RemoteError(400, "Invalid command ID.");
     const commandId = CommandId.make(rawId);
-    const send = (command: Parameters<OrchestratorV2Shape["dispatch"]>[0]) =>
-      run(
-        orchestrator.dispatch(command).pipe(
-          Effect.provideService(DispatchModeLimit, {
-            runtimeMode: "approval-required",
-            interactionMode: "default",
-          }),
-          Effect.map((result) => ({ seq: result.sequence })),
-        ),
-      );
-    if (op === "thread.coordinator.set") {
-      if (typeof params.enabled !== "boolean") throw new Error("Invalid coordinator toggle.");
+    const send = dispatchWithLimit;
+    if (op === "thread.runtime-mode.set") {
+      if (typeof params.runtimeMode !== "string" || !VALID_RUNTIME_MODES.has(params.runtimeMode)) {
+        throw new RemoteError(400, "Invalid runtime permission mode.");
+      }
+      const nextRuntimeMode = params.runtimeMode as RuntimeMode;
+      if (isRuntimeModeAbove(nextRuntimeMode, maxRuntimeMode)) {
+        throw new RemoteError(
+          422,
+          `Permission mode (${nextRuntimeMode}) requires Full control access on the host PC.`,
+        );
+      }
+      return send({
+        type: "thread.runtime-mode.set",
+        commandId,
+        threadId,
+        runtimeMode: nextRuntimeMode,
+      });
+    }
+    if (op === "thread.model.set") {
+      const nextModel = field(params.model, 256);
       const [shell, meta] = await Promise.all([
         run(orchestrator.getThreadShell(threadId)),
         loadRuntimeMeta(),
       ]);
-      if (!shell) throw new Error("Unknown thread.");
+      if (!shell) throw new RemoteError(400, "Unknown thread.");
+      const nextInstanceId =
+        typeof params.providerInstanceId === "string" && params.providerInstanceId.trim().length > 0
+          ? ProviderInstanceId.make(field(params.providerInstanceId, 256))
+          : shell.modelSelection.instanceId;
+      const sameModel =
+        nextInstanceId === shell.modelSelection.instanceId &&
+        nextModel === shell.modelSelection.model;
+      const desc = findReasoningDescriptor(meta.providers, nextInstanceId, nextModel);
+      const explicitOptionId =
+        typeof params.reasoningOptionId === "string" && params.reasoningOptionId.trim().length > 0
+          ? field(params.reasoningOptionId.trim(), 64)
+          : undefined;
+      const reasoningOptionId = explicitOptionId ?? desc?.id ?? "reasoningEffort";
+      const reasoningKeys = new Set<string>([reasoningOptionId, ...REASONING_OPTION_KEYS]);
+      const preservedOptions: ProviderOptionSelection[] =
+        sameModel && Array.isArray(shell.modelSelection.options)
+          ? shell.modelSelection.options.filter((entry) => !reasoningKeys.has(entry.id))
+          : [];
+      const hasReasoningParam = "reasoningEffort" in params;
+      let nextOptions: ProviderOptionSelection[] | undefined =
+        preservedOptions.length > 0 ? [...preservedOptions] : undefined;
+      if (hasReasoningParam) {
+        if (
+          typeof params.reasoningEffort === "string" &&
+          params.reasoningEffort.trim().length > 0
+        ) {
+          const effortValue = field(params.reasoningEffort.trim(), 64);
+          nextOptions = [
+            ...(preservedOptions ?? []),
+            { id: reasoningOptionId, value: effortValue },
+          ];
+        }
+      } else if (sameModel) {
+        const currentReasoning = readReasoningSelection(shell.modelSelection, meta.providers);
+        if (currentReasoning.effort) {
+          nextOptions = [
+            ...(preservedOptions ?? []),
+            { id: currentReasoning.optionId ?? reasoningOptionId, value: currentReasoning.effort },
+          ];
+        }
+      }
+      const nextSelection: ModelSelection = {
+        instanceId: nextInstanceId,
+        model: nextModel,
+        ...(nextOptions && nextOptions.length > 0 ? { options: nextOptions } : {}),
+      };
+      return send({
+        type: "thread.model-selection.set",
+        commandId,
+        threadId,
+        modelSelection: nextSelection,
+      });
+    }
+    if (op === "thread.coordinator.set") {
+      if (typeof params.enabled !== "boolean")
+        throw new RemoteError(400, "Invalid coordinator toggle.");
+      const [shell, meta] = await Promise.all([
+        run(orchestrator.getThreadShell(threadId)),
+        loadRuntimeMeta(),
+      ]);
+      if (!shell) throw new RemoteError(400, "Unknown thread.");
       const prev = shell.coordinatorMode ?? null;
       const nextEnabled = params.enabled;
+      const requestedStrategy =
+        typeof params.strategy === "string" && VALID_COORDINATOR_STRATEGIES.has(params.strategy)
+          ? (params.strategy as ThreadCoordinatorMode["strategy"])
+          : undefined;
       const nextStrategy = nextEnabled
-        ? prev?.strategy && prev.strategy !== "off"
-          ? prev.strategy
-          : "auto"
+        ? requestedStrategy && requestedStrategy !== "off"
+          ? requestedStrategy
+          : prev?.strategy && prev.strategy !== "off"
+            ? prev.strategy
+            : "auto"
         : "off";
       const nextMode: ThreadCoordinatorMode = {
         ...prev,
@@ -615,15 +879,18 @@ export function makeRemoteOrchestration(
         dispatchMode: { type: "queue_after_active" },
       });
     if (op !== "approval.respond" && op !== "question.respond")
-      throw new Error("Forbidden operation.");
+      throw new RemoteError(400, "Forbidden operation.");
     const requestId = RuntimeRequestId.make(field(params.requestId));
     const { runtimeRequests } = await run(
       orchestrator.getThreadRecords(threadId, ["runtimeRequests"]),
     );
     const request = runtimeRequests.find((r) => r.id === requestId);
+    const approvalAllowed =
+      request !== undefined &&
+      (deviceAccess === "full" ? request.kind !== "user_input" : request.kind === "file-read");
     if (
       op === "approval.respond" &&
-      request?.kind === "file-read" &&
+      approvalAllowed &&
       (params.decision === "allow" || params.decision === "deny")
     ) {
       return send({
@@ -636,13 +903,13 @@ export function makeRemoteOrchestration(
     }
     if (op === "question.respond" && request?.kind === "user_input") {
       const pairs = Object.entries(record(params.answers));
-      if (!pairs.length || pairs.length > 32) throw new Error("Invalid answers.");
+      if (!pairs.length || pairs.length > 32) throw new RemoteError(400, "Invalid answers.");
       const answers = Object.fromEntries(
         pairs.map(([id, value]) => [field(id), field(value, 4096)]),
       );
       return send({ type: "runtime-request.respond", commandId, threadId, requestId, answers });
     }
-    throw new Error("Host approval required.");
+    throw new RemoteError(422, "Host approval required for this request.");
   };
 
   async function* stream(input: unknown, context: { signal: AbortSignal }) {

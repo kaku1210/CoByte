@@ -318,6 +318,20 @@ it("toggles LAN direct and saves APNs credentials without echoing the private ke
           invalidTokenDeviceCount: 0,
         },
       };
+    } else if (request.action === "test-apns") {
+      return Response.json({
+        ok: true,
+        attempted: 1,
+        delivered: 1,
+        results: [
+          {
+            deviceId: "11111111-1111-4111-8111-111111111111",
+            ok: true,
+            status: 200,
+            invalidToken: false,
+          },
+        ],
+      });
     }
     return Response.json(status);
   });
@@ -342,7 +356,7 @@ it("toggles LAN direct and saves APNs credentials without echoing the private ke
       enabled: true,
       teamId: "TEAM123456",
       keyId: "KEY1234567",
-      bundleId: "dev.cobyte.ios",
+      bundleId: "eat.didyou.cobyte",
       environment: "production",
     }),
   );
@@ -350,4 +364,8 @@ it("toggles LAN direct and saves APNs credentials without echoing the private ke
     .element(screen.getByRole("textbox", { name: "APNs .p8 private key" }))
     .toHaveValue("");
   await expect.element(screen.getByText("APNs settings saved securely.")).toBeVisible();
+
+  await screen.getByRole("button", { name: "Send test push" }).click();
+  expect(calls).toContainEqual({ action: "test-apns" });
+  await expect.element(screen.getByText("Test push delivered to 1 device(s).")).toBeVisible();
 });

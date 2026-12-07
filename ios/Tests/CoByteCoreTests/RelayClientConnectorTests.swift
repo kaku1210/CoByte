@@ -1145,4 +1145,97 @@ final class RelayClientConnectorTests: XCTestCase {
             ["sync.shell", "sync.thread", "message.send", "approval.respond", "host.approval.respond"]
         )
     }
+
+    func testCreateThreadAndThreadControlMutationsAndExtendedSnapshots() async throws {
+        let golden = try makeGoldenSession()
+        let recordedOps = LockedRecorder<String>()
+        let transport = MockRelayTransport(
+            exchangeHandler: { request in
+                let (wire, compact) = try Self.decodeWireRequest(request)
+                let plaintext = try Envelope.openRequest(
+                    readKey: golden.toHostKey,
+                    identityPublicKey: golden.identityPrivate.publicKey,
+                    request: wire
+                )
+                let json = try XCTUnwrap(
+                    JSONSerialization.jsonObject(with: plaintext) as? [String: Any]
+                )
+                let op = try XCTUnwrap(json["op"] as? String)
+                recordedOps.append(op)
+                let replyJSON: String
+                switch op {
+                case "thread.create":
+                    replyJSON = #"{"threadId":"remote-new-1","projectId":"proj-1","title":"New thread","runtimeMode":"full-access","seq":20}"#
+                case "thread.runtime-mode.set", "thread.model.set", "thread.coordinator.set":
+                    replyJSON = #"{"seq":21}"#
+                case "sync.shell":
+                    replyJSON = #"{"seq":22,"deviceAccess":"full","threads":[{"id":"remote-new-1","projectId":"proj-1","title":"New thread","updatedAtMs":2000,"runtimeMode":"full-access"}],"availableModels":[{"providerInstanceId":"p-1","providerLabel":"Antigravity","model":"gemini-4-neon","name":"Gemini 4 Neon","reasoningOptionId":"thought_level","reasoningLabel":"Thought Level","reasoningOptions":[{"id":"medium","label":"Medium"},{"id":"xhigh","label":"Extra High"}],"defaultReasoning":"xhigh"}]}"#
+                case "sync.thread":
+                    replyJSON = #"{"seq":23,"deviceAccess":"full","runtimeMode":"auto","model":{"providerInstanceId":"p-1","providerLabel":"Antigravity","model":"gemini-4-neon","reasoningOptionId":"thought_level","reasoningEffort":"xhigh"},"coordinator":{"enabled":true,"strategy":"model_relay"},"messages":[]}"#
+                default:
+                    replyJSON = #"{}"#
+                }
+                let sealed = try Envelope.sealReply(
+                    writeKey: golden.toClientKey,
+                    request: wire,
+                    plaintext: Data(replyJSON.utf8)
+                )
+                let body = compact
+                    ? FrameEncoder.encode(try ReplyFrame(reply: sealed))
+                    : try JSONEncoder().encode(sealed)
+                return RelayHTTPResponse(statusCode: 200, body: body)
+            }
+        )
+
+        let connector = try RelayClientConnector(
+            configuration: RelayClientConfiguration(
+                baseURL: baseURL,
+                routeToken: routeToken,
+                maxRequestRetries: 0
+            ),
+            session: golden.session,
+            transport: transport
+        )
+
+        let created = try await connector.createThread()
+        XCTAssertEqual(created.threadId, "remote-new-1")
+        XCTAssertEqual(created.runtimeMode, "full-access")
+
+        _ = try await connector.setThreadRuntimeMode(threadId: "remote-new-1", runtimeMode: "auto")
+        _ = try await connector.setThreadModel(
+            threadId: "remote-new-1",
+            providerInstanceId: "p-1",
+            model: "gemini-4-neon",
+            reasoningOptionId: "thought_level",
+            reasoningEffort: "xhigh"
+        )
+        _ = try await connector.setThreadCoordinator(
+            threadId: "remote-new-1",
+            enabled: true,
+            strategy: "model_relay"
+        )
+
+        let shell = try await connector.fetchShellSnapshot()
+        XCTAssertEqual(shell.deviceAccess, "full")
+        XCTAssertEqual(shell.threads?.first?.updatedAtMs, 2000)
+        XCTAssertEqual(shell.availableModels?.first?.reasoningOptionId, "thought_level")
+        XCTAssertEqual(shell.availableModels?.first?.reasoningOptions?.count, 2)
+
+        let thread = try await connector.fetchThreadSnapshot(threadId: "remote-new-1")
+        XCTAssertEqual(thread.runtimeMode, "auto")
+        XCTAssertEqual(thread.model?.reasoningEffort, "xhigh")
+        XCTAssertEqual(thread.coordinator?.strategy, "model_relay")
+
+        XCTAssertEqual(
+            recordedOps.snapshot,
+            [
+                "thread.create",
+                "thread.runtime-mode.set",
+                "thread.model.set",
+                "thread.coordinator.set",
+                "sync.shell",
+                "sync.thread",
+            ]
+        )
+    }
 }

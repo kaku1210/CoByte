@@ -12266,5 +12266,13 @@
   "051d2cb572d671f0": "APNs-Einstellungen sicher gespeichert.",
   "5a4924b3b13bba8c": "Im Anmeldeinformationsspeicher des Betriebssystems gespeichert; wird niemals im Klartext zurückgegeben.",
   "e5eb7815eb789027": "Dieser {build, select, beta {Beta} internal {Intern} other {Stable}}-Build kann sich über den Kanal {saved, select, beta {Beta} internal {Intern} other {Stable}} nicht selbst aktualisieren. Stelle den Update-Kanal wieder auf {build, select, beta {Beta} internal {Intern} other {Stable}} um oder nutze Review neben Update-Kanal, um den Wechsel zu {saved, select, beta {Beta} internal {Intern} other {Stable}} erneut zu versuchen.",
-  "b699b8c14a2d32d6": "release-kanal stabil latest beta vorabversion"
+  "b699b8c14a2d32d6": "release-kanal stabil latest beta vorabversion",
+  "c18a882f76314a87": "Noch kein bei APNs registriertes iOS-Gerät verbunden.",
+  "5d9d5bfbcab28f2a": "Test-Push an {count} Gerät(e) zugestellt.",
+  "9004683627516233": "Test-Push fehlgeschlagen ({detail}).",
+  "10a17602fcc781d3": "Test-Push-Anfrage fehlgeschlagen.",
+  "9c607fb36c574d1d": "Test wird gesendet...",
+  "ddd76a99f4f4cf96": "Test-Push senden",
+  "3bed67c2abdf0613": "Vollzugriff",
+  "76c662a2e7ea2237": "Berechtigung des gekoppelten Geräts"
 }
