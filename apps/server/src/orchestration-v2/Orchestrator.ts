@@ -5,7 +5,15 @@ import type {
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
 } from "@cobyte/contracts";
-import { hasCoordinatorRoleTemplate } from "@cobyte/shared/coordinator";
+import {
+  buildNonL0FailoverChain,
+  formatNonL0FailoverNotice,
+  hasCoordinatorRoleTemplate,
+  isQuotaOrServiceUnavailableError,
+  isReviewOnlyModelTarget,
+  resolveCoordinatorModels,
+  resolveReviewOnlyInstanceIds,
+} from "@cobyte/shared/coordinator";
 import {
   buildCoordinatorRunMetadata,
   buildInitialAttemptTargetFields,
@@ -36,11 +44,13 @@ import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type ChatAttachment,
   CommandId,
+  GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
   isCompactionCommandMessage,
   isCoordinatorEligibleThread,
   isSubCoordinatorEligibleThread,
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
+  isProviderAvailable,
   isProviderNativeSubagentThread,
   isTaskChildLineage,
   MessageId,
@@ -235,6 +245,7 @@ import * as SubtaskSummaryCacheService from "./SubtaskSummaryCacheService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@cobyte/provider-core/server/ProviderAdapter";
 import { resolveProjectSettings } from "@cobyte/shared/projectSettings";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -1142,7 +1153,7 @@ function followsCurrentConversation(
 
 function isRelayStrategyPermitted(mode: ThreadCoordinatorMode | null | undefined): boolean {
   const strategy = resolveThreadCoordinatorStrategy(mode);
-  return strategy === "auto" || strategy === "model_relay" || strategy === "split_and_relay";
+  return strategy === "auto";
 }
 
 function queuedRunModelSelection(
@@ -1832,6 +1843,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const subtaskSummaryCache = yield* Effect.serviceOption(
     SubtaskSummaryCacheService.SubtaskSummaryCacheService,
   );
+  const providerRegistryOption = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const messageIntake = yield* KeyedLock.make<ThreadId>();
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
@@ -4814,7 +4826,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (command.coordinatorMode.enabled) {
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-        if (!hasCoordinatorRoleTemplate(settings, command.coordinatorMode.templateId)) {
+        if (
+          !hasCoordinatorRoleTemplate(settings, command.coordinatorMode.templateId) &&
+          command.coordinatorMode.templateId !== GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID
+        ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -5139,7 +5154,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         if (command.coordinatorMode.enabled) {
           const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-          if (!hasCoordinatorRoleTemplate(settings, command.coordinatorMode.templateId)) {
+          if (
+            !hasCoordinatorRoleTemplate(settings, command.coordinatorMode.templateId) &&
+            command.coordinatorMode.templateId !== GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID
+          ) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
               commandType: command.type,
@@ -8666,11 +8684,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A run the thread queues for itself continues the task of the run that sent it.
     const continuedTaskSourceRunId =
       command.restartContinuationOfRunId ?? command.midTurnCompactionContinuation?.sourceRunId;
-    const continuedTaskId = projection.runs.find((run) =>
-      continuedTaskSourceRunId === undefined
-        ? command.senderThreadId === command.threadId && isActiveRun(run)
-        : run.id === continuedTaskSourceRunId,
-    )?.delegatedTaskId;
+    const continuedTaskId =
+      projection.runs.find((run) =>
+        continuedTaskSourceRunId === undefined
+          ? command.senderThreadId === command.threadId && isActiveRun(run)
+          : run.id === continuedTaskSourceRunId,
+      )?.delegatedTaskId ??
+      (command.fallbackUsed === true && isTaskChildLineage(projection.thread.lineage)
+        ? projection.runs
+            .toSorted((a, b) => b.ordinal - a.ordinal)
+            .find((run) => run.delegatedTaskId !== undefined)?.delegatedTaskId
+        : undefined);
 
     if (projection.thread.settledOverride !== null) {
       const now = yield* DateTime.now;
@@ -12083,6 +12107,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { expectedTargetSource: command.expectedTargetSource }),
         dispatchedTarget: command.modelSelection,
+        ...(command.fallbackUsed === undefined ? {} : { fallbackUsed: command.fallbackUsed }),
+        ...(command.fallbackReason === undefined ? {} : { fallbackReason: command.fallbackReason }),
         ...(command.acceptanceCriteria === undefined
           ? {}
           : { acceptanceCriteria: command.acceptanceCriteria }),
@@ -12224,6 +12250,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.expectedTargetSource === undefined
           ? {}
           : { expectedTargetSource: command.expectedTargetSource }),
+        ...(command.fallbackUsed === undefined ? {} : { fallbackUsed: command.fallbackUsed }),
+        ...(command.fallbackReason === undefined ? {} : { fallbackReason: command.fallbackReason }),
         ...(delegatedChain.causationChain === undefined
           ? {}
           : { causationChain: [...delegatedChain.causationChain] }),
@@ -17715,6 +17743,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           msg.text.trim().length > 0,
       );
       const baseResult = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const effectiveFallbackUsed =
+        childRun.fallbackUsed === true || task.fallbackUsed === true || undefined;
+      const effectiveFallbackReason = childRun.fallbackReason ?? task.fallbackReason ?? null;
+      const withFailoverResult =
+        effectiveFallbackUsed === true &&
+        effectiveFallbackReason &&
+        !baseResult.text.includes(effectiveFallbackReason)
+          ? {
+              ...baseResult,
+              text:
+                baseResult.text.trim().length > 0
+                  ? `${effectiveFallbackReason}\n\n${baseResult.text}`
+                  : effectiveFallbackReason,
+            }
+          : baseResult;
       const adjustmentNote =
         humanAdjustments.length === 0
           ? null
@@ -17722,13 +17765,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((msg) => msg.text.trim().replace(/\s+/g, " ").slice(0, 160))
               .join(" | ")}]`;
       const result =
-        adjustmentNote === null || baseResult.text.includes(adjustmentNote)
-          ? baseResult
+        adjustmentNote === null || withFailoverResult.text.includes(adjustmentNote)
+          ? withFailoverResult
           : {
-              ...baseResult,
+              ...withFailoverResult,
               text:
-                baseResult.text.trim().length > 0
-                  ? `${baseResult.text}\n\n${adjustmentNote}`
+                withFailoverResult.text.trim().length > 0
+                  ? `${withFailoverResult.text}\n\n${adjustmentNote}`
                   : adjustmentNote,
             };
       const parentNode = parentTask.nodes.find((candidate) => candidate.id === task.id);
@@ -17811,6 +17854,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const updatedTask: OrchestrationV2Subagent = {
         ...task,
         providerThreadId: childRun.providerThreadId,
+        model: childRun.modelSelection.model,
+        modelSelection: childRun.modelSelection,
+        dispatchedTarget: childRun.modelSelection,
+        ...(effectiveFallbackUsed === true
+          ? { fallbackUsed: true, fallbackReason: effectiveFallbackReason }
+          : {}),
         status: terminalStatus,
         result: result.text,
         completedAt: now,
@@ -19522,11 +19571,247 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
   });
+  /**
+   * 3-stage quota/unavailable runtime failover for delegated child subagent runs (`L1`/`L2`/specialist).
+   * Never silently swaps models for L0 root threads (`!isTaskChildLineage`).
+   */
+  const tryDelegatedChildQuotaFailover = Effect.fn("Orchestrator.tryDelegatedChildQuotaFailover")(
+    function* (threadId: ThreadId, failedRun: OrchestrationV2Run): Effect.fn.Return<boolean> {
+      const child = yield* projectionStore
+        .getThreadRecords(threadId, ["runs", "turnItems", "messages"], {
+          turnItemTypes: ["error"],
+          turnItemRunIds: [failedRun.id],
+          messageRoles: ["user"],
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        child === null ||
+        !isTaskChildLineage(child.thread.lineage) ||
+        child.thread.archivedAt !== null ||
+        child.thread.deletedAt !== null ||
+        child.runs.some((candidate) => isActiveRun(candidate) || candidate.status === "queued")
+      ) {
+        return false;
+      }
+      const latest = latestExecutedRun(child.runs);
+      if (latest?.id !== failedRun.id) return false;
+      const failure = latestRootProviderFailure(failedRun, child.turnItems);
+      if (!isQuotaOrServiceUnavailableError(failure)) return false;
+
+      const failedCount = child.runs.filter((candidate) => candidate.status === "failed").length;
+      if (failedCount > 2) return false;
+
+      const parentThread =
+        child.thread.lineage.parentThreadId !== null
+          ? yield* findThread(child.thread.lineage.parentThreadId).pipe(
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+      const rootThread = yield* findThread(child.thread.lineage.rootThreadId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const ownerThread =
+        parentThread?.coordinatorMode?.enabled === true
+          ? parentThread
+          : rootThread?.coordinatorMode?.enabled === true
+            ? rootThread
+            : (parentThread ?? rootThread);
+      const ownerMode = ownerThread?.coordinatorMode ?? null;
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const providers = Option.isSome(providerRegistryOption)
+        ? yield* providerRegistryOption.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+        : [];
+      if (settings === undefined || providers.length === 0 || ownerThread === null) {
+        return false;
+      }
+      const orchestrationCapableInstanceIds = new Set(
+        yield* providerAdapters.list().pipe(Effect.orElseSucceed(() => [])),
+      );
+
+      const resolved = resolveCoordinatorModels({
+        settings,
+        providers,
+        projectId: ownerThread.projectId,
+        coordinatorMode: ownerMode,
+        templateId: ownerMode?.templateId,
+        tierModelOverrides: ownerMode?.tierModelOverrides,
+        rootModelSelection: ownerMode?.residentMainModelSelection ?? ownerThread.modelSelection,
+        allowReviewOnly: false,
+        orchestrationCapableInstanceIds,
+      });
+      const fallbackSelection = resolved.effectiveFallbackModelSelection;
+      const l0Selection =
+        resolved.tiers.L0.modelSelection ??
+        ownerMode?.residentMainModelSelection ??
+        ownerThread.modelSelection;
+
+      if (ownerMode?.enabled !== true && fallbackSelection === null) {
+        return false;
+      }
+
+      const firstRun = child.runs[0] ?? failedRun;
+      const primary = firstRun.expectedTarget ?? firstRun.modelSelection;
+      const isReviewStep =
+        failedRun.coordinatorStepKind === "review_plan" ||
+        failedRun.coordinatorStepKind === "review_delivery";
+      const chain = buildNonL0FailoverChain({
+        primary,
+        fallback: fallbackSelection,
+        l0: l0Selection,
+        isReview: isReviewStep,
+        implementationModels: parentThread ? [parentThread.modelSelection] : undefined,
+        providers,
+      });
+
+      const triedKeys = new Set(
+        child.runs.map(
+          (candidate) =>
+            `${candidate.modelSelection.instanceId}\0${candidate.modelSelection.model.toLowerCase()}`,
+        ),
+      );
+
+      const reviewOnlyInstanceIds =
+        settings !== undefined
+          ? resolveReviewOnlyInstanceIds(
+              settings,
+              new Set(ownerMode?.reviewSettings?.reviewOnlyInstanceIds ?? []),
+            )
+          : undefined;
+
+      let nextSelection: ModelSelection | null = null;
+      for (const candidate of chain) {
+        const key = `${candidate.selection.instanceId}\0${candidate.selection.model.toLowerCase()}`;
+        if (triedKeys.has(key)) continue;
+        if (
+          orchestrationCapableInstanceIds.size > 0 &&
+          !orchestrationCapableInstanceIds.has(candidate.selection.instanceId)
+        ) {
+          continue;
+        }
+        if (
+          !isReviewStep &&
+          settings !== undefined &&
+          isReviewOnlyModelTarget(settings, candidate.selection, reviewOnlyInstanceIds)
+        ) {
+          continue;
+        }
+        const projectOverride =
+          settings?.projectSettingsOverrides[child.thread.projectId]?.providerInstances?.[
+            candidate.selection.instanceId
+          ]?.enabled;
+        if (projectOverride === false) {
+          continue;
+        }
+        const instanceConfig =
+          settings !== undefined &&
+          Object.hasOwn(settings.providerInstances, candidate.selection.instanceId)
+            ? settings.providerInstances[candidate.selection.instanceId]
+            : undefined;
+        const settingsEnabled =
+          projectOverride ??
+          (instanceConfig !== undefined
+            ? resolveProviderInstanceEnabled(instanceConfig)
+            : undefined);
+        if (settingsEnabled === false) {
+          continue;
+        }
+        if (providers.length > 0) {
+          const provider = providers.find((p) => p.instanceId === candidate.selection.instanceId);
+          if (
+            provider === undefined ||
+            !isProviderAvailable(provider) ||
+            (settingsEnabled !== true && !provider.enabled) ||
+            !provider.installed ||
+            provider.status === "disabled" ||
+            provider.status === "error" ||
+            provider.auth.status === "unauthenticated"
+          ) {
+            continue;
+          }
+        }
+        nextSelection = candidate.selection;
+        break;
+      }
+
+      if (nextSelection === null) return false;
+
+      const reasonDetail = failure?.message ?? failure?.class ?? "quota/unavailable";
+      const fallbackReason = formatNonL0FailoverNotice({
+        primary: failedRun.modelSelection,
+        selected: nextSelection,
+        reason: reasonDetail,
+        runtimeQuotaHit: true,
+      });
+      const firstPrompt =
+        child.messages.find((msg) => msg.id === firstRun.userMessageId)?.text ??
+        "Continue and complete the delegated task.";
+      const failoverCommandId = CommandId.make(
+        `child-failover:${failedRun.id}:${nextSelection.instanceId}:${nextSelection.model}`,
+      );
+      const failoverMessageId = MessageId.make(
+        `child-failover:${failedRun.id}:${nextSelection.instanceId}:${nextSelection.model}`,
+      );
+
+      const dispatchOutcome = yield* Effect.result(
+        dispatchWithReceiptEffect({
+          type: "message.dispatch",
+          commandId: failoverCommandId,
+          threadId,
+          messageId: failoverMessageId,
+          text: `${fallbackReason}\n\n${firstPrompt}`,
+          attachments: [],
+          modelSelection: nextSelection,
+          dispatchMode: { type: "start_immediately" },
+          ...(failedRun.coordinatorTaskId === undefined
+            ? {}
+            : { coordinatorTaskId: failedRun.coordinatorTaskId }),
+          ...(failedRun.coordinatorStageId === undefined
+            ? {}
+            : { coordinatorStageId: failedRun.coordinatorStageId }),
+          ...(failedRun.coordinatorRoute === undefined
+            ? {}
+            : { coordinatorRoute: failedRun.coordinatorRoute }),
+          ...(failedRun.coordinatorStepKind === undefined
+            ? {}
+            : { coordinatorStepKind: failedRun.coordinatorStepKind }),
+          expectedTarget: primary,
+          ...(failedRun.expectedTargetSource === undefined
+            ? {}
+            : { expectedTargetSource: failedRun.expectedTargetSource }),
+          fallbackUsed: true,
+          fallbackReason,
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      );
+      if (dispatchOutcome._tag === "Failure") {
+        yield* Effect.logWarning("Orchestrator.tryDelegatedChildQuotaFailover dispatch failed", {
+          threadId,
+          failedRunId: failedRun.id,
+          nextSelection,
+          error: dispatchOutcome.failure,
+        });
+        return false;
+      }
+      yield* Effect.logWarning("Orchestrator.delegated-child-quota-failover", {
+        threadId,
+        failedRunId: failedRun.id,
+        from: `${failedRun.modelSelection.instanceId}/${failedRun.modelSelection.model}`,
+        to: `${nextSelection.instanceId}/${nextSelection.model}`,
+        reason: reasonDetail,
+      });
+      return true;
+    },
+  );
+
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent) {
       if (stored.event.type !== "run.updated") return;
       const threadId = stored.event.threadId;
       const run = stored.event.payload;
+      let childFailedOver = false;
       if (run.status === "waiting" || delegatedTaskTerminalStatus(run.status) !== null) {
         yield* threadDispatch
           .withLock(threadId, offerDelegatedCompletionDeliveries(threadId, "recheck"))
@@ -19547,8 +19832,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         delegatedTaskTerminalStatus(run.status) !== null &&
         !(yield* awaitsCheckpointCapture(run))
       ) {
+        if (run.status === "failed") {
+          childFailedOver = yield* threadDispatch
+            .withLock(threadId, tryDelegatedChildQuotaFailover(threadId, run))
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed during delegated child quota failover", {
+                  threadId,
+                  runId: run.id,
+                  cause,
+                }).pipe(Effect.as(false)),
+              ),
+            );
+        }
         // Before the parent hears of the failure: a pending continuation keeps the task open.
-        if (run.status === "failed" && run.restartContinuationOfRunId !== undefined) {
+        if (
+          !childFailedOver &&
+          run.status === "failed" &&
+          run.restartContinuationOfRunId !== undefined
+        ) {
           yield* threadDispatch.withLock(threadId, retryContinuationStart(threadId, run.id)).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to schedule a restart continuation retry", {
@@ -19558,6 +19860,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }),
             ),
           );
+        }
+        if (childFailedOver) {
+          return;
         }
         yield* threadDispatch
           .withLock(threadId, finalizeDelegatedCompletionDelivery(threadId, run.id))

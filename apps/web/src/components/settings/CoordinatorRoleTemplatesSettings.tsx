@@ -1,6 +1,9 @@
 import {
+  COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH,
+  COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   type CoordinatorChildRuntimeMode,
+  type CoordinatorReviewMode,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateConfig,
   type CoordinatorRoleTemplateId,
@@ -16,6 +19,10 @@ import {
   resolveCoordinatorModels,
   resolveCoordinatorRoleTemplates,
 } from "@cobyte/shared/coordinator";
+import {
+  coordinatorReviewModeLabel,
+  coordinatorReviewStageLabel,
+} from "@cobyte/shared/coordinatorCopy";
 import { useNavigate } from "@tanstack/react-router";
 import { EyeIcon, LayersIcon, PencilIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
@@ -26,11 +33,12 @@ import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentProviders } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { CoordinatorTierPreviewList } from "../chat/CoordinatorModeControl";
 import {
   buildCoordinatorTierModelSelection,
   COORDINATOR_CHILD_RUNTIME_MODES,
+  COORDINATOR_REVIEW_MODES,
   COORDINATOR_TIERS,
   coordinatorSceneModeLabel,
   coordinatorTierRoleLabel,
@@ -509,6 +517,566 @@ function CoordinatorRoleTemplateEditorDialog({
                   ))}
                 </SelectPopup>
               </Select>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {gt("Conditional specialist routes")}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={
+                    !hasAvailableProviderModels ||
+                    draft.conditionalRoutes.length >= COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT
+                  }
+                  data-testid="coordinator-template-add-conditional-route"
+                  onClick={() => {
+                    const initialTarget = pickInitialExplicitTierModel(
+                      providers,
+                      draftPreview.tiers.L1.modelSelection ?? draftPreview.tiers.L0.modelSelection,
+                    );
+                    if (!initialTarget) return;
+                    setDraft((current) => ({
+                      ...current,
+                      conditionalRoutes: [
+                        ...current.conditionalRoutes,
+                        {
+                          id: `route-${randomUUID().slice(0, 8)}`,
+                          enabled: true,
+                          condition: "",
+                          target: initialTarget,
+                        },
+                      ],
+                    }));
+                  }}
+                >
+                  <PlusIcon className="size-3" aria-hidden />
+                  {gt("Add rule")}
+                </Button>
+              </div>
+              {draft.conditionalRoutes.length > 0 ? (
+                <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+                  {draft.conditionalRoutes.map((route, index) => {
+                    const routeModelOptions = getCustomModelOptionsByInstance(
+                      settings,
+                      providers,
+                      route.target.instanceId,
+                      route.target.model,
+                    );
+                    const routeEffortControl = resolveCoordinatorModelEffortControl(
+                      route.target,
+                      providers,
+                    );
+                    return (
+                      <div
+                        key={route.id}
+                        data-testid={`coordinator-template-conditional-route-${index}`}
+                        className="space-y-2 rounded-md border border-border/70 bg-background/70 p-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={route.enabled}
+                            aria-label={gt("Enable conditional route {index}", {
+                              index: index + 1,
+                            })}
+                            data-testid={`coordinator-template-conditional-route-toggle-${index}`}
+                            onCheckedChange={(checked) =>
+                              setDraft((current) => ({
+                                ...current,
+                                conditionalRoutes: current.conditionalRoutes.map((item) =>
+                                  item.id === route.id
+                                    ? { ...item, enabled: Boolean(checked) }
+                                    : item,
+                                ),
+                              }))
+                            }
+                          />
+                          <Input
+                            size="sm"
+                            maxLength={COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH}
+                            value={route.condition}
+                            placeholder={gt(
+                              "e.g. UI aesthetics / 0-to-1 gameplay ideation / art style",
+                            )}
+                            aria-label={gt("Route condition {index}", { index: index + 1 })}
+                            data-testid={`coordinator-template-conditional-route-condition-${index}`}
+                            className="min-w-0 flex-1"
+                            onChange={(event) => {
+                              const nextCondition = event.target.value;
+                              setDraft((current) => ({
+                                ...current,
+                                conditionalRoutes: current.conditionalRoutes.map((item) =>
+                                  item.id === route.id
+                                    ? { ...item, condition: nextCondition }
+                                    : item,
+                                ),
+                              }));
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost-destructive"
+                            aria-label={gt("Remove conditional route")}
+                            data-testid={`coordinator-template-conditional-route-delete-${index}`}
+                            onClick={() =>
+                              setDraft((current) => ({
+                                ...current,
+                                conditionalRoutes: current.conditionalRoutes.filter(
+                                  (item) => item.id !== route.id,
+                                ),
+                              }))
+                            }
+                          >
+                            <Trash2Icon aria-hidden />
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <ProviderModelPicker
+                            environmentId={environmentId}
+                            activeInstanceId={route.target.instanceId}
+                            model={route.target.model}
+                            lockedProvider={null}
+                            instanceEntries={instanceEntries}
+                            modelOptionsByInstance={routeModelOptions}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            onInstanceModelChange={(instanceId, model) =>
+                              setDraft((current) => ({
+                                ...current,
+                                conditionalRoutes: current.conditionalRoutes.map((item) =>
+                                  item.id === route.id
+                                    ? {
+                                        ...item,
+                                        target: buildCoordinatorTierModelSelection({
+                                          instanceId,
+                                          model,
+                                          previousSelection: item.target,
+                                          providers,
+                                        }),
+                                      }
+                                    : item,
+                                ),
+                              }))
+                            }
+                          />
+                          {routeEffortControl !== null ? (
+                            <Select
+                              value={routeEffortControl.currentValue}
+                              onValueChange={(nextEffort) => {
+                                if (
+                                  nextEffort === null ||
+                                  nextEffort === routeEffortControl.currentValue
+                                ) {
+                                  return;
+                                }
+                                setDraft((current) => ({
+                                  ...current,
+                                  conditionalRoutes: current.conditionalRoutes.map((item) =>
+                                    item.id === route.id
+                                      ? {
+                                          ...item,
+                                          target: updateModelSelectionEffort(
+                                            item.target,
+                                            providers,
+                                            nextEffort,
+                                          ),
+                                        }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                            >
+                              <SelectTrigger
+                                size="sm"
+                                aria-label={gt("Reasoning intensity for route {index}", {
+                                  index: index + 1,
+                                })}
+                                className="w-auto min-w-0 max-w-28"
+                              >
+                                <SelectValue>
+                                  {(value: string | null) =>
+                                    routeEffortControl.choices.find((choice) => choice.id === value)
+                                      ?.label ?? routeEffortControl.currentLabel
+                                  }
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectPopup
+                                align="end"
+                                alignItemWithTrigger={false}
+                                matchTriggerWidth={false}
+                              >
+                                {routeEffortControl.choices.map((choice) => (
+                                  <SelectItem key={choice.id} value={choice.id}>
+                                    <span className="truncate">{choice.label}</span>
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+              <div className="text-xs font-medium text-foreground">{gt("AI Review")}</div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="coordinator-template-plan-review">
+                    {coordinatorReviewStageLabel("design", messages)}
+                  </Label>
+                  <Select
+                    value={draft.reviewSettings?.planReview ?? "auto"}
+                    onValueChange={(value) => {
+                      if (value === null) return;
+                      setDraft((current) => ({
+                        ...current,
+                        reviewSettings: {
+                          ...current.reviewSettings,
+                          planReview: value as CoordinatorReviewMode,
+                        },
+                      }));
+                    }}
+                  >
+                    <SelectTrigger
+                      id="coordinator-template-plan-review"
+                      size="sm"
+                      className="w-full"
+                      data-testid="coordinator-template-plan-review-select"
+                    >
+                      <SelectValue>
+                        {(value: CoordinatorReviewMode | null) =>
+                          coordinatorReviewModeLabel(value ?? "auto", messages)
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="start" alignItemWithTrigger={false}>
+                      {COORDINATOR_REVIEW_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {coordinatorReviewModeLabel(mode, messages)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="coordinator-template-delivery-review">
+                    {coordinatorReviewStageLabel("delivery", messages)}
+                  </Label>
+                  <Select
+                    value={draft.reviewSettings?.deliveryReview ?? "auto"}
+                    onValueChange={(value) => {
+                      if (value === null) return;
+                      setDraft((current) => ({
+                        ...current,
+                        reviewSettings: {
+                          ...current.reviewSettings,
+                          deliveryReview: value as CoordinatorReviewMode,
+                        },
+                      }));
+                    }}
+                  >
+                    <SelectTrigger
+                      id="coordinator-template-delivery-review"
+                      size="sm"
+                      className="w-full"
+                      data-testid="coordinator-template-delivery-review-select"
+                    >
+                      <SelectValue>
+                        {(value: CoordinatorReviewMode | null) =>
+                          coordinatorReviewModeLabel(value ?? "auto", messages)
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="start" alignItemWithTrigger={false}>
+                      {COORDINATOR_REVIEW_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {coordinatorReviewModeLabel(mode, messages)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {gt("Reviewer model")}
+                </span>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {draft.reviewSettings?.reviewModelSelection != null ? (
+                    (() => {
+                      const reviewModel = draft.reviewSettings.reviewModelSelection;
+                      const reviewModelOptions = getCustomModelOptionsByInstance(
+                        settings,
+                        providers,
+                        reviewModel.instanceId,
+                        reviewModel.model,
+                      );
+                      const reviewEffort = resolveCoordinatorModelEffortControl(
+                        reviewModel,
+                        providers,
+                      );
+                      return (
+                        <>
+                          <ProviderModelPicker
+                            environmentId={environmentId}
+                            activeInstanceId={reviewModel.instanceId}
+                            model={reviewModel.model}
+                            lockedProvider={null}
+                            instanceEntries={instanceEntries}
+                            modelOptionsByInstance={reviewModelOptions}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            onInstanceModelChange={(instanceId, model) =>
+                              setDraft((current) => ({
+                                ...current,
+                                reviewSettings: {
+                                  ...current.reviewSettings,
+                                  reviewModelSelection: buildCoordinatorTierModelSelection({
+                                    instanceId,
+                                    model,
+                                    previousSelection: reviewModel,
+                                    providers,
+                                  }),
+                                },
+                              }))
+                            }
+                          />
+                          {reviewEffort !== null ? (
+                            <Select
+                              value={reviewEffort.currentValue}
+                              onValueChange={(nextEffort) => {
+                                if (
+                                  nextEffort === null ||
+                                  nextEffort === reviewEffort.currentValue
+                                ) {
+                                  return;
+                                }
+                                setDraft((current) => ({
+                                  ...current,
+                                  reviewSettings: {
+                                    ...current.reviewSettings,
+                                    reviewModelSelection: updateModelSelectionEffort(
+                                      reviewModel,
+                                      providers,
+                                      nextEffort,
+                                    ),
+                                  },
+                                }));
+                              }}
+                            >
+                              <SelectTrigger
+                                size="sm"
+                                aria-label={gt("Reasoning intensity for {role}", {
+                                  role: gt("Reviewer model"),
+                                })}
+                                className="w-auto min-w-0 max-w-28"
+                              >
+                                <SelectValue>
+                                  {(value: string | null) =>
+                                    reviewEffort.choices.find((choice) => choice.id === value)
+                                      ?.label ?? reviewEffort.currentLabel
+                                  }
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectPopup
+                                align="end"
+                                alignItemWithTrigger={false}
+                                matchTriggerWidth={false}
+                              >
+                                {reviewEffort.choices.map((choice) => (
+                                  <SelectItem key={choice.id} value={choice.id}>
+                                    <span className="truncate">{choice.label}</span>
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          ) : null}
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              setDraft((current) => ({
+                                ...current,
+                                reviewSettings: {
+                                  ...current.reviewSettings,
+                                  reviewModelSelection: null,
+                                },
+                              }))
+                            }
+                          >
+                            {gt("Auto")}
+                          </Button>
+                        </>
+                      );
+                    })()
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">{gt("Auto")}</span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={!hasAvailableProviderModels}
+                        data-testid="coordinator-template-reviewer-pin"
+                        onClick={() => {
+                          const initial = pickInitialExplicitTierModel(
+                            providers,
+                            settings.defaultModelSelection,
+                          );
+                          if (!initial) return;
+                          setDraft((current) => ({
+                            ...current,
+                            reviewSettings: {
+                              ...current.reviewSettings,
+                              reviewModelSelection: initial,
+                            },
+                          }));
+                        }}
+                      >
+                        {uiText("Pin model")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/20 p-2.5">
+              <span className="text-xs font-medium text-foreground">
+                {gt("Quota / outage fallback")}
+              </span>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {draft.fallbackModelSelection != null ? (
+                  (() => {
+                    const fallbackModel = draft.fallbackModelSelection;
+                    const fallbackModelOptions = getCustomModelOptionsByInstance(
+                      settings,
+                      providers,
+                      fallbackModel.instanceId,
+                      fallbackModel.model,
+                    );
+                    const fallbackEffort = resolveCoordinatorModelEffortControl(
+                      fallbackModel,
+                      providers,
+                    );
+                    return (
+                      <>
+                        <ProviderModelPicker
+                          environmentId={environmentId}
+                          activeInstanceId={fallbackModel.instanceId}
+                          model={fallbackModel.model}
+                          lockedProvider={null}
+                          instanceEntries={instanceEntries}
+                          modelOptionsByInstance={fallbackModelOptions}
+                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                          onInstanceModelChange={(instanceId, model) =>
+                            setDraft((current) => ({
+                              ...current,
+                              fallbackModelSelection: buildCoordinatorTierModelSelection({
+                                instanceId,
+                                model,
+                                previousSelection: fallbackModel,
+                                providers,
+                              }),
+                            }))
+                          }
+                        />
+                        {fallbackEffort !== null ? (
+                          <Select
+                            value={fallbackEffort.currentValue}
+                            onValueChange={(nextEffort) => {
+                              if (
+                                nextEffort === null ||
+                                nextEffort === fallbackEffort.currentValue
+                              ) {
+                                return;
+                              }
+                              setDraft((current) => ({
+                                ...current,
+                                fallbackModelSelection: updateModelSelectionEffort(
+                                  fallbackModel,
+                                  providers,
+                                  nextEffort,
+                                ),
+                              }));
+                            }}
+                          >
+                            <SelectTrigger
+                              size="sm"
+                              aria-label={gt("Reasoning intensity for {role}", {
+                                role: gt("Quota / outage fallback"),
+                              })}
+                              className="w-auto min-w-0 max-w-28"
+                            >
+                              <SelectValue>
+                                {(value: string | null) =>
+                                  fallbackEffort.choices.find((choice) => choice.id === value)
+                                    ?.label ?? fallbackEffort.currentLabel
+                                }
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup
+                              align="end"
+                              alignItemWithTrigger={false}
+                              matchTriggerWidth={false}
+                            >
+                              {fallbackEffort.choices.map((choice) => (
+                                <SelectItem key={choice.id} value={choice.id}>
+                                  <span className="truncate">{choice.label}</span>
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() =>
+                            setDraft((current) => ({
+                              ...current,
+                              fallbackModelSelection: null,
+                            }))
+                          }
+                        >
+                          {gt("None")}
+                        </Button>
+                      </>
+                    );
+                  })()
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground">{gt("None")}</span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={!hasAvailableProviderModels}
+                      data-testid="coordinator-template-fallback-pin"
+                      onClick={() => {
+                        const initial = pickInitialExplicitTierModel(
+                          providers,
+                          settings.fallbackModelSelection ?? settings.defaultModelSelection,
+                        );
+                        if (!initial) return;
+                        setDraft((current) => ({
+                          ...current,
+                          fallbackModelSelection: initial,
+                        }));
+                      }}
+                    >
+                      {uiText("Pin model")}
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="space-y-1.5">

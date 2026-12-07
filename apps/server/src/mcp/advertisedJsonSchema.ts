@@ -240,7 +240,7 @@ const COMPACT_ADVERTISED_PROPERTIES: Readonly<
     },
     coordinator: {
       type: "object",
-      description: `{enabled?,strategy?('off'|'auto'|'model_relay'|'background_split'|'split_and_relay'),templateId?,tierModelOverrides?,planReview?${REVIEW_MODE_HINT},deliveryReview?${REVIEW_MODE_HINT},reviewScope?('task'|'thread')}`,
+      description: `{enabled?,strategy?('off'|'auto'|'background_split'),templateId?,tierModelOverrides?,planReview?${REVIEW_MODE_HINT},deliveryReview?${REVIEW_MODE_HINT},reviewScope?('task'|'thread')}`,
     },
   },
   create_threads: {

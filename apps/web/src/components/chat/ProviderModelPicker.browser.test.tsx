@@ -343,3 +343,61 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
   await expect.element(page.getByRole("option", { name: /Claude model/ })).toBeVisible();
   await expect.element(search).not.toHaveFocus();
 });
+
+it("freezes into a read-only badge when collaboration mode is enabled and unfreezes when disabled", async () => {
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const [codex] = entries;
+  const onInstanceModelChange = vi.fn();
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={codex!.instanceId}
+      model="gpt-5.4"
+      lockedProvider={null}
+      frozenByCollaboration={true}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      onInstanceModelChange={onInstanceModelChange}
+    />,
+  );
+
+  const frozen = page.getByTestId("composer-model-picker-frozen");
+  await expect.element(frozen).toBeVisible();
+  await expect.element(frozen).toHaveAttribute("data-model-picker-frozen", "collaboration");
+  await expect.element(frozen).toHaveAttribute("aria-disabled", "true");
+  await expect.element(frozen).toHaveTextContent("GPT-5.4");
+  await frozen.click({ force: true });
+  expect(document.querySelector('[data-slot="popover-popup"]')).toBeNull();
+
+  // Switching collaboration off unfreezes the picker immediately.
+  await screen.rerender(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={codex!.instanceId}
+      model="gpt-5.4"
+      lockedProvider={null}
+      frozenByCollaboration={false}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      onInstanceModelChange={onInstanceModelChange}
+    />,
+  );
+  expect(document.querySelector('[data-testid="composer-model-picker-frozen"]')).toBeNull();
+  await page.getByRole("button", { name: /GPT-5\.4/ }).click();
+  await expect.element(page.getByRole("option", { name: /GPT-5\.4/ })).toBeVisible();
+});

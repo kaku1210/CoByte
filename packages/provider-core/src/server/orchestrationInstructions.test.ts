@@ -1,11 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CoordinatorRoleTemplateId,
+  DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   ProviderInstanceId,
   type ResolvedCoordinatorConfiguration,
 } from "@cobyte/contracts";
 
 import {
+  buildAiReviewPolicyInstructions,
   buildCoordinatorInstructions,
   COORDINATOR_INSTRUCTIONS_MAX_BYTES,
   COBYTE_DEVICE_TOOL_INSTRUCTIONS,
@@ -161,6 +163,10 @@ function makeCoordinatorConfig(
         fallbackReason: "Configured provider is disabled.",
       },
     },
+    conditionalRoutes: [],
+    effectiveInstructions: "Always verify tests before reporting back.",
+    effectiveReviewSettings: DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+    effectiveFallbackModelSelection: null,
     ...overrides,
   };
 }
@@ -193,6 +199,7 @@ describe("coordinator instructions", () => {
     const base = makeCoordinatorConfig();
     const rendered = buildCoordinatorInstructions({
       ...base,
+      effectiveInstructions: "",
       template: {
         ...base.template,
         preferDelegation: false,
@@ -208,6 +215,7 @@ describe("coordinator instructions", () => {
     const base = makeCoordinatorConfig();
     const generalConfig: ResolvedCoordinatorConfiguration = {
       ...base,
+      effectiveInstructions: "Keep output artifacts structured per episode.",
       template: {
         ...base.template,
         name: "General Batch Collaboration",
@@ -272,6 +280,7 @@ describe("coordinator instructions", () => {
     const longCjk = "协调器模板自定义指令：拆分任务并委派给合适层级。".repeat(200);
     const rendered = buildCoordinatorInstructions({
       ...base,
+      effectiveInstructions: longCjk,
       template: {
         ...base.template,
         instructions: longCjk,
@@ -373,6 +382,7 @@ describe("coordinator instructions", () => {
     const templateGuidance =
       "L0 runs on a no-cache pay-as-you-go channel. Keep ONLY pure discussion, planning, trade-offs, and tiny edits (<=3 tool calls with no tests/scripts) direct in L0. Any task requiring tests/regressions, packaging, shell scripts, large file reads, or >3 tool calls MUST be delegated to L2 or L1 via background_split or model_relay with concise briefs.";
     const base = makeCoordinatorConfig({
+      effectiveInstructions: templateGuidance,
       template: {
         ...makeCoordinatorConfig().template,
         instructions: templateGuidance,
@@ -401,6 +411,258 @@ describe("coordinator instructions", () => {
     assert.include(rendered, "- Advisory: this turn is already heavy in direct mode");
     assert.include(rendered, "Never invoke native provider subagent tools");
     assert.include(rendered, "<=2 quick local tool calls");
+    const systemSection = rendered.split("Template guidance:")[0]!;
+    assert.notInclude(systemSection, "model_relay");
+    assert.notInclude(systemSection, "split_and_relay");
+    assert.notInclude(systemSection, "handoff_stage");
+    assert.notInclude(systemSection, "return_to_main");
     assert.isAtMost(new TextEncoder().encode(rendered).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+  });
+
+  it("injects enabled conditional specialist routes, session instructions override, and review aesthetic guardrail", () => {
+    const providerC = ProviderInstanceId.make("provider-gamma");
+    const base = makeCoordinatorConfig({
+      conditionalRoutes: [
+        {
+          id: "r1",
+          enabled: true,
+          condition: "UI layout, CSS polish, or game art styling",
+          target: {
+            instanceId: providerC,
+            model: "gemini-3-pro",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        },
+        {
+          id: "r2",
+          enabled: false,
+          condition: "Disabled rule that must not render",
+          target: { instanceId: providerC, model: "ignored-model" },
+        },
+      ],
+      effectiveInstructions: "Session override guidance takes precedence.",
+    });
+
+    const rendered = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        templateId: base.template.id,
+        reviewSettings: {
+          planReview: "single_turn",
+          deliveryReview: "single_turn",
+        },
+      },
+    });
+
+    assert.include(rendered, "Conditional specialist routes");
+    assert.include(rendered, "UI layout, CSS polish, or game art styling");
+    assert.include(
+      rendered,
+      '{"providerInstanceId":"provider-gamma","model":"gemini-3-pro","options":[{"id":"reasoningEffort","value":"high"}]}',
+    );
+    assert.notInclude(rendered, "Disabled rule that must not render");
+    assert.include(rendered, "Session override guidance takes precedence.");
+    assert.include(rendered, "Respect creative, aesthetic, and gameplay style choices");
+    assert.notInclude(rendered, "model_relay");
+    assert.notInclude(rendered, "handoff_stage");
+    assert.isAtMost(new TextEncoder().encode(rendered).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+  });
+
+  it("suppresses buildAiReviewPolicyInstructions when strategy is off unless a one-time override is pending", () => {
+    const templateId = CoordinatorRoleTemplateId.make("default");
+    assert.isUndefined(
+      buildAiReviewPolicyInstructions({
+        enabled: false,
+        strategy: "off",
+        templateId,
+        reviewSettings: {
+          planReview: "single_turn",
+          deliveryReview: "single_turn",
+        },
+      }),
+    );
+
+    const withOneTime = buildAiReviewPolicyInstructions(
+      {
+        enabled: false,
+        strategy: "off",
+        templateId,
+        reviewSettings: {
+          planReview: "off",
+          deliveryReview: "off",
+          oneTimeOverride: {
+            stage: "delivery",
+            method: "single_turn",
+            requestedAt: "2026-12-07T10:00:00.000Z" as never,
+          },
+        },
+      },
+      { hasActiveConditionalRoutes: true },
+    );
+    assert.isDefined(withOneTime);
+    assert.include(withOneTime!, "Pending one-time override: stage=`delivery`");
+    assert.include(withOneTime!, "Respect creative, aesthetic, and gameplay style choices");
+  });
+
+  it("renders template-inherited review policy when session reviewSettings is omitted", () => {
+    const base = makeCoordinatorConfig({
+      template: {
+        ...makeCoordinatorConfig().template,
+        reviewSettings: {
+          planReview: "off",
+          deliveryReview: "deep",
+        },
+      },
+      effectiveReviewSettings: {
+        planReview: "off",
+        deliveryReview: "deep",
+      },
+    });
+    const rendered = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        templateId: base.template.id,
+      },
+    });
+    assert.include(rendered, "At design sign-off=`off`, Before feature delivery=`deep`");
+
+    const policyFromEffective = buildAiReviewPolicyInstructions(
+      {
+        enabled: false,
+        strategy: "off",
+        templateId: base.template.id,
+      },
+      {
+        effectiveReviewSettings: {
+          planReview: "off",
+          deliveryReview: "deep",
+          oneTimeOverride: {
+            stage: "delivery",
+            method: "deep",
+            requestedAt: "2026-12-07T10:00:00.000Z" as never,
+          },
+        },
+      },
+    );
+    assert.isDefined(policyFromEffective);
+    assert.include(
+      policyFromEffective!,
+      "- At design sign-off: `off`; Before feature delivery: `deep`.",
+    );
+  });
+
+  it("never slices any of 5 max-length CJK specialist route target JSON blocks under heavy template instructions", () => {
+    const longCjkCondition =
+      "前端界面视觉排版、动画细节、游戏美术风格与复杂组件样式微调需求场景描述"
+        .repeat(8)
+        .slice(0, 240);
+    const routes = Array.from({ length: 5 }, (_, idx) => {
+      const target = {
+        instanceId: ProviderInstanceId.make(`provider-specialist-cluster-region-${idx + 1}`),
+        model: `gemini-4-specialist-ultra-preview-2026-route-${idx + 1}`,
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "priority" },
+          { id: "thinkingBudget", value: "32768" },
+        ],
+      };
+      return {
+        id: `route-${idx + 1}`,
+        enabled: true,
+        condition: `${idx + 1}号规则：${longCjkCondition}`.slice(0, 240),
+        target,
+      };
+    });
+    const longTemplateInstructions = "严格遵守模块化边界、回归测试与最小变更原则。"
+      .repeat(100)
+      .slice(0, 2000);
+    const base = makeCoordinatorConfig({
+      conditionalRoutes: routes,
+      effectiveInstructions: longTemplateInstructions,
+      template: {
+        ...makeCoordinatorConfig().template,
+        instructions: longTemplateInstructions,
+      },
+    });
+
+    const rendered = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        activeRoute: "direct",
+        templateId: base.template.id,
+        reviewSettings: {
+          planReview: "single_turn",
+          deliveryReview: "deep",
+        },
+      },
+      mainModelBillingMode: "pay_as_you_go",
+      mainModelTierClass: "premium",
+      autoRoutingAdvisory:
+        "- Advisory: heavy turn detected in direct mode; prefer `background_split` via `delegate_task`.",
+    });
+
+    const totalBytes = new TextEncoder().encode(rendered).length;
+    assert.isAtMost(totalBytes, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+    const wrapped = wrapInlineCoordinatorInstructions(rendered);
+    assert.isAtMost(new TextEncoder().encode(wrapped).length, 6_400);
+
+    const extractedTargets = Array.from(rendered.matchAll(/-> target: `([^`]+)`/g)).map(
+      (m) => m[1]!,
+    );
+    assert.equal(extractedTargets.length, 5);
+    for (const [idx, route] of routes.entries()) {
+      const expectedTargetJson = JSON.stringify({
+        providerInstanceId: route.target.instanceId,
+        model: route.target.model,
+        options: route.target.options,
+      });
+      assert.equal(extractedTargets[idx], expectedTargetJson);
+      const parsed = JSON.parse(extractedTargets[idx]!) as {
+        providerInstanceId: string;
+        model: string;
+        options: Array<{ id: string; value: string }>;
+      };
+      assert.equal(parsed.providerInstanceId, route.target.instanceId);
+      assert.equal(parsed.model, route.target.model);
+      assert.equal(parsed.options.length, 3);
+    }
+
+    // Under an oversized autoRoutingAdvisory that would squeeze routes, advisory is dropped before
+    // any conditional route target JSON is ever truncated.
+    const hugeAdvisory = `- Advisory: ${"请将重型多文件分析与实现委派给子代理。".repeat(30)}`;
+    const renderedTight = buildCoordinatorInstructions(base, {
+      tierView: "L0",
+      coordinatorMode: {
+        enabled: true,
+        strategy: "auto",
+        activeRoute: "direct",
+        templateId: base.template.id,
+        reviewSettings: {
+          planReview: "single_turn",
+          deliveryReview: "deep",
+        },
+      },
+      mainModelBillingMode: "pay_as_you_go",
+      mainModelTierClass: "premium",
+      autoRoutingAdvisory: hugeAdvisory,
+    });
+    assert.isAtMost(
+      new TextEncoder().encode(wrapInlineCoordinatorInstructions(renderedTight)).length,
+      6_400,
+    );
+    assert.notInclude(renderedTight, hugeAdvisory);
+    const tightTargets = Array.from(renderedTight.matchAll(/-> target: `([^`]+)`/g)).map(
+      (m) => m[1]!,
+    );
+    assert.equal(tightTargets.length, 5);
+    for (const raw of tightTargets) {
+      assert.doesNotThrow(() => JSON.parse(raw));
+    }
   });
 });

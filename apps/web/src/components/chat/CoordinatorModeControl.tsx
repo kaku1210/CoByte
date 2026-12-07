@@ -1,8 +1,12 @@
 import {
+  COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH,
+  COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-  GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
   type CoordinatorChildRuntimeMode,
+  type CoordinatorConditionalRoute,
   type CoordinatorReviewMode,
+  type CoordinatorReviewRecord,
+  type CoordinatorReviewStatus,
   type CoordinatorRoleTemplate,
   type CoordinatorRoleTemplateId,
   type CoordinatorStrategy,
@@ -15,11 +19,13 @@ import {
   type ResolvedCoordinatorConfiguration,
   type RuntimeMode,
   type ServerProvider,
+  type ServerSettingsPatch,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
-import type {
-  CoordinatorResolutionSettingsSlice,
-  CoordinatorSelectableProviderGroup,
+import {
+  extractCoordinatorTemplateConfigFromSession,
+  type CoordinatorResolutionSettingsSlice,
+  type CoordinatorSelectableProviderGroup,
 } from "@cobyte/shared/coordinator";
 import {
   COORDINATOR_SCENE_MODE_LABELS,
@@ -29,11 +35,13 @@ import {
   COORDINATOR_TIER_SOURCE_LABELS,
   coordinatorReviewModeLabel,
   coordinatorReviewStageLabel,
+  coordinatorReviewStatusLabel,
   coordinatorRouteLabel,
   coordinatorStrategyLabel,
   coordinatorSwitchDeliveryDescription,
   coordinatorSwitchReceiptLabel,
 } from "@cobyte/shared/coordinatorCopy";
+import { createModelSelection } from "@cobyte/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useLocale, useMessages } from "gt-react";
 import {
@@ -41,16 +49,28 @@ import {
   ArrowRightLeftIcon,
   CheckCircle2Icon,
   CheckIcon,
-  ChevronDownIcon,
   ClockIcon,
+  HelpCircleIcon,
   LayersIcon,
+  PlusIcon,
   RotateCcwIcon,
+  SaveIcon,
   Settings2Icon,
+  ShieldCheckIcon,
+  StarIcon,
+  Trash2Icon,
+  XCircleIcon,
+  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
+import {
+  canCreateCoordinatorRoleTemplate,
+  slugifyCoordinatorTemplateId,
+} from "../settings/coordinatorRoleTemplatesSettings.logic";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   Select,
@@ -67,14 +87,19 @@ import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "
 import { useComposerMenuProps } from "./composerEventScope";
 import {
   buildCoordinatorChildRuntimeModeChangeMode,
-  buildCoordinatorResidentModelUpdateMode,
+  buildCoordinatorConditionalRoutesMode,
+  buildCoordinatorFallbackModelMode,
+  buildCoordinatorResetSessionMode,
   buildCoordinatorReviewSettingsMode,
   buildCoordinatorStrategyChangeMode,
   buildCoordinatorTemplateSwitchMode,
   buildCoordinatorTierModelSelection,
   buildCoordinatorTierOverrideMode,
   buildCoordinatorToggleMode,
+  buildCoordinatorUnifiedReviewerModelMode,
   COORDINATOR_CHILD_RUNTIME_MODES,
+  COORDINATOR_OPTION_AUTO,
+  COORDINATOR_OPTION_NONE,
   COORDINATOR_REVIEW_MODES,
   COORDINATOR_STRATEGIES,
   COORDINATOR_TIER_OPTION_FOLLOW,
@@ -141,6 +166,186 @@ function switchReceiptBadgeClassName(status: CoordinatorSwitchReceiptStatus): st
   }
 }
 
+function reviewStatusToneClassName(status: CoordinatorReviewStatus): string {
+  switch (status) {
+    case "passed":
+      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400";
+    case "changes_requested":
+      return "border-warning/40 bg-warning/15 text-warning-foreground";
+    case "needs_evidence":
+      return "border-info/40 bg-info/10 text-info";
+    case "blocked":
+    case "failed":
+      return "border-destructive/35 bg-destructive/10 text-destructive";
+    case "pending":
+      return "border-primary/35 bg-primary/10 text-primary";
+    case "cancelled":
+    case "stale":
+      return "border-border bg-muted/70 text-muted-foreground";
+  }
+}
+
+function ReviewStatusIcon({ status }: { readonly status: CoordinatorReviewStatus }) {
+  switch (status) {
+    case "passed":
+      return <CheckCircle2Icon className="size-3 shrink-0" aria-hidden />;
+    case "needs_evidence":
+      return <HelpCircleIcon className="size-3 shrink-0" aria-hidden />;
+    case "blocked":
+    case "failed":
+      return <XCircleIcon className="size-3 shrink-0" aria-hidden />;
+    case "pending":
+      return <ClockIcon className="size-3 shrink-0" aria-hidden />;
+    case "changes_requested":
+    case "cancelled":
+    case "stale":
+      return <AlertTriangleIcon className="size-3 shrink-0" aria-hidden />;
+  }
+}
+
+/**
+ * Renders a host-verified or recorded AI Review receipt inside the Collaboration panel,
+ * keeping model IDs, fingerprints, paths, findings, and failover notices verbatim.
+ */
+export function AiReviewReceiptCard({ record }: { readonly record: CoordinatorReviewRecord }) {
+  const gt = useGT();
+  const m = useMessages();
+  const stage = record.kind === "delivery" ? "delivery" : "design";
+  const stageLabel = coordinatorReviewStageLabel(stage, m);
+  const methodLabel = coordinatorReviewModeLabel(record.mode, m);
+  const statusLabel = coordinatorReviewStatusLabel(record.status, m);
+  const bindingLabel = record.resolvedBinding
+    ? `${record.resolvedBinding.instanceId}/${record.resolvedBinding.model}`
+    : record.providerInstanceId && record.model
+      ? `${record.providerInstanceId}/${record.model}`
+      : null;
+
+  return (
+    <div
+      data-testid="ai-review-receipt-card"
+      data-review-status={record.status}
+      data-review-stale={record.stale === true ? "true" : "false"}
+      className="space-y-1.5 rounded-lg border border-border/80 bg-muted/25 p-2 text-2xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+          <span className="truncate">{stageLabel}</span>
+          <span className="text-muted-foreground">·</span>
+          <span className="truncate text-muted-foreground">{methodLabel}</span>
+        </div>
+        <span
+          data-testid="ai-review-receipt-status"
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-3xs font-medium",
+            reviewStatusToneClassName(record.status),
+          )}
+        >
+          <ReviewStatusIcon status={record.status} />
+          <span>{statusLabel}</span>
+        </span>
+      </div>
+
+      {record.fallbackUsed === true && record.fallbackReason ? (
+        <div
+          data-testid="ai-review-receipt-fallback"
+          className="flex items-start gap-1 rounded border border-warning/40 bg-warning/10 px-1.5 py-1 text-3xs text-warning-foreground"
+        >
+          <AlertTriangleIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+          <span className="break-words">{record.fallbackReason}</span>
+        </div>
+      ) : null}
+
+      {record.stale === true ? (
+        <div
+          data-testid="ai-review-receipt-stale"
+          className="rounded border border-warning/40 bg-warning/10 px-1.5 py-1 text-3xs text-warning-foreground"
+        >
+          {record.staleReason ?? gt("Artifact changed since this review was dispatched.")}
+        </div>
+      ) : null}
+
+      {record.verdictSummary ? (
+        <p data-testid="ai-review-receipt-summary" className="leading-relaxed text-foreground">
+          {record.verdictSummary}
+        </p>
+      ) : null}
+
+      <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-3xs">
+        <dt className="text-muted-foreground">{gt("Version")}</dt>
+        <dd data-testid="ai-review-receipt-version" className="truncate font-mono text-foreground">
+          {record.artifactVersion}
+        </dd>
+        {bindingLabel ? (
+          <>
+            <dt className="text-muted-foreground">{gt("Reviewer")}</dt>
+            <dd className="truncate font-mono text-foreground">{bindingLabel}</dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">{gt("Observed model")}</dt>
+        <dd
+          data-testid="ai-review-receipt-observed-model"
+          className="truncate font-mono text-foreground"
+        >
+          {record.observedModel ?? gt("Unknown")}
+        </dd>
+        {record.reusedFromReviewId ? (
+          <>
+            <dt className="text-muted-foreground">{gt("Reused receipt")}</dt>
+            <dd className="truncate font-mono text-foreground">{record.reusedFromReviewId}</dd>
+          </>
+        ) : null}
+        {record.nextOwner ? (
+          <>
+            <dt className="text-muted-foreground">{gt("Next owner")}</dt>
+            <dd className="truncate text-foreground">{record.nextOwner}</dd>
+          </>
+        ) : null}
+      </dl>
+
+      {record.blockingFindings && record.blockingFindings.length > 0 ? (
+        <div
+          data-testid="ai-review-receipt-findings"
+          className="space-y-0.5 border-t border-border/60 pt-1"
+        >
+          <div className="text-3xs font-medium text-warning-foreground">{gt("Findings")}</div>
+          <ul className="list-disc space-y-0.5 ps-3.5 text-3xs text-foreground">
+            {[...new Set(record.blockingFindings)].slice(0, 4).map((finding) => (
+              <li key={finding} className="break-words">
+                {finding}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {record.missingEvidence && record.missingEvidence.length > 0 ? (
+        <div
+          data-testid="ai-review-receipt-missing-evidence"
+          className="space-y-0.5 border-t border-border/60 pt-1"
+        >
+          <div className="text-3xs font-medium text-info">{gt("Missing evidence")}</div>
+          <ul className="list-disc space-y-0.5 ps-3.5 text-3xs text-foreground">
+            {[...new Set(record.missingEvidence)].slice(0, 4).map((item) => (
+              <li key={item} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {record.blockedReason ? (
+        <div
+          data-testid="ai-review-receipt-blocked-reason"
+          className="rounded border border-destructive/35 bg-destructive/10 px-1.5 py-1 text-3xs text-destructive"
+        >
+          {record.blockedReason}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function useTemplateDisplayName() {
   const gt = useGT();
   return (template: Pick<CoordinatorRoleTemplate, "id" | "name" | "builtIn">): string => {
@@ -148,13 +353,178 @@ function useTemplateDisplayName() {
       return template.name;
     }
     if (template.id === DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID) {
-      return gt("Code Coordinator");
-    }
-    if (template.id === GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID) {
-      return gt("General Batch Coordinator");
+      return gt("Default Coordinator");
     }
     return template.name;
   };
+}
+
+function ModelAndEffortCompactSelect({
+  selection,
+  providers,
+  selectableProviderGroups,
+  emptyOptionValue,
+  emptyOptionLabel,
+  emptyOptionTestId,
+  selectAriaLabel,
+  effortAriaLabel,
+  selectTestId,
+  effortTestId,
+  optionTestIdPrefix,
+  effortOptionTestIdPrefix,
+  disabled = false,
+  onSelectModel,
+  onSelectEmpty,
+  onSelectEffort,
+}: {
+  readonly selection: ModelSelection | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly selectableProviderGroups: ReadonlyArray<CoordinatorSelectableProviderGroup>;
+  readonly emptyOptionValue?: string | undefined;
+  readonly emptyOptionLabel?: string | undefined;
+  readonly emptyOptionTestId?: string | undefined;
+  readonly selectAriaLabel: string;
+  readonly effortAriaLabel: string;
+  readonly selectTestId: string;
+  readonly effortTestId: string;
+  readonly optionTestIdPrefix: string;
+  readonly effortOptionTestIdPrefix: string;
+  readonly disabled?: boolean;
+  readonly onSelectModel: (next: ModelSelection) => void;
+  readonly onSelectEmpty?: (() => void) | undefined;
+  readonly onSelectEffort: (next: ModelSelection) => void;
+}) {
+  const gt = useGT();
+  const effortControl = resolveCoordinatorModelEffortControl(selection, providers);
+  const selectValue =
+    selection !== null
+      ? encodeCoordinatorTierModelOption(selection.instanceId, selection.model)
+      : (emptyOptionValue ?? "");
+  const shortModelLabel =
+    selection !== null
+      ? formatCoordinatorModelShortName(selection, providers)
+      : (emptyOptionLabel ?? gt("None"));
+  const fullModelLabel =
+    selection !== null
+      ? formatCoordinatorModelSelectionLabel(selection, providers)
+      : (emptyOptionLabel ?? gt("None"));
+
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1">
+      <div className="min-w-0 flex-1">
+        <Select
+          value={selectValue}
+          disabled={disabled}
+          onValueChange={(nextValue) => {
+            if (nextValue === null) return;
+            if (emptyOptionValue !== undefined && nextValue === emptyOptionValue) {
+              onSelectEmpty?.();
+              return;
+            }
+            const decoded = decodeCoordinatorTierOption(nextValue);
+            if (decoded?.kind !== "model") return;
+            onSelectModel(
+              buildCoordinatorTierModelSelection({
+                instanceId: decoded.selection.instanceId,
+                model: decoded.selection.model,
+                previousSelection: selection,
+                providers,
+              }),
+            );
+          }}
+        >
+          <Tooltip>
+            <SelectTrigger
+              size="xs"
+              disabled={disabled}
+              aria-label={selectAriaLabel}
+              data-testid={selectTestId}
+              className="min-w-0 w-full"
+            >
+              <TooltipTrigger
+                render={
+                  <span className="min-w-0 flex-1 truncate text-left font-mono font-medium">
+                    {shortModelLabel}
+                  </span>
+                }
+              />
+            </SelectTrigger>
+            <TooltipPopup side="top">{fullModelLabel}</TooltipPopup>
+          </Tooltip>
+          <SelectPopup
+            align="end"
+            alignItemWithTrigger={false}
+            matchTriggerWidth={false}
+            className="min-w-48 max-w-64"
+          >
+            {emptyOptionValue !== undefined && emptyOptionLabel !== undefined ? (
+              <SelectGroup>
+                <SelectItem value={emptyOptionValue} data-testid={emptyOptionTestId}>
+                  <span className="truncate">{emptyOptionLabel}</span>
+                </SelectItem>
+              </SelectGroup>
+            ) : null}
+            {selectableProviderGroups.map((group) => (
+              <SelectGroup key={group.provider.instanceId}>
+                <SelectGroupLabel>{group.provider.displayName}</SelectGroupLabel>
+                {group.models.map((model) => (
+                  <SelectItem
+                    key={`${group.provider.instanceId}:${model.slug}`}
+                    value={encodeCoordinatorTierModelOption(group.provider.instanceId, model.slug)}
+                    data-testid={`${optionTestIdPrefix}-${group.provider.instanceId}-${model.slug}`}
+                  >
+                    <span className="truncate">{model.name}</span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            ))}
+          </SelectPopup>
+        </Select>
+      </div>
+
+      {effortControl !== null && selection !== null ? (
+        <Select
+          value={effortControl.currentValue}
+          disabled={disabled}
+          onValueChange={(nextEffort) => {
+            if (nextEffort === null || nextEffort === effortControl.currentValue) return;
+            onSelectEffort(updateModelSelectionEffort(selection, providers, nextEffort));
+          }}
+        >
+          <SelectTrigger
+            size="xs"
+            disabled={disabled}
+            aria-label={effortAriaLabel}
+            data-testid={effortTestId}
+            className="w-auto min-w-0 max-w-24 shrink-0"
+          >
+            <SelectValue>
+              {(value: string | null) =>
+                effortControl.choices.find((choice) => choice.id === value)?.label ??
+                effortControl.currentLabel
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup
+            align="end"
+            alignItemWithTrigger={false}
+            matchTriggerWidth={false}
+            className="min-w-28 max-w-48"
+          >
+            {effortControl.choices.map((choice) => (
+              <SelectItem
+                key={choice.id}
+                value={choice.id}
+                data-testid={`${effortOptionTestIdPrefix}-${choice.id}`}
+              >
+                <span className="truncate">{choice.label}</span>
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      ) : null}
+    </div>
+  );
 }
 
 export function CoordinatorTierPreviewList({
@@ -241,9 +611,11 @@ export function CoordinatorTierPreviewList({
                             ? tierModelOverrides[editableTier]
                             : undefined;
                         const selectValue = resolveCoordinatorTierSelectValue({
+                          tier: editableTier,
                           templateTierModel,
                           overrideValue,
                           resolved: item,
+                          effectiveSelection,
                         });
                         const providerGroups = selectableProviderGroups ?? [];
                         const templateShortName =
@@ -270,7 +642,7 @@ export function CoordinatorTierPreviewList({
                                     buildCoordinatorTierModelSelection({
                                       instanceId: decoded.selection.instanceId,
                                       model: decoded.selection.model,
-                                      previousSelection: item.modelSelection,
+                                      previousSelection: effectiveSelection,
                                       providers,
                                     }),
                                   );
@@ -313,9 +685,9 @@ export function CoordinatorTierPreviewList({
                                 matchTriggerWidth={false}
                                 className="min-w-48 max-w-64"
                               >
-                                <SelectGroup>
-                                  {templateTierModel !== null ? (
-                                    <>
+                                {editableTier === "L0" ? (
+                                  templateTierModel !== null ? (
+                                    <SelectGroup>
                                       <SelectItem
                                         value={COORDINATOR_TIER_OPTION_TEMPLATE}
                                         data-testid={`${testIdPrefix}-option-${editableTier}-template`}
@@ -326,26 +698,39 @@ export function CoordinatorTierPreviewList({
                                           })}
                                         </span>
                                       </SelectItem>
+                                    </SelectGroup>
+                                  ) : null
+                                ) : (
+                                  <SelectGroup>
+                                    {templateTierModel !== null ? (
+                                      <>
+                                        <SelectItem
+                                          value={COORDINATOR_TIER_OPTION_TEMPLATE}
+                                          data-testid={`${testIdPrefix}-option-${editableTier}-template`}
+                                        >
+                                          <span className="truncate">
+                                            {gt("Use template ({model})", {
+                                              model: templateShortName,
+                                            })}
+                                          </span>
+                                        </SelectItem>
+                                        <SelectItem
+                                          value={COORDINATOR_TIER_OPTION_FOLLOW}
+                                          data-testid={`${testIdPrefix}-option-${editableTier}-follow`}
+                                        >
+                                          <span className="truncate">{gt("Follow L0")}</span>
+                                        </SelectItem>
+                                      </>
+                                    ) : (
                                       <SelectItem
-                                        value={COORDINATOR_TIER_OPTION_FOLLOW}
+                                        value={COORDINATOR_TIER_OPTION_TEMPLATE}
                                         data-testid={`${testIdPrefix}-option-${editableTier}-follow`}
                                       >
-                                        <span className="truncate">
-                                          {gt("Follow current thread")}
-                                        </span>
+                                        <span className="truncate">{gt("Follow L0")}</span>
                                       </SelectItem>
-                                    </>
-                                  ) : (
-                                    <SelectItem
-                                      value={COORDINATOR_TIER_OPTION_TEMPLATE}
-                                      data-testid={`${testIdPrefix}-option-${editableTier}-follow`}
-                                    >
-                                      <span className="truncate">
-                                        {gt("Follow current thread")}
-                                      </span>
-                                    </SelectItem>
-                                  )}
-                                </SelectGroup>
+                                    )}
+                                  </SelectGroup>
+                                )}
                                 {providerGroups.map((group) => (
                                   <SelectGroup key={group.provider.instanceId}>
                                     <SelectGroupLabel>
@@ -548,6 +933,13 @@ export function CoordinatorTierPreviewList({
   );
 }
 
+interface PendingConditionalRouteRow {
+  readonly id: string;
+  readonly enabled: boolean;
+  readonly condition: string;
+  readonly target: ModelSelection;
+}
+
 export function CoordinatorModeControl({
   coordinatorMode,
   settings,
@@ -563,6 +955,7 @@ export function CoordinatorModeControl({
   disabled = false,
   onChange,
   onChangeRootModelSelection,
+  onUpdateSettings,
 }: {
   readonly coordinatorMode: ThreadCoordinatorMode | null | undefined;
   readonly settings: CoordinatorResolutionSettingsSlice;
@@ -578,6 +971,7 @@ export function CoordinatorModeControl({
   readonly disabled?: boolean;
   readonly onChange: (next: ThreadCoordinatorMode) => void;
   readonly onChangeRootModelSelection?: ((next: ModelSelection) => void) | undefined;
+  readonly onUpdateSettings?: ((patch: ServerSettingsPatch) => void | Promise<unknown>) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -586,7 +980,12 @@ export function CoordinatorModeControl({
   const navigate = useNavigate();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [open, setOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState<boolean | null>(null);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [saveAsName, setSaveAsName] = useState("");
+  const [saveAsSetDefault, setSaveAsSetDefault] = useState(false);
+  const [pendingEmptyRoutes, setPendingEmptyRoutes] = useState<
+    ReadonlyArray<PendingConditionalRouteRow>
+  >([]);
 
   const state = resolveCoordinatorControlState({
     coordinatorMode,
@@ -599,6 +998,28 @@ export function CoordinatorModeControl({
   });
 
   const isL1 = state.callerTier === "L1";
+  const existingTemplateIds = new Set<string>(state.templates.map((template) => template.id));
+  const canCreateTemplate =
+    onUpdateSettings !== undefined && canCreateCoordinatorRoleTemplate(settings);
+
+  const firstSelectableModelSelection = ((): ModelSelection | null => {
+    const firstGroup = state.selectableProviderGroups[0];
+    const firstModel = firstGroup?.models[0];
+    if (!firstGroup || !firstModel) return null;
+    return createModelSelection(firstGroup.provider.instanceId, firstModel.slug);
+  })();
+
+  const displayedConditionalRoutes: ReadonlyArray<PendingConditionalRouteRow> = [
+    ...state.conditionalRoutes.map((route) => ({
+      id: route.id,
+      enabled: route.enabled,
+      condition: route.condition,
+      target: route.target,
+    })),
+    ...pendingEmptyRoutes.filter(
+      (draft) => !state.conditionalRoutes.some((persisted) => persisted.id === draft.id),
+    ),
+  ];
 
   const handleToggleEnabled = (enabled: boolean) => {
     if (disabled) return;
@@ -642,6 +1063,8 @@ export function CoordinatorModeControl({
           templateId: typedTemplateId,
           reviewSettings: state.reviewSettings,
         });
+    setPendingEmptyRoutes([]);
+    setSaveAsOpen(false);
     onChange(
       buildCoordinatorTemplateSwitchMode({
         enabled: state.enabled,
@@ -676,6 +1099,34 @@ export function CoordinatorModeControl({
     nextValue: ModelSelection | null | undefined,
   ) => {
     if (disabled) return;
+    if (tier === "L0") {
+      const targetRootSelection =
+        nextValue === undefined
+          ? resolveCoordinatorTemplateL0SyncTarget({
+              settings,
+              providers,
+              projectId,
+              templateId: state.resolved.template.id,
+              reviewSettings: state.reviewSettings,
+            })
+          : nextValue;
+      onChange(
+        buildCoordinatorTierOverrideMode({
+          enabled: state.enabled,
+          templateId: state.resolved.template.id,
+          currentOverrides: state.tierModelOverrides,
+          tier: "L0",
+          templateTierModel: state.resolved.template.tierModels.L0,
+          nextValue,
+          currentMode: coordinatorMode,
+          clientLocale: locale,
+        }),
+      );
+      if (targetRootSelection !== null) {
+        onChangeRootModelSelection?.(targetRootSelection);
+      }
+      return;
+    }
     onChange(
       buildCoordinatorTierOverrideMode({
         enabled: state.enabled,
@@ -699,18 +1150,19 @@ export function CoordinatorModeControl({
       });
       if (!currentL0) return;
       const nextRootSelection = updateModelSelectionEffort(currentL0, providers, nextEffort);
+      onChange(
+        buildCoordinatorTierOverrideMode({
+          enabled: state.enabled,
+          templateId: state.resolved.template.id,
+          currentOverrides: state.tierModelOverrides,
+          tier: "L0",
+          templateTierModel: state.resolved.template.tierModels.L0,
+          nextValue: nextRootSelection,
+          currentMode: coordinatorMode,
+          clientLocale: locale,
+        }),
+      );
       onChangeRootModelSelection?.(nextRootSelection);
-      if (state.stageModelSelection === null) {
-        onChange(
-          buildCoordinatorResidentModelUpdateMode({
-            enabled: state.enabled,
-            templateId: state.resolved.template.id,
-            residentMainModelSelection: nextRootSelection,
-            currentMode: coordinatorMode,
-            clientLocale: locale,
-          }),
-        );
-      }
       return;
     }
     const currentTierSelection = state.resolved.tiers[tier].modelSelection;
@@ -723,12 +1175,134 @@ export function CoordinatorModeControl({
     handleTierModelOverrideChange(tier, nextTierSelection);
   };
 
-  const handleResetOverrides = () => {
+  const handleResetSessionOverrides = () => {
     if (disabled) return;
+    const syncedL0Selection = isL1
+      ? null
+      : resolveCoordinatorTemplateL0SyncTarget({
+          settings,
+          providers,
+          projectId,
+          templateId: state.resolved.template.id,
+          reviewSettings: state.reviewSettings,
+        });
+    setPendingEmptyRoutes([]);
+    onChange(
+      buildCoordinatorResetSessionMode({
+        enabled: state.enabled,
+        templateId: state.resolved.template.id,
+        currentMode: coordinatorMode,
+        syncedResidentMainModelSelection: syncedL0Selection,
+        clientLocale: locale,
+      }),
+    );
+    if (syncedL0Selection !== null) {
+      onChangeRootModelSelection?.(syncedL0Selection);
+    }
+  };
+
+  const handleSaveToCurrentTemplate = async () => {
+    if (disabled || !onUpdateSettings) return;
+    if (state.resolved.template.builtIn) {
+      setSaveAsName("");
+      setSaveAsSetDefault(false);
+      setSaveAsOpen(true);
+      return;
+    }
+    const extracted = extractCoordinatorTemplateConfigFromSession({
+      coordinatorMode,
+      baseTemplate: state.resolved.template,
+      settings,
+    });
+    try {
+      await onUpdateSettings({
+        coordinatorRoleTemplates: {
+          [state.resolved.template.id]: extracted,
+        },
+      });
+    } catch {
+      return;
+    }
+    setPendingEmptyRoutes([]);
+    onChange(
+      buildCoordinatorResetSessionMode({
+        enabled: state.enabled,
+        templateId: state.resolved.template.id,
+        currentMode: coordinatorMode,
+        clientLocale: locale,
+      }),
+    );
+  };
+
+  const handleConfirmSaveAsNewTemplate = async () => {
+    if (disabled || !onUpdateSettings) return;
+    const trimmedName = saveAsName.trim();
+    if (trimmedName.length === 0) return;
+    const newId = slugifyCoordinatorTemplateId(
+      trimmedName,
+      existingTemplateIds,
+    ) as CoordinatorRoleTemplateId;
+    const extracted = extractCoordinatorTemplateConfigFromSession({
+      coordinatorMode,
+      baseTemplate: state.resolved.template,
+      settings,
+      name: trimmedName,
+    });
+    try {
+      await onUpdateSettings({
+        coordinatorRoleTemplates: {
+          [newId]: extracted,
+        },
+        ...(saveAsSetDefault ? { defaultCoordinatorRoleTemplateId: newId } : {}),
+      });
+    } catch {
+      return;
+    }
+    setSaveAsOpen(false);
+    setSaveAsName("");
+    setSaveAsSetDefault(false);
+    setPendingEmptyRoutes([]);
     onChange(
       buildCoordinatorTemplateSwitchMode({
         enabled: state.enabled,
-        templateId: state.resolved.template.id,
+        templateId: newId,
+        currentMode: coordinatorMode,
+        clientLocale: locale,
+      }),
+    );
+  };
+
+  const handleSetDefaultTemplate = () => {
+    if (disabled || !onUpdateSettings) return;
+    void Promise.resolve(
+      onUpdateSettings({
+        defaultCoordinatorRoleTemplateId: state.resolved.template.id,
+      }),
+    ).catch(() => undefined);
+  };
+
+  const handleDeleteCurrentTemplate = async () => {
+    if (disabled || !onUpdateSettings || state.resolved.template.builtIn) return;
+    const deletedId = state.resolved.template.id;
+    const isDefault = settings.defaultCoordinatorRoleTemplateId === deletedId;
+    try {
+      await onUpdateSettings({
+        coordinatorRoleTemplates: {
+          [deletedId]: null,
+        },
+        ...(isDefault
+          ? { defaultCoordinatorRoleTemplateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }
+          : {}),
+      });
+    } catch {
+      return;
+    }
+    setPendingEmptyRoutes([]);
+    setSaveAsOpen(false);
+    onChange(
+      buildCoordinatorTemplateSwitchMode({
+        enabled: state.enabled,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
         currentMode: coordinatorMode,
         clientLocale: locale,
       }),
@@ -748,13 +1322,113 @@ export function CoordinatorModeControl({
         reviewSettings: {
           ...state.reviewSettings,
           [field]: nextMode as CoordinatorReviewMode,
+          ...(field === "planReview"
+            ? { planReviewSource: "user_menu" as const }
+            : { deliveryReviewSource: "user_menu" as const }),
         },
         clientLocale: locale,
       }),
     );
   };
 
+  const handleUnifiedReviewerModelChange = (nextSelection: ModelSelection | null) => {
+    if (disabled) return;
+    onChange(
+      buildCoordinatorUnifiedReviewerModelMode({
+        enabled: state.enabled,
+        templateId: state.resolved.template.id,
+        currentMode: coordinatorMode,
+        reviewSettings: state.reviewSettings,
+        reviewModelSelection: nextSelection,
+        clientLocale: locale,
+      }),
+    );
+  };
+
+  const commitConditionalRoutes = (rows: ReadonlyArray<PendingConditionalRouteRow>) => {
+    const validRoutes: Array<CoordinatorConditionalRoute> = [];
+    const stillEmpty: Array<PendingConditionalRouteRow> = [];
+    for (const row of rows) {
+      const trimmed = row.condition.trim();
+      if (trimmed.length === 0) {
+        stillEmpty.push(row);
+      } else {
+        validRoutes.push({
+          id: row.id,
+          enabled: row.enabled,
+          condition: trimmed.slice(0, COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH),
+          target: row.target,
+        });
+      }
+    }
+    setPendingEmptyRoutes(stillEmpty);
+    onChange(
+      buildCoordinatorConditionalRoutesMode({
+        enabled: state.enabled,
+        templateId: state.resolved.template.id,
+        conditionalRoutes: validRoutes,
+        currentMode: coordinatorMode,
+        clientLocale: locale,
+      }),
+    );
+  };
+
+  const handleAddConditionalRoute = () => {
+    if (
+      disabled ||
+      displayedConditionalRoutes.length >= COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT ||
+      firstSelectableModelSelection === null
+    ) {
+      return;
+    }
+    const defaultTarget =
+      state.resolved.tiers.L1.modelSelection ??
+      state.resolved.tiers.L0.modelSelection ??
+      firstSelectableModelSelection;
+    setPendingEmptyRoutes((current) => [
+      ...current,
+      {
+        id: `route-${randomUUID().slice(0, 8)}`,
+        enabled: true,
+        condition: "",
+        target: defaultTarget,
+      },
+    ]);
+  };
+
+  const handleUpdateConditionalRoute = (
+    routeId: string,
+    patch: Partial<Pick<PendingConditionalRouteRow, "enabled" | "condition" | "target">>,
+  ) => {
+    if (disabled) return;
+    const nextRows = displayedConditionalRoutes.map((row) =>
+      row.id === routeId ? { ...row, ...patch } : row,
+    );
+    commitConditionalRoutes(nextRows);
+  };
+
+  const handleDeleteConditionalRoute = (routeId: string) => {
+    if (disabled) return;
+    const nextRows = displayedConditionalRoutes.filter((row) => row.id !== routeId);
+    commitConditionalRoutes(nextRows);
+  };
+
+  const handleFallbackModelChange = (nextSelection: ModelSelection | null) => {
+    if (disabled) return;
+    onChange(
+      buildCoordinatorFallbackModelMode({
+        enabled: state.enabled,
+        templateId: state.resolved.template.id,
+        fallbackModelSelection: nextSelection,
+        currentMode: coordinatorMode,
+        clientLocale: locale,
+      }),
+    );
+  };
+
   const activeTemplateName = formatTemplateName(state.resolved.template);
+  const isDefaultTemplate =
+    settings.defaultCoordinatorRoleTemplateId === state.resolved.template.id;
   const parentRuntimeModeLabel = runtimeMode ? m(runtimeModeConfig[runtimeMode].label) : null;
   const formatChildRuntimeModeLabel = (mode: CoordinatorChildRuntimeMode): string => {
     if (mode === "inherit") {
@@ -764,7 +1438,6 @@ export function CoordinatorModeControl({
     }
     return m(runtimeModeConfig[mode].label);
   };
-  const surfaceTemplateSelector = !isL1 && state.templates.length > 1;
   const strategyLabel = coordinatorStrategyLabel(state.isLegacy ? "legacy" : state.strategy, m);
   const activeRouteLabel = state.activeRoute ? coordinatorRouteLabel(state.activeRoute, m) : null;
   const showDistinctActiveRoute =
@@ -794,10 +1467,6 @@ export function CoordinatorModeControl({
       ? gt("Sub-Coordinator (L1)")
       : gt("Collaboration: Normal chat");
 
-  const sceneModeLabel = m(COORDINATOR_SCENE_MODE_LABELS[state.resolved.template.mode]);
-  const showL2FollowHint = state.resolved.tiers.L2.source === "root_thread";
-  const isAdvancedExpanded =
-    advancedOpen ?? (state.isLegacy || state.hasUnavailableTier || state.hasAnyFallback || isL1);
   const showStageRelayBadge =
     state.enabled &&
     !isL1 &&
@@ -859,11 +1528,11 @@ export function CoordinatorModeControl({
         align="start"
         side="top"
         sideOffset={8}
-        className="w-96 max-w-[calc(100vw-2rem)]"
+        className="w-[26rem] max-w-[calc(100vw-2rem)]"
         data-testid="coordinator-mode-popover"
         {...composerFloatingLayerProps}
       >
-        <div className="space-y-2.5">
+        <div className="max-h-[min(38rem,calc(100vh-7rem))] space-y-2.5 overflow-y-auto pe-0.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -1001,15 +1670,26 @@ export function CoordinatorModeControl({
 
           {state.enabled ? (
             <>
-              <div className="space-y-2 border-t border-border/70 pt-2">
-                {surfaceTemplateSelector ? (
-                  <div className="flex items-center justify-between gap-2">
+              {/* Template selector bar (always rendered when enabled) + inline template actions */}
+              <div className="space-y-1.5 border-t border-border/70 pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <label
                       htmlFor="coordinator-template-select"
                       className="shrink-0 text-xs font-medium text-muted-foreground"
                     >
                       {gt("Template")}
                     </label>
+                    {isDefaultTemplate ? (
+                      <span
+                        data-testid="coordinator-template-default-badge"
+                        className="rounded border border-info/30 bg-info/10 px-1 py-0.25 text-3xs font-medium text-info"
+                      >
+                        {gt("Default")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex min-w-0 items-center gap-1">
                     <Select
                       value={state.resolved.template.id}
                       onValueChange={handleTemplateChange}
@@ -1017,8 +1697,8 @@ export function CoordinatorModeControl({
                     >
                       <SelectTrigger
                         id="coordinator-template-select"
-                        size="sm"
-                        className="h-7 w-auto min-w-32 max-w-52"
+                        size="xs"
+                        className="w-auto min-w-28 max-w-44"
                         aria-label={gt("Coordinator role template")}
                         data-testid="coordinator-template-select"
                       >
@@ -1046,8 +1726,216 @@ export function CoordinatorModeControl({
                         ))}
                       </SelectPopup>
                     </Select>
+
+                    {!isL1 && onUpdateSettings !== undefined ? (
+                      <>
+                        {!isDefaultTemplate ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-micro"
+                                  variant="ghost-muted"
+                                  disabled={disabled}
+                                  aria-label={gt("Set as default template")}
+                                  data-testid="coordinator-template-set-default"
+                                  onClick={handleSetDefaultTemplate}
+                                >
+                                  <StarIcon aria-hidden />
+                                </Button>
+                              }
+                            />
+                            <TooltipPopup side="top">{gt("Set as default template")}</TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                        {canCreateTemplate ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-micro"
+                                  variant="ghost-muted"
+                                  disabled={disabled}
+                                  aria-label={gt("Save as new template")}
+                                  data-testid="coordinator-template-new"
+                                  onClick={() => {
+                                    setSaveAsName("");
+                                    setSaveAsSetDefault(false);
+                                    setSaveAsOpen(true);
+                                  }}
+                                >
+                                  <PlusIcon aria-hidden />
+                                </Button>
+                              }
+                            />
+                            <TooltipPopup side="top">{gt("New template")}</TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                        {!state.resolved.template.builtIn ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-micro"
+                                  variant="ghost-destructive"
+                                  disabled={disabled}
+                                  aria-label={gt("Delete template")}
+                                  data-testid="coordinator-template-delete"
+                                  onClick={() => {
+                                    void handleDeleteCurrentTemplate();
+                                  }}
+                                >
+                                  <Trash2Icon aria-hidden />
+                                </Button>
+                              }
+                            />
+                            <TooltipPopup side="top">{gt("Delete template")}</TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                {state.hasSessionModifications ? (
+                  <div
+                    data-testid="coordinator-session-modifications-bar"
+                    className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-1"
+                  >
+                    <span
+                      data-testid="coordinator-session-only-badge"
+                      className="text-3xs font-medium text-primary"
+                    >
+                      {gt("Session only")}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {!isL1 && onUpdateSettings !== undefined ? (
+                        <>
+                          <Button
+                            type="button"
+                            size="micro"
+                            variant="outline"
+                            disabled={disabled}
+                            data-testid="coordinator-template-save"
+                            onClick={() => {
+                              void handleSaveToCurrentTemplate();
+                            }}
+                          >
+                            <SaveIcon aria-hidden />
+                            {gt("Save")}
+                          </Button>
+                          {!state.resolved.template.builtIn && canCreateTemplate ? (
+                            <Button
+                              type="button"
+                              size="micro"
+                              variant="ghost-muted"
+                              disabled={disabled}
+                              data-testid="coordinator-template-save-as"
+                              onClick={() => {
+                                setSaveAsName("");
+                                setSaveAsSetDefault(false);
+                                setSaveAsOpen(true);
+                              }}
+                            >
+                              {gt("Save as...")}
+                            </Button>
+                          ) : null}
+                        </>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="micro"
+                        variant="ghost-muted"
+                        disabled={disabled}
+                        data-testid="coordinator-reset-overrides"
+                        onClick={handleResetSessionOverrides}
+                      >
+                        <RotateCcwIcon aria-hidden />
+                        {gt("Reset")}
+                      </Button>
+                    </div>
                   </div>
                 ) : null}
+
+                {saveAsOpen && !isL1 && onUpdateSettings !== undefined ? (
+                  <div
+                    data-testid="coordinator-template-save-as-form"
+                    className="space-y-1.5 rounded-md border border-border bg-muted/35 p-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        size="compact"
+                        maxLength={80}
+                        value={saveAsName}
+                        placeholder={gt("New template name")}
+                        aria-label={gt("New template name")}
+                        data-testid="coordinator-template-save-as-input"
+                        className="min-w-0 flex-1"
+                        onChange={(event) => setSaveAsName(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void handleConfirmSaveAsNewTemplate();
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            setSaveAsOpen(false);
+                          }
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        size="micro"
+                        variant="default"
+                        disabled={disabled || saveAsName.trim().length === 0}
+                        data-testid="coordinator-template-save-as-confirm"
+                        onClick={() => {
+                          void handleConfirmSaveAsNewTemplate();
+                        }}
+                      >
+                        {gt("Save")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-micro"
+                        variant="ghost-muted"
+                        aria-label={gt("Cancel")}
+                        data-testid="coordinator-template-save-as-cancel"
+                        onClick={() => setSaveAsOpen(false)}
+                      >
+                        <XIcon aria-hidden />
+                      </Button>
+                    </div>
+                    <label className="flex items-center gap-1.5 text-3xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={saveAsSetDefault}
+                        onChange={(event) => setSaveAsSetDefault(event.target.checked)}
+                        data-testid="coordinator-template-save-as-default-checkbox"
+                      />
+                      <span>{gt("Set as default template")}</span>
+                    </label>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Tier models (L0 / L1 / L2) + Subtask permission */}
+              <div className="space-y-2 border-t border-border/70 pt-2">
+                <CoordinatorTierPreviewList
+                  resolved={state.resolved}
+                  providers={providers}
+                  tiers={state.visibleTiers}
+                  variant="compact-table"
+                  testIdPrefix="coordinator-preview"
+                  tierModelOverrides={state.tierModelOverrides}
+                  residentMainModelSelection={state.residentMainModelSelection}
+                  selectableProviderGroups={state.selectableProviderGroups}
+                  disabled={disabled}
+                  onTierModelOverrideChange={handleTierModelOverrideChange}
+                  onTierEffortChange={handleTierEffortChange}
+                />
 
                 <div className="flex items-center justify-between gap-2">
                   <label
@@ -1063,8 +1951,8 @@ export function CoordinatorModeControl({
                   >
                     <SelectTrigger
                       id="coordinator-child-runtime-mode-select"
-                      size="sm"
-                      className="h-7 w-auto min-w-32 max-w-52"
+                      size="xs"
+                      className="w-auto min-w-32 max-w-52"
                       aria-label={gt("Subtask permission")}
                       data-testid="coordinator-child-runtime-mode-select"
                     >
@@ -1095,201 +1983,286 @@ export function CoordinatorModeControl({
                 </div>
               </div>
 
+              {/* Conditional specialist routing rules (L0 only) */}
               {!isL1 ? (
-                <button
-                  type="button"
-                  data-testid="coordinator-advanced-toggle"
-                  aria-expanded={isAdvancedExpanded}
-                  onClick={() => setAdvancedOpen(!isAdvancedExpanded)}
-                  className="flex w-full items-center justify-between gap-2 border-t border-border/70 pt-2 text-2xs font-medium text-muted-foreground hover:text-foreground"
+                <div
+                  data-testid="coordinator-conditional-routes-section"
+                  className="space-y-1.5 border-t border-border/70 pt-2"
                 >
-                  <span>{gt("Advanced (Template & tier models)")}</span>
-                  <ChevronDownIcon
-                    className={cn(
-                      "size-3.5 shrink-0 transition-transform",
-                      isAdvancedExpanded && "rotate-180",
-                    )}
-                    aria-hidden
-                  />
-                </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-2xs font-medium text-muted-foreground">
+                      {gt("Conditional specialist routes")}
+                    </span>
+                    <Button
+                      type="button"
+                      size="micro"
+                      variant="ghost-muted"
+                      disabled={
+                        disabled ||
+                        displayedConditionalRoutes.length >=
+                          COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT ||
+                        firstSelectableModelSelection === null
+                      }
+                      data-testid="coordinator-add-conditional-route"
+                      onClick={handleAddConditionalRoute}
+                    >
+                      <PlusIcon aria-hidden />
+                      {gt("Add rule")}
+                    </Button>
+                  </div>
+
+                  {displayedConditionalRoutes.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {displayedConditionalRoutes.map((route, index) => (
+                        <div
+                          key={route.id}
+                          data-testid={`coordinator-conditional-route-${index}`}
+                          className="space-y-1 rounded-md border border-border/70 bg-muted/20 p-1.5"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <Switch
+                              checked={route.enabled}
+                              disabled={disabled}
+                              aria-label={gt("Enable conditional route {index}", {
+                                index: index + 1,
+                              })}
+                              data-testid={`coordinator-conditional-route-toggle-${index}`}
+                              onCheckedChange={(checked) =>
+                                handleUpdateConditionalRoute(route.id, {
+                                  enabled: Boolean(checked),
+                                })
+                              }
+                            />
+                            <Input
+                              size="compact"
+                              maxLength={COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH}
+                              value={route.condition}
+                              disabled={disabled}
+                              placeholder={gt(
+                                "e.g. UI aesthetics / 0-to-1 gameplay ideation / art style",
+                              )}
+                              aria-label={gt("Route condition {index}", { index: index + 1 })}
+                              data-testid={`coordinator-conditional-route-condition-${index}`}
+                              className="min-w-0 flex-1"
+                              onChange={(event) =>
+                                handleUpdateConditionalRoute(route.id, {
+                                  condition: event.target.value,
+                                })
+                              }
+                            />
+                            <Button
+                              type="button"
+                              size="icon-micro"
+                              variant="ghost-destructive"
+                              disabled={disabled}
+                              aria-label={gt("Remove conditional route")}
+                              data-testid={`coordinator-conditional-route-delete-${index}`}
+                              onClick={() => handleDeleteConditionalRoute(route.id)}
+                            >
+                              <Trash2Icon aria-hidden />
+                            </Button>
+                          </div>
+                          <ModelAndEffortCompactSelect
+                            selection={route.target}
+                            providers={providers}
+                            selectableProviderGroups={state.selectableProviderGroups}
+                            selectAriaLabel={gt("Specialist model for route {index}", {
+                              index: index + 1,
+                            })}
+                            effortAriaLabel={gt("Reasoning intensity for route {index}", {
+                              index: index + 1,
+                            })}
+                            selectTestId={`coordinator-conditional-route-model-${index}`}
+                            effortTestId={`coordinator-conditional-route-effort-${index}`}
+                            optionTestIdPrefix={`coordinator-conditional-route-option-${index}`}
+                            effortOptionTestIdPrefix={`coordinator-conditional-route-effort-option-${index}`}
+                            disabled={disabled}
+                            onSelectModel={(nextTarget) =>
+                              handleUpdateConditionalRoute(route.id, { target: nextTarget })
+                            }
+                            onSelectEffort={(nextTarget) =>
+                              handleUpdateConditionalRoute(route.id, { target: nextTarget })
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
 
-              {isAdvancedExpanded ? (
-                <>
-                  {!surfaceTemplateSelector ? (
-                    <div className="flex items-center justify-between gap-2">
+              {/* Merged AI Review section (L0 only) */}
+              {!isL1 ? (
+                <div
+                  data-testid="coordinator-review-section"
+                  className="space-y-2 border-t border-border/70 pt-2"
+                >
+                  <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                    <ShieldCheckIcon className="size-3 shrink-0" aria-hidden />
+                    <span>{gt("AI Review")}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
                       <label
-                        htmlFor="coordinator-template-select"
-                        className="shrink-0 text-xs font-medium text-muted-foreground"
+                        htmlFor="coordinator-plan-review-select"
+                        className="block text-3xs font-medium text-muted-foreground"
                       >
-                        {gt("Template")}
+                        {coordinatorReviewStageLabel("design", m)}
                       </label>
                       <Select
-                        value={state.resolved.template.id}
-                        onValueChange={handleTemplateChange}
+                        value={state.reviewSettings.planReview}
+                        onValueChange={(value) => handleReviewModeChange("planReview", value)}
                         disabled={disabled}
                       >
                         <SelectTrigger
-                          id="coordinator-template-select"
-                          size="sm"
-                          className="h-7 w-auto min-w-32 max-w-52"
-                          aria-label={gt("Coordinator role template")}
-                          data-testid="coordinator-template-select"
+                          id="coordinator-plan-review-select"
+                          size="xs"
+                          className="w-full"
+                          data-testid="coordinator-plan-review-select"
                         >
                           <SelectValue>
-                            {(value: string | null) => {
-                              const matched = state.templates.find((item) => item.id === value);
-                              return matched ? formatTemplateName(matched) : activeTemplateName;
-                            }}
+                            {(value: string | null) =>
+                              coordinatorReviewModeLabel(
+                                (value as CoordinatorReviewMode | null) ??
+                                  state.reviewSettings.planReview,
+                                m,
+                              )
+                            }
                           </SelectValue>
                         </SelectTrigger>
-                        <SelectPopup align="end" alignItemWithTrigger={false}>
-                          {state.templates.map((template) => (
+                        <SelectPopup align="start" alignItemWithTrigger={false}>
+                          {COORDINATOR_REVIEW_MODES.map((mode) => (
                             <SelectItem
-                              key={template.id}
-                              value={template.id}
-                              data-testid={`coordinator-template-option-${template.id}`}
+                              key={mode}
+                              value={mode}
+                              data-testid={`coordinator-plan-review-option-${mode}`}
                             >
-                              <span className="truncate">{formatTemplateName(template)}</span>
-                              {template.builtIn ? (
-                                <span className="ms-1.5 text-2xs text-muted-foreground">
-                                  ({gt("Built-in")})
-                                </span>
-                              ) : null}
+                              {coordinatorReviewModeLabel(mode, m)}
                             </SelectItem>
                           ))}
                         </SelectPopup>
                       </Select>
                     </div>
-                  ) : null}
-
-                  <div className={cn(!surfaceTemplateSelector && "border-t border-border/70 pt-2")}>
-                    {state.hasThreadOverrides ? (
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-3xs font-medium text-muted-foreground">
-                          {gt("Tier models")}
-                        </span>
-                        <Button
-                          type="button"
-                          size="micro"
-                          variant="ghost-muted"
-                          disabled={disabled}
-                          data-testid="coordinator-reset-overrides"
-                          onClick={handleResetOverrides}
-                        >
-                          <RotateCcwIcon className="size-3" aria-hidden />
-                          {gt("Reset to template")}
-                        </Button>
-                      </div>
-                    ) : null}
-                    <CoordinatorTierPreviewList
-                      resolved={state.resolved}
-                      providers={providers}
-                      tiers={state.visibleTiers}
-                      variant="compact-table"
-                      testIdPrefix="coordinator-preview"
-                      tierModelOverrides={state.tierModelOverrides}
-                      residentMainModelSelection={state.residentMainModelSelection}
-                      selectableProviderGroups={state.selectableProviderGroups}
-                      disabled={disabled}
-                      onTierModelOverrideChange={handleTierModelOverrideChange}
-                      onTierEffortChange={handleTierEffortChange}
-                    />
-                    {showL2FollowHint ? (
-                      <p
-                        data-testid="coordinator-l2-follow-hint"
-                        className="mt-1.5 text-3xs leading-relaxed text-muted-foreground"
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="coordinator-delivery-review-select"
+                        className="block text-3xs font-medium text-muted-foreground"
                       >
-                        {gt("L2 follows this thread's model. Pick another model above if needed.")}
-                      </p>
-                    ) : null}
+                        {coordinatorReviewStageLabel("delivery", m)}
+                      </label>
+                      <Select
+                        value={state.reviewSettings.deliveryReview}
+                        onValueChange={(value) => handleReviewModeChange("deliveryReview", value)}
+                        disabled={disabled}
+                      >
+                        <SelectTrigger
+                          id="coordinator-delivery-review-select"
+                          size="xs"
+                          className="w-full"
+                          data-testid="coordinator-delivery-review-select"
+                        >
+                          <SelectValue>
+                            {(value: string | null) =>
+                              coordinatorReviewModeLabel(
+                                (value as CoordinatorReviewMode | null) ??
+                                  state.reviewSettings.deliveryReview,
+                                m,
+                              )
+                            }
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          {COORDINATOR_REVIEW_MODES.map((mode) => (
+                            <SelectItem
+                              key={mode}
+                              value={mode}
+                              data-testid={`coordinator-delivery-review-option-${mode}`}
+                            >
+                              {coordinatorReviewModeLabel(mode, m)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
                   </div>
 
-                  {!isL1 ? (
-                    <div className="grid grid-cols-2 gap-2 border-t border-border/70 pt-2">
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="coordinator-plan-review-select"
-                          className="block text-3xs font-medium text-muted-foreground"
-                        >
-                          {coordinatorReviewStageLabel("design", m)}
-                        </label>
-                        <Select
-                          value={state.reviewSettings.planReview}
-                          onValueChange={(value) => handleReviewModeChange("planReview", value)}
-                          disabled={disabled}
-                        >
-                          <SelectTrigger
-                            id="coordinator-plan-review-select"
-                            size="xs"
-                            className="w-full"
-                            data-testid="coordinator-plan-review-select"
-                          >
-                            <SelectValue>
-                              {(value: string | null) =>
-                                coordinatorReviewModeLabel(
-                                  (value as CoordinatorReviewMode | null) ??
-                                    state.reviewSettings.planReview,
-                                  m,
-                                )
-                              }
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup align="start" alignItemWithTrigger={false}>
-                            {COORDINATOR_REVIEW_MODES.map((mode) => (
-                              <SelectItem key={mode} value={mode}>
-                                {coordinatorReviewModeLabel(mode, m)}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="coordinator-delivery-review-select"
-                          className="block text-3xs font-medium text-muted-foreground"
-                        >
-                          {coordinatorReviewStageLabel("delivery", m)}
-                        </label>
-                        <Select
-                          value={state.reviewSettings.deliveryReview}
-                          onValueChange={(value) => handleReviewModeChange("deliveryReview", value)}
-                          disabled={disabled}
-                        >
-                          <SelectTrigger
-                            id="coordinator-delivery-review-select"
-                            size="xs"
-                            className="w-full"
-                            data-testid="coordinator-delivery-review-select"
-                          >
-                            <SelectValue>
-                              {(value: string | null) =>
-                                coordinatorReviewModeLabel(
-                                  (value as CoordinatorReviewMode | null) ??
-                                    state.reviewSettings.deliveryReview,
-                                  m,
-                                )
-                              }
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup align="end" alignItemWithTrigger={false}>
-                            {COORDINATOR_REVIEW_MODES.map((mode) => (
-                              <SelectItem key={mode} value={mode}>
-                                {coordinatorReviewModeLabel(mode, m)}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
-                    </div>
+                  <div className="grid grid-cols-[minmax(4.25rem,auto)_minmax(0,1fr)] items-center gap-2">
+                    <span className="text-2xs font-medium text-muted-foreground">
+                      {gt("Reviewer model")}
+                    </span>
+                    <ModelAndEffortCompactSelect
+                      selection={state.unifiedReviewerModelSelection}
+                      providers={providers}
+                      selectableProviderGroups={state.reviewSelectableProviderGroups}
+                      emptyOptionValue={COORDINATOR_OPTION_AUTO}
+                      emptyOptionLabel={gt("Auto")}
+                      emptyOptionTestId="coordinator-reviewer-model-option-auto"
+                      selectAriaLabel={gt("Reviewer model")}
+                      effortAriaLabel={gt("Reasoning intensity for {role}", {
+                        role: gt("Reviewer model"),
+                      })}
+                      selectTestId="coordinator-reviewer-model-select"
+                      effortTestId="coordinator-reviewer-effort-select"
+                      optionTestIdPrefix="coordinator-reviewer-model-option"
+                      effortOptionTestIdPrefix="coordinator-reviewer-effort-option"
+                      disabled={disabled}
+                      onSelectModel={(nextSelection) =>
+                        handleUnifiedReviewerModelChange(nextSelection)
+                      }
+                      onSelectEmpty={() => handleUnifiedReviewerModelChange(null)}
+                      onSelectEffort={(nextSelection) =>
+                        handleUnifiedReviewerModelChange(nextSelection)
+                      }
+                    />
+                  </div>
+
+                  {state.latestReview !== null ? (
+                    <AiReviewReceiptCard record={state.latestReview} />
                   ) : null}
-                </>
+                </div>
               ) : null}
 
-              <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-2 text-2xs text-muted-foreground">
-                <span data-testid="coordinator-scene-badge" className="truncate">
-                  {gt("Scene: {scene}", { scene: sceneModeLabel })}
-                </span>
+              {/* Unified Quota / Outage Fallback Row (L0 only) */}
+              {!isL1 ? (
+                <div
+                  data-testid="coordinator-fallback-section"
+                  className="space-y-1 border-t border-border/70 pt-2"
+                >
+                  <div className="grid grid-cols-[minmax(4.25rem,auto)_minmax(0,1fr)] items-center gap-2">
+                    <span className="text-2xs font-medium text-muted-foreground">
+                      {gt("Quota / outage fallback")}
+                    </span>
+                    <ModelAndEffortCompactSelect
+                      selection={state.effectiveFallbackModelSelection}
+                      providers={providers}
+                      selectableProviderGroups={state.selectableProviderGroups}
+                      emptyOptionValue={COORDINATOR_OPTION_NONE}
+                      emptyOptionLabel={gt("None")}
+                      emptyOptionTestId="coordinator-fallback-model-option-none"
+                      selectAriaLabel={gt("Quota / outage fallback")}
+                      effortAriaLabel={gt("Reasoning intensity for {role}", {
+                        role: gt("Quota / outage fallback"),
+                      })}
+                      selectTestId="coordinator-fallback-model-select"
+                      effortTestId="coordinator-fallback-effort-select"
+                      optionTestIdPrefix="coordinator-fallback-model-option"
+                      effortOptionTestIdPrefix="coordinator-fallback-effort-option"
+                      disabled={disabled}
+                      onSelectModel={(nextSelection) => handleFallbackModelChange(nextSelection)}
+                      onSelectEmpty={() => handleFallbackModelChange(null)}
+                      onSelectEffort={(nextSelection) => handleFallbackModelChange(nextSelection)}
+                    />
+                  </div>
+                  <p className="text-3xs leading-relaxed text-muted-foreground">
+                    {gt(
+                      "Auto-switches subtasks and reviews on quota or outage; L0 pauses and asks you.",
+                    )}
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-end gap-2 border-t border-border/70 pt-2 text-2xs text-muted-foreground">
                 <Button
                   type="button"
                   size="micro"
@@ -1301,7 +2274,7 @@ export function CoordinatorModeControl({
                     void navigate({ to: "/settings/threads" });
                   }}
                 >
-                  <Settings2Icon className="size-3" aria-hidden />
+                  <Settings2Icon aria-hidden />
                   {gt("Manage templates")}
                 </Button>
               </div>
@@ -1317,7 +2290,7 @@ export function CoordinatorModeControl({
                       "By default, this subtask runs directly. Enable to delegate focused work to L2.",
                     )
                   : gt(
-                      "New threads default to Normal chat. Switch to Auto to let the main session choose direct work, model relay, or background split.",
+                      "New threads default to Normal chat. Switch to Auto to handle quick steps directly or delegate multi-file and specialist work via background split.",
                     )}
               </div>
 
@@ -1334,7 +2307,7 @@ export function CoordinatorModeControl({
                     void navigate({ to: "/settings/threads" });
                   }}
                 >
-                  <Settings2Icon className="size-3" aria-hidden />
+                  <Settings2Icon aria-hidden />
                   {gt("Manage templates")}
                 </Button>
               </div>

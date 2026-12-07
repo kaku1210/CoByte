@@ -9,19 +9,26 @@ import {
   ThreadId,
   type ServerProvider,
   type ServerSettings,
+  type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import { createModelSelection } from "@cobyte/shared/model";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildCoordinatorApplyFallbackToL0Mode,
   buildCoordinatorChildRuntimeModeChangeMode,
+  buildCoordinatorConditionalRoutesMode,
+  buildCoordinatorFallbackModelMode,
   buildCoordinatorResidentModelUpdateMode,
+  buildCoordinatorResetSessionMode,
   buildCoordinatorReviewSettingsMode,
   buildCoordinatorStrategyChangeMode,
   buildCoordinatorTemplateSwitchMode,
   buildCoordinatorTierModelSelection,
   buildCoordinatorTierOverrideMode,
   buildCoordinatorToggleMode,
+  buildCoordinatorUnifiedReviewerModelMode,
+  COORDINATOR_STRATEGIES,
   COORDINATOR_TIER_OPTION_FOLLOW,
   COORDINATOR_TIER_OPTION_TEMPLATE,
   coordinatorDelegationStrategyLabel,
@@ -35,6 +42,7 @@ import {
   encodeCoordinatorTierModelOption,
   formatCoordinatorModelSelectionLabel,
   formatCoordinatorModelShortName,
+  isCollaborationModelPickerFrozen,
   isCoordinatorChildRuntimeModeAllowed,
   isThreadCoordinatorControlVisible,
   resolveCoordinatorControlState,
@@ -247,9 +255,23 @@ describe("resolveCoordinatorControlState", () => {
       ProviderInstanceId.make("primary"),
       "vendor-balanced-standard",
     );
+    const settingsWithGeneralTemplate: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      coordinatorRoleTemplates: {
+        [GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID]: {
+          name: "General Batch",
+          description: "",
+          mode: "general",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "",
+          tierModels: { L0: null, L1: null, L2: null },
+        },
+      },
+    };
     const state = resolveCoordinatorControlState({
       coordinatorMode: null,
-      settings: DEFAULT_SERVER_SETTINGS,
+      settings: settingsWithGeneralTemplate,
       providers,
       projectId: null,
       rootModelSelection: bModel,
@@ -387,6 +409,7 @@ describe("resolveCoordinatorControlState", () => {
       source: "user_menu",
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: undefined,
+      clearSessionOverrides: true,
     });
 
     // Setting null on an unpinned template tier drops the redundant override key.
@@ -773,5 +796,115 @@ describe("resolveCoordinatorControlState", () => {
         templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       }),
     ).toBeNull();
+  });
+
+  it("exposes 3 selectable strategies, detects frozen model picker, and supports unified session draft builders", () => {
+    const primaryId = ProviderInstanceId.make("primary");
+    const l0Selection = createModelSelection(primaryId, "vendor-flagship-pro");
+    const specialistSelection = createModelSelection(primaryId, "vendor-balanced-standard");
+    const fallbackSelection = createModelSelection(primaryId, "vendor-fast-mini");
+
+    expect(COORDINATOR_STRATEGIES).toEqual(["off", "auto", "background_split"]);
+    expect(isCollaborationModelPickerFrozen(null)).toBe(false);
+    expect(
+      isCollaborationModelPickerFrozen({
+        enabled: false,
+        strategy: "off",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    ).toBe(false);
+    expect(
+      isCollaborationModelPickerFrozen({
+        enabled: true,
+        strategy: "auto",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    ).toBe(true);
+    expect(
+      isCollaborationModelPickerFrozen({
+        enabled: true,
+        strategy: "background_split",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    ).toBe(true);
+
+    // L0 tier override updates both tierModelOverrides.L0 and residentMainModelSelection.
+    const withL0 = buildCoordinatorTierOverrideMode({
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      currentOverrides: undefined,
+      tier: "L0",
+      templateTierModel: null,
+      nextValue: l0Selection,
+    });
+    expect(withL0.tierModelOverrides?.L0).toEqual(l0Selection);
+    expect(withL0.residentMainModelSelection).toEqual(l0Selection);
+
+    // Conditional routes, unified reviewer model, and fallback model builders preserve one another.
+    const withRoutes = buildCoordinatorConditionalRoutesMode({
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      conditionalRoutes: [
+        {
+          id: "r1",
+          enabled: true,
+          condition: "UI aesthetics",
+          target: specialistSelection,
+        },
+      ],
+      currentMode: withL0,
+    });
+    const withReviewer = buildCoordinatorUnifiedReviewerModelMode({
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      currentMode: withRoutes,
+      reviewSettings: { planReview: "deep", deliveryReview: "auto" },
+      reviewModelSelection: specialistSelection,
+    });
+    const withFallback = buildCoordinatorFallbackModelMode({
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      fallbackModelSelection: fallbackSelection,
+      currentMode: withReviewer,
+    });
+    expect(withFallback.conditionalRoutes).toHaveLength(1);
+    expect(withFallback.reviewSettings?.reviewModelSelection).toEqual(specialistSelection);
+    expect(withFallback.reviewSettings?.singleTurnModelSelection).toEqual(specialistSelection);
+    expect(withFallback.reviewSettings?.deepReviewModelSelection).toEqual(specialistSelection);
+    expect(withFallback.fallbackModelSelection).toEqual(fallbackSelection);
+
+    const state = resolveCoordinatorControlState({
+      coordinatorMode: withFallback,
+      settings: DEFAULT_SERVER_SETTINGS,
+      providers,
+      projectId: null,
+      rootModelSelection: l0Selection,
+    });
+    expect(state.hasSessionModifications).toBe(true);
+    expect(state.conditionalRoutes).toHaveLength(1);
+    expect(state.effectiveFallbackModelSelection).toEqual(fallbackSelection);
+    expect(state.unifiedReviewerModelSelection).toEqual(specialistSelection);
+
+    // Reset clears all session overrides back to template baseline and survives JSON RPC serialization.
+    const reset = buildCoordinatorResetSessionMode({
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      currentMode: withFallback,
+    });
+    expect(reset.tierModelOverrides).toBeUndefined();
+    expect(reset.conditionalRoutes).toBeUndefined();
+    expect(reset.fallbackModelSelection).toBeUndefined();
+    expect(reset.reviewSettings).toBeUndefined();
+    expect(reset.clearSessionOverrides).toBe(true);
+    const wireReset = JSON.parse(JSON.stringify(reset)) as ThreadCoordinatorMode;
+    expect(wireReset.clearSessionOverrides).toBe(true);
+
+    // 1-click L0 quota fallback switch sets tierModelOverrides.L0 & residentMainModelSelection.
+    const switchedToFallback = buildCoordinatorApplyFallbackToL0Mode({
+      currentMode: withFallback,
+      fallbackSelection,
+    });
+    expect(switchedToFallback.tierModelOverrides?.L0).toEqual(fallbackSelection);
+    expect(switchedToFallback.residentMainModelSelection).toEqual(fallbackSelection);
   });
 });

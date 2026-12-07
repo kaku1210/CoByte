@@ -51,14 +51,17 @@ function makeCoordinatorTestLayer(
     readonly capturedTurns?: Array<ProviderAdapter.ProviderAdapterV2TurnInput>;
     readonly providers?: ReadonlyArray<ServerProvider>;
     readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+    readonly extraAdapterInstanceIds?: ReadonlyArray<ProviderInstanceId>;
   },
 ) {
   const driver = ProviderDriverKind.make("codex");
   const instanceId = ProviderInstanceId.make(driver);
   const modelSelection = { instanceId, model: "model-alpha" };
 
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
-    instanceId,
+  const makeMockAdapter = (
+    adapterInstanceId: ProviderInstanceId,
+  ): ProviderAdapter.ProviderAdapterV2["Service"] => ({
+    instanceId: adapterInstanceId,
     driver,
     getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
@@ -66,13 +69,13 @@ function makeCoordinatorTestLayer(
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         return {
-          instanceId,
+          instanceId: adapterInstanceId,
           driver,
           providerSessionId,
           providerSession: {
             id: providerSessionId,
             driver,
-            providerInstanceId: instanceId,
+            providerInstanceId: adapterInstanceId,
             status: "ready",
             cwd: `/tmp/${name}`,
             model: modelSelection.model,
@@ -102,7 +105,7 @@ function makeCoordinatorTestLayer(
             Effect.succeed({
               id: ProviderThreadId.make(`pt:${targetThreadId}`),
               driver,
-              providerInstanceId: instanceId,
+              providerInstanceId: adapterInstanceId,
               providerSessionId,
               appThreadId: targetThreadId,
               ownerNodeId: null,
@@ -131,7 +134,11 @@ function makeCoordinatorTestLayer(
           readThreadSnapshot: () => Effect.die("unused"),
         } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
       }),
-  };
+  });
+  const adapters = [
+    makeMockAdapter(instanceId),
+    ...(options?.extraAdapterInstanceIds ?? []).map((id) => makeMockAdapter(id)),
+  ];
 
   const layerDb = SqlitePersistence.layerMemory;
   const layerServerSettings = ServerSettings.layerTest({
@@ -146,7 +153,7 @@ function makeCoordinatorTestLayer(
         });
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistry.layerFromAdapters(adapters),
     {
       databaseLayer: layerDb,
       serverSettingsLayer: layerServerSettings,
@@ -1540,16 +1547,19 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
         assert.strictEqual(capturedTurns.length, 5);
         const l1SubCoordTurn = capturedTurns[4]!;
         assert.isDefined(l1SubCoordTurn.coordinatorInstructions);
+        // Legacy `general-batch` falls back cleanly to the single built-in `default` template.
         assert.include(
           l1SubCoordTurn.coordinatorInstructions!,
-          "## CoByte L1 Sub-Coordinator Mode (General Batch Collaboration)",
+          "## CoByte L1 Sub-Coordinator Mode (Default Coordinator)",
         );
         assert.include(
           l1SubCoordTurn.coordinatorInstructions!,
-          "- L2 (specialist): `codex/model-gamma` [thread_override]",
+          "requested template `general-batch` was unavailable; using `default`",
         );
-        assert.notInclude(l1SubCoordTurn.coordinatorInstructions!, "plannedPaths");
-        assert.notInclude(l1SubCoordTurn.coordinatorInstructions!, "cobyte_worktree_coordinate");
+        assert.include(
+          l1SubCoordTurn.coordinatorInstructions!,
+          "- L2 (worker): `codex/model-gamma` [thread_override]",
+        );
         assert.notInclude(l1SubCoordTurn.coordinatorInstructions!, "escalationRequestId");
         assert.notInclude(l1SubCoordTurn.coordinatorInstructions!, "L0 (coordinator)");
         assert.include(l1SubCoordTurn.message.text, "<cobyte_coordinator_instructions>");
@@ -1959,5 +1969,397 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
           }).pipe(Layer.orDie),
         ),
       ),
+  );
+
+  it.effect(
+    "fails over a delegated child run on runtime usage_limit to fallback model while never silently swapping an L0 root thread",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const instanceId = ProviderInstanceId.make("codex");
+      const { modelSelection, layer } = makeCoordinatorTestLayer("coordinator-runtime-failover", {
+        capturedTurns,
+        providers: sampleProviders(instanceId),
+        serverSettings: {
+          fallbackModelSelection: { instanceId, model: "model-gamma" },
+        },
+      });
+      const existingWorktreePath = NodeOS.tmpdir();
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const projectId = ProjectId.make("proj:coord-runtime-failover");
+        const l0Id = ThreadId.make("thread:coord-runtime-failover-l0");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-failover-l0"),
+          threadId: l0Id,
+          projectId,
+          title: "L0 Failover Root",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+            tierModelOverrides: {
+              L1: { instanceId, model: "model-beta" },
+            },
+          },
+          branch: "main",
+          worktreePath: existingWorktreePath,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:start-failover-l0"),
+          threadId: l0Id,
+          messageId: MessageId.make("msg:failover-l0"),
+          text: "Delegate an implementation subtask",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* drainWorker;
+
+        const l0Projection = yield* projectionStore.getThreadProjection(l0Id);
+        const l0Run = l0Projection.runs[0]!;
+        const delegatedResult = yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("cmd:delegate-failover-child"),
+          parentThreadId: l0Id,
+          parentRunId: l0Run.id,
+          parentNodeId: l0Run.rootNodeId!,
+          task: "Implement module Y cleanly",
+          title: "L1 Module Y",
+          modelSelection: { instanceId, model: "model-beta" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* drainWorker;
+
+        const subagentEvent = delegatedResult.storedEvents.find(
+          (stored) =>
+            stored.event.type === "subagent.updated" && stored.event.payload.origin === "app_owned",
+        );
+        const childThreadId =
+          subagentEvent?.event.type === "subagent.updated"
+            ? subagentEvent.event.payload.childThreadId
+            : null;
+        assert.isNotNull(childThreadId);
+
+        // Simulate child run failing with runtime HTTP 429 / usage_limit.
+        const childBefore = yield* projectionStore.getThreadProjection(childThreadId!);
+        const childRun = childBefore.runs[0]!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev:child-quota-error-item"),
+              type: "turn-item.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:child-quota-error"),
+                threadId: childThreadId!,
+                runId: childRun.id,
+                nodeId: childRun.rootNodeId,
+                providerThreadId: childBefore.providerThreads[0]?.id ?? null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                status: "failed",
+                title: "Quota exhausted",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "HTTP 429 Too Many Requests: quota exhausted",
+                  code: "429",
+                  retryable: false,
+                },
+              },
+            },
+            {
+              id: EventId.make("ev:child-quota-run-failed"),
+              type: "run.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                ...childRun,
+                status: "failed",
+                completedAt: now,
+              },
+            },
+          ],
+        });
+
+        // Await the failover run.created event emitted by Orchestrator's eventSink reaction fiber.
+        yield* sink
+          .stream({ afterSequence: 0, threadId: childThreadId!, eventType: "run.created" })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "run.created" && stored.event.payload.id !== childRun.id,
+            ),
+            Stream.runHead,
+          );
+        yield* drainWorker;
+
+        const childAfter = yield* projectionStore.getThreadProjection(childThreadId!);
+        assert.strictEqual(childAfter.runs.length, 2);
+        const failoverRun = childAfter.runs[1]!;
+        assert.deepStrictEqual(failoverRun.modelSelection, { instanceId, model: "model-gamma" });
+        assert.strictEqual(failoverRun.fallbackUsed, true);
+        assert.include(failoverRun.fallbackReason ?? "", "⚠️ Primary model codex/model-beta");
+        assert.include(failoverRun.fallbackReason ?? "", "codex/model-gamma");
+        assert.strictEqual(failoverRun.delegatedTaskId, childRun.delegatedTaskId);
+
+        // Now simulate the L0 root thread hitting usage_limit: MUST NOT silently swap models!
+        const l0Before = yield* projectionStore.getThreadProjection(l0Id);
+        const l0InitialRuns = l0Before.runs.length;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev:l0-quota-error-item"),
+              type: "turn-item.updated",
+              threadId: l0Id,
+              runId: l0Run.id,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:l0-quota-error"),
+                threadId: l0Id,
+                runId: l0Run.id,
+                nodeId: l0Run.rootNodeId,
+                providerThreadId: l0Before.providerThreads[0]?.id ?? null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                status: "failed",
+                title: "Quota exhausted",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "HTTP 429 Too Many Requests: quota exhausted",
+                  code: "429",
+                  retryable: false,
+                },
+              },
+            },
+            {
+              id: EventId.make("ev:l0-quota-run-failed"),
+              type: "run.updated",
+              threadId: l0Id,
+              runId: l0Run.id,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                ...l0Run,
+                status: "failed",
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        yield* drainWorker;
+        const l0After = yield* projectionStore.getThreadProjection(l0Id);
+        assert.strictEqual(
+          l0After.runs.length,
+          l0InitialRuns,
+          "L0 root thread must stop and report error rather than silently swapping models",
+        );
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "skips a fallback provider disabled for the thread project during runtime usage_limit failover",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const instanceId = ProviderInstanceId.make("codex");
+      const fallbackProviderId = ProviderInstanceId.make("claudeAgent");
+      const projectId = ProjectId.make("proj:coord-project-disabled-fallback");
+      const { modelSelection, layer } = makeCoordinatorTestLayer(
+        "coordinator-project-disabled-fallback",
+        {
+          capturedTurns,
+          extraAdapterInstanceIds: [fallbackProviderId],
+          providers: [...sampleProviders(instanceId), ...sampleProviders(fallbackProviderId)],
+          serverSettings: {
+            fallbackModelSelection: { instanceId: fallbackProviderId, model: "model-gamma" },
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: {
+                  [fallbackProviderId]: { enabled: false },
+                },
+              },
+            },
+          },
+        },
+      );
+      const existingWorktreePath = NodeOS.tmpdir();
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const l0Id = ThreadId.make("thread:coord-proj-disabled-l0");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-proj-disabled-l0"),
+          threadId: l0Id,
+          projectId,
+          title: "L0 Project-Scoped Failover",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+            tierModelOverrides: {
+              L1: { instanceId, model: "model-beta" },
+            },
+          },
+          branch: "main",
+          worktreePath: existingWorktreePath,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:start-proj-disabled-l0"),
+          threadId: l0Id,
+          messageId: MessageId.make("msg:proj-disabled-l0"),
+          text: "Delegate work with project-disabled fallback provider",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* drainWorker;
+
+        const l0Projection = yield* projectionStore.getThreadProjection(l0Id);
+        const l0Run = l0Projection.runs[0]!;
+        const delegatedResult = yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("cmd:delegate-proj-disabled-child"),
+          parentThreadId: l0Id,
+          parentRunId: l0Run.id,
+          parentNodeId: l0Run.rootNodeId!,
+          task: "Implement module Z",
+          title: "L1 Module Z",
+          modelSelection: { instanceId, model: "model-beta" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* drainWorker;
+
+        const subagentEvent = delegatedResult.storedEvents.find(
+          (stored) =>
+            stored.event.type === "subagent.updated" && stored.event.payload.origin === "app_owned",
+        );
+        const childThreadId =
+          subagentEvent?.event.type === "subagent.updated"
+            ? subagentEvent.event.payload.childThreadId
+            : null;
+        assert.isNotNull(childThreadId);
+
+        const childBefore = yield* projectionStore.getThreadProjection(childThreadId!);
+        const childRun = childBefore.runs[0]!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev:proj-disabled-quota-item"),
+              type: "turn-item.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:proj-disabled-quota-error"),
+                threadId: childThreadId!,
+                runId: childRun.id,
+                nodeId: childRun.rootNodeId,
+                providerThreadId: childBefore.providerThreads[0]?.id ?? null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                status: "failed",
+                title: "Quota exhausted",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "HTTP 429 Too Many Requests: quota exhausted",
+                  code: "429",
+                  retryable: false,
+                },
+              },
+            },
+            {
+              id: EventId.make("ev:proj-disabled-run-failed"),
+              type: "run.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                ...childRun,
+                status: "failed",
+                completedAt: now,
+              },
+            },
+          ],
+        });
+
+        yield* sink
+          .stream({ afterSequence: 0, threadId: childThreadId!, eventType: "run.created" })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "run.created" && stored.event.payload.id !== childRun.id,
+            ),
+            Stream.runHead,
+          );
+        yield* drainWorker;
+
+        const childAfter = yield* projectionStore.getThreadProjection(childThreadId!);
+        assert.strictEqual(childAfter.runs.length, 2);
+        const failoverRun = childAfter.runs[1]!;
+        // Must skip project-disabled claudeAgent/model-gamma and fall through to L0 (codex/model-alpha).
+        assert.deepStrictEqual(failoverRun.modelSelection, { instanceId, model: "model-alpha" });
+        assert.strictEqual(failoverRun.fallbackUsed, true);
+        assert.include(failoverRun.fallbackReason ?? "", "codex/model-alpha");
+      }).pipe(Effect.provide(layer));
+    },
   );
 });

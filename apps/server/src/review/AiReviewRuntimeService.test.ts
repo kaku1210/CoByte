@@ -5,7 +5,10 @@ import * as NodePath from "node:path";
 
 import { it as effectIt } from "@effect/vitest";
 import {
+  BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG,
+  CoordinatorRoleTemplateId,
   DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
   IsoDateTime,
   ProjectId,
@@ -51,6 +54,11 @@ const CODEX_ID = ProviderInstanceId.make("codex-main");
 const DEEP_REVIEWER_ID = ProviderInstanceId.make("claude-reviewer");
 const ROOT_THREAD_ID = ThreadId.make("thread:ordinary-1");
 const TEST_PROJECT_ID = ProjectId.make("project:test-1");
+const ENABLED_COORDINATOR_BASE: ThreadCoordinatorMode = {
+  enabled: true,
+  templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+  strategy: "auto",
+};
 
 function makeProvider(
   instanceId: string,
@@ -368,6 +376,35 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
         expect(persistedMode.strategy).toBe("off");
         expect(persistedMode.activeTaskId).toBeTruthy();
 
+        // While strategy is "off", automatic policy-triggered review is suppressed (0 calls).
+        const offPolicySkip = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: persistedMode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "policy",
+          artifactScope: "inventory-dialog-off-skip",
+          question: "Should skip while collaboration is off",
+          manifestInputs: [{ ref: "src/InventoryDialog.tsx", content: "v1" }],
+          now,
+        });
+        expect(offPolicySkip.decision).toBe("skip");
+        expect(offPolicySkip.providerCalls).toBe(0);
+
+        // Enable collaboration ("auto") so policy-triggered walkthrough executes.
+        persistedMode = {
+          ...persistedMode,
+          enabled: true,
+          strategy: "auto",
+        };
+
         const providerCalls: Array<{ instanceId: string; model: string; prompt: string }> = [];
         const transport = {
           runIsolated: (req: { instanceId: ProviderInstanceId; model: string; prompt: string }) =>
@@ -477,7 +514,7 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
         expect(delivered.record?.workspaceAccessGranted).toBe(false);
         expect(delivered.record?.enforcedAccessMode).toBe("isolated_packet_only");
         expect(delivered.record?.provenanceSource).toBe("host_single_pass_adapter");
-        expect(delivered.updatedMode.enabled).toBe(false);
+        expect(delivered.updatedMode.enabled).toBe(true);
         expect(delivered.updatedMode.reviewAttempts).toHaveLength(1);
 
         // 4. Repeat callback / reconnect with identical artifact -> reuses original receipt (0 new calls, 0 duplicate accounting).
@@ -586,7 +623,7 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
               thread: {
                 id: ROOT_THREAD_ID,
                 modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-                coordinatorMode: undefined,
+                coordinatorMode: ENABLED_COORDINATOR_BASE,
               },
               deliveryReview: "single_turn",
             }),
@@ -629,7 +666,7 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
             thread: {
               id: ROOT_THREAD_ID,
               modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-              coordinatorMode: undefined,
+              coordinatorMode: ENABLED_COORDINATOR_BASE,
             },
             deliveryReview: "single_turn",
           }),
@@ -692,7 +729,7 @@ describe("AiReviewRuntimeService end-to-end walkthrough, isolation, dedupe, and 
           thread: {
             id: ROOT_THREAD_ID,
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: undefined,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "single_turn",
         });
@@ -987,7 +1024,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: ROOT_THREAD_ID,
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: null,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "single_turn",
         });
@@ -1111,7 +1148,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
             thread: {
               id: ROOT_THREAD_ID,
               modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-              coordinatorMode: null,
+              coordinatorMode: ENABLED_COORDINATOR_BASE,
             },
             deliveryReview: "deep",
           });
@@ -1269,7 +1306,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: ROOT_THREAD_ID,
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: null,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "off",
           oneTimeOverride: {
@@ -1409,7 +1446,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: concurrentThreadId,
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: null,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           planReview: "single_turn",
           deliveryReview: "single_turn",
@@ -1536,7 +1573,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: ThreadId.make("thread:deep-join-1"),
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: null,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "deep",
         });
@@ -1630,7 +1667,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: ThreadId.make("thread:review-snap-1"),
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: null,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "single_turn",
         });
@@ -1720,7 +1757,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: ThreadId.make("thread:review-provider-single-pass"),
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: undefined,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "single_turn",
         });
@@ -1805,7 +1842,7 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
           thread: {
             id: ThreadId.make("thread:review-single-pass-cache-reuse"),
             modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
-            coordinatorMode: undefined,
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
           },
           deliveryReview: "single_turn",
         });
@@ -1890,6 +1927,377 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         expect(third.reused).toBe(false);
         expect(third.providerCalls).toBe(1);
         expect(providerCallCount).toBe(2);
+      }),
+  );
+
+  effectIt.effect(
+    "injects specialist style guardrail when conditionalRoutes are active and executes 3-stage single-pass & deep failover on quota/unavailable",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-02T12:00:00.000Z");
+        const FALLBACK_ID = ProviderInstanceId.make("fallback-gen");
+        const L0_TEXT_GEN_ID = ProviderInstanceId.make("l0-main");
+        const failoverProviders: ReadonlyArray<ServerProvider> = [
+          makeProvider("l0-main", ["l0-model"], {
+            driver: ProviderDriverKind.make("codex"),
+          }),
+          makeProvider("claude-reviewer", ["claude-opus-4-6"], {
+            driver: ProviderDriverKind.make("claudeAgent"),
+          }),
+          makeProvider("codex-fallback", ["gpt-5.4-fallback"], {
+            driver: ProviderDriverKind.make("codex"),
+          }),
+        ];
+        const settings = makeSettings({
+          textGenerators: {
+            ...makeSettings().textGenerators,
+            [FALLBACK_ID]: {
+              kind: "openaiCompatible",
+              baseUrl: "https://api.fallback.example/v1",
+              apiKey: "",
+              label: "Fallback Gen",
+              enabled: true,
+            },
+          } as ServerSettings["textGenerators"],
+          fallbackModelSelection: createModelSelection(FALLBACK_ID, "fallback-mini"),
+        });
+
+        const modeWithConditionalRoute: ThreadCoordinatorMode = {
+          ...ENABLED_COORDINATOR_BASE,
+          reviewSettings: {
+            planReview: "single_turn",
+            deliveryReview: "single_turn",
+            singleTurnModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+            deepReviewModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+          },
+          conditionalRoutes: [
+            {
+              id: "ui-specialist",
+              enabled: true,
+              condition: "UI layout or game art styling",
+              target: createModelSelection(CODEX_ID, "gpt-5.4"),
+            },
+          ],
+        };
+
+        // 1. Runtime 429 on primary single-pass reviewer fails over to Stage 2 fallback and injects aesthetic guardrail.
+        const attemptedTargets: Array<string> = [];
+        const capturedPrompts: Array<string> = [];
+        const runtimeFailover = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(L0_TEXT_GEN_ID, "l0-model"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: modeWithConditionalRoute,
+          },
+          settings,
+          providers: failoverProviders,
+          stage: "delivery",
+          artifactScope: "failover-single-pass-test",
+          question: "Verify game loop state invariants",
+          manifestInputs: [{ ref: "src/game.ts", content: "export const tick = () => {};" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              attemptedTargets.push(`${req.instanceId}/${req.model}`);
+              capturedPrompts.push(req.prompt);
+              if (req.instanceId === FABLE_ID) {
+                return Effect.fail(
+                  new TextGeneratorRequestError({
+                    detail: "HTTP 429 Too Many Requests: usage limit reached",
+                  }),
+                );
+              }
+              return Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Game loop state verified cleanly.",
+                  findings: [],
+                  missing_evidence: [],
+                }),
+                observedModel: req.model,
+                providerRequestId: "req_fallback_1",
+                finishReason: "stop",
+                usage: null,
+              });
+            },
+          },
+        });
+        expect(runtimeFailover.decision).toBe("dispatched");
+        expect(runtimeFailover.record?.status).toBe("passed");
+        expect(runtimeFailover.record?.fallbackUsed).toBe(true);
+        expect(runtimeFailover.record?.fallbackReason).toContain(
+          "⚠️ Primary model fableai/gpt-5.4-mini",
+        );
+        expect(runtimeFailover.record?.fallbackReason).toContain("fallback-gen/fallback-mini");
+        expect(runtimeFailover.record?.verdictSummary).toContain("⚠️ Primary model");
+        expect(attemptedTargets).toEqual(["fableai/gpt-5.4-mini", "fallback-gen/fallback-mini"]);
+        expect(capturedPrompts[0]).toContain(
+          "Respect creative, aesthetic, and gameplay style choices",
+        );
+
+        // 2. When Stage 2 fallback collides with implementationModels (self-review guard), skips Stage 2 -> falls through to Stage 3 L0!
+        const l0Attempted: Array<string> = [];
+        const skipSelfReview = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(L0_TEXT_GEN_ID, "l0-model"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: modeWithConditionalRoute,
+          },
+          settings,
+          providers: failoverProviders,
+          implementationModels: [createModelSelection(FALLBACK_ID, "fallback-mini")],
+          stage: "delivery",
+          artifactScope: "failover-skip-self-review",
+          question: "Check self-review skip to L0",
+          manifestInputs: [{ ref: "src/core.ts", content: "export const x = 1;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              l0Attempted.push(`${req.instanceId}/${req.model}`);
+              if (req.instanceId === FABLE_ID) {
+                return Effect.fail(
+                  new TextGeneratorRequestError({
+                    detail: "HTTP 402 Payment Required: credit balance is too low",
+                  }),
+                );
+              }
+              return Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: "L0 emergency review passed.",
+                  findings: [],
+                  missing_evidence: [],
+                }),
+                observedModel: req.model,
+                providerRequestId: "req_l0_1",
+                finishReason: "stop",
+                usage: null,
+              });
+            },
+          },
+        });
+        expect(skipSelfReview.record?.status).toBe("passed");
+        expect(skipSelfReview.record?.fallbackUsed).toBe(true);
+        expect(l0Attempted).toEqual(["fableai/gpt-5.4-mini", "l0-main/l0-model"]);
+
+        // 3. Deep review runtime 503 failover -> Stage 2 workspace fallback -> annotates verdictSummary.
+        const deepAttempted: Array<string> = [];
+        const deepFallbackSettings = makeSettings({
+          fallbackModelSelection: createModelSelection(
+            ProviderInstanceId.make("codex-fallback"),
+            "gpt-5.4-fallback",
+          ),
+        });
+        const deepFailover = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(L0_TEXT_GEN_ID, "l0-model"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: {
+              ...modeWithConditionalRoute,
+              reviewSettings: {
+                planReview: "deep",
+                deliveryReview: "deep",
+                deepReviewModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+              },
+            },
+          },
+          settings: deepFallbackSettings,
+          providers: failoverProviders,
+          stage: "delivery",
+          artifactScope: "deep-failover-test",
+          question: "Deep review failover check",
+          manifestInputs: [{ ref: "src/deep.ts", content: "export const deep = true;" }],
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) => {
+              deepAttempted.push(`${req.target.instanceId}/${req.target.model}`);
+              if (req.target.instanceId === DEEP_REVIEWER_ID) {
+                return Effect.fail({ message: "503 Service Unavailable: upstream overloaded" });
+              }
+              return Effect.succeed({
+                reviewRunId: "run:deep-fallback-1",
+                childThreadId: "thread:deep-fallback-1",
+                completedVerdictText: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Deep fallback verified workspace.",
+                  findings: [],
+                  missing_evidence: [],
+                }),
+                observedModel: req.target.model,
+                observedProviderCalls: 1,
+              });
+            },
+          },
+        });
+        expect(deepFailover.decision).toBe("dispatched");
+        expect(deepFailover.record?.status).toBe("passed");
+        expect(deepFailover.record?.fallbackUsed).toBe(true);
+        expect(deepFailover.record?.verdictSummary).toContain("⚠️ Primary model");
+        expect(deepAttempted).toEqual([
+          "claude-reviewer/claude-opus-4-6",
+          "codex-fallback/gpt-5.4-fallback",
+        ]);
+
+        // 4. When BOTH Stage 2 fallback and Stage 3 L0 collide with implementationModels,
+        // skips both and terminates cleanly without self-review!
+        const noSelfReviewAttempted: Array<string> = [];
+        const noSelfReview = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(L0_TEXT_GEN_ID, "l0-model"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: modeWithConditionalRoute,
+          },
+          settings,
+          providers: failoverProviders,
+          implementationModels: [
+            createModelSelection(FALLBACK_ID, "fallback-mini"),
+            createModelSelection(L0_TEXT_GEN_ID, "l0-model"),
+          ],
+          stage: "delivery",
+          artifactScope: "failover-no-l0-self-review",
+          question: "Confirm L0 is never used for self-review when L0 implemented the work",
+          manifestInputs: [{ ref: "src/self.ts", content: "export const self = 1;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              noSelfReviewAttempted.push(`${req.instanceId}/${req.model}`);
+              return Effect.fail(
+                new TextGeneratorRequestError({
+                  detail: "HTTP 429 Too Many Requests: quota exceeded",
+                }),
+              );
+            },
+          },
+        });
+        expect(noSelfReview.decision).toBe("dispatched");
+        expect(noSelfReview.record?.status).toBe("failed");
+        expect(noSelfReviewAttempted).toEqual(["fableai/gpt-5.4-mini"]);
+      }),
+  );
+
+  effectIt.effect(
+    "honors template reviewSettings (planReview=off / planReview=deep + reviewModelSelection) when session reviewSettings is omitted",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-07T14:00:00.000Z");
+        const offTemplateId = CoordinatorRoleTemplateId.make("tpl-plan-off");
+        const deepTemplateId = CoordinatorRoleTemplateId.make("tpl-plan-deep");
+        const settings = makeSettings({
+          coordinatorRoleTemplates: {
+            [offTemplateId]: {
+              ...BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG,
+              name: "Plan Review Off",
+              reviewSettings: {
+                planReview: "off",
+                deliveryReview: "single_turn",
+              },
+            },
+            [deepTemplateId]: {
+              ...BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG,
+              name: "Plan Review Deep",
+              reviewSettings: {
+                planReview: "deep",
+                deliveryReview: "off",
+                reviewModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+              },
+            },
+          },
+        });
+
+        // 1. Template planReview="off" with NO session reviewSettings skips policy dispatch.
+        const offCalls: Array<string> = [];
+        const offOutcome = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: {
+              enabled: true,
+              templateId: offTemplateId,
+              strategy: "auto",
+              policyVersion: 1,
+            },
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "design",
+          artifactScope: "tpl-off-design",
+          question: "Should skip via template planReview=off",
+          manifestInputs: [{ ref: "docs/plan.md", content: "# Plan" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              offCalls.push(`${req.instanceId}/${req.model}`);
+              return Effect.die("should not run when template planReview is off");
+            },
+          },
+        });
+        expect(offOutcome.decision).toBe("skip");
+        expect(offOutcome.storedPolicy).toBe("off");
+        expect(offCalls).toEqual([]);
+        expect(offOutcome.updatedMode.reviewSettings).toBeUndefined();
+
+        // 2. Template planReview="deep" + template reviewModelSelection with NO session reviewSettings dispatches deep review on the template reviewer.
+        const deepCalls: Array<string> = [];
+        const deepOutcome = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: {
+              enabled: true,
+              templateId: deepTemplateId,
+              strategy: "auto",
+              policyVersion: 1,
+            },
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "design",
+          artifactScope: "tpl-deep-design",
+          question: "Verify deep design review from template policy",
+          manifestInputs: [{ ref: "docs/design.md", content: "# Design" }],
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) => {
+              deepCalls.push(`${req.target.instanceId}/${req.target.model}`);
+              return Effect.succeed({
+                reviewRunId: "run:tpl-deep-1",
+                childThreadId: "thread:tpl-deep-1",
+                completedVerdictText: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Template deep design review passed.",
+                  findings: [],
+                  missing_evidence: [],
+                }),
+                observedModel: req.target.model,
+                observedProviderCalls: 1,
+              });
+            },
+          },
+        });
+        expect(deepOutcome.decision).toBe("dispatched");
+        expect(deepOutcome.method).toBe("deep");
+        expect(deepOutcome.storedPolicy).toBe("deep");
+        expect(deepOutcome.record?.status).toBe("passed");
+        expect(deepCalls).toEqual(["claude-reviewer/claude-opus-4-6"]);
+        expect(deepOutcome.updatedMode.reviewSettings).toBeUndefined();
       }),
   );
 });

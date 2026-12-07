@@ -37,6 +37,7 @@ import type {
   RunId,
   ScopedThreadRef,
   ServerProvider,
+  ServerSettingsPatch,
   CoordinatorRoleTemplateId,
   ThreadCoordinatorMode,
   ThreadId,
@@ -296,9 +297,10 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
-import { AiReviewControl } from "./AiReviewControl";
 import { CoordinatorModeControl } from "./CoordinatorModeControl";
+import { isCollaborationModelPickerFrozen } from "./coordinatorModeControl.logic";
 import { SharedWorktreeCoordinationBanner } from "./SharedWorktreeCoordinationBanner";
+import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { Kbd } from "../ui/kbd";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -2525,18 +2527,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
-  const handleAiReviewModeChange = useStableCallback((next: ThreadCoordinatorMode) => {
-    if (!canOperateThread) return;
-    if (props.onCoordinatorModeChange) {
-      props.onCoordinatorModeChange(next);
-      return;
-    }
-    if (routeKind === "draft") {
-      useComposerDraftStore
-        .getState()
-        .setDraftThreadContext(composerDraftTarget, { coordinatorMode: next });
-    }
-  });
+  const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
+  const collaborationModelPickerFrozen = isCollaborationModelPickerFrozen(props.coordinatorMode);
+  if (collaborationModelPickerFrozen && isComposerModelPickerOpen) {
+    setIsComposerModelPickerOpen(false);
+  }
   const handleCoordinatorRootModelSelectionChange = useStableCallback(
     (nextSelection: ModelSelection) => {
       if (!canOperateThread) return;
@@ -2553,6 +2548,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         void applyThreadModelPick(composerDraftTarget);
       }
     },
+  );
+  const handleCoordinatorUpdateSettings = useStableCallback(
+    (patch: ServerSettingsPatch): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        updateEnvironmentSettings(patch, {
+          onSaved: () => resolve(),
+          onFailed: () => reject(new Error("Settings update failed.")),
+        });
+      }),
   );
   const composerControls = (
     <ComposerControlsBar
@@ -2574,16 +2578,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               disabled={!canOperateThread || isSendBusy}
               onChange={props.onCoordinatorModeChange}
               onChangeRootModelSelection={handleCoordinatorRootModelSelectionChange}
+              onUpdateSettings={handleCoordinatorUpdateSettings}
             />
           ) : null}
-          <AiReviewControl
-            coordinatorMode={props.coordinatorMode}
-            settings={settings}
-            size={composerControlsCollapsed ? "xs" : "sm"}
-            isRunning={phase === "running" || phase === "connecting"}
-            disabled={!canOperateThread}
-            onChange={handleAiReviewModeChange}
-          />
           <PromptSuggestionControl
             state={promptSuggestionState}
             onRegenerate={regeneratePromptSuggestion}
@@ -2638,9 +2635,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       keybindings={keybindings}
       modelOptionsByInstance={modelOptionsByInstance}
       terminalOpen={terminalOpen}
-      modelPickerOpen={isComposerModelPickerOpen}
-      onModelPickerOpenChange={setIsComposerModelPickerOpen}
+      modelPickerOpen={!collaborationModelPickerFrozen && isComposerModelPickerOpen}
+      onModelPickerOpenChange={(nextOpen) => {
+        setIsComposerModelPickerOpen(collaborationModelPickerFrozen ? false : nextOpen);
+      }}
       modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
+      frozenByCollaboration={collaborationModelPickerFrozen}
       getModelDisabledReason={getModelDisabledReason}
     />
   );
@@ -3170,6 +3170,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, []);
 
   const openModelPicker = () => {
+    if (collaborationModelPickerFrozen) {
+      return;
+    }
     if (composerControlsHidden) {
       if (composerBlurFrameRef.current !== null) {
         window.cancelAnimationFrame(composerBlurFrameRef.current);
@@ -3230,7 +3233,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       openModelPicker: openModelPickerStable,
       stepReasoningEffort: (direction) => {
-        if (noProviderAvailable || pendingUserInputs.length > 0 || isEditingQueuedMessage) {
+        if (
+          collaborationModelPickerFrozen ||
+          noProviderAvailable ||
+          pendingUserInputs.length > 0 ||
+          isEditingQueuedMessage
+        ) {
           return;
         }
         const change = getComposerReasoningStep({
@@ -3260,6 +3268,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       },
       toggleModelPicker: () => {
+        if (collaborationModelPickerFrozen) {
+          setIsComposerModelPickerOpen(false);
+          return;
+        }
         if (isComposerModelPickerOpen) {
           setIsComposerModelPickerOpen(false);
         } else {
@@ -3267,6 +3279,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       },
       openControl: (command) => {
+        if (collaborationModelPickerFrozen && command === "composer.effort") {
+          return;
+        }
         if (composerBlurFrameRef.current !== null) {
           window.cancelAnimationFrame(composerBlurFrameRef.current);
           composerBlurFrameRef.current = null;
@@ -3287,7 +3302,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (command === "composer.effort") markOpenToEffort(trigger);
         trigger.click();
       },
-      isModelPickerOpen: () => isComposerModelPickerOpen,
+      isModelPickerOpen: () => !collaborationModelPickerFrozen && isComposerModelPickerOpen,
       isCaretAtStart: () => {
         const range = composerEditorRef.current?.readSelectionRange();
         return range !== undefined && range.start === 0 && range.end === 0;
@@ -3436,6 +3451,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       pendingUserInputs.length,
       projectSelectionRequired,
       applyPromptReplacementStable,
+      collaborationModelPickerFrozen,
       isComposerModelPickerOpen,
       openModelPickerStable,
       readComposerSnapshotStable,

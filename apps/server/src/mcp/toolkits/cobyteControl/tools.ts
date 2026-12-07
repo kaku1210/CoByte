@@ -328,20 +328,16 @@ const CoByteSystemControlTool = Tool.make("cobyte_system_control", {
 const CoByteCoordinatorRouteTool = Tool.make("cobyte_coordinator_route", {
   ...shared,
   description:
-    "Coordinator auto-routing and AI Review control: select execution route (select_route), hand off a bounded stage (handoff_stage), return to resident main model (return_to_main), or run AI Review in both ordinary chat and coordinator mode (get_review_state, update_review_policy, dispatch_review, record_review).",
+    "Coordinator auto-routing and AI Review control: select execution route (select_route) or run AI Review (get_review_state, update_review_policy, dispatch_review, record_review).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "select_route",
-      "handoff_stage",
-      "return_to_main",
       "record_review",
       "dispatch_review",
       "update_review_policy",
       "get_review_state",
     ]),
-    route: Schema.optionalKey(
-      Schema.Literals(["direct", "model_relay", "background_split", "split_and_relay"]),
-    ),
+    route: Schema.optionalKey(Schema.Literals(["direct", "background_split"])),
     rationale: Schema.optionalKey(Schema.String),
     trigger: Schema.optionalKey(
       Schema.Literals([

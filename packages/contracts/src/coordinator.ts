@@ -17,6 +17,31 @@ const COORDINATOR_ROLE_TEMPLATE_NAME_MAX_LENGTH = 80;
 const COORDINATOR_ROLE_TEMPLATE_DESCRIPTION_MAX_LENGTH = 240;
 const COORDINATOR_ROLE_TEMPLATE_INSTRUCTIONS_MAX_LENGTH = 2000;
 export const COORDINATOR_ROLE_TEMPLATE_MAX_COUNT = 32;
+export const COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT = 5;
+export const COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH = 240;
+
+export const CoordinatorConditionalRoute = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  condition: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH),
+  ),
+  target: ModelSelection,
+});
+export type CoordinatorConditionalRoute = typeof CoordinatorConditionalRoute.Type;
+
+/**
+ * Review execution policy for independent plan and delivery review checkpoints.
+ */
+export const CoordinatorReviewMode = Schema.Literals(["auto", "off", "single_turn", "deep"]);
+export type CoordinatorReviewMode = typeof CoordinatorReviewMode.Type;
+
+export const CoordinatorTemplateReviewSettings = Schema.Struct({
+  planReview: Schema.optional(CoordinatorReviewMode),
+  deliveryReview: Schema.optional(CoordinatorReviewMode),
+  reviewModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+});
+export type CoordinatorTemplateReviewSettings = typeof CoordinatorTemplateReviewSettings.Type;
 
 export const CoordinatorRoleTemplateId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(COORDINATOR_ROLE_TEMPLATE_ID_MAX_LENGTH),
@@ -90,6 +115,16 @@ export const CoordinatorRoleTemplateConfig = Schema.Struct({
   externalCompactionTriggerTokens: Schema.optional(Schema.NullOr(ExternalCompactionTriggerTokens)),
   /** Optional default child runtime mode for delegated subtasks under this template. */
   childRuntimeMode: Schema.optional(CoordinatorChildRuntimeMode),
+  /** Optional ordered conditional specialist routing rules (max 5). */
+  conditionalRoutes: Schema.optional(
+    Schema.Array(CoordinatorConditionalRoute).check(
+      Schema.isMaxLength(COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT),
+    ),
+  ),
+  /** Optional template-scoped AI Review policy & unified reviewer model binding. */
+  reviewSettings: Schema.optional(CoordinatorTemplateReviewSettings),
+  /** Optional template-scoped fallback model when a non-L0 tier or specialist hits quota/unavailability. */
+  fallbackModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
 });
 export type CoordinatorRoleTemplateConfig = typeof CoordinatorRoleTemplateConfig.Type;
 
@@ -122,6 +157,7 @@ export const BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG: CoordinatorRoleTemplateC
   delegationStrategy: "tiered",
   instructions: "",
   externalCompactionTriggerTokens: null,
+  conditionalRoutes: [],
 };
 
 export const BUILT_IN_COORDINATOR_ROLE_TEMPLATE: CoordinatorRoleTemplate = {
@@ -130,27 +166,8 @@ export const BUILT_IN_COORDINATOR_ROLE_TEMPLATE: CoordinatorRoleTemplate = {
   ...BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG,
 };
 
-const BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_CONFIG: CoordinatorRoleTemplateConfig = {
-  name: "General Batch Collaboration",
-  description:
-    "Coordinate multi-item content, research, or batch production workflows without code/worktree assumptions.",
-  mode: "general",
-  tierModels: DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS,
-  preferDelegation: true,
-  delegationStrategy: "tiered",
-  instructions: "",
-  externalCompactionTriggerTokens: null,
-};
-
-export const BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE: CoordinatorRoleTemplate = {
-  id: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-  builtIn: true,
-  ...BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_CONFIG,
-};
-
 export const BUILT_IN_COORDINATOR_ROLE_TEMPLATES: ReadonlyArray<CoordinatorRoleTemplate> = [
   BUILT_IN_COORDINATOR_ROLE_TEMPLATE,
-  BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE,
 ];
 
 export const BUILT_IN_COORDINATOR_ROLE_TEMPLATE_BY_ID: ReadonlyMap<
@@ -163,18 +180,23 @@ export function isBuiltInCoordinatorRoleTemplateId(id: string): id is Coordinato
 }
 
 /**
- * Per-thread overrides for delegated tiers (`L1`, `L2`):
+ * Per-thread overrides for coordinator tiers (`L0`, `L1`, `L2`):
  * omitted inherits from template, `ModelSelection` pins for this thread, `null` forces follow-current.
  */
 export const CoordinatorTierModelOverrides = Schema.Struct({
+  L0: Schema.optional(Schema.NullOr(ModelSelection)),
   L1: Schema.optional(Schema.NullOr(ModelSelection)),
   L2: Schema.optional(Schema.NullOr(ModelSelection)),
 });
 export type CoordinatorTierModelOverrides = typeof CoordinatorTierModelOverrides.Type;
 
+export const SELECTABLE_COORDINATOR_STRATEGIES = ["off", "auto", "background_split"] as const;
+export type SelectableCoordinatorStrategy = (typeof SELECTABLE_COORDINATOR_STRATEGIES)[number];
+
 /**
  * User-selected collaboration strategy in the composer menu.
  * New threads default to `"off"` (normal chat); enabling collaboration defaults to `"auto"`.
+ * Legacy `"model_relay"` and `"split_and_relay"` remain decodable for historical SQLite events.
  */
 export const CoordinatorStrategy = Schema.Literals([
   "off",
@@ -184,6 +206,22 @@ export const CoordinatorStrategy = Schema.Literals([
   "split_and_relay",
 ]);
 export type CoordinatorStrategy = typeof CoordinatorStrategy.Type;
+
+/** Normalizes legacy persisted strategies (`model_relay` -> `auto`, `split_and_relay` -> `background_split`). */
+export function normalizeCoordinatorStrategy(
+  strategy: CoordinatorStrategy,
+): SelectableCoordinatorStrategy {
+  switch (strategy) {
+    case "model_relay":
+      return "auto";
+    case "split_and_relay":
+      return "background_split";
+    case "off":
+    case "auto":
+    case "background_split":
+      return strategy;
+  }
+}
 
 /**
  * Concrete execution route adopted for the current step/stage of a task.
@@ -257,12 +295,6 @@ export const CoordinatorSwitchReceipt = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type CoordinatorSwitchReceipt = typeof CoordinatorSwitchReceipt.Type;
-
-/**
- * Review execution policy for independent plan and delivery review checkpoints.
- */
-export const CoordinatorReviewMode = Schema.Literals(["auto", "off", "single_turn", "deep"]);
-export type CoordinatorReviewMode = typeof CoordinatorReviewMode.Type;
 
 export const CoordinatorReviewStage = Schema.Literals(["design", "delivery"]);
 export type CoordinatorReviewStage = typeof CoordinatorReviewStage.Type;
@@ -462,6 +494,8 @@ export const CoordinatorReviewRecord = Schema.Struct({
   billingProvenanceVerified: Schema.optional(Schema.Boolean),
   reworkParentThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   reworkTargetThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  fallbackUsed: Schema.optional(Schema.Boolean),
+  fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: IsoDateTime,
   completedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
@@ -648,6 +682,22 @@ export const ThreadCoordinatorMode = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID)),
   ),
   tierModelOverrides: Schema.optional(CoordinatorTierModelOverrides),
+  /** Per-session conditional specialist routing rules; `undefined`/`null` inherits from template. */
+  conditionalRoutes: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(CoordinatorConditionalRoute).check(
+        Schema.isMaxLength(COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT),
+      ),
+    ),
+  ),
+  /** Per-session fallback model override; `undefined` inherits template/settings, `null` disables fallback. */
+  fallbackModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /** Per-session coordinator guidance override; `undefined`/`null` inherits template instructions. */
+  instructionsOverride: Schema.optional(
+    Schema.NullOr(
+      TrimmedString.check(Schema.isMaxLength(COORDINATOR_ROLE_TEMPLATE_INSTRUCTIONS_MAX_LENGTH)),
+    ),
+  ),
   /** Per-thread child runtime mode override for delegated subtasks (never exceeds parent mode). */
   childRuntimeMode: Schema.optional(CoordinatorChildRuntimeMode),
   strategy: Schema.optional(CoordinatorStrategy),
@@ -677,6 +727,8 @@ export const ThreadCoordinatorMode = Schema.Struct({
   routeHistory: Schema.optional(Schema.Array(CoordinatorRouteDecision)),
   routeSwitchMetrics: Schema.optional(CoordinatorRouteSwitchMetrics),
   advisoryState: Schema.optional(Schema.NullOr(CoordinatorAdvisoryState)),
+  /** Transient wire signal instructing server merge to clear all session overrides back to template inheritance. */
+  clearSessionOverrides: Schema.optional(Schema.Boolean),
 });
 export type ThreadCoordinatorMode = typeof ThreadCoordinatorMode.Type;
 
@@ -695,6 +747,19 @@ export const CoordinatorThreadConfigInput = Schema.Struct({
   strategy: Schema.optional(CoordinatorStrategy),
   templateId: Schema.optional(CoordinatorRoleTemplateId),
   tierModelOverrides: Schema.optional(Schema.NullOr(CoordinatorTierModelOverrides)),
+  conditionalRoutes: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(CoordinatorConditionalRoute).check(
+        Schema.isMaxLength(COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT),
+      ),
+    ),
+  ),
+  fallbackModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  instructionsOverride: Schema.optional(
+    Schema.NullOr(
+      TrimmedString.check(Schema.isMaxLength(COORDINATOR_ROLE_TEMPLATE_INSTRUCTIONS_MAX_LENGTH)),
+    ),
+  ),
   childRuntimeMode: Schema.optional(CoordinatorChildRuntimeMode),
   planReview: Schema.optional(CoordinatorReviewMode),
   deliveryReview: Schema.optional(CoordinatorReviewMode),
@@ -711,16 +776,20 @@ export function isLegacyThreadCoordinatorMode(
 }
 
 /**
- * Resolves the effective collaboration strategy for a thread while keeping legacy enabled records
- * distinct from an explicit `"auto"` opt-in.
+ * Resolves the effective collaboration strategy for a thread while normalizing legacy persisted
+ * strategies (`model_relay` -> `auto`, `split_and_relay` -> `background_split`) and keeping
+ * legacy enabled records distinct from an explicit `"auto"` opt-in.
  */
 export function resolveThreadCoordinatorStrategy(
   mode: ThreadCoordinatorMode | null | undefined,
-): CoordinatorStrategy | "legacy" {
+): SelectableCoordinatorStrategy | "legacy" {
   if (!mode || !mode.enabled) {
     return "off";
   }
-  return mode.strategy ?? "legacy";
+  if (mode.strategy === undefined) {
+    return "legacy";
+  }
+  return normalizeCoordinatorStrategy(mode.strategy);
 }
 
 export const CoordinatorTierResolutionSource = Schema.Literals([
@@ -756,5 +825,15 @@ export const ResolvedCoordinatorConfiguration = Schema.Struct({
   templateFallbackUsed: Schema.Boolean,
   templateFallbackReason: Schema.NullOr(Schema.String),
   tiers: ResolvedCoordinatorTierModels,
+  conditionalRoutes: Schema.Array(CoordinatorConditionalRoute).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  effectiveInstructions: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  effectiveReviewSettings: CoordinatorReviewSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_COORDINATOR_REVIEW_SETTINGS)),
+  ),
+  effectiveFallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type ResolvedCoordinatorConfiguration = typeof ResolvedCoordinatorConfiguration.Type;

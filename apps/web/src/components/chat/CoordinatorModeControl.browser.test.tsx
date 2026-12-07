@@ -2,11 +2,12 @@ import {
   CoordinatorRoleTemplateId,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
-  GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
   ProviderDriverKind,
   ProviderInstanceId,
+  type CoordinatorReviewRecord,
   type ServerProvider,
   type ServerSettings,
+  type ServerSettingsPatch,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import { createModelSelection } from "@cobyte/shared/model";
@@ -51,7 +52,7 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
   useNavigate: (() => routerMocks.navigate) as never,
 }));
 
-import { CoordinatorModeControl } from "./CoordinatorModeControl";
+import { AiReviewReceiptCard, CoordinatorModeControl } from "./CoordinatorModeControl";
 
 function makeProvider(input: {
   instanceId: string;
@@ -115,22 +116,22 @@ const SETTINGS_WITH_CUSTOM_TEMPLATE: ServerSettings = {
 };
 
 describe("CoordinatorModeControl", () => {
-  it("shows a compact summary when disabled, reveals 3-row follow-current/pinned/unavailable tier table when enabled, switches template, and navigates to settings", async () => {
+  it("lists only 3 strategies (off/auto/background_split), omits Scene footer, always shows template bar, and navigates to settings", async () => {
     routerMocks.navigate.mockReset();
     const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
     const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
 
     await using screen = await render(
-      <StrictMode>
+      <EnWrapper>
         <CoordinatorModeControl
           coordinatorMode={{ enabled: false, templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          settings={DEFAULT_SERVER_SETTINGS}
           providers={PROVIDERS}
           projectId={null}
           rootModelSelection={rootModelSelection}
           onChange={onChange}
         />
-      </StrictMode>,
+      </EnWrapper>,
     );
 
     const trigger = page.getByTestId("coordinator-mode-trigger");
@@ -140,8 +141,18 @@ describe("CoordinatorModeControl", () => {
 
     await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
     await expect.element(page.getByTestId("coordinator-strategy-list")).toBeVisible();
+    await expect.element(page.getByTestId("coordinator-strategy-option-off")).toBeVisible();
+    await expect.element(page.getByTestId("coordinator-strategy-option-auto")).toBeVisible();
+    await expect
+      .element(page.getByTestId("coordinator-strategy-option-background_split"))
+      .toBeVisible();
+    expect(
+      document.querySelector('[data-testid="coordinator-strategy-option-model_relay"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-testid="coordinator-strategy-option-split_and_relay"]'),
+    ).toBeNull();
     await expect.element(page.getByTestId("coordinator-mode-disabled-summary")).toBeVisible();
-    expect(document.querySelector('[data-testid="coordinator-preview-tiers"]')).toBeNull();
 
     // Toggle Collaboration on -> enables Auto strategy with resident main model recorded.
     await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
@@ -155,164 +166,38 @@ describe("CoordinatorModeControl", () => {
       preferredLocale: "en",
     });
 
-    // Switch strategy to Model relay via the 1-click strategy radio list.
-    await userEvent.click(page.getByTestId("coordinator-strategy-option-model_relay"));
-    expect(onChange).toHaveBeenLastCalledWith({
-      enabled: true,
-      strategy: "model_relay",
-      source: "user_menu",
-      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      tierModelOverrides: undefined,
-      residentMainModelSelection: rootModelSelection,
-      preferredLocale: "en",
-    });
-
-    // Re-render as enabled -> shows strategy label, Advanced section, and compact 3-row tier table
+    // Re-render as enabled with ONLY the single built-in "default" template -> template bar still visible, no Scene badge, no L2 follow hint.
     await screen.rerender(
-      <StrictMode>
+      <EnWrapper>
         <CoordinatorModeControl
           coordinatorMode={{
             enabled: true,
             strategy: "auto",
             templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
           }}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          settings={DEFAULT_SERVER_SETTINGS}
           providers={PROVIDERS}
           projectId={null}
           rootModelSelection={rootModelSelection}
           onChange={onChange}
         />
-      </StrictMode>,
+      </EnWrapper>,
     );
 
     await expect.element(trigger).toHaveTextContent("Auto");
-    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
-    await expect
-      .element(page.getByTestId("coordinator-preview-model-L0"))
-      .toHaveTextContent("Vendor Flagship Pro");
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L0"))
-      .toHaveTextContent("Follows current");
-    await expect
-      .element(page.getByTestId("coordinator-preview-model-L1"))
-      .toHaveTextContent("Vendor Flagship Pro");
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L1"))
-      .toHaveTextContent("Follows current");
-    await expect
-      .element(page.getByTestId("coordinator-preview-model-L2"))
-      .toHaveTextContent("Vendor Flagship Pro");
-    await expect.element(page.getByTestId("coordinator-l2-follow-hint")).toBeVisible();
-    expect(page.getByTestId("coordinator-mode-popover").element().textContent).toContain("Code");
-
-    await userEvent.click(page.getByTestId("coordinator-template-select"));
-    await userEvent.click(page.getByTestId(`coordinator-template-option-${CUSTOM_TEMPLATE_ID}`));
-    expect(onChange).toHaveBeenLastCalledWith({
-      enabled: true,
-      strategy: "auto",
-      source: "user_menu",
-      templateId: CUSTOM_TEMPLATE_ID,
-      tierModelOverrides: undefined,
-      preferredLocale: "en",
-    });
-
-    // Re-render with custom template -> L1 Pinned, L2 Unavailable with warning reason
-    await screen.rerender(
-      <StrictMode>
-        <CoordinatorModeControl
-          coordinatorMode={{ enabled: true, strategy: "auto", templateId: CUSTOM_TEMPLATE_ID }}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={rootModelSelection}
-          onChange={onChange}
-        />
-      </StrictMode>,
-    );
-
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L1"))
-      .toHaveTextContent("Pinned");
-    await expect.element(page.getByTestId("coordinator-preview-fallback-L2")).toBeVisible();
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L2"))
-      .toHaveTextContent("Unavailable");
+    await expect.element(page.getByTestId("coordinator-template-select")).toBeVisible();
+    await expect.element(page.getByTestId("coordinator-preview-picker-L0")).toBeVisible();
+    await expect.element(page.getByTestId("coordinator-preview-picker-L1")).toBeVisible();
+    await expect.element(page.getByTestId("coordinator-preview-picker-L2")).toBeVisible();
+    expect(document.querySelector('[data-testid="coordinator-scene-badge"]')).toBeNull();
+    expect(document.querySelector('[data-testid="coordinator-l2-follow-hint"]')).toBeNull();
 
     // Click Manage templates -> navigates to /settings/threads
     await userEvent.click(page.getByTestId("coordinator-manage-templates"));
     expect(routerMocks.navigate).toHaveBeenCalledWith({ to: "/settings/threads" });
   });
 
-  it("renders L1 Sub-Coordinator view with only L2 row and inherits root template on first opt-in", async () => {
-    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
-    const bModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard");
-
-    await using screen = await render(
-      <ZhWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={null}
-          callerTier="L1"
-          inheritedRootTemplateId={GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={bModelSelection}
-          onChange={onChange}
-        />
-      </ZhWrapper>,
-    );
-
-    const trigger = page.getByTestId("coordinator-mode-trigger");
-    await expect.element(trigger).toHaveTextContent("子总控");
-    await userEvent.click(trigger);
-
-    const popover = page.getByTestId("coordinator-mode-popover");
-    await expect.element(popover).toBeVisible();
-    expect(popover.element().textContent).toContain("子总控 (L1)");
-
-    await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
-    expect(onChange).toHaveBeenLastCalledWith({
-      enabled: true,
-      strategy: "auto",
-      source: "user_menu",
-      templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-      tierModelOverrides: undefined,
-      residentMainModelSelection: bModelSelection,
-      preferredLocale: "zh",
-    });
-
-    await screen.rerender(
-      <ZhWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={{
-            enabled: true,
-            strategy: "auto",
-            templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-          }}
-          callerTier="L1"
-          inheritedRootTemplateId={GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={bModelSelection}
-          onChange={onChange}
-        />
-      </ZhWrapper>,
-    );
-
-    expect(document.querySelector('[data-testid="coordinator-preview-tier-L0"]')).toBeNull();
-    expect(document.querySelector('[data-testid="coordinator-preview-tier-L1"]')).toBeNull();
-    await expect
-      .element(page.getByTestId("coordinator-preview-model-L2"))
-      .toHaveTextContent("Vendor Balanced Standard");
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L2"))
-      .toHaveTextContent("跟随当前");
-    const enabledText = popover.element().textContent ?? "";
-    expect(enabledText).toContain("通用");
-  });
-
-  it("renders natural Chinese copy in zh-CN mode for both disabled and enabled L0 states", async () => {
+  it("renders natural Chinese copy in zh-CN mode without legacy model_relay copy", async () => {
     const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
 
     await using screen = await render(
@@ -337,8 +222,8 @@ describe("CoordinatorModeControl", () => {
     const disabledPopoverText = popover.element().textContent ?? "";
     expect(disabledPopoverText).toContain("普通对话");
     expect(disabledPopoverText).toContain("自动");
-    expect(disabledPopoverText).toContain("模型接力");
     expect(disabledPopoverText).toContain("后台拆分");
+    expect(disabledPopoverText).not.toContain("模型接力");
     expect(disabledPopoverText).toContain("管理模板");
 
     await screen.rerender(
@@ -348,6 +233,9 @@ describe("CoordinatorModeControl", () => {
             enabled: true,
             strategy: "auto",
             templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            tierModelOverrides: {
+              L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
+            },
           }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
           providers={PROVIDERS}
@@ -358,281 +246,183 @@ describe("CoordinatorModeControl", () => {
       </ZhWrapper>,
     );
 
-    await expect.element(trigger).toHaveTextContent("自动");
-    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
     await expect
-      .element(page.getByTestId("coordinator-preview-source-L0"))
-      .toHaveTextContent("跟随当前");
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L1"))
-      .toHaveTextContent("跟随当前");
+      .element(page.getByTestId("coordinator-session-only-badge"))
+      .toHaveTextContent("仅当前会话生效");
     const enabledPopoverText = popover.element().textContent ?? "";
-    expect(enabledPopoverText).toContain("模板");
-    expect(enabledPopoverText).toContain("代码");
+    expect(enabledPopoverText).toContain("条件专长路由");
+    expect(enabledPopoverText).toContain("审查模型");
+    expect(enabledPopoverText).toContain("限额/故障替补");
   });
 
-  it("lets L0 and L1 pick per-thread tier models inline, override pinned template tiers back to follow-current, preserve overrides on toggle, and reset to template", async () => {
+  it("enforces session-only draft semantics, editable L0, Follow L0 on L1/L2, inline Save/Save-As/Reset/Default/Delete", async () => {
     const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
+    const onChangeRootModelSelection = vi.fn();
+    const onUpdateSettings = vi.fn<(patch: ServerSettingsPatch) => void>();
     const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
 
     await using screen = await render(
       <EnWrapper>
         <CoordinatorModeControl
-          coordinatorMode={{ enabled: true, templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID }}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={rootModelSelection}
-          onChange={onChange}
-        />
-      </EnWrapper>,
-    );
-
-    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
-    await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
-    expect(document.querySelector('[data-testid="coordinator-reset-overrides"]')).toBeNull();
-
-    // Pick a custom L2 model directly inside the bottom-bar popover.
-    await userEvent.click(page.getByTestId("coordinator-preview-picker-L2"));
-    await userEvent.click(
-      page.getByTestId(`coordinator-preview-option-L2-${ALPHA_INSTANCE_ID}-vendor-fast-mini`),
-    );
-    const expectedWithL2Override: ThreadCoordinatorMode = {
-      enabled: true,
-      source: "user_menu",
-      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      tierModelOverrides: {
-        L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
-      },
-      preferredLocale: "en",
-    };
-    expect(onChange).toHaveBeenLastCalledWith(expectedWithL2Override);
-
-    await screen.rerender(
-      <EnWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={expectedWithL2Override}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={rootModelSelection}
-          onChange={onChange}
-        />
-      </EnWrapper>,
-    );
-
-    await expect
-      .element(page.getByTestId("coordinator-preview-model-L2"))
-      .toHaveTextContent("Vendor Fast Mini");
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L2"))
-      .toHaveTextContent("This thread");
-    await expect.element(page.getByTestId("coordinator-reset-overrides")).toBeVisible();
-
-    // Toggling off preserves per-thread tierModelOverrides.
-    await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
-    expect(onChange).toHaveBeenLastCalledWith({
-      enabled: false,
-      strategy: "off",
-      source: "user_menu",
-      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      tierModelOverrides: {
-        L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
-      },
-      preferredLocale: "en",
-    });
-
-    // Resetting overrides clears tierModelOverrides cleanly.
-    await userEvent.click(page.getByTestId("coordinator-reset-overrides"));
-    expect(onChange).toHaveBeenLastCalledWith({
-      enabled: true,
-      source: "user_menu",
-      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      tierModelOverrides: undefined,
-      preferredLocale: "en",
-    });
-
-    // On a pinned template (L1 pinned), user can override L1 back to Follow current thread.
-    await screen.rerender(
-      <EnWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={{ enabled: true, templateId: CUSTOM_TEMPLATE_ID }}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={rootModelSelection}
-          onChange={onChange}
-        />
-      </EnWrapper>,
-    );
-    await userEvent.click(page.getByTestId("coordinator-preview-picker-L1"));
-    await userEvent.click(page.getByTestId("coordinator-preview-option-L1-follow"));
-    expect(onChange).toHaveBeenLastCalledWith({
-      enabled: true,
-      source: "user_menu",
-      templateId: CUSTOM_TEMPLATE_ID,
-      tierModelOverrides: {
-        L1: null,
-      },
-      preferredLocale: "en",
-    });
-
-    // In L1 Sub-Coordinator mode, user can override L2 inline too.
-    await screen.rerender(
-      <ZhWrapper>
-        <CoordinatorModeControl
           coordinatorMode={{
             enabled: true,
-            templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-          }}
-          callerTier="L1"
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard")}
-          onChange={onChange}
-        />
-      </ZhWrapper>,
-    );
-    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
-    await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
-    await userEvent.click(page.getByTestId("coordinator-preview-picker-L2"));
-    await userEvent.click(
-      page.getByTestId(`coordinator-preview-option-L2-${ALPHA_INSTANCE_ID}-vendor-flagship-pro`),
-    );
-    const expectedL1Override: ThreadCoordinatorMode = {
-      enabled: true,
-      source: "user_menu",
-      templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-      tierModelOverrides: {
-        L2: createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro"),
-      },
-      preferredLocale: "zh",
-    };
-    expect(onChange).toHaveBeenLastCalledWith(expectedL1Override);
-
-    await screen.rerender(
-      <ZhWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={expectedL1Override}
-          callerTier="L1"
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={PROVIDERS}
-          projectId={null}
-          rootModelSelection={createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard")}
-          onChange={onChange}
-        />
-      </ZhWrapper>,
-    );
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L2"))
-      .toHaveTextContent("当前会话");
-    await expect
-      .element(page.getByTestId("coordinator-reset-overrides"))
-      .toHaveTextContent("恢复模板默认");
-  });
-
-  it("guards duplicate strategy clicks, keeps legacy badge distinct from explicit strategies, and displays mid-run switch receipt + stage relay status", async () => {
-    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
-    const mainModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
-    const stageModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini");
-
-    // 1) Legacy record (enabled: true, strategy omitted): shows Legacy badge, does not falsely check background_split.
-    await using screen = await render(
-      <EnWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={{
-            enabled: true,
+            strategy: "auto",
             templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
           }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
           providers={PROVIDERS}
           projectId={null}
-          rootModelSelection={mainModel}
+          rootModelSelection={rootModelSelection}
           onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
         />
       </EnWrapper>,
     );
 
     await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
-    await expect.element(page.getByTestId("coordinator-legacy-badge")).toBeVisible();
-    await expect
-      .element(page.getByTestId("coordinator-strategy-option-background_split"))
-      .toHaveAttribute("aria-checked", "false");
+    expect(document.querySelector('[data-testid="coordinator-session-only-badge"]')).toBeNull();
 
-    // Explicitly clicking background_split on a legacy thread opts into background_split.
-    await userEvent.click(page.getByTestId("coordinator-strategy-option-background_split"));
-    expect(onChange).toHaveBeenCalledTimes(1);
+    // Edit L0 model directly inside the panel -> updates tierModelOverrides.L0 AND rootModelSelection, NEVER mutates ServerSettings!
+    await userEvent.click(page.getByTestId("coordinator-preview-picker-L0"));
+    await userEvent.click(
+      page.getByTestId(
+        `coordinator-preview-option-L0-${ALPHA_INSTANCE_ID}-vendor-balanced-standard`,
+      ),
+    );
+    const expectedL0 = createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard");
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+    expect(onChangeRootModelSelection).toHaveBeenCalledWith(expectedL0);
     expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ enabled: true, strategy: "background_split" }),
+      expect.objectContaining({
+        tierModelOverrides: { L0: expectedL0 },
+        residentMainModelSelection: expectedL0,
+      }),
     );
 
-    // 2) Active stage relay + mid-run switch receipt: shows distinct resident main vs stage executor and guards duplicate click.
+    // Check L1 dropdown shows "Follow L0".
+    await userEvent.click(page.getByTestId("coordinator-preview-picker-L1"));
+    await expect
+      .element(page.getByTestId("coordinator-preview-option-L1-follow"))
+      .toHaveTextContent("Follow L0");
+    await userEvent.click(
+      page.getByTestId(`coordinator-preview-option-L1-${ALPHA_INSTANCE_ID}-vendor-fast-mini`),
+    );
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+
+    // Re-render with session override on built-in template -> shows Session only badge; Save opens Save-As form.
+    const modifiedBuiltInMode: ThreadCoordinatorMode = {
+      enabled: true,
+      strategy: "auto",
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      tierModelOverrides: { L0: expectedL0 },
+      residentMainModelSelection: expectedL0,
+    };
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={modifiedBuiltInMode}
+          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={expectedL0}
+          onChange={onChange}
+          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
+        />
+      </EnWrapper>,
+    );
+
+    await expect
+      .element(page.getByTestId("coordinator-session-only-badge"))
+      .toHaveTextContent("Session only");
+    await userEvent.click(page.getByTestId("coordinator-template-save"));
+    await expect.element(page.getByTestId("coordinator-template-save-as-form")).toBeVisible();
+    await userEvent.fill(page.getByTestId("coordinator-template-save-as-input"), "My Fast Team");
+    await userEvent.click(page.getByTestId("coordinator-template-save-as-default-checkbox"));
+    await userEvent.click(page.getByTestId("coordinator-template-save-as-confirm"));
+
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      coordinatorRoleTemplates: {
+        "my-fast-team": expect.objectContaining({
+          name: "My Fast Team",
+          tierModels: expect.objectContaining({ L0: expectedL0 }),
+        }),
+      },
+      defaultCoordinatorRoleTemplateId: "my-fast-team",
+    });
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        templateId: "my-fast-team",
+        tierModelOverrides: undefined,
+      }),
+    );
+
+    // On a custom template, Save updates the custom template directly, Set Default and Delete work inline.
+    onUpdateSettings.mockClear();
     onChange.mockClear();
     await screen.rerender(
       <EnWrapper>
         <CoordinatorModeControl
           coordinatorMode={{
             enabled: true,
-            strategy: "model_relay",
-            activeRoute: "model_relay",
-            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-            residentMainModelSelection: mainModel,
-            stageModelSelection: stageModel,
-            switchReceipt: {
-              policyVersion: 3,
-              requestedStrategy: "model_relay",
-              status: "delivered",
-              deliveryKind: "safe_steer",
-              boundTaskId: "task:1",
-              boundRunId: "run:1",
-              boundStageId: "stage-1",
-              updatedAt: "2026-10-01T12:00:00.000Z" as never,
-            },
+            strategy: "auto",
+            templateId: CUSTOM_TEMPLATE_ID,
+            fallbackModelSelection: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
           }}
           settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
           providers={PROVIDERS}
           projectId={null}
-          rootModelSelection={mainModel}
-          isRunning={true}
+          rootModelSelection={rootModelSelection}
           onChange={onChange}
+          onUpdateSettings={onUpdateSettings}
         />
       </EnWrapper>,
     );
 
-    await expect.element(page.getByTestId("coordinator-stage-relay-status")).toBeVisible();
-    expect(page.getByTestId("coordinator-stage-relay-status").element().textContent).toContain(
-      "Vendor Flagship Pro",
-    );
-    expect(page.getByTestId("coordinator-stage-relay-status").element().textContent).toContain(
-      "Vendor Fast Mini",
-    );
-    await expect
-      .element(page.getByTestId("coordinator-switch-receipt"))
-      .toHaveAttribute("data-switch-status", "delivered");
+    await userEvent.click(page.getByTestId("coordinator-template-save"));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      coordinatorRoleTemplates: {
+        [CUSTOM_TEMPLATE_ID]: expect.objectContaining({
+          name: "Architect Review",
+          fallbackModelSelection: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
+        }),
+      },
+    });
 
-    // Clicking the already-selected non-legacy strategy ("model_relay") is a no-op (no duplicate dispatch).
-    await userEvent.click(page.getByTestId("coordinator-strategy-option-model_relay"));
-    expect(onChange).not.toHaveBeenCalled();
+    await userEvent.click(page.getByTestId("coordinator-template-set-default"));
+    expect(onUpdateSettings).toHaveBeenLastCalledWith({
+      defaultCoordinatorRoleTemplateId: CUSTOM_TEMPLATE_ID,
+    });
+
+    await userEvent.click(page.getByTestId("coordinator-template-delete"));
+    expect(onUpdateSettings).toHaveBeenLastCalledWith({
+      coordinatorRoleTemplates: { [CUSTOM_TEMPLATE_ID]: null },
+    });
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    );
   });
 
-  it("updates L0 Plan & coordinate to follow rootModelSelection instead of staying stuck on a stale unavailable residentMainModelSelection", async () => {
-    const betaInstanceId = ProviderInstanceId.make("inst-beta");
-    const staleBrokenModel = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
-    const healthyModel = createModelSelection(betaInstanceId, "vendor-balanced-standard");
-    const providersWithBrokenAlpha: ReadonlyArray<ServerProvider> = [
-      {
-        ...PROVIDERS[0]!,
-        status: "error",
-        message:
-          "Claude Agent CLI is installed but failed to run. Timed out while running command.",
-      },
-      makeProvider({
-        instanceId: "inst-beta",
-        displayName: "Beta Provider",
-        models: [{ slug: "vendor-balanced-standard", name: "Vendor Balanced Standard" }],
-      }),
-    ];
+  it("supports conditional specialist routes, unified reviewer model, fallback model, and review receipt failover notice", async () => {
+    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
+    const onUpdateSettings = vi.fn<(patch: ServerSettingsPatch) => void>();
+    const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
+    const reviewReceipt: CoordinatorReviewRecord = {
+      reviewId: "rev-failover",
+      kind: "delivery",
+      mode: "single_turn",
+      artifactVersion: "v2",
+      status: "passed",
+      verdictSummary: "Looks good",
+      observedModel: "vendor-fast-mini",
+      fallbackUsed: true,
+      fallbackReason:
+        "Primary reviewer hit quota; switched to fallback inst-alpha/vendor-fast-mini",
+      createdAt: "2026-10-01T12:00:00.000Z" as never,
+    };
 
     await using _screen = await render(
       <EnWrapper>
@@ -641,167 +431,136 @@ describe("CoordinatorModeControl", () => {
             enabled: true,
             strategy: "auto",
             templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-            residentMainModelSelection: staleBrokenModel,
+            latestReview: reviewReceipt,
           }}
-          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
-          providers={providersWithBrokenAlpha}
+          settings={DEFAULT_SERVER_SETTINGS}
+          providers={PROVIDERS}
           projectId={null}
-          rootModelSelection={healthyModel}
-          onChange={vi.fn()}
+          rootModelSelection={rootModelSelection}
+          onChange={onChange}
+          onUpdateSettings={onUpdateSettings}
         />
       </EnWrapper>,
     );
 
     await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
-    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
 
-    await expect
-      .element(page.getByTestId("coordinator-preview-model-L0"))
-      .toHaveTextContent("Vendor Balanced Standard");
-    await expect
-      .element(page.getByTestId("coordinator-preview-source-L0"))
-      .toHaveTextContent("Follows current");
-    expect(document.querySelector('[data-testid="coordinator-preview-fallback-L0"]')).toBeNull();
+    // 1) Conditional specialist route: add rule, type condition -> persists in session ThreadCoordinatorMode only.
+    await userEvent.click(page.getByTestId("coordinator-add-conditional-route"));
+    const conditionInput = page.getByTestId("coordinator-conditional-route-condition-0");
+    await expect.element(conditionInput).toBeVisible();
+    await userEvent.fill(conditionInput, "UI aesthetics");
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        conditionalRoutes: [
+          expect.objectContaining({
+            enabled: true,
+            condition: "UI aesthetics",
+          }),
+        ],
+      }),
+    );
+
+    // 2) Unified Reviewer model selector updates reviewModelSelection + singleTurnModelSelection + deepReviewModelSelection.
+    await userEvent.click(page.getByTestId("coordinator-reviewer-model-select"));
+    await userEvent.click(
+      page.getByTestId(
+        `coordinator-reviewer-model-option-${ALPHA_INSTANCE_ID}-vendor-balanced-standard`,
+      ),
+    );
+    const expectedReviewer = createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard");
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        reviewSettings: expect.objectContaining({
+          reviewModelSelection: expectedReviewer,
+          singleTurnModelSelection: expectedReviewer,
+          deepReviewModelSelection: expectedReviewer,
+        }),
+      }),
+    );
+
+    // 3) Quota / outage fallback selector sets session fallbackModelSelection.
+    await userEvent.click(page.getByTestId("coordinator-fallback-model-select"));
+    await userEvent.click(
+      page.getByTestId(`coordinator-fallback-model-option-${ALPHA_INSTANCE_ID}-vendor-fast-mini`),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        fallbackModelSelection: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
+      }),
+    );
+
+    // 4) Review receipt renders inside the Collaboration panel with failover notice visible.
+    await expect.element(page.getByTestId("ai-review-receipt-card")).toBeVisible();
+    await expect.element(page.getByTestId("ai-review-receipt-fallback")).toBeVisible();
+    expect(page.getByTestId("ai-review-receipt-fallback").element().textContent).toContain(
+      "Primary reviewer hit quota",
+    );
   });
 
-  it("renders L0/L1/L2 effort selectors, preserves options across tier model switches, enforces parent runtimeMode ceiling on childRuntimeMode, and syncs root L0 model+options on 1-click template switch", async () => {
-    const antigravityId = ProviderInstanceId.make("inst-antigravity");
-    const claudeId = ProviderInstanceId.make("inst-claude");
-    const carbonTemplateId = CoordinatorRoleTemplateId.make("carbon-resident");
-    const fableTemplateId = CoordinatorRoleTemplateId.make("fable-resident");
-
-    const carbonSelection = createModelSelection(antigravityId, "gemini-4-carbon", [
-      { id: "thought_level", value: "high" },
-    ]);
-    const fableSelection = createModelSelection(claudeId, "claude-fable-5-2", [
-      { id: "effort", value: "max" },
-    ]);
-    const neonDefaultSelection = createModelSelection(antigravityId, "gemini-4-neon");
-
-    const richProviders: ReadonlyArray<ServerProvider> = [
-      {
-        ...makeProvider({
-          instanceId: "inst-antigravity",
-          displayName: "Antigravity",
-          models: [],
-        }),
-        driver: ProviderDriverKind.make("antigravity"),
-        models: [
-          {
-            slug: "gemini-4-carbon",
-            name: "Gemini 4 Carbon",
-            isCustom: false,
-            capabilities: {
-              optionDescriptors: [
-                {
-                  id: "thought_level",
-                  role: "reasoning",
-                  label: "Thinking",
-                  type: "select",
-                  options: [
-                    { id: "low", label: "Low" },
-                    { id: "medium", label: "Medium", isDefault: true },
-                    { id: "high", label: "High" },
-                    { id: "xhigh", label: "Extra High" },
-                  ],
-                },
-              ],
-            },
-          },
-          {
-            slug: "gemini-4-neon",
-            name: "Gemini 4 Neon",
-            isCustom: false,
-            capabilities: {
-              optionDescriptors: [
-                {
-                  id: "thought_level",
-                  role: "reasoning",
-                  label: "Thinking",
-                  type: "select",
-                  options: [
-                    { id: "low", label: "Low" },
-                    { id: "medium", label: "Medium", isDefault: true },
-                    { id: "high", label: "High" },
-                    { id: "xhigh", label: "Extra High" },
-                  ],
-                },
-              ],
-            },
-          },
-        ],
-      },
-      {
-        ...makeProvider({
-          instanceId: "inst-claude",
-          displayName: "Claude",
-          models: [],
-        }),
-        driver: ProviderDriverKind.make("claudeAgent"),
-        models: [
-          {
-            slug: "claude-fable-5-2",
-            name: "Fable 5.2",
-            isCustom: false,
-            capabilities: {
-              optionDescriptors: [
-                {
-                  id: "effort",
-                  role: "reasoning",
-                  label: "Effort",
-                  type: "select",
-                  options: [
-                    { id: "low", label: "Low" },
-                    { id: "medium", label: "Medium", isDefault: true },
-                    { id: "high", label: "High" },
-                    { id: "max", label: "Max" },
-                  ],
-                },
-              ],
-            },
-          },
-        ],
-      },
-    ];
-
-    const settingsWithResidentTemplates: ServerSettings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      coordinatorRoleTemplates: {
-        [carbonTemplateId]: {
-          name: "Gemini 4 Carbon Resident Auto-Coordinator",
-          description: "",
-          mode: "code",
-          preferDelegation: true,
-          delegationStrategy: "tiered",
-          instructions: "",
-          tierModels: {
-            L0: carbonSelection,
-            L1: createModelSelection(antigravityId, "gemini-4-neon", [
-              { id: "thought_level", value: "medium" },
-            ]),
-            L2: neonDefaultSelection,
-          },
-        },
-        [fableTemplateId]: {
-          name: "Fable 5.2 Resident Auto-Coordinator",
-          description: "",
-          mode: "code",
-          preferDelegation: true,
-          delegationStrategy: "tiered",
-          instructions: "",
-          tierModels: {
-            L0: fableSelection,
-            L1: createModelSelection(antigravityId, "gemini-4-neon", [
-              { id: "thought_level", value: "high" },
-            ]),
-            L2: null,
-          },
-        },
-      },
-    };
-
+  it("renders L1 Sub-Coordinator view with only L2 row and renders AiReviewReceiptCard standalone", async () => {
     const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
-    const onChangeRootModelSelection = vi.fn();
+    const bModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-balanced-standard");
+
+    await using screen = await render(
+      <ZhWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          }}
+          callerTier="L1"
+          settings={DEFAULT_SERVER_SETTINGS}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={bModelSelection}
+          onChange={onChange}
+        />
+      </ZhWrapper>,
+    );
+
+    await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
+    expect(document.querySelector('[data-testid="coordinator-preview-tier-L0"]')).toBeNull();
+    expect(document.querySelector('[data-testid="coordinator-preview-tier-L1"]')).toBeNull();
+    await expect
+      .element(page.getByTestId("coordinator-preview-model-L2"))
+      .toHaveTextContent("Vendor Balanced Standard");
+    expect(
+      document.querySelector('[data-testid="coordinator-conditional-routes-section"]'),
+    ).toBeNull();
+    expect(document.querySelector('[data-testid="coordinator-review-section"]')).toBeNull();
+    expect(document.querySelector('[data-testid="coordinator-fallback-section"]')).toBeNull();
+
+    // Standalone AiReviewReceiptCard coverage
+    await screen.rerender(
+      <EnWrapper>
+        <AiReviewReceiptCard
+          record={{
+            reviewId: "rev-1",
+            kind: "plan",
+            mode: "deep",
+            artifactVersion: "v1",
+            status: "changes_requested",
+            blockingFindings: ["Missing migration test"],
+            createdAt: "2026-10-01T12:00:00.000Z" as never,
+          }}
+        />
+      </EnWrapper>,
+    );
+    await expect.element(page.getByTestId("ai-review-receipt-findings")).toBeVisible();
+    expect(page.getByTestId("ai-review-receipt-findings").element().textContent).toContain(
+      "Missing migration test",
+    );
+  });
+
+  it("keeps session overrides intact when onUpdateSettings rejects during Save or Save-As", async () => {
+    const onChange = vi.fn<(next: ThreadCoordinatorMode) => void>();
+    const onUpdateSettings = vi
+      .fn<(patch: ServerSettingsPatch) => Promise<void>>()
+      .mockRejectedValue(new Error("save rejected"));
+    const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
 
     await using screen = await render(
       <EnWrapper>
@@ -809,139 +568,31 @@ describe("CoordinatorModeControl", () => {
           coordinatorMode={{
             enabled: true,
             strategy: "auto",
-            templateId: carbonTemplateId,
-            residentMainModelSelection: carbonSelection,
+            templateId: CUSTOM_TEMPLATE_ID,
+            fallbackModelSelection: createModelSelection(ALPHA_INSTANCE_ID, "vendor-fast-mini"),
           }}
-          settings={settingsWithResidentTemplates}
-          providers={richProviders}
+          settings={SETTINGS_WITH_CUSTOM_TEMPLATE}
+          providers={PROVIDERS}
           projectId={null}
-          rootModelSelection={carbonSelection}
-          runtimeMode="auto-accept-edits"
+          rootModelSelection={rootModelSelection}
           onChange={onChange}
-          onChangeRootModelSelection={onChangeRootModelSelection}
+          onUpdateSettings={onUpdateSettings}
         />
       </EnWrapper>,
     );
 
     await userEvent.click(page.getByTestId("coordinator-mode-trigger"));
-    await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
+    await userEvent.click(page.getByTestId("coordinator-template-save"));
+    expect(onUpdateSettings).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
 
-    // 1) Template selector & Subtask permission are surfaced directly in the main popover (Advanced still collapsed!).
-    await expect.element(page.getByTestId("coordinator-template-select")).toBeVisible();
-    await expect
-      .element(page.getByTestId("coordinator-child-runtime-mode-select"))
-      .toHaveTextContent("Same as parent (Auto-accept edits)");
-
-    // 2) Subtask permission respects parent runtimeMode ceiling ("auto-accept-edits").
-    await userEvent.click(page.getByTestId("coordinator-child-runtime-mode-select"));
-    await expect
-      .element(page.getByTestId("coordinator-child-runtime-mode-option-full-access"))
-      .toHaveAttribute("data-disabled");
-    await expect
-      .element(page.getByTestId("coordinator-child-runtime-mode-option-auto"))
-      .toHaveAttribute("data-disabled");
-    await userEvent.click(
-      page.getByTestId("coordinator-child-runtime-mode-option-approval-required"),
-    );
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        enabled: true,
-        strategy: "auto",
-        templateId: carbonTemplateId,
-        childRuntimeMode: "approval-required",
-      }),
-    );
-
-    // 3) 1-click template switch syncs BOTH residentMainModelSelection AND root modelSelection (with options).
-    onChange.mockClear();
-    onChangeRootModelSelection.mockClear();
-    await userEvent.click(page.getByTestId("coordinator-template-select"));
-    await userEvent.click(page.getByTestId(`coordinator-template-option-${fableTemplateId}`));
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        enabled: true,
-        strategy: "auto",
-        templateId: fableTemplateId,
-        tierModelOverrides: undefined,
-        residentMainModelSelection: fableSelection,
-      }),
-    );
-    expect(onChangeRootModelSelection).toHaveBeenCalledWith(fableSelection);
-
-    // 4) Expand Advanced -> verify L0/L1/L2 effort selectors and updates.
-    onChange.mockClear();
-    onChangeRootModelSelection.mockClear();
-    await userEvent.click(page.getByTestId("coordinator-advanced-toggle"));
-    await expect
-      .element(page.getByTestId("coordinator-preview-effort-L0"))
-      .toHaveTextContent("High");
-    await expect
-      .element(page.getByTestId("coordinator-preview-effort-L1"))
-      .toHaveTextContent("Medium");
-    await expect
-      .element(page.getByTestId("coordinator-preview-effort-L2"))
-      .toHaveTextContent("Medium");
-
-    // Changing L0 effort calls root model selection handler AND updates residentMainModelSelection.
-    await userEvent.click(page.getByTestId("coordinator-preview-effort-L0"));
-    await userEvent.click(page.getByTestId("coordinator-preview-effort-option-L0-xhigh"));
-    const expectedCarbonXhigh = createModelSelection(antigravityId, "gemini-4-carbon", [
-      { id: "thought_level", value: "xhigh" },
-    ]);
-    expect(onChangeRootModelSelection).toHaveBeenCalledWith(expectedCarbonXhigh);
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        residentMainModelSelection: expectedCarbonXhigh,
-      }),
-    );
-
-    // Changing L1 effort stores tierModelOverrides.L1 with updated options.
-    onChange.mockClear();
-    await userEvent.click(page.getByTestId("coordinator-preview-effort-L1"));
-    await userEvent.click(page.getByTestId("coordinator-preview-effort-option-L1-high"));
-    const expectedL1High = createModelSelection(antigravityId, "gemini-4-neon", [
-      { id: "thought_level", value: "high" },
-    ]);
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        tierModelOverrides: {
-          L1: expectedL1High,
-        },
-      }),
-    );
-
-    // Rerender with L1 override (thought_level: high) -> switching L1 to Claude Fable 5.2 preserves compatible effort ("high").
-    await screen.rerender(
-      <EnWrapper>
-        <CoordinatorModeControl
-          coordinatorMode={{
-            enabled: true,
-            strategy: "auto",
-            templateId: carbonTemplateId,
-            residentMainModelSelection: carbonSelection,
-            tierModelOverrides: { L1: expectedL1High },
-          }}
-          settings={settingsWithResidentTemplates}
-          providers={richProviders}
-          projectId={null}
-          rootModelSelection={carbonSelection}
-          runtimeMode="full-access"
-          onChange={onChange}
-          onChangeRootModelSelection={onChangeRootModelSelection}
-        />
-      </EnWrapper>,
-    );
-    onChange.mockClear();
-    await userEvent.click(page.getByTestId("coordinator-preview-picker-L1"));
-    await userEvent.click(
-      page.getByTestId(`coordinator-preview-option-L1-${claudeId}-claude-fable-5-2`),
-    );
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        tierModelOverrides: {
-          L1: createModelSelection(claudeId, "claude-fable-5-2", [{ id: "effort", value: "high" }]),
-        },
-      }),
-    );
+    // Save-As rejection keeps Save-As form open and does not clear session overrides.
+    await userEvent.click(page.getByTestId("coordinator-template-save-as"));
+    await userEvent.fill(page.getByTestId("coordinator-template-save-as-input"), "Failing Team");
+    await userEvent.click(page.getByTestId("coordinator-template-save-as-confirm"));
+    expect(onUpdateSettings).toHaveBeenCalledTimes(2);
+    expect(onChange).not.toHaveBeenCalled();
+    await expect.element(page.getByTestId("coordinator-template-save-as-form")).toBeVisible();
+    await screen.unmount();
   });
 });

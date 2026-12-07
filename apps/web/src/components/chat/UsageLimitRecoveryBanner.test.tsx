@@ -86,4 +86,25 @@ describe("usageLimitRecoveryBannerItem", () => {
       expect(makeScheduled().description).toBe("Reset 15:00");
     }
   });
+
+  it("includes a 1-click L0 fallback switch action when collaboration fallback is configured", () => {
+    const onSwitchToFallback = vi.fn();
+    const item = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-1"),
+      errorCode: null,
+      resetAt: null,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      onChange: async () => {},
+      coordinatorFallbackAction: {
+        modelLabel: "Gemini 4 Neon",
+        onSwitchToFallback,
+      },
+    });
+    expect(item.actions).not.toBeNull();
+  });
 });

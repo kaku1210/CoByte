@@ -16,24 +16,24 @@ import type { MFunctionType } from "gt-i18n/types";
 export const COORDINATOR_STRATEGY_LABELS = {
   off: msg("Normal chat"),
   auto: msg("Auto"),
-  model_relay: msg("Model relay"),
+  model_relay: msg("Auto"),
   background_split: msg("Background split"),
-  split_and_relay: msg("Split + relay"),
+  split_and_relay: msg("Background split"),
 } as const satisfies Record<CoordinatorStrategy, string>;
 
 export const COORDINATOR_STRATEGY_DESCRIPTIONS = {
   off: msg("Handle messages directly in this chat without auto-routing or delegation."),
   auto: msg(
-    "Let the main session pick direct work, model relay, background split, or split + relay based on acceptance criteria.",
+    "Complete quick small steps directly in this chat, or delegate multi-file and specialist work via background split.",
   ),
   model_relay: msg(
-    "Plan and verify in this main chat while handing off sequential implementation stages to the pinned execution model.",
+    "Complete quick small steps directly in this chat, or delegate multi-file and specialist work via background split.",
   ),
   background_split: msg(
     "Delegate independently verifiable modules or investigations in parallel and verify their evidence here.",
   ),
   split_and_relay: msg(
-    "Split independent branches in parallel and apply model relay inside branches with long routine execution.",
+    "Delegate independently verifiable modules or investigations in parallel and verify their evidence here.",
   ),
 } as const satisfies Record<CoordinatorStrategy, string>;
 

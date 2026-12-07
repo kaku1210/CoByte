@@ -89,6 +89,7 @@ export function ComposerControlsBar(props: {
   modelPickerOpen: boolean;
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
+  frozenByCollaboration?: boolean;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
 }) {
   const {
@@ -196,6 +197,7 @@ export function ComposerControlsBar(props: {
       // The trigger grows away from this edge when its model or effort label changes.
       popupAlign={composerControlsCollapsed ? "start" : "end"}
       disabled={providerCatalogPending || isSendBusy}
+      frozenByCollaboration={props.frozenByCollaboration === true}
       multipleModelsEnabled={multipleModelsEnabled}
       multipleModelSelections={multipleModelSelections}
       onMultipleModelSelectionsChange={onMultipleModelSelectionsChange}

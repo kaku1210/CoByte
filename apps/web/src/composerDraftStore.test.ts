@@ -3129,4 +3129,114 @@ describe("composerDraftStore checkout pull request", () => {
       resetComposerDraftStore();
     }
   });
+
+  it("clones, compares, and persists L0 overrides, conditionalRoutes, fallbackModelSelection, instructionsOverride, and unified reviewModelSelection", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      resetComposerDraftStore();
+      const draftId = DraftId.make("draft-coord-unified");
+      const l0Selection = createModelSelection(
+        defaultInstanceIdForDriver(CODEX_DRIVER),
+        "gpt-5.4",
+        [{ id: "reasoningEffort", value: "high" }],
+      );
+      const specialistSelection = createModelSelection(
+        defaultInstanceIdForDriver(CLAUDE_AGENT_DRIVER),
+        "claude-opus-4-6",
+        [{ id: "effort", value: "max" }],
+      );
+      const fallbackSelection = createModelSelection(
+        defaultInstanceIdForDriver(CODEX_DRIVER),
+        "gpt-5.4-mini",
+      );
+      const reviewerSelection = createModelSelection(
+        defaultInstanceIdForDriver(CLAUDE_AGENT_DRIVER),
+        "claude-sonnet-4-6",
+        [{ id: "effort", value: "high" }],
+      );
+
+      store().setProjectDraftThreadId(projectRef, draftId, {
+        threadId: ThreadId.make("thread-coord-unified"),
+        branch: "main",
+      });
+      store().setDraftThreadContext(draftId, {
+        coordinatorMode: {
+          enabled: true,
+          strategy: "auto",
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+          tierModelOverrides: {
+            L0: l0Selection,
+          },
+          conditionalRoutes: [
+            {
+              id: "route-ui",
+              enabled: true,
+              condition: "UI aesthetics & art style",
+              target: specialistSelection,
+            },
+          ],
+          fallbackModelSelection: fallbackSelection,
+          instructionsOverride: "Prefer minimal diff",
+          reviewSettings: {
+            planReview: "deep",
+            deliveryReview: "single_turn",
+            reviewModelSelection: reviewerSelection,
+            singleTurnModelSelection: reviewerSelection,
+            deepReviewModelSelection: reviewerSelection,
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(300);
+
+      // Mutating each new field is detected by coordinatorModesEqual.
+      store().setDraftThreadContext(draftId, {
+        coordinatorMode: {
+          ...store().getDraftSession(draftId)!.coordinatorMode!,
+          instructionsOverride: "Prefer minimal diff and strict tests",
+        },
+      });
+      expect(store().getDraftSession(draftId)?.coordinatorMode?.instructionsOverride).toBe(
+        "Prefer minimal diff and strict tests",
+      );
+
+      await vi.advanceTimersByTimeAsync(300);
+      const persisted = partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId];
+      expect(persisted?.coordinatorMode?.tierModelOverrides?.L0).toEqual(l0Selection);
+      expect(persisted?.coordinatorMode?.conditionalRoutes).toEqual([
+        {
+          id: "route-ui",
+          enabled: true,
+          condition: "UI aesthetics & art style",
+          target: specialistSelection,
+        },
+      ]);
+      expect(persisted?.coordinatorMode?.fallbackModelSelection).toEqual(fallbackSelection);
+      expect(persisted?.coordinatorMode?.instructionsOverride).toBe(
+        "Prefer minimal diff and strict tests",
+      );
+      expect(persisted?.coordinatorMode?.reviewSettings?.reviewModelSelection).toEqual(
+        reviewerSelection,
+      );
+
+      await useComposerDraftStore.persist.rehydrate();
+      const restored = store().getDraftSession(draftId)?.coordinatorMode;
+      expect(restored?.tierModelOverrides?.L0).toEqual(l0Selection);
+      expect(restored?.conditionalRoutes).toEqual([
+        {
+          id: "route-ui",
+          enabled: true,
+          condition: "UI aesthetics & art style",
+          target: specialistSelection,
+        },
+      ]);
+      expect(restored?.fallbackModelSelection).toEqual(fallbackSelection);
+      expect(restored?.instructionsOverride).toBe("Prefer minimal diff and strict tests");
+      expect(restored?.reviewSettings?.reviewModelSelection).toEqual(reviewerSelection);
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+      resetComposerDraftStore();
+    }
+  });
 });

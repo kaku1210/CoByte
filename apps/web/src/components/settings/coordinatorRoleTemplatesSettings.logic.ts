@@ -1,5 +1,7 @@
 import {
   BUILT_IN_COORDINATOR_ROLE_TEMPLATE_CONFIG,
+  COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH,
+  COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT,
   COORDINATOR_ROLE_TEMPLATE_MAX_COUNT,
   CoordinatorRoleTemplateConfig,
   CoordinatorRoleTemplateId,
@@ -7,9 +9,11 @@ import {
   DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS,
   isBuiltInCoordinatorRoleTemplateId,
   type CoordinatorChildRuntimeMode,
+  type CoordinatorConditionalRoute,
   type CoordinatorDelegationStrategy,
   type CoordinatorRoleTemplate,
   type CoordinatorSceneMode,
+  type CoordinatorTemplateReviewSettings,
   type CoordinatorTierModelSelections,
   type ModelSelection,
   type ServerProvider,
@@ -42,6 +46,9 @@ export interface CoordinatorRoleTemplateDraft {
   readonly tierModels: CoordinatorTierModelSelections;
   readonly externalCompactionTriggerTokensInput: string;
   readonly childRuntimeMode?: CoordinatorChildRuntimeMode | undefined;
+  readonly conditionalRoutes: ReadonlyArray<CoordinatorConditionalRoute>;
+  readonly reviewSettings?: CoordinatorTemplateReviewSettings | undefined;
+  readonly fallbackModelSelection?: ModelSelection | null | undefined;
 }
 
 export function isBuiltInTemplateCustomized(
@@ -101,6 +108,7 @@ export function createEmptyCoordinatorTemplateDraft(
     instructions: "",
     tierModels: { ...DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS },
     externalCompactionTriggerTokensInput: "",
+    conditionalRoutes: [],
   };
 }
 
@@ -129,6 +137,11 @@ export function createEditCoordinatorTemplateDraft(
         : "",
     ...(template.childRuntimeMode !== undefined
       ? { childRuntimeMode: template.childRuntimeMode }
+      : {}),
+    conditionalRoutes: [...(template.conditionalRoutes ?? [])],
+    ...(template.reviewSettings !== undefined ? { reviewSettings: template.reviewSettings } : {}),
+    ...(template.fallbackModelSelection !== undefined
+      ? { fallbackModelSelection: template.fallbackModelSelection }
       : {}),
   };
 }
@@ -182,6 +195,16 @@ export function validateCoordinatorTemplateDraft(
     }
     externalCompactionTriggerTokens = parsedTrigger.value;
   }
+  const sanitizedConditionalRoutes = draft.conditionalRoutes
+    .map((route) => ({
+      ...route,
+      condition: route.condition
+        .trim()
+        .slice(0, COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH),
+    }))
+    .filter((route) => route.condition.length > 0)
+    .slice(0, COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT);
+
   const decodedConfig = decodeTemplateConfig({
     name: trimmedName,
     description: draft.description.trim(),
@@ -192,6 +215,11 @@ export function validateCoordinatorTemplateDraft(
     instructions: draft.instructions.trim(),
     externalCompactionTriggerTokens,
     ...(draft.childRuntimeMode !== undefined ? { childRuntimeMode: draft.childRuntimeMode } : {}),
+    conditionalRoutes: sanitizedConditionalRoutes,
+    ...(draft.reviewSettings !== undefined ? { reviewSettings: draft.reviewSettings } : {}),
+    ...(draft.fallbackModelSelection !== undefined
+      ? { fallbackModelSelection: draft.fallbackModelSelection }
+      : {}),
   });
   if (Option.isNone(decodedConfig)) {
     return {
@@ -260,6 +288,11 @@ export function buildDraftCoordinatorPreviewSettings(
     instructions: draft.instructions.trim(),
     externalCompactionTriggerTokens: parsedPreviewTrigger?.ok ? parsedPreviewTrigger.value : null,
     ...(draft.childRuntimeMode !== undefined ? { childRuntimeMode: draft.childRuntimeMode } : {}),
+    conditionalRoutes: draft.conditionalRoutes.filter((route) => route.condition.trim().length > 0),
+    ...(draft.reviewSettings !== undefined ? { reviewSettings: draft.reviewSettings } : {}),
+    ...(draft.fallbackModelSelection !== undefined
+      ? { fallbackModelSelection: draft.fallbackModelSelection }
+      : {}),
   };
   return {
     templateId: previewId,

@@ -6511,4 +6511,305 @@ describe("OrchestratorMcpService coordinator capabilities (P3-B2)", () => {
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
+
+  it.effect(
+    "fails over delegate_task targets through Primary -> Fallback -> L0 when coordinator mode is enabled and reports fallbackUsed/fallbackReason",
+    () =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("project:coord-failover");
+        const parentThreadId = ThreadId.make("thread:coord-failover-parent");
+        const childThreadId = ThreadId.make("thread:coord-failover-child");
+        const parentRunId = RunId.make("run:coord-failover-parent");
+        const parentNodeId = NodeId.make("node:coord-failover-parent");
+        const taskId = NodeId.make("node:coord-failover-task");
+        const l0InstanceId = ProviderInstanceId.make("codex-l0");
+        const primaryInstanceId = ProviderInstanceId.make("specialist-primary");
+        const fallbackInstanceId = ProviderInstanceId.make("fallback-worker");
+        const l0Driver = ProviderDriverKind.make("codex");
+        const specialistDriver = ProviderDriverKind.make("claudeAgent");
+        const fallbackDriver = ProviderDriverKind.make("opencode");
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:coord-failover"),
+          requestNamespace: "coord-failover",
+          capabilities: new Set(["orchestration"]),
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:coord-failover",
+            providerInstanceId: l0InstanceId,
+          },
+          client: undefined,
+          issuedAt: 1,
+        };
+        const makeProviderEntry = (input: {
+          readonly instanceId: ProviderInstanceId;
+          readonly driver: ProviderDriverKind;
+          readonly model: string;
+          readonly enabled: boolean;
+        }): ServerProvider => ({
+          driver: input.driver,
+          instanceId: input.instanceId,
+          displayName: input.instanceId,
+          enabled: input.enabled,
+          installed: true,
+          version: "1.0.0",
+          status: input.enabled ? "ready" : "disabled",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-11-21T00:00:00.000Z",
+          models: [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        });
+
+        const runCase = (options: {
+          readonly name: string;
+          readonly fallbackEnabled: boolean;
+          readonly l0Enabled: boolean;
+          readonly expectedInstanceId: ProviderInstanceId | null;
+          readonly expectedModel: string | null;
+        }) =>
+          Effect.gen(function* () {
+            const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+            let delegated = false;
+            let delegatedTask: Record<string, unknown> = {
+              id: taskId,
+              threadId: parentThreadId,
+              runId: parentRunId,
+              parentNodeId,
+              origin: "app_owned" as const,
+              createdBy: "agent" as const,
+              driver: options.fallbackEnabled ? fallbackDriver : l0Driver,
+              providerInstanceId: options.expectedInstanceId ?? l0InstanceId,
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: null,
+              prompt: "Build responsive layout",
+              title: null,
+              model: options.expectedModel ?? "l0-model",
+              status: "running" as const,
+              result: null,
+              startedAt: null,
+              completedAt: null,
+            };
+            const parentModelSelection = { instanceId: l0InstanceId, model: "l0-model" };
+            const baseParent = idleThreadProjection(liveThreadShell(parentThreadId));
+            const parentRecord = {
+              ...baseParent,
+              thread: {
+                ...baseParent.thread,
+                projectId,
+                providerInstanceId: l0InstanceId,
+                modelSelection: parentModelSelection,
+                runtimeMode: "full-access",
+                coordinatorMode: {
+                  enabled: true,
+                  templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+                  strategy: "auto",
+                  fallbackModelSelection: {
+                    instanceId: fallbackInstanceId,
+                    model: "fallback-model",
+                  },
+                },
+              },
+              runs: [
+                {
+                  id: parentRunId,
+                  ordinal: 1,
+                  status: "running",
+                  rootNodeId: parentNodeId,
+                  userMessageId: MessageId.make("msg:coord-failover-parent"),
+                  providerInstanceId: l0InstanceId,
+                  modelSelection: parentModelSelection,
+                },
+              ],
+            } as unknown as OrchestrationV2ThreadProjection;
+            const childRecord = idleThreadProjection(liveThreadShell(childThreadId));
+            const adapterIds = [
+              ...(options.l0Enabled ? [l0InstanceId] : []),
+              ...(options.fallbackEnabled ? [fallbackInstanceId] : []),
+            ];
+            const providers: ReadonlyArray<ServerProvider> = [
+              makeProviderEntry({
+                instanceId: l0InstanceId,
+                driver: l0Driver,
+                model: "l0-model",
+                enabled: options.l0Enabled,
+              }),
+              makeProviderEntry({
+                instanceId: primaryInstanceId,
+                driver: specialistDriver,
+                model: "specialist-model",
+                enabled: false,
+              }),
+              makeProviderEntry({
+                instanceId: fallbackInstanceId,
+                driver: fallbackDriver,
+                model: "fallback-model",
+                enabled: options.fallbackEnabled,
+              }),
+            ];
+            const layerDependencies = Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                hasReceipt: () => Effect.succeed(false),
+                assertProviderInstanceEnabled: () => Effect.void,
+                isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    (threadId === parentThreadId
+                      ? {
+                          ...parentRecord,
+                          subagents: delegated ? [delegatedTask] : [],
+                        }
+                      : childRecord) as never,
+                  ),
+                dispatch: (command) =>
+                  Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        delegated = true;
+                        const req = command as {
+                          fallbackUsed?: boolean;
+                          fallbackReason?: string;
+                        };
+                        delegatedTask = {
+                          ...delegatedTask,
+                          ...(req.fallbackUsed === undefined
+                            ? {}
+                            : { fallbackUsed: req.fallbackUsed }),
+                          ...(req.fallbackReason === undefined
+                            ? {}
+                            : { fallbackReason: req.fallbackReason }),
+                        };
+                      }),
+                    ),
+                    Effect.as({
+                      sequence: 1,
+                      storedEvents: [
+                        {
+                          sequence: 1,
+                          commandId: null,
+                          event: { type: "subagent.updated", payload: delegatedTask },
+                        },
+                      ],
+                    } as never),
+                  ),
+              }),
+              ServerSettings.layerTest({
+                providerInstances: {
+                  [l0InstanceId]: { driver: l0Driver, enabled: options.l0Enabled },
+                  [primaryInstanceId]: { driver: specialistDriver, enabled: false },
+                  [fallbackInstanceId]: {
+                    driver: fallbackDriver,
+                    enabled: options.fallbackEnabled,
+                  },
+                },
+              }),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({
+                getProviders: Effect.succeed(providers),
+                refreshInstance: () => Effect.succeed(providers),
+              }),
+              Layer.succeed(
+                ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+                ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+                  list: () => Effect.succeed(adapterIds),
+                  get: (instanceId) =>
+                    adapterIds.includes(instanceId)
+                      ? Effect.succeed({
+                          instanceId,
+                        } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
+                      : Effect.fail(
+                          new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                            instanceId,
+                          }),
+                        ),
+                }),
+              ),
+              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            );
+
+            yield* Effect.gen(function* () {
+              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+              const explicitTarget = {
+                providerInstanceId: primaryInstanceId,
+                model: "specialist-model",
+              } as const;
+              if (options.expectedInstanceId === null) {
+                const err = yield* service
+                  .delegateTask(scope, {
+                    task: "Build responsive layout",
+                    target: explicitTarget,
+                    mode: "async",
+                    clientRequestId: `delegate-failover-${options.name}`,
+                  })
+                  .pipe(Effect.flip);
+                assert.equal(err.code, "provider_unavailable", options.name);
+                assert.deepEqual(yield* Ref.get(dispatched), [], options.name);
+                return;
+              }
+              const result = yield* service.delegateTask(scope, {
+                task: "Build responsive layout",
+                target: explicitTarget,
+                mode: "async",
+                clientRequestId: `delegate-failover-${options.name}`,
+              });
+              assert.equal(result.status, "running", options.name);
+              assert.equal(result.fallbackUsed, true, options.name);
+              assert.include(
+                result.fallbackReason ?? "",
+                "⚠️ Primary model specialist-primary/specialist-model",
+                options.name,
+              );
+              assert.include(
+                result.fallbackReason ?? "",
+                `${options.expectedInstanceId}/${options.expectedModel}`,
+                options.name,
+              );
+              const commands = yield* Ref.get(dispatched);
+              assert.equal(commands.length, 1, options.name);
+              const req = commands[0] as {
+                modelSelection: { instanceId: string; model: string };
+                fallbackUsed?: boolean;
+                fallbackReason?: string;
+              };
+              assert.equal(req.modelSelection.instanceId, options.expectedInstanceId, options.name);
+              assert.equal(req.modelSelection.model, options.expectedModel, options.name);
+              assert.equal(req.fallbackUsed, true, options.name);
+              assert.isDefined(req.fallbackReason, options.name);
+            }).pipe(
+              Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))),
+            );
+          });
+
+        // Stage 1 unavailable -> Stage 2 fallback selected
+        yield* runCase({
+          name: "stage2-fallback",
+          fallbackEnabled: true,
+          l0Enabled: true,
+          expectedInstanceId: fallbackInstanceId,
+          expectedModel: "fallback-model",
+        });
+
+        // Stage 1 & Stage 2 unavailable -> Stage 3 L0 selected
+        yield* runCase({
+          name: "stage3-l0",
+          fallbackEnabled: false,
+          l0Enabled: true,
+          expectedInstanceId: l0InstanceId,
+          expectedModel: "l0-model",
+        });
+
+        // All stages unavailable -> fails cleanly with provider_unavailable
+        yield* runCase({
+          name: "all-unavailable",
+          fallbackEnabled: false,
+          l0Enabled: false,
+          expectedInstanceId: null,
+          expectedModel: null,
+        });
+      }),
+  );
 });

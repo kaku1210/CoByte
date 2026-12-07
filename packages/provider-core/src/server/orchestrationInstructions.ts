@@ -1,15 +1,19 @@
 import {
   isLegacyThreadCoordinatorMode,
   resolveThreadCoordinatorStrategy,
+  type CoordinatorConditionalRoute,
   type CoordinatorModelProfile,
+  type CoordinatorReviewSettings,
   type ProviderInteractionMode,
   type ResolvedCoordinatorConfiguration,
   type ResolvedCoordinatorTierModel,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL } from "@cobyte/shared/aiReview";
 import {
   buildPayAsYouGoAntiFragmentationRules,
   isPayAsYouGoOrPremiumMainModel,
+  resolveEffectiveCoordinatorReviewSettings,
 } from "@cobyte/shared/coordinator";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
@@ -43,10 +47,11 @@ ${COBYTE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
 /**
- * Cap rendered coordinator instructions while leaving room for user template guidance.
- * Codex splits values above its 4,000-byte per-entry cap in CodexDeveloperInstructions.ts.
+ * Cap rendered coordinator instructions at 6,200 UTF-8 bytes so even wrapped inside
+ * `<cobyte_coordinator_instructions>...</cobyte_coordinator_instructions>` tags it stays strictly
+ * <= 6,400 bytes while fitting within Codex's 2-entry split cap in CodexDeveloperInstructions.ts.
  */
-export const COORDINATOR_INSTRUCTIONS_MAX_BYTES = 6_400;
+export const COORDINATOR_INSTRUCTIONS_MAX_BYTES = 6_200;
 
 const utf8Encoder = new TextEncoder();
 
@@ -89,11 +94,35 @@ function formatCoordinatorTierLine(label: string, tier: ResolvedCoordinatorTierM
   return `- ${tier.tier} (${label}): ${target} [${tier.source}${fallbackNote}]`;
 }
 
+function formatConditionalRouteParts(
+  index: number,
+  route: CoordinatorConditionalRoute,
+): {
+  readonly prefix: string;
+  readonly condition: string;
+  readonly suffix: string;
+} {
+  const targetJson = JSON.stringify({
+    providerInstanceId: route.target.instanceId,
+    model: route.target.model,
+    ...(route.target.options && route.target.options.length > 0
+      ? { options: route.target.options }
+      : {}),
+  });
+  return {
+    prefix: `  ${index + 1}. When `,
+    condition: route.condition,
+    suffix: ` -> target: \`${targetJson}\``,
+  };
+}
+
 export interface BuildCoordinatorInstructionsOptions {
   readonly tierView?: "L0" | "L1" | undefined;
   readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
   readonly reviewOnlyInstanceIds?: ReadonlyArray<string> | undefined;
+  readonly conditionalRoutes?: ReadonlyArray<CoordinatorConditionalRoute> | undefined;
+  readonly effectiveInstructions?: string | undefined;
   readonly mainModelBillingMode?:
     | "subscription"
     | "pay_as_you_go"
@@ -121,6 +150,23 @@ export function buildCoordinatorInstructions(
   const sceneMode = template.mode;
   const templateName = sanitizeInlineLine(template.name, 120) || "Coordinator";
   const description = sanitizeInlineLine(template.description, 240);
+  const activeConditionalRoutes = (
+    options?.conditionalRoutes ??
+    config.conditionalRoutes ??
+    []
+  ).filter((route) => route.enabled);
+  const activeReviewSettings = resolveEffectiveCoordinatorReviewSettings({
+    coordinatorMode,
+    template,
+    settings: { coordinatorReviewDefaults: config.effectiveReviewSettings },
+  });
+  const hasExplicitReviewPolicy =
+    coordinatorMode?.reviewSettings !== undefined ||
+    template.reviewSettings !== undefined ||
+    activeReviewSettings.planReview !== "auto" ||
+    activeReviewSettings.deliveryReview !== "auto" ||
+    activeReviewSettings.reviewModelSelection != null ||
+    activeReviewSettings.oneTimeOverride != null;
 
   const heading =
     tierView === "L1"
@@ -156,46 +202,33 @@ export function buildCoordinatorInstructions(
                 ? ` (current route: \`${coordinatorMode.activeRoute}\`)`
                 : ""
             }. Decide the execution route up front within this turn with zero extra routing calls:`,
-            "  1. `direct`: Complete in this main session (0 subagents, 0 model switches) ONLY for genuinely small, single-step, or quick Q&A/ideation turns (e.g. <= 2-3 quick reads or tiny localized edits).",
-            "  2. `model_relay`: Hand off bounded sequential stages (plan -> execute -> verify/summarize) across tiers via `cobyte_coordinator_route` (`handoff_stage` / `return_to_main`) while keeping the resident main-chat model unchanged.",
+            "  1. `direct`: Complete in this main session (0 subagents) ONLY for genuinely small, single-step, or quick Q&A/ideation turns (e.g. <= 2-3 quick reads or tiny localized edits).",
             sceneMode === "general"
-              ? "  3. `background_split`: Delegate independent recon, analysis, drafting, or external-tool execution subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria and concise structured output budgets."
-              : "  3. `background_split`: Delegate independent parallel subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
-            "  4. `split_and_relay`: Combine parallel `delegate_task` workers with stage-boundary relays for large multi-stage tasks.",
+              ? "  2. `background_split`: Delegate independent recon, analysis, drafting, specialist, or external-tool subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria and concise structured output budgets."
+              : "  2. `background_split`: Delegate independent parallel or specialist subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
             ...(strategy === "auto"
               ? [
                   template.preferDelegation
-                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; delegate up front to L2/L1 whenever the task involves multi-file or cross-thread recon (> 3 reads/searches or large docs), heavy implementation/tests/builds/external execution loops, or independent branches (`background_split` / `model_relay` / `split_and_relay`). Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
-                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; pick `background_split` for multi-file/cross-thread recon (> 3 reads/searches), independent branches, or heavy execution loops, and `model_relay` for bounded sequential stages.",
+                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; delegate up front via `background_split` (`delegate_task`) whenever the task involves multi-file or cross-thread recon (> 3 reads/searches or large docs), heavy implementation/tests/builds/external loops, specialist routes, or independent branches. Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
+                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; pick `background_split` via `delegate_task` for multi-file/cross-thread recon (> 3 reads/searches), specialist tasks, independent branches, or heavy execution loops.",
                 ]
-              : strategy === "model_relay"
-                ? [
-                    "- Strategy preference: prefer stage-boundary `model_relay` over spawning background subagents unless user explicitly requests parallel workers; small follow-ups may still complete directly.",
-                  ]
-                : strategy === "background_split"
-                  ? [
-                      "- Strategy preference: prefer `background_split` via `delegate_task` for delegable work while keeping this main session as coordinator; verify every child result directly before final delivery.",
-                    ]
-                  : [
-                      "- Strategy preference: use `split_and_relay` (stage relays + parallel `delegate_task` workers) when multiple stages and independent branches exist; avoid unnecessary splits for tiny steps.",
-                    ]),
-            "- Verify referenced files/cwd before `handoff_stage`. Return early with failure evidence + open decisions if an assumption breaks instead of burning rework loops. Direct parents request missing easy evidence from the original owner before invoking independent review, and escalate cross-module conflicts to the common parent.",
-            "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; if `orchestrator_capabilities`, `delegate_task`, or `cobyte_coordinator_route` are deferred tools, load them first (e.g. via `ToolSearch`) before starting multi-file or multi-step work. Omit `target` to follow pinned tier defaults or pass an explicit target. Never use review-only connections for routine execution, and never silently substitute if a pinned tier is unavailable.",
-            ...(coordinatorMode.reviewSettings
+              : [
+                  "- Strategy preference: prefer `background_split` via `delegate_task` for delegable work while keeping this main session as coordinator; verify every child result directly before final delivery.",
+                ]),
+            "- Return early with failure evidence + open decisions if an assumption breaks instead of burning rework loops. Direct parents request missing easy evidence from the original owner before invoking independent review, and escalate cross-module conflicts to the common parent.",
+            "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; if `orchestrator_capabilities`, `delegate_task`, or `cobyte_coordinator_route` are deferred tools, load them first (e.g. via `ToolSearch`) before starting multi-file or multi-step work. Omit `target` to follow pinned tier defaults or pass an explicit target for matched specialist routes. Never use review-only connections for routine execution.",
+            ...(hasExplicitReviewPolicy
               ? [
-                  `- Independent AI Review policies: At design sign-off=\`${coordinatorMode.reviewSettings.planReview}\`, Before feature delivery=\`${coordinatorMode.reviewSettings.deliveryReview}\`${coordinatorMode.reviewSettings.oneTimeOverride && !coordinatorMode.reviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${coordinatorMode.reviewSettings.oneTimeOverride.stage})` : ""}. Dispatch/record via \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): return obtainable missing evidence before paying for a reviewer, pass \`reviewTrigger\` and \`reviewMethod\` separately from stored policy, keep single-pass isolated/tool-less, and reuse matching 8-tuple receipts without mutating stored policies.`,
+                  `- Independent AI Review policies: At design sign-off=\`${activeReviewSettings.planReview}\`, Before feature delivery=\`${activeReviewSettings.deliveryReview}\`${activeReviewSettings.oneTimeOverride && !activeReviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${activeReviewSettings.oneTimeOverride.stage})` : ""}. Dispatch/record via \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): return obtainable missing evidence before paying for a reviewer, pass \`reviewTrigger\` and \`reviewMethod\` separately from stored policy, keep single-pass isolated/tool-less, and reuse matching 8-tuple receipts without mutating stored policies.`,
+                  ...(activeConditionalRoutes.length > 0
+                    ? [`- Review guardrail: ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`]
+                    : []),
                 ]
               : []),
             ...(options?.interactionMode === "plan"
               ? [
                   "- Interaction mode is `plan` (plan-only authorization): deliver and optionally review the plan, then stop without editing files or starting implementation.",
                 ]
-              : []),
-            ...(tierView === "L0" &&
-            strategy === "auto" &&
-            options?.autoRoutingAdvisory !== null &&
-            options?.autoRoutingAdvisory !== undefined
-              ? [options.autoRoutingAdvisory]
               : []),
           ]
         : sceneMode === "general"
@@ -225,7 +258,7 @@ export function buildCoordinatorInstructions(
         ]
       : [
           formatCoordinatorTierLine("root / resident main", tiers.L0),
-          formatCoordinatorTierLine("task lead / stage relay", tiers.L1),
+          formatCoordinatorTierLine("task lead", tiers.L1),
           formatCoordinatorTierLine(l2Label, tiers.L2),
         ];
 
@@ -245,10 +278,20 @@ export function buildCoordinatorInstructions(
       ? buildPayAsYouGoAntiFragmentationRules(sceneMode)
       : [];
 
-  const baseLines = [
+  const advisoryLines: ReadonlyArray<string> =
+    tierView === "L0" &&
+    !isLegacy &&
+    strategy === "auto" &&
+    options?.autoRoutingAdvisory !== null &&
+    options?.autoRoutingAdvisory !== undefined
+      ? [options.autoRoutingAdvisory]
+      : [];
+
+  const buildCoreBeforeRoutes = (includeAdvisory: boolean): ReadonlyArray<string> => [
     heading,
     ...(description ? [description] : []),
     ...roleLines,
+    ...(includeAdvisory ? advisoryLines : []),
     "- Never invoke native provider subagent tools (`Agent` / `spawn_agent`) in CoByte collaboration mode; always delegate subtasks through CoByte `delegate_task` so they run on configured L1/L2 tiers instead of the parent model.",
     ...costDisciplineLines,
     '- Handle child questions directly via `cobyte_pending_request` (`action: "respond"`) or `cobyte_thread_send` for interim questions whenever resolvable from context; only ask the user when a genuine user decision is missing.',
@@ -260,19 +303,72 @@ export function buildCoordinatorInstructions(
       : []),
     "Resolved tier targets (from live environment):",
     ...tierLines,
-    ...reviewOnlyLine,
   ];
 
+  // Budget-allocate conditional route conditions by UTF-8 bytes so every route's target JSON stays intact.
+  let includeAdvisory = advisoryLines.length > 0;
+  let coreBeforeRoutes = buildCoreBeforeRoutes(includeAdvisory);
+  const conditionalRouteLines: ReadonlyArray<string> =
+    tierView === "L0" && activeConditionalRoutes.length > 0
+      ? (() => {
+          const routesHeader =
+            "- Conditional specialist routes (match in order before default L1/L2; dispatch a concise brief <=1500 chars via `delegate_task` with the exact `target`):";
+          const routeParts = activeConditionalRoutes.map((route, idx) =>
+            formatConditionalRouteParts(idx, route),
+          );
+          const routesFixedBytes =
+            1 +
+            utf8ByteLength(routesHeader) +
+            routeParts.reduce(
+              (sum, part) => sum + 1 + utf8ByteLength(part.prefix) + utf8ByteLength(part.suffix),
+              0,
+            );
+          const minConditionBudget = routeParts.length * 16;
+          let staticBytes = utf8ByteLength([...coreBeforeRoutes, ...reviewOnlyLine].join("\n"));
+          if (
+            includeAdvisory &&
+            COORDINATOR_INSTRUCTIONS_MAX_BYTES - staticBytes - routesFixedBytes < minConditionBudget
+          ) {
+            includeAdvisory = false;
+            coreBeforeRoutes = buildCoreBeforeRoutes(false);
+            staticBytes = utf8ByteLength([...coreBeforeRoutes, ...reviewOnlyLine].join("\n"));
+          }
+          const availableForConditions =
+            COORDINATOR_INSTRUCTIONS_MAX_BYTES - staticBytes - routesFixedBytes;
+          const perConditionMaxBytes = Math.min(
+            240,
+            Math.max(0, Math.floor(availableForConditions / routeParts.length)),
+          );
+          return [
+            routesHeader,
+            ...routeParts.map(
+              (part) =>
+                `${part.prefix}${clampUtf8(sanitizeInlineLine(part.condition, 240), perConditionMaxBytes)}${part.suffix}`,
+            ),
+          ];
+        })()
+      : [];
+
+  const baseLines = [...coreBeforeRoutes, ...conditionalRouteLines, ...reviewOnlyLine];
+
   const baseText = baseLines.join("\n");
-  const customInstructions = template.instructions.trim();
+  const customInstructions = (
+    options?.effectiveInstructions ??
+    config.effectiveInstructions ??
+    template.instructions
+  ).trim();
   if (customInstructions === "") {
-    return clampUtf8(baseText, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+    return utf8ByteLength(baseText) <= COORDINATOR_INSTRUCTIONS_MAX_BYTES
+      ? baseText
+      : clampUtf8(baseText, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
   }
   const guidancePrefix = "\n\nTemplate guidance:\n";
   const remainingBytes =
     COORDINATOR_INSTRUCTIONS_MAX_BYTES - utf8ByteLength(baseText) - utf8ByteLength(guidancePrefix);
   if (remainingBytes <= 24) {
-    return clampUtf8(baseText, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
+    return utf8ByteLength(baseText) <= COORDINATOR_INSTRUCTIONS_MAX_BYTES
+      ? baseText
+      : clampUtf8(baseText, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
   }
   return clampUtf8(
     `${baseText}${guidancePrefix}${clampUtf8(customInstructions, remainingBytes)}`,
@@ -284,19 +380,32 @@ export function wrapInlineCoordinatorInstructions(instructions: string): string 
   return `<cobyte_coordinator_instructions>\n${instructions.trim()}\n</cobyte_coordinator_instructions>`;
 }
 
+export interface BuildAiReviewPolicyInstructionsOptions {
+  readonly hasActiveConditionalRoutes?: boolean | undefined;
+  readonly effectiveReviewSettings?: CoordinatorReviewSettings | undefined;
+}
+
 /**
- * Renders concise AI Review policy instructions for ordinary-chat threads (`coordinatorMode.enabled === false`)
- * when the user has configured review policies or an active one-time `$ai-review` override.
+ * Renders concise AI Review policy instructions for ordinary-chat threads (`strategy === "off"`).
+ * When collaboration is `"off"`, automatic background policy reviews are suppressed — instructions
+ * are emitted ONLY when an explicit one-time `$ai-review` override is pending.
  */
 export function buildAiReviewPolicyInstructions(
   coordinatorMode: ThreadCoordinatorMode | null | undefined,
+  options?: BuildAiReviewPolicyInstructionsOptions,
 ): string | undefined {
-  const settings = coordinatorMode?.reviewSettings;
+  const settings = options?.effectiveReviewSettings ?? coordinatorMode?.reviewSettings;
   if (!settings) return undefined;
   const activeOverride =
     settings.oneTimeOverride && !settings.oneTimeOverride.consumedAt
       ? settings.oneTimeOverride
       : null;
+  if (resolveThreadCoordinatorStrategy(coordinatorMode) === "off" && activeOverride === null) {
+    return undefined;
+  }
+  const hasConditionalRoutes =
+    options?.hasActiveConditionalRoutes ??
+    coordinatorMode?.conditionalRoutes?.some((route) => route.enabled) === true;
   const lines = [
     "## CoByte AI Review Policy",
     `- At design sign-off: \`${settings.planReview}\`; Before feature delivery: \`${settings.deliveryReview}\`.`,
@@ -306,6 +415,7 @@ export function buildAiReviewPolicyInstructions(
         ]
       : []),
     "- Follow the `ai-review` protocol via `cobyte_coordinator_route` (`dispatch_review`, `record_review`, `update_review_policy`, `get_review_state`): return obtainable missing evidence to its owner before contacting a reviewer, pass `reviewTrigger` (`policy` vs `explicit_user_once`) and `reviewMethod` (`single_turn` vs `deep`) separately from stored policies, and never fabricate reviewer verdicts or bypass missing bindings.",
+    ...(hasConditionalRoutes ? [`- ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`] : []),
   ];
   return clampUtf8(lines.join("\n"), 1_200);
 }

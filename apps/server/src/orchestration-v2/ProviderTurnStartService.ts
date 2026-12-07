@@ -4,6 +4,8 @@ import {
   evaluateAutoRoutingGuardrail,
   isPayAsYouGoOrPremiumMainModel,
   resolveCoordinatorModels,
+  resolveCoordinatorRoleTemplate,
+  resolveEffectiveCoordinatorReviewSettings,
   resolveReviewOnlyInstanceIds,
   shouldSuppressAutoRoutingAdvisory,
   turnOutputTokens,
@@ -2876,33 +2878,35 @@ export const layer: Layer.Layer<
               const renderInstructions = (
                 coordinatorMode: ThreadCoordinatorMode,
                 autoRoutingAdvisory: string | null,
-              ) =>
-                buildCoordinatorInstructions(
-                  resolveCoordinatorModels({
-                    settings,
-                    providers,
-                    projectId: projection.thread.projectId,
-                    templateId: coordinatorMode.templateId,
-                    tierModelOverrides: coordinatorMode.tierModelOverrides,
-                    rootModelSelection:
-                      coordinatorMode.residentMainModelSelection ?? run.modelSelection,
-                    callerTier: coordinatorTierView,
-                    allowReviewOnly: false,
-                    extraReviewOnlyInstanceIds: extraReviewOnly,
-                    ...(orchestrationCapableInstanceIds === undefined
-                      ? {}
-                      : { orchestrationCapableInstanceIds }),
-                  }),
-                  {
-                    tierView: coordinatorTierView,
-                    coordinatorMode,
-                    interactionMode: projection.thread.interactionMode,
-                    reviewOnlyInstanceIds: reviewOnlyIds,
-                    mainModelBillingMode: invocationSnapshot?.billingModeAtInvocation,
-                    mainModelTierClass: invocationSnapshot?.tierClassAtInvocation,
-                    autoRoutingAdvisory,
-                  },
-                );
+              ) => {
+                const resolvedConfig = resolveCoordinatorModels({
+                  settings,
+                  providers,
+                  projectId: projection.thread.projectId,
+                  coordinatorMode,
+                  templateId: coordinatorMode.templateId,
+                  tierModelOverrides: coordinatorMode.tierModelOverrides,
+                  rootModelSelection:
+                    coordinatorMode.residentMainModelSelection ?? run.modelSelection,
+                  callerTier: coordinatorTierView,
+                  allowReviewOnly: false,
+                  extraReviewOnlyInstanceIds: extraReviewOnly,
+                  ...(orchestrationCapableInstanceIds === undefined
+                    ? {}
+                    : { orchestrationCapableInstanceIds }),
+                });
+                return buildCoordinatorInstructions(resolvedConfig, {
+                  tierView: coordinatorTierView,
+                  coordinatorMode,
+                  interactionMode: projection.thread.interactionMode,
+                  reviewOnlyInstanceIds: reviewOnlyIds,
+                  conditionalRoutes: resolvedConfig.conditionalRoutes,
+                  effectiveInstructions: resolvedConfig.effectiveInstructions,
+                  mainModelBillingMode: invocationSnapshot?.billingModeAtInvocation,
+                  mainModelTierClass: invocationSnapshot?.tierClassAtInvocation,
+                  autoRoutingAdvisory,
+                });
+              };
               if (coordinatorTierView !== "L0" || advisoryFor(coordinatorMode) === null) {
                 return renderInstructions(coordinatorMode, null);
               }
@@ -2968,9 +2972,35 @@ export const layer: Layer.Layer<
                 }).pipe(Effect.as(undefined)),
               ),
             )
-          : projection.thread.coordinatorMode?.reviewSettings !== undefined &&
-              isCoordinatorEligibleThread(projection.thread)
-            ? buildAiReviewPolicyInstructions(projection.thread.coordinatorMode)
+          : isCoordinatorEligibleThread(projection.thread) &&
+              projection.thread.coordinatorMode !== undefined
+            ? yield* Effect.gen(function* () {
+                const settings = yield* serverSettings.getSettings;
+                const template = resolveCoordinatorRoleTemplate(
+                  settings,
+                  projection.thread.coordinatorMode?.templateId,
+                ).template;
+                const effectiveReviewSettings = resolveEffectiveCoordinatorReviewSettings({
+                  coordinatorMode: projection.thread.coordinatorMode,
+                  template,
+                  settings,
+                });
+                const hasActiveConditionalRoutes = (
+                  projection.thread.coordinatorMode?.conditionalRoutes ??
+                  template.conditionalRoutes ??
+                  []
+                ).some((route) => route.enabled);
+                return buildAiReviewPolicyInstructions(projection.thread.coordinatorMode, {
+                  effectiveReviewSettings,
+                  hasActiveConditionalRoutes,
+                });
+              }).pipe(
+                Effect.catchCause(() =>
+                  Effect.succeed(
+                    buildAiReviewPolicyInstructions(projection.thread.coordinatorMode),
+                  ),
+                ),
+              )
             : undefined;
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;

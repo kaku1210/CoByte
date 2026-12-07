@@ -137,6 +137,20 @@ describe("familyCollaborationOverview.logic", () => {
 
   it("resolves L0 and L1 coordinator views with localized template names, scene mode, and overrides", () => {
     const providers = makeProviders();
+    const settingsWithGeneralTemplate = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      coordinatorRoleTemplates: {
+        [GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID]: {
+          name: "General Batch Collaboration",
+          description: "Batch general collaboration",
+          mode: "general" as const,
+          delegationStrategy: "tiered" as const,
+          preferDelegation: true,
+          instructions: "",
+          tierModels: { L0: null, L1: null, L2: null },
+        },
+      },
+    };
     const uiText = (source: string) =>
       source === "General Batch Collaboration" ? "通用批量协作" : source;
 
@@ -153,7 +167,7 @@ describe("familyCollaborationOverview.logic", () => {
         },
       },
       projectId: ProjectId.make("project-1"),
-      settings: DEFAULT_UNIFIED_SETTINGS,
+      settings: settingsWithGeneralTemplate,
       providers,
       uiText,
     });
@@ -161,7 +175,7 @@ describe("familyCollaborationOverview.logic", () => {
     expect(l0View).not.toBeNull();
     expect(l0View?.tier).toBe("L0");
     expect(l0View?.roleLabel).toBe("Coordinator");
-    expect(l0View?.templateName).toBe("通用批量协作");
+    expect(l0View?.templateName).toBe("General Batch Collaboration");
     expect(l0View?.sceneMode).toBe("general");
     expect(l0View?.hasThreadOverrides).toBe(true);
     expect(l0View?.overrideSummary).toBe("L1: GPT-5.4 Mini");
@@ -193,7 +207,7 @@ describe("familyCollaborationOverview.logic", () => {
         },
       },
       projectId: ProjectId.make("project-1"),
-      settings: DEFAULT_UNIFIED_SETTINGS,
+      settings: settingsWithGeneralTemplate,
       providers,
       uiText,
     });

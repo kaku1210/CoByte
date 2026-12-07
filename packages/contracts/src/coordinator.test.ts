@@ -4,8 +4,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BUILT_IN_COORDINATOR_ROLE_TEMPLATE,
   BUILT_IN_COORDINATOR_ROLE_TEMPLATES,
-  BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE,
+  COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH,
+  COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT,
   COORDINATOR_ROLE_TEMPLATE_MAX_COUNT,
+  CoordinatorConditionalRoute,
   CoordinatorRoleTemplateConfig,
   CoordinatorRoleTemplateId,
   CoordinatorRoleTemplatesMap,
@@ -17,7 +19,10 @@ import {
   isBuiltInCoordinatorRoleTemplateId,
   isCoordinatorEligibleThread,
   isSubCoordinatorEligibleThread,
+  normalizeCoordinatorStrategy,
   ProviderInstanceId,
+  resolveThreadCoordinatorStrategy,
+  SELECTABLE_COORDINATOR_STRATEGIES,
   ServerSettings,
   ServerSettingsPatch,
   ThreadCoordinatorMode,
@@ -28,11 +33,12 @@ const decodeTemplateId = Schema.decodeSync(CoordinatorRoleTemplateId);
 const decodeTemplateConfig = Schema.decodeUnknownSync(CoordinatorRoleTemplateConfig);
 const decodeTemplatesMap = Schema.decodeUnknownSync(CoordinatorRoleTemplatesMap);
 const decodeThreadCoordinatorMode = Schema.decodeUnknownSync(ThreadCoordinatorMode);
+const decodeConditionalRoute = Schema.decodeUnknownSync(CoordinatorConditionalRoute);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 describe("coordinator contracts", () => {
-  it("provides built-in code and general-batch templates with follow-current (null) tier models", () => {
+  it("provides a single built-in default template with follow-current (null) tier models", () => {
     expect(BUILT_IN_COORDINATOR_ROLE_TEMPLATE).toMatchObject({
       id: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       builtIn: true,
@@ -40,28 +46,114 @@ describe("coordinator contracts", () => {
       preferDelegation: true,
       delegationStrategy: "tiered",
       tierModels: DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS,
+      conditionalRoutes: [],
     });
     expect(BUILT_IN_COORDINATOR_ROLE_TEMPLATE.tierModels.L0).toBeNull();
     expect(BUILT_IN_COORDINATOR_ROLE_TEMPLATE.tierModels.L1).toBeNull();
     expect(BUILT_IN_COORDINATOR_ROLE_TEMPLATE.tierModels.L2).toBeNull();
 
-    expect(BUILT_IN_GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE).toMatchObject({
-      id: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-      name: "General Batch Collaboration",
-      builtIn: true,
-      mode: "general",
-      preferDelegation: true,
-      tierModels: DEFAULT_COORDINATOR_TIER_MODEL_SELECTIONS,
-    });
     expect(BUILT_IN_COORDINATOR_ROLE_TEMPLATES.map((template) => template.id)).toEqual([
       DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
     ]);
     expect(isBuiltInCoordinatorRoleTemplateId(DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID)).toBe(true);
     expect(isBuiltInCoordinatorRoleTemplateId(GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID)).toBe(
-      true,
+      false,
     );
     expect(isBuiltInCoordinatorRoleTemplateId("custom-tpl")).toBe(false);
+  });
+
+  it("exposes 3 selectable strategies while normalizing legacy persisted strategies", () => {
+    expect(SELECTABLE_COORDINATOR_STRATEGIES).toEqual(["off", "auto", "background_split"]);
+    expect(normalizeCoordinatorStrategy("off")).toBe("off");
+    expect(normalizeCoordinatorStrategy("auto")).toBe("auto");
+    expect(normalizeCoordinatorStrategy("background_split")).toBe("background_split");
+    expect(normalizeCoordinatorStrategy("model_relay")).toBe("auto");
+    expect(normalizeCoordinatorStrategy("split_and_relay")).toBe("background_split");
+
+    const decodedRelay = decodeThreadCoordinatorMode({ enabled: true, strategy: "model_relay" });
+    const decodedSplitRelay = decodeThreadCoordinatorMode({
+      enabled: true,
+      strategy: "split_and_relay",
+    });
+    expect(decodedRelay.strategy).toBe("model_relay");
+    expect(decodedSplitRelay.strategy).toBe("split_and_relay");
+    expect(resolveThreadCoordinatorStrategy(decodedRelay)).toBe("auto");
+    expect(resolveThreadCoordinatorStrategy(decodedSplitRelay)).toBe("background_split");
+    expect(
+      resolveThreadCoordinatorStrategy({
+        enabled: true,
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    ).toBe("legacy");
+    expect(
+      resolveThreadCoordinatorStrategy({
+        enabled: false,
+        strategy: "auto",
+        templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      }),
+    ).toBe("off");
+  });
+
+  it("validates conditional routes, L0 overrides, and full template/session draft fields", () => {
+    const providerA = ProviderInstanceId.make("provider-a");
+    const route = decodeConditionalRoute({
+      id: "rule-ui",
+      condition: "UI layout or visual polish tasks",
+      target: { instanceId: providerA, model: "gemini-3-pro" },
+    });
+    expect(route.enabled).toBe(true);
+
+    expect(() =>
+      decodeConditionalRoute({
+        id: "too-long",
+        condition: "x".repeat(COORDINATOR_CONDITIONAL_ROUTE_CONDITION_MAX_LENGTH + 1),
+        target: { instanceId: providerA, model: "gemini-3-pro" },
+      }),
+    ).toThrow();
+
+    const fullTemplate = decodeTemplateConfig({
+      name: "Full Panel Template",
+      conditionalRoutes: [route],
+      reviewSettings: {
+        planReview: "single_turn",
+        deliveryReview: "deep",
+        reviewModelSelection: { instanceId: providerA, model: "reviewer-1" },
+      },
+      fallbackModelSelection: { instanceId: providerA, model: "fallback-1" },
+    });
+    expect(fullTemplate.conditionalRoutes).toHaveLength(1);
+    expect(fullTemplate.reviewSettings?.planReview).toBe("single_turn");
+    expect(fullTemplate.fallbackModelSelection?.model).toBe("fallback-1");
+
+    expect(() =>
+      decodeTemplateConfig({
+        name: "Too Many Routes",
+        conditionalRoutes: Array.from(
+          { length: COORDINATOR_CONDITIONAL_ROUTE_MAX_COUNT + 1 },
+          (_, i) => ({
+            id: `r-${i}`,
+            condition: `Rule ${i}`,
+            target: { instanceId: providerA, model: "m" },
+          }),
+        ),
+      }),
+    ).toThrow();
+
+    const sessionDraft = decodeThreadCoordinatorMode({
+      enabled: true,
+      strategy: "auto",
+      tierModelOverrides: {
+        L0: { instanceId: providerA, model: "l0-override" },
+        L1: null,
+      },
+      conditionalRoutes: [route],
+      fallbackModelSelection: null,
+      instructionsOverride: "Focus on concise diffs.",
+    });
+    expect(sessionDraft.tierModelOverrides?.L0?.model).toBe("l0-override");
+    expect(sessionDraft.conditionalRoutes).toHaveLength(1);
+    expect(sessionDraft.fallbackModelSelection).toBeNull();
+    expect(sessionDraft.instructionsOverride).toBe("Focus on concise diffs.");
   });
 
   it("applies defaults when decoding minimal CoordinatorRoleTemplateConfig and ThreadCoordinatorMode", () => {

@@ -1,7 +1,7 @@
 import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
-  GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   IsoDateTime,
   NodeId,
   ProjectId,
@@ -478,7 +478,7 @@ it("displays L0 Coordinator and L1 Sub-Coordinator routing with overrides and qu
         interactionMode: "default",
         coordinatorMode: {
           enabled: true,
-          templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
           tierModelOverrides: {
             L1: { instanceId: codexInstance, model: "gpt-5.5" },
           },
@@ -525,7 +525,7 @@ it("displays L0 Coordinator and L1 Sub-Coordinator routing with overrides and qu
         interactionMode: "default",
         coordinatorMode: {
           enabled: true,
-          templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+          templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
           tierModelOverrides: {
             L2: { instanceId: claudeInstance, model: "claude-opus-4-6" },
           },
@@ -665,13 +665,13 @@ it("displays L0 Coordinator and L1 Sub-Coordinator routing with overrides and qu
   await screen.getByTestId("open-collaboration-overview").click();
   await expect.element(screen.getByTestId("family-collaboration-overview")).toBeVisible();
 
-  // L0 Coordinator badge shows localized template name, General scene badge, and override chip.
+  // L0 Coordinator badge shows localized template name and override chip (code scene omits General badge).
   await expect
     .element(screen.getByTestId(`collaboration-node-coordinator-${l0.id}`))
-    .toHaveTextContent("Coordinator: General Batch Collaboration");
+    .toHaveTextContent("Coordinator: Default Coordinator");
   await expect
     .element(screen.getByTestId(`collaboration-node-scene-${l0.id}`))
-    .toHaveTextContent("General");
+    .not.toBeInTheDocument();
   await expect
     .element(screen.getByTestId(`collaboration-node-overrides-${l0.id}`))
     .toHaveTextContent("L1: GPT-5.5");
@@ -679,7 +679,7 @@ it("displays L0 Coordinator and L1 Sub-Coordinator routing with overrides and qu
   // L1 Sub-Coordinator badge shows Sub-Coordinator role, template name, and L2 override chip.
   await expect
     .element(screen.getByTestId(`collaboration-node-coordinator-${l1Lead.id}`))
-    .toHaveTextContent("Sub-Coordinator: General Batch Collaboration");
+    .toHaveTextContent("Sub-Coordinator: Default Coordinator");
   await expect
     .element(screen.getByTestId(`collaboration-node-overrides-${l1Lead.id}`))
     .toHaveTextContent("L2: Claude Opus 4.6");
@@ -721,7 +721,7 @@ it("displays L0 Coordinator and L1 Sub-Coordinator routing with overrides and qu
     threadId: l1Direct.id,
     coordinatorMode: {
       enabled: true,
-      templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
     },
   });
 
@@ -733,7 +733,7 @@ it("displays L0 Coordinator and L1 Sub-Coordinator routing with overrides and qu
     threadId: l1Lead.id,
     coordinatorMode: {
       enabled: false,
-      templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       tierModelOverrides: {
         L2: { instanceId: claudeInstance, model: "claude-opus-4-6" },
       },

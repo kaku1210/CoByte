@@ -1848,7 +1848,8 @@ function coordinatorModesEqual(
     left.strategy !== right.strategy ||
     left.scope !== right.scope ||
     left.source !== right.source ||
-    left.preferredLocale !== right.preferredLocale
+    left.preferredLocale !== right.preferredLocale ||
+    (left.instructionsOverride ?? null) !== (right.instructionsOverride ?? null)
   ) {
     return false;
   }
@@ -1856,18 +1857,22 @@ function coordinatorModesEqual(
     !coordinatorTierOverrideValuesEqual(
       left.residentMainModelSelection,
       right.residentMainModelSelection,
-    )
+    ) ||
+    !coordinatorTierOverrideValuesEqual(left.fallbackModelSelection, right.fallbackModelSelection)
   ) {
     return false;
   }
   if (
-    JSON.stringify(left.reviewSettings ?? null) !== JSON.stringify(right.reviewSettings ?? null)
+    JSON.stringify(left.reviewSettings ?? null) !== JSON.stringify(right.reviewSettings ?? null) ||
+    JSON.stringify(left.conditionalRoutes ?? null) !==
+      JSON.stringify(right.conditionalRoutes ?? null)
   ) {
     return false;
   }
   const leftOverrides = left.tierModelOverrides;
   const rightOverrides = right.tierModelOverrides;
   return (
+    coordinatorTierOverrideValuesEqual(leftOverrides?.L0, rightOverrides?.L0) &&
     coordinatorTierOverrideValuesEqual(leftOverrides?.L1, rightOverrides?.L1) &&
     coordinatorTierOverrideValuesEqual(leftOverrides?.L2, rightOverrides?.L2)
   );
@@ -2678,6 +2683,9 @@ export function partializeComposerDraftStoreState(
             ...(coordinatorMode.tierModelOverrides !== undefined
               ? {
                   tierModelOverrides: {
+                    ...(coordinatorMode.tierModelOverrides.L0 !== undefined
+                      ? { L0: cloneSelection(coordinatorMode.tierModelOverrides.L0) }
+                      : {}),
                     ...(coordinatorMode.tierModelOverrides.L1 !== undefined
                       ? { L1: cloneSelection(coordinatorMode.tierModelOverrides.L1) }
                       : {}),
@@ -2686,6 +2694,27 @@ export function partializeComposerDraftStoreState(
                       : {}),
                   },
                 }
+              : {}),
+            ...(coordinatorMode.conditionalRoutes !== undefined
+              ? {
+                  conditionalRoutes:
+                    coordinatorMode.conditionalRoutes === null
+                      ? null
+                      : coordinatorMode.conditionalRoutes.map((route) => ({
+                          id: route.id,
+                          enabled: route.enabled,
+                          condition: route.condition,
+                          target: cloneSelection(route.target)!,
+                        })),
+                }
+              : {}),
+            ...(coordinatorMode.fallbackModelSelection !== undefined
+              ? {
+                  fallbackModelSelection: cloneSelection(coordinatorMode.fallbackModelSelection),
+                }
+              : {}),
+            ...(coordinatorMode.instructionsOverride !== undefined
+              ? { instructionsOverride: coordinatorMode.instructionsOverride }
               : {}),
           };
     persistedDraftThreadsByThreadKey[threadKey] = {

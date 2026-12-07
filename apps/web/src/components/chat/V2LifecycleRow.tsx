@@ -42,6 +42,7 @@ import {
 } from "@cobyte/contracts";
 import type { TimestampFormat } from "@cobyte/contracts/settings";
 import {
+  AlertTriangleIcon,
   BotIcon,
   ChevronRightIcon,
   CircleStopIcon,
@@ -510,6 +511,15 @@ function SubagentTimelineLink(props: {
               {gt("on {environment}", { environment: remote.label })}
             </span>
           ) : null}
+          {agent?.fallbackUsed === true && agent?.fallbackReason ? (
+            <span
+              data-testid="subagent-fallback-badge"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/15 px-1 py-0.25 text-3xs font-medium text-warning-foreground"
+            >
+              <AlertTriangleIcon aria-hidden className="size-2.5 shrink-0" />
+              <span>{gt("Fallback")}</span>
+            </span>
+          ) : null}
         </span>
         <span
           className={cn(
@@ -581,6 +591,8 @@ function SubagentTimelineLink(props: {
           status={liveStatus}
           result={agent?.result ?? props.result}
           progress={agent?.progress ?? props.progress}
+          fallbackUsed={agent?.fallbackUsed}
+          fallbackReason={agent?.fallbackReason}
         />
       </ThreadHoverCardPopup>
     </Tooltip>
@@ -592,6 +604,8 @@ function SubagentTimelineTooltip(
     model: string | null;
     modelSelection: OrchestrationV2Subagent["modelSelection"];
     elapsed: ReactNode;
+    fallbackUsed?: boolean | undefined;
+    fallbackReason?: string | null | undefined;
   },
 ) {
   const environmentId = props.parentRef.environmentId;
@@ -620,6 +634,8 @@ function SubagentTimelineTooltip(
       status={props.status}
       result={props.result}
       progress={props.progress}
+      fallbackUsed={props.fallbackUsed}
+      fallbackReason={props.fallbackReason}
       parentThread={parent}
       childThread={child}
       parentProject={parentProject ?? undefined}

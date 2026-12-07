@@ -17,6 +17,7 @@ import { getTraitsSpeedDisplay, TraitsSpeedIcon } from "./TraitsSpeed";
 import { useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 import {
+  AlertTriangleIcon,
   BotIcon,
   CheckIcon,
   CircleDashedIcon,
@@ -50,6 +51,8 @@ export function SubagentTooltipContent(props: {
   status: OrchestrationV2TurnItemStatus;
   result?: string | null | undefined;
   progress?: string | null | undefined;
+  fallbackUsed?: boolean | undefined;
+  fallbackReason?: string | null | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -208,6 +211,15 @@ export function SubagentTooltipContent(props: {
           </div>
         );
       })}
+      {props.fallbackUsed === true && props.fallbackReason ? (
+        <div
+          data-testid="subagent-fallback-notice"
+          className="flex min-w-0 items-start gap-1.5 rounded border border-warning/40 bg-warning/10 px-1.5 py-1 text-3xs text-warning-foreground"
+        >
+          <AlertTriangleIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+          <span className="break-words">{props.fallbackReason}</span>
+        </div>
+      ) : null}
       {preview ? (
         <div className="flex min-w-0 items-center gap-2">
           <TerminalIcon aria-hidden className="size-3 shrink-0" />

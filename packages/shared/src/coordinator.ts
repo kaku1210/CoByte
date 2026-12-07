@@ -7,9 +7,11 @@ import {
   isBuiltInCoordinatorRoleTemplateId,
   isProviderAvailable,
   isProviderTextGenerationCapable,
+  normalizeCoordinatorStrategy,
   resolveProviderInstanceEnabled,
   type CoordinatorAdvisoryState,
   type CoordinatorChildRuntimeMode,
+  type CoordinatorConditionalRoute,
   type CoordinatorModelProfile,
   type CoordinatorReviewEnforcedAccessMode,
   type CoordinatorReviewMethod,
@@ -29,6 +31,7 @@ import {
   type ProviderOptionSelection,
   type ResolvedCoordinatorConfiguration,
   type ResolvedCoordinatorTierModel,
+  type SelectableCoordinatorStrategy,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
@@ -73,6 +76,7 @@ export interface ResolveCoordinatorModelsInput {
   readonly settings: CoordinatorResolutionSettingsSlice;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly projectId: ProjectId | null;
+  readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
   readonly templateId?: CoordinatorRoleTemplateId | undefined;
   readonly tierModelOverrides?: CoordinatorTierModelOverrides | null | undefined;
   readonly rootModelSelection?: ModelSelection | null | undefined;
@@ -170,7 +174,12 @@ function toRoleTemplate(
     delegationStrategy: config.delegationStrategy,
     instructions: config.instructions,
     externalCompactionTriggerTokens: config.externalCompactionTriggerTokens ?? null,
+    conditionalRoutes: config.conditionalRoutes ?? [],
     ...(config.childRuntimeMode !== undefined ? { childRuntimeMode: config.childRuntimeMode } : {}),
+    ...(config.reviewSettings !== undefined ? { reviewSettings: config.reviewSettings } : {}),
+    ...(config.fallbackModelSelection !== undefined
+      ? { fallbackModelSelection: config.fallbackModelSelection }
+      : {}),
   };
 }
 
@@ -419,14 +428,86 @@ export function normalizeCoordinatorTierModelOverrides(
   overrides: CoordinatorTierModelOverrides | null | undefined,
 ): CoordinatorTierModelOverrides | undefined {
   if (!overrides) return undefined;
-  const next: { L1?: ModelSelection | null; L2?: ModelSelection | null } = {};
+  const next: {
+    L0?: ModelSelection | null;
+    L1?: ModelSelection | null;
+    L2?: ModelSelection | null;
+  } = {};
+  if (Object.hasOwn(overrides, "L0") && overrides.L0 !== undefined) {
+    next.L0 = overrides.L0;
+  }
   if (Object.hasOwn(overrides, "L1") && overrides.L1 !== undefined) {
     next.L1 = overrides.L1;
   }
   if (Object.hasOwn(overrides, "L2") && overrides.L2 !== undefined) {
     next.L2 = overrides.L2;
   }
-  return next.L1 !== undefined || next.L2 !== undefined ? next : undefined;
+  return next.L0 !== undefined || next.L1 !== undefined || next.L2 !== undefined ? next : undefined;
+}
+
+/**
+ * Resolves effective AI Review settings layering session overrides -> template settings ->
+ * server defaults. Unified `reviewModelSelection` acts as fallback/sync for both
+ * `singleTurnModelSelection` and `deepReviewModelSelection`.
+ */
+export function resolveEffectiveCoordinatorReviewSettings(input: {
+  readonly coordinatorMode?: Pick<ThreadCoordinatorMode, "reviewSettings"> | null | undefined;
+  readonly template?: Pick<CoordinatorRoleTemplateConfig, "reviewSettings"> | null | undefined;
+  readonly settings?:
+    | Pick<CoordinatorResolutionSettingsSlice, "coordinatorReviewDefaults">
+    | undefined;
+}): CoordinatorReviewSettings {
+  const defaults = input.settings?.coordinatorReviewDefaults ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const tpl = input.template?.reviewSettings;
+  const sess = input.coordinatorMode?.reviewSettings;
+
+  const sessionPlanReview =
+    sess !== undefined && sess.planReviewSource !== "default" ? sess.planReview : undefined;
+  const sessionDeliveryReview =
+    sess !== undefined && sess.deliveryReviewSource !== "default" ? sess.deliveryReview : undefined;
+
+  const planReview = sessionPlanReview ?? tpl?.planReview ?? defaults.planReview ?? "auto";
+  const deliveryReview =
+    sessionDeliveryReview ?? tpl?.deliveryReview ?? defaults.deliveryReview ?? "auto";
+
+  const reviewModelSelection =
+    sess?.reviewModelSelection !== undefined
+      ? sess.reviewModelSelection
+      : tpl?.reviewModelSelection !== undefined
+        ? tpl.reviewModelSelection
+        : defaults.reviewModelSelection;
+
+  const singleTurnModelSelection =
+    sess?.singleTurnModelSelection !== undefined
+      ? sess.singleTurnModelSelection
+      : sess?.reviewModelSelection !== undefined
+        ? sess.reviewModelSelection
+        : tpl?.reviewModelSelection !== undefined
+          ? tpl.reviewModelSelection
+          : defaults.singleTurnModelSelection !== undefined
+            ? defaults.singleTurnModelSelection
+            : defaults.reviewModelSelection;
+
+  const deepReviewModelSelection =
+    sess?.deepReviewModelSelection !== undefined
+      ? sess.deepReviewModelSelection
+      : sess?.reviewModelSelection !== undefined
+        ? sess.reviewModelSelection
+        : tpl?.reviewModelSelection !== undefined
+          ? tpl.reviewModelSelection
+          : defaults.deepReviewModelSelection !== undefined
+            ? defaults.deepReviewModelSelection
+            : defaults.reviewModelSelection;
+
+  return {
+    ...defaults,
+    ...sess,
+    planReview,
+    deliveryReview,
+    ...(reviewModelSelection !== undefined ? { reviewModelSelection } : {}),
+    ...(singleTurnModelSelection !== undefined ? { singleTurnModelSelection } : {}),
+    ...(deepReviewModelSelection !== undefined ? { deepReviewModelSelection } : {}),
+  };
 }
 
 /** Lists live available providers and their visible models for inline coordinator tier pickers. */
@@ -490,14 +571,19 @@ export function resolveCoordinatorModels(
     settings,
     providers,
     projectId,
-    tierModelOverrides,
+    coordinatorMode,
     rootModelSelection,
     orchestrationCapableInstanceIds,
     callerTier = "L0",
     allowReviewOnly = false,
     extraReviewOnlyInstanceIds,
   } = input;
-  const templateLookup = resolveCoordinatorRoleTemplate(settings, input.templateId);
+  const effectiveTemplateId = input.templateId ?? coordinatorMode?.templateId;
+  const tierModelOverrides =
+    input.tierModelOverrides !== undefined
+      ? input.tierModelOverrides
+      : coordinatorMode?.tierModelOverrides;
+  const templateLookup = resolveCoordinatorRoleTemplate(settings, effectiveTemplateId);
   const { template } = templateLookup;
   const reviewOnlyInstanceIds = resolveReviewOnlyInstanceIds(settings, extraReviewOnlyInstanceIds);
 
@@ -624,14 +710,11 @@ export function resolveCoordinatorModels(
           fallbackReason: baseline.reason,
         };
 
-  const resolveTier = (tier: CoordinatorTier): ResolvedCoordinatorTierModel => {
-    // When running as an L1 sub-coordinator, L1 represents the current running B thread itself.
-    if (callerTier === "L1" && tier === "L1") {
-      return resolveBaselineTier(tier);
-    }
-
+  const resolveConfiguredOrOverrideTier = (
+    tier: CoordinatorTier,
+    resolveUnpinned: () => ResolvedCoordinatorTierModel,
+  ): ResolvedCoordinatorTierModel => {
     if (
-      (tier === "L1" || tier === "L2") &&
       tierModelOverrides !== undefined &&
       tierModelOverrides !== null &&
       Object.hasOwn(tierModelOverrides, tier)
@@ -639,7 +722,7 @@ export function resolveCoordinatorModels(
       const override = tierModelOverrides[tier];
       if (override !== undefined) {
         if (override === null) {
-          return resolveBaselineTier(tier);
+          return resolveUnpinned();
         }
         const overrideCheck = validateSelection(override);
         if (overrideCheck.ok) {
@@ -686,8 +769,42 @@ export function resolveCoordinatorModels(
       };
     }
 
-    return resolveBaselineTier(tier);
+    return resolveUnpinned();
   };
+
+  const resolvedL0 = resolveConfiguredOrOverrideTier("L0", () => resolveBaselineTier("L0"));
+
+  const resolveFollowL0Tier = (tier: "L1" | "L2"): ResolvedCoordinatorTierModel =>
+    resolvedL0.modelSelection !== null
+      ? {
+          tier,
+          modelSelection: resolvedL0.modelSelection,
+          configuredModelSelection: null,
+          source: "root_thread",
+          fallbackUsed: false,
+          fallbackReason: null,
+        }
+      : resolveBaselineTier(tier);
+
+  const resolvedL1 =
+    callerTier === "L1"
+      ? resolveBaselineTier("L1")
+      : resolveConfiguredOrOverrideTier("L1", () => resolveFollowL0Tier("L1"));
+  const resolvedL2 = resolveConfiguredOrOverrideTier("L2", () => resolveFollowL0Tier("L2"));
+
+  const conditionalRoutes = coordinatorMode?.conditionalRoutes ?? template.conditionalRoutes ?? [];
+  const effectiveInstructions = coordinatorMode?.instructionsOverride ?? template.instructions;
+  const effectiveReviewSettings = resolveEffectiveCoordinatorReviewSettings({
+    coordinatorMode,
+    template,
+    settings,
+  });
+  const effectiveFallbackModelSelection: ModelSelection | null =
+    coordinatorMode?.fallbackModelSelection !== undefined
+      ? coordinatorMode.fallbackModelSelection
+      : template.fallbackModelSelection !== undefined
+        ? template.fallbackModelSelection
+        : (settings.fallbackModelSelection ?? null);
 
   return {
     template,
@@ -695,10 +812,14 @@ export function resolveCoordinatorModels(
     templateFallbackUsed: templateLookup.templateFallbackUsed,
     templateFallbackReason: templateLookup.templateFallbackReason,
     tiers: {
-      L0: resolveTier("L0"),
-      L1: resolveTier("L1"),
-      L2: resolveTier("L2"),
+      L0: resolvedL0,
+      L1: resolvedL1,
+      L2: resolvedL2,
     },
+    conditionalRoutes,
+    effectiveInstructions,
+    effectiveReviewSettings,
+    effectiveFallbackModelSelection,
   };
 }
 
@@ -936,6 +1057,7 @@ export function resolveCoordinatorDelegationTarget(
     settings,
     providers,
     projectId,
+    coordinatorMode,
     templateId: coordinatorMode.templateId,
     tierModelOverrides: coordinatorMode.tierModelOverrides,
     rootModelSelection,
@@ -1140,24 +1262,24 @@ export function resolveCoordinatorReviewTarget(
 ): ResolvedCoordinatorReviewTarget {
   const { method, coordinatorMode, settings, providers, projectId } = input;
   const allowLegacy = input.allowLegacyReviewModelFallback !== false;
+  const templateReviewModel = resolveCoordinatorRoleTemplate(settings, coordinatorMode?.templateId)
+    .template.reviewSettings?.reviewModelSelection;
 
   const candidate: ModelSelection | null =
     input.explicitSelection ??
     (method === "single_turn"
       ? (coordinatorMode?.reviewSettings?.singleTurnModelSelection ??
+        (allowLegacy ? coordinatorMode?.reviewSettings?.reviewModelSelection : undefined) ??
+        templateReviewModel ??
         settings.coordinatorReviewDefaults?.singleTurnModelSelection ??
-        (allowLegacy
-          ? (coordinatorMode?.reviewSettings?.reviewModelSelection ??
-            settings.coordinatorReviewDefaults?.reviewModelSelection ??
-            null)
-          : null))
+        (allowLegacy ? settings.coordinatorReviewDefaults?.reviewModelSelection : undefined) ??
+        null)
       : (coordinatorMode?.reviewSettings?.deepReviewModelSelection ??
+        (allowLegacy ? coordinatorMode?.reviewSettings?.reviewModelSelection : undefined) ??
+        templateReviewModel ??
         settings.coordinatorReviewDefaults?.deepReviewModelSelection ??
-        (allowLegacy
-          ? (coordinatorMode?.reviewSettings?.reviewModelSelection ??
-            settings.coordinatorReviewDefaults?.reviewModelSelection ??
-            null)
-          : null)));
+        (allowLegacy ? settings.coordinatorReviewDefaults?.reviewModelSelection : undefined) ??
+        null));
 
   if (candidate === null) {
     return {
@@ -1466,22 +1588,29 @@ export function buildThreadCoordinatorModeFromConfig(input: {
   const { config, currentMode, rootModelSelection, settings, defaultLocale } = input;
 
   let enabled: boolean;
-  let strategy: CoordinatorStrategy;
+  let strategy: SelectableCoordinatorStrategy;
   if (config.enabled === false) {
     enabled = false;
     strategy = "off";
   } else if (config.strategy !== undefined) {
-    enabled = config.strategy !== "off";
-    strategy = config.strategy;
+    strategy = normalizeCoordinatorStrategy(config.strategy);
+    enabled = strategy !== "off";
   } else if (config.enabled === true) {
     enabled = true;
+    const normalizedCurrent =
+      currentMode?.strategy !== undefined
+        ? normalizeCoordinatorStrategy(currentMode.strategy)
+        : undefined;
     strategy =
-      currentMode?.strategy !== undefined && currentMode.strategy !== "off"
-        ? currentMode.strategy
-        : "auto";
+      normalizedCurrent !== undefined && normalizedCurrent !== "off" ? normalizedCurrent : "auto";
   } else {
     enabled = currentMode?.enabled ?? false;
-    strategy = currentMode?.strategy ?? (enabled ? "auto" : "off");
+    strategy =
+      currentMode?.strategy !== undefined
+        ? normalizeCoordinatorStrategy(currentMode.strategy)
+        : enabled
+          ? "auto"
+          : "off";
   }
 
   const templateId =
@@ -1496,6 +1625,21 @@ export function buildThreadCoordinatorModeFromConfig(input: {
       : config.tierModelOverrides !== undefined
         ? normalizeCoordinatorTierModelOverrides(config.tierModelOverrides)
         : currentMode?.tierModelOverrides;
+
+  const conditionalRoutes =
+    config.conditionalRoutes !== undefined
+      ? config.conditionalRoutes
+      : currentMode?.conditionalRoutes;
+
+  const fallbackModelSelection =
+    config.fallbackModelSelection !== undefined
+      ? config.fallbackModelSelection
+      : currentMode?.fallbackModelSelection;
+
+  const instructionsOverride =
+    config.instructionsOverride !== undefined
+      ? config.instructionsOverride
+      : currentMode?.instructionsOverride;
 
   const childRuntimeMode = config.childRuntimeMode ?? currentMode?.childRuntimeMode;
 
@@ -1548,6 +1692,9 @@ export function buildThreadCoordinatorModeFromConfig(input: {
     ...(tierModelOverrides !== undefined
       ? { tierModelOverrides }
       : { tierModelOverrides: undefined }),
+    ...(conditionalRoutes !== undefined ? { conditionalRoutes } : {}),
+    ...(fallbackModelSelection !== undefined ? { fallbackModelSelection } : {}),
+    ...(instructionsOverride !== undefined ? { instructionsOverride } : {}),
     ...(childRuntimeMode !== undefined ? { childRuntimeMode } : {}),
     ...(residentMainModelSelection !== undefined ? { residentMainModelSelection } : {}),
     ...(preferredLocale !== undefined ? { preferredLocale } : {}),
@@ -1670,7 +1817,7 @@ export interface AutoRoutingGuardrailInput {
 /**
  * Advisory-only auto-routing guardrail: in `auto` mode stuck on the default `direct` route,
  * a heavy single turn (>= 3 recon reads/ops, >= 2 for pay-as-you-go/premium L0, or >= 12k
- * output tokens) asks L0 to switch to `background_split` / `model_relay`. Returns the compact
+ * output tokens) asks L0 to switch to `background_split`. Returns the compact
  * advisory line, or `null` when no nudge applies.
  */
 export function evaluateAutoRoutingGuardrail(input: AutoRoutingGuardrailInput): string | null {
@@ -1694,7 +1841,7 @@ export function evaluateAutoRoutingGuardrail(input: AutoRoutingGuardrailInput): 
         : `${input.reconReads} recon reads`;
     return (
       `- Advisory (pay-as-you-go/premium L0): STOP continuing in direct mode (${opsSummary}, ` +
-      `${outputK}k output tokens). Offload remaining recon, routine edits, and shell/verification chores to L2/L1 via \`delegate_task\` (\`background_split\` or \`model_relay\`); reserve L0 strictly for high-value architecture/root-cause analysis, trade-offs, and final acceptance.`
+      `${outputK}k output tokens). Offload remaining recon, routine edits, and shell/verification chores to L2/L1 via \`delegate_task\` (\`background_split\`); reserve L0 strictly for high-value architecture/root-cause analysis, trade-offs, and final acceptance.`
     );
   }
   if (directOps > 0) {
@@ -1723,7 +1870,7 @@ export function buildPayAsYouGoAntiFragmentationRules(
       "  - Bundle recon: merge multi-file reads, corpus searches, or web research into 1 L2 recon subtask; no serial L0 searches or large-document reads.",
       "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, exact refs, verification; <=1500 chars), never paste full docs.",
       "  - Batch & spot-check: launch independent subtasks in parallel; spot-read <=80 lines only if needed; batch minor closing edits in 1 turn.",
-      "  - No L0 ops loops: delegate repetitive multi-step batch/publishing/polling loops to L2/L1 (`background_split`/`model_relay`).",
+      "  - No L0 ops loops: delegate repetitive multi-step batch/publishing/polling loops to L2/L1 (`background_split`).",
     ];
   }
   return [
@@ -1732,6 +1879,533 @@ export function buildPayAsYouGoAntiFragmentationRules(
     "  - Bundle recon: merge multi-file reads, repo search, or web research into 1 L2 recon subtask; no serial L0 searches or large-file reads.",
     "  - No raw dumps: require subtasks to return structured summaries only (conclusion, exact file:line, cmd/results; <=1500 chars), never paste full files.",
     "  - Batch & spot-check: launch independent subtasks in parallel; spot-read <=80 lines only if needed; batch minor closing edits in 1 turn.",
-    "  - No L0 ops loops: delegate multi-step Bash/ops (git merges, worktrees, packaging, CI polling) to L2/L1 (`background_split`/`model_relay`).",
+    "  - No L0 ops loops: delegate multi-step Bash/ops (git merges, worktrees, packaging, CI polling) to L2/L1 (`background_split`).",
   ];
+}
+
+function modelSelectionsDeepEqual(
+  left: ModelSelection | null | undefined,
+  right: ModelSelection | null | undefined,
+): boolean {
+  if ((left ?? null) === null && (right ?? null) === null) return true;
+  if (!left || !right) return false;
+  if (left.instanceId !== right.instanceId) return false;
+  if (left.model !== right.model) return false;
+  const leftOpts = left.options ?? [];
+  const rightOpts = right.options ?? [];
+  if (leftOpts.length !== rightOpts.length) return false;
+  const sortedLeft = [...leftOpts].sort((a, b) => a.id.localeCompare(b.id));
+  const sortedRight = [...rightOpts].sort((a, b) => a.id.localeCompare(b.id));
+  return sortedLeft.every(
+    (opt, idx) => opt.id === sortedRight[idx]?.id && opt.value === sortedRight[idx]?.value,
+  );
+}
+
+function conditionalRoutesDeepEqual(
+  left: ReadonlyArray<CoordinatorConditionalRoute>,
+  right: ReadonlyArray<CoordinatorConditionalRoute>,
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((item, idx) => {
+    const other = right[idx];
+    return (
+      other !== undefined &&
+      item.id === other.id &&
+      item.enabled === other.enabled &&
+      item.condition === other.condition &&
+      modelSelectionsDeepEqual(item.target, other.target)
+    );
+  });
+}
+
+/**
+ * Reports whether the thread's session-only draft overrides differ from the backing template
+ * configuration so the Web UI can offer Save to Template / Save as New / Reset Session actions.
+ */
+export function hasCoordinatorSessionTemplateModifications(input: {
+  readonly coordinatorMode: ThreadCoordinatorMode | null | undefined;
+  readonly template: CoordinatorRoleTemplateConfig;
+  readonly settings?:
+    | Pick<
+        CoordinatorResolutionSettingsSlice,
+        "coordinatorReviewDefaults" | "fallbackModelSelection"
+      >
+    | undefined;
+}): boolean {
+  const { coordinatorMode, template, settings } = input;
+  if (!coordinatorMode) return false;
+
+  const overrides = coordinatorMode.tierModelOverrides;
+  if (overrides) {
+    for (const tier of ["L0", "L1", "L2"] as const) {
+      if (Object.hasOwn(overrides, tier) && overrides[tier] !== undefined) {
+        if (!modelSelectionsDeepEqual(overrides[tier] ?? null, template.tierModels[tier])) {
+          return true;
+        }
+      }
+    }
+  }
+
+  if (
+    coordinatorMode.conditionalRoutes !== undefined &&
+    coordinatorMode.conditionalRoutes !== null
+  ) {
+    if (
+      !conditionalRoutesDeepEqual(
+        coordinatorMode.conditionalRoutes,
+        template.conditionalRoutes ?? [],
+      )
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    coordinatorMode.instructionsOverride !== undefined &&
+    coordinatorMode.instructionsOverride !== null &&
+    coordinatorMode.instructionsOverride.trim() !== template.instructions.trim()
+  ) {
+    return true;
+  }
+
+  if (coordinatorMode.fallbackModelSelection !== undefined) {
+    const templateEffectiveFallback =
+      template.fallbackModelSelection !== undefined
+        ? template.fallbackModelSelection
+        : (settings?.fallbackModelSelection ?? null);
+    if (
+      !modelSelectionsDeepEqual(coordinatorMode.fallbackModelSelection, templateEffectiveFallback)
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    coordinatorMode.childRuntimeMode !== undefined &&
+    coordinatorMode.childRuntimeMode !== (template.childRuntimeMode ?? "inherit")
+  ) {
+    return true;
+  }
+
+  if (coordinatorMode.reviewSettings !== undefined) {
+    const templateReview = resolveEffectiveCoordinatorReviewSettings({
+      template,
+      settings,
+    });
+    const sessionReview = resolveEffectiveCoordinatorReviewSettings({
+      coordinatorMode,
+      template,
+      settings,
+    });
+    if (
+      sessionReview.planReview !== templateReview.planReview ||
+      sessionReview.deliveryReview !== templateReview.deliveryReview
+    ) {
+      return true;
+    }
+    const templateReviewModel =
+      template.reviewSettings?.reviewModelSelection ??
+      templateReview.reviewModelSelection ??
+      templateReview.singleTurnModelSelection ??
+      templateReview.deepReviewModelSelection ??
+      null;
+    const sessionReviewModel =
+      coordinatorMode.reviewSettings.reviewModelSelection !== undefined
+        ? coordinatorMode.reviewSettings.reviewModelSelection
+        : (sessionReview.reviewModelSelection ??
+          sessionReview.singleTurnModelSelection ??
+          sessionReview.deepReviewModelSelection ??
+          null);
+    if (!modelSelectionsDeepEqual(sessionReviewModel, templateReviewModel)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Extracts a full `CoordinatorRoleTemplateConfig` from the active session's overrides merged onto
+ * `baseTemplate` so the user can persist session edits back into the template or save a new one.
+ */
+export function extractCoordinatorTemplateConfigFromSession(input: {
+  readonly coordinatorMode: ThreadCoordinatorMode | null | undefined;
+  readonly baseTemplate: CoordinatorRoleTemplateConfig;
+  readonly settings?:
+    | Pick<
+        CoordinatorResolutionSettingsSlice,
+        "coordinatorReviewDefaults" | "fallbackModelSelection"
+      >
+    | undefined;
+  readonly name?: string | undefined;
+  readonly description?: string | undefined;
+}): CoordinatorRoleTemplateConfig {
+  const { coordinatorMode, baseTemplate, settings } = input;
+  const overrides = coordinatorMode?.tierModelOverrides;
+  const resolveTierPin = (tier: CoordinatorTier): ModelSelection | null => {
+    if (overrides && Object.hasOwn(overrides, tier) && overrides[tier] !== undefined) {
+      return overrides[tier] ?? null;
+    }
+    return baseTemplate.tierModels[tier];
+  };
+
+  const effectiveReview = resolveEffectiveCoordinatorReviewSettings({
+    coordinatorMode,
+    template: baseTemplate,
+    settings,
+  });
+  const unifiedReviewModel =
+    coordinatorMode?.reviewSettings?.reviewModelSelection !== undefined
+      ? coordinatorMode.reviewSettings.reviewModelSelection
+      : (baseTemplate.reviewSettings?.reviewModelSelection ??
+        effectiveReview.reviewModelSelection ??
+        effectiveReview.singleTurnModelSelection ??
+        effectiveReview.deepReviewModelSelection ??
+        null);
+
+  const conditionalRoutes =
+    coordinatorMode?.conditionalRoutes !== undefined && coordinatorMode.conditionalRoutes !== null
+      ? [...coordinatorMode.conditionalRoutes]
+      : [...(baseTemplate.conditionalRoutes ?? [])];
+
+  const instructions =
+    coordinatorMode?.instructionsOverride !== undefined &&
+    coordinatorMode.instructionsOverride !== null
+      ? coordinatorMode.instructionsOverride.trim()
+      : baseTemplate.instructions;
+
+  const fallbackModelSelection =
+    coordinatorMode?.fallbackModelSelection !== undefined
+      ? coordinatorMode.fallbackModelSelection
+      : baseTemplate.fallbackModelSelection;
+
+  const childRuntimeMode = coordinatorMode?.childRuntimeMode ?? baseTemplate.childRuntimeMode;
+
+  return {
+    name: input.name?.trim() || baseTemplate.name,
+    description:
+      input.description !== undefined ? input.description.trim() : baseTemplate.description,
+    mode: baseTemplate.mode,
+    tierModels: {
+      L0: resolveTierPin("L0"),
+      L1: resolveTierPin("L1"),
+      L2: resolveTierPin("L2"),
+    },
+    preferDelegation: baseTemplate.preferDelegation,
+    delegationStrategy: baseTemplate.delegationStrategy,
+    instructions,
+    ...(baseTemplate.externalCompactionTriggerTokens !== undefined
+      ? { externalCompactionTriggerTokens: baseTemplate.externalCompactionTriggerTokens }
+      : {}),
+    ...(childRuntimeMode !== undefined ? { childRuntimeMode } : {}),
+    conditionalRoutes,
+    reviewSettings: {
+      planReview: effectiveReview.planReview,
+      deliveryReview: effectiveReview.deliveryReview,
+      reviewModelSelection: unifiedReviewModel,
+    },
+    ...(fallbackModelSelection !== undefined ? { fallbackModelSelection } : {}),
+  };
+}
+
+/** Strips session-only template draft overrides from `ThreadCoordinatorMode`, returning to template inheritance. */
+export function resetCoordinatorSessionOverrides(
+  mode: ThreadCoordinatorMode,
+): ThreadCoordinatorMode {
+  const {
+    tierModelOverrides: _tiers,
+    conditionalRoutes: _routes,
+    fallbackModelSelection: _fallback,
+    instructionsOverride: _instructions,
+    childRuntimeMode: _childRuntime,
+    reviewSettings: _review,
+    clearSessionOverrides: _clear,
+    ...rest
+  } = mode;
+  const activeOneTimeOverride =
+    mode.reviewSettings?.oneTimeOverride != null &&
+    mode.reviewSettings.oneTimeOverride.consumedAt == null
+      ? mode.reviewSettings.oneTimeOverride
+      : undefined;
+  const activeRepairGrant =
+    mode.reviewSettings?.authorizedRepairGrant != null &&
+    mode.reviewSettings.authorizedRepairGrant.consumedAt == null
+      ? mode.reviewSettings.authorizedRepairGrant
+      : undefined;
+  return {
+    ...rest,
+    clearSessionOverrides: true,
+    ...(activeOneTimeOverride !== undefined || activeRepairGrant !== undefined
+      ? {
+          reviewSettings: {
+            planReview: "auto",
+            deliveryReview: "auto",
+            planReviewSource: "default",
+            deliveryReviewSource: "default",
+            ...(activeOneTimeOverride !== undefined
+              ? { oneTimeOverride: activeOneTimeOverride }
+              : {}),
+            ...(activeRepairGrant !== undefined
+              ? { authorizedRepairGrant: activeRepairGrant }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+const QUOTA_OR_UNAVAILABLE_CODES = new Set([
+  "usage_limit",
+  "usagelimitexceeded",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "insufficient_quota",
+  "insufficient_balance",
+  "payment_required",
+  "billing_hard_limit_reached",
+  "provider_unavailable",
+  "model_unavailable",
+  "provider_disabled",
+  "binding_disabled",
+  "binding_unavailable",
+  "service_unavailable",
+  "overloaded_error",
+  "gateway_timeout",
+  "bad_gateway",
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_workplace_individual_usage_limit_exceeded",
+]);
+
+const QUOTA_OR_UNAVAILABLE_HTTP_STATUSES = new Set([402, 429, 502, 503, 504]);
+
+const QUOTA_OR_UNAVAILABLE_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\busage[_\s-]?limit\b/i,
+  /\bquota[_\s-]?(?:exceeded|exhausted|reached|limit)\b/i,
+  /\bexceeded your current quota\b/i,
+  /\brate[_\s-]?limit(?:ed|s|\s+exceeded|\s+error)?\b/i,
+  /\btoo many requests\b/i,
+  /\binsufficient[_\s-]?(?:balance|quota|credits?|funds)\b/i,
+  /\bcredit balance is too low\b/i,
+  /\bout of credits\b/i,
+  /\bpayment required\b/i,
+  /\bbilling hard limit\b/i,
+  /\bservice unavailable\b/i,
+  /\bbad gateway\b/i,
+  /\bgateway timeout\b/i,
+  /\b(?:server|model|api|service)\s+(?:is\s+)?overloaded\b/i,
+  /\boverloaded_error\b/i,
+  /\bprovider\s+(?:"[^"]+"\s+|\S+\s+)?(?:is\s+)?(?:disabled|unavailable|not installed|not authenticated|disconnected|not registered|cannot run)\b/i,
+  /\bmodel\s+(?:"[^"]+"\s+|\S+\s+)?(?:is\s+)?(?:unavailable|not available)\b/i,
+  /\b(?:http\s*|status(?:\s+code)?\s*[:=]?\s*)(?:402|429|502|503|504)\b/i,
+  /\b(?:402|429|502|503|504)\s+(?:payment required|too many requests|bad gateway|service unavailable|gateway timeout)\b/i,
+  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/,
+];
+
+const NON_FAILOVER_ERROR_CODES = new Set([
+  "invalid_request",
+  "capability_denied",
+  "task_not_found",
+  "parent_not_active",
+  "missing_binding",
+  "unsupported_isolation",
+  "workspace_capability_required",
+  "review_only_write_forbidden",
+  "repair_authorization_required",
+  "unsupported_sandbox_enforcement",
+]);
+
+/**
+ * Classifies whether an error, provider failure, status code, or message represents a genuine
+ * quota/usage-limit/billing/provider-availability failure eligible for 3-stage non-L0 failover.
+ * Normal code, test, tool, syntax, schema, or validation errors strictly return `false`.
+ */
+export function isQuotaOrServiceUnavailableError(errorOrMessageOrStatus: unknown): boolean {
+  if (errorOrMessageOrStatus === null || errorOrMessageOrStatus === undefined) {
+    return false;
+  }
+  if (typeof errorOrMessageOrStatus === "number") {
+    return QUOTA_OR_UNAVAILABLE_HTTP_STATUSES.has(errorOrMessageOrStatus);
+  }
+  if (typeof errorOrMessageOrStatus === "string") {
+    const trimmed = errorOrMessageOrStatus.trim();
+    if (trimmed.length === 0) return false;
+    if (QUOTA_OR_UNAVAILABLE_CODES.has(trimmed.toLowerCase())) return true;
+    return QUOTA_OR_UNAVAILABLE_MESSAGE_PATTERNS.some((pattern) => pattern.test(trimmed));
+  }
+  if (typeof errorOrMessageOrStatus === "object") {
+    const record = errorOrMessageOrStatus as Record<string, unknown>;
+    if (typeof record.class === "string" && record.class.toLowerCase() === "usage_limit") {
+      return true;
+    }
+    const status =
+      typeof record.status === "number"
+        ? record.status
+        : typeof record.statusCode === "number"
+          ? record.statusCode
+          : undefined;
+    if (status !== undefined && QUOTA_OR_UNAVAILABLE_HTTP_STATUSES.has(status)) {
+      return true;
+    }
+    if (typeof record.code === "string") {
+      const normalizedCode = record.code.trim().toLowerCase();
+      if (NON_FAILOVER_ERROR_CODES.has(normalizedCode)) return false;
+      if (QUOTA_OR_UNAVAILABLE_CODES.has(normalizedCode)) return true;
+    }
+    if (typeof record.blockedCode === "string") {
+      const normalizedBlocked = record.blockedCode.trim().toLowerCase();
+      if (NON_FAILOVER_ERROR_CODES.has(normalizedBlocked)) return false;
+      if (QUOTA_OR_UNAVAILABLE_CODES.has(normalizedBlocked)) return true;
+    }
+    for (const key of ["detail", "message", "reason"] as const) {
+      const text = record[key];
+      if (typeof text === "string" && isQuotaOrServiceUnavailableError(text)) {
+        return true;
+      }
+    }
+    if (record.cause !== undefined && record.cause !== errorOrMessageOrStatus) {
+      return isQuotaOrServiceUnavailableError(record.cause);
+    }
+  }
+  return false;
+}
+
+export type NonL0FailoverStage = "primary" | "fallback" | "l0";
+
+export interface NonL0FailoverCandidate {
+  readonly stage: NonL0FailoverStage;
+  readonly selection: ModelSelection;
+}
+
+export interface BuildNonL0FailoverChainInput {
+  readonly primary: ModelSelection | null | undefined;
+  readonly fallback: ModelSelection | null | undefined;
+  readonly l0: ModelSelection | null | undefined;
+  readonly isReview?: boolean | undefined;
+  readonly implementationModels?: ReadonlyArray<ModelSelection> | undefined;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly modelAliases?:
+    | Readonly<Record<string, string>>
+    | ReadonlyMap<string, string>
+    | undefined;
+}
+
+function lookupFailoverModelAlias(
+  model: string,
+  modelAliases?: Readonly<Record<string, string>> | ReadonlyMap<string, string>,
+): string | undefined {
+  if (!modelAliases) return undefined;
+  if (modelAliases instanceof Map) {
+    const exact = modelAliases.get(model);
+    if (exact !== undefined && exact.trim().length > 0) return exact.trim();
+    const lowered = model.toLowerCase();
+    for (const [key, value] of modelAliases.entries()) {
+      if (key.trim().toLowerCase() === lowered && value.trim().length > 0) {
+        return value.trim();
+      }
+    }
+    return undefined;
+  }
+  const record = modelAliases as Readonly<Record<string, string>>;
+  if (Object.hasOwn(record, model)) {
+    const exact = record[model];
+    if (exact !== undefined && exact.trim().length > 0) return exact.trim();
+  }
+  const lowered = model.toLowerCase();
+  for (const [key, value] of Object.entries(record)) {
+    if (key.trim().toLowerCase() === lowered && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+function canonicalizeFailoverModel(
+  selection: ModelSelection,
+  options?: Pick<BuildNonL0FailoverChainInput, "providers" | "modelAliases">,
+): string {
+  const trimmed = selection.model.trim();
+  const aliased = lookupFailoverModelAlias(trimmed, options?.modelAliases) ?? trimmed;
+  const provider = options?.providers?.find(
+    (candidate) => candidate.instanceId === selection.instanceId,
+  );
+  if (provider !== undefined) {
+    const matched = matchProviderModel(provider, aliased) ?? matchProviderModel(provider, trimmed);
+    if (matched !== undefined) {
+      return matched.slug.trim().toLowerCase();
+    }
+  }
+  return aliased.toLowerCase();
+}
+
+function sameFailoverModelTarget(
+  left: ModelSelection,
+  right: ModelSelection,
+  options?: Pick<BuildNonL0FailoverChainInput, "providers" | "modelAliases">,
+): boolean {
+  if (left.instanceId !== right.instanceId) return false;
+  return canonicalizeFailoverModel(left, options) === canonicalizeFailoverModel(right, options);
+}
+
+/**
+ * Builds the 3-stage failover candidate chain for non-L0 tasks:
+ * `primary -> fallback (skipped if null, duplicate, or review self-review) -> l0 (skipped if review self-review)`.
+ */
+export function buildNonL0FailoverChain(
+  input: BuildNonL0FailoverChainInput,
+): ReadonlyArray<NonL0FailoverCandidate> {
+  const canonicalizeOptions = {
+    providers: input.providers,
+    modelAliases: input.modelAliases,
+  };
+  const chain: Array<NonL0FailoverCandidate> = [];
+  const pushUnique = (stage: NonL0FailoverStage, selection: ModelSelection | null | undefined) => {
+    if (!selection) return;
+    if (
+      chain.some((entry) =>
+        sameFailoverModelTarget(entry.selection, selection, canonicalizeOptions),
+      )
+    ) {
+      return;
+    }
+    chain.push({ stage, selection });
+  };
+  const collidesWithImplementation = (selection: ModelSelection): boolean =>
+    input.isReview === true &&
+    (input.implementationModels ?? []).some((impl) =>
+      sameFailoverModelTarget(impl, selection, canonicalizeOptions),
+    );
+
+  pushUnique("primary", input.primary);
+
+  if (input.fallback && !collidesWithImplementation(input.fallback)) {
+    pushUnique("fallback", input.fallback);
+  }
+
+  if (input.l0 && !collidesWithImplementation(input.l0)) {
+    pushUnique("l0", input.l0);
+  }
+
+  return chain;
+}
+
+/** Formats the standardized failover notice persisted on delegated runs and review verdicts. */
+export function formatNonL0FailoverNotice(input: {
+  readonly primary: ModelSelection | null | undefined;
+  readonly selected: ModelSelection;
+  readonly reason?: string | null | undefined;
+  readonly runtimeQuotaHit?: boolean | undefined;
+}): string {
+  const primaryLabel = input.primary
+    ? `${input.primary.instanceId}/${input.primary.model}`
+    : "configured target";
+  const selectedLabel = `${input.selected.instanceId}/${input.selected.model}`;
+  const cleanReason = input.reason?.replace(/\s+/g, " ").trim();
+  if (input.runtimeQuotaHit) {
+    return cleanReason
+      ? `⚠️ Primary model ${primaryLabel} hit quota/unavailable (${cleanReason}); switched to fallback ${selectedLabel}`
+      : `⚠️ Primary model ${primaryLabel} hit quota/unavailable; switched to fallback ${selectedLabel}`;
+  }
+  return cleanReason
+    ? `⚠️ Primary model ${primaryLabel} unavailable (${cleanReason}); switched to fallback ${selectedLabel}`
+    : `⚠️ Primary model ${primaryLabel} unavailable; switched to fallback ${selectedLabel}`;
 }

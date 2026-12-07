@@ -16,6 +16,7 @@ import {
   type CoordinatorReviewSettings,
   type CoordinatorReviewStatus,
   type CoordinatorReviewTrigger,
+  type CoordinatorRoleTemplateConfig,
   type CoordinatorRouteDecision,
   type CoordinatorStepKind,
   type CoordinatorStrategy,
@@ -35,6 +36,11 @@ import {
   type ServerSettings,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import {
+  resolveCoordinatorRoleTemplate,
+  resolveEffectiveCoordinatorReviewSettings,
+  type CoordinatorResolutionSettingsSlice,
+} from "@cobyte/shared/coordinator";
 import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import {
   resolveAiReviewPolicySwitchInstruction,
@@ -197,6 +203,8 @@ export interface CoordinatorRunMetadata {
   readonly coordinatorStepKind?: CoordinatorStepKind | undefined;
   readonly expectedTarget?: ModelSelection | null | undefined;
   readonly expectedTargetSource?: ModelTargetOrigin | undefined;
+  readonly fallbackUsed?: boolean | undefined;
+  readonly fallbackReason?: string | null | undefined;
 }
 
 export function buildCoordinatorRunMetadata(input: {
@@ -212,6 +220,8 @@ export function buildCoordinatorRunMetadata(input: {
     | "coordinatorStepKind"
     | "expectedTarget"
     | "expectedTargetSource"
+    | "fallbackUsed"
+    | "fallbackReason"
     | "senderThreadId"
     | "restartContinuationOfRunId"
     | "manualContinuationOfRunId"
@@ -239,6 +249,8 @@ export function buildCoordinatorRunMetadata(input: {
     ...(coordinatorStepKind === undefined ? {} : { coordinatorStepKind }),
     expectedTarget,
     expectedTargetSource,
+    ...(command.fallbackUsed === undefined ? {} : { fallbackUsed: command.fallbackUsed }),
+    ...(command.fallbackReason === undefined ? {} : { fallbackReason: command.fallbackReason }),
   };
 }
 
@@ -356,6 +368,20 @@ function defaultRouteForStrategy(strategy: CoordinatorStrategy): CoordinatorExec
   }
 }
 
+function stripCoordinatorSessionOverrides(mode: ThreadCoordinatorMode): ThreadCoordinatorMode {
+  const {
+    tierModelOverrides: _tiers,
+    conditionalRoutes: _routes,
+    fallbackModelSelection: _fallback,
+    instructionsOverride: _instructions,
+    childRuntimeMode: _childRuntime,
+    reviewSettings: _review,
+    clearSessionOverrides: _clear,
+    ...rest
+  } = mode;
+  return rest;
+}
+
 /**
  * Evaluates a user-initiated collaboration strategy or tier change, handling both idle
  * and mid-run switches without interrupting active tool calls or emitting extra model calls.
@@ -365,7 +391,7 @@ export function evaluateCoordinatorModeSwitch(
 ): EvaluatedCoordinatorModeSwitch {
   const {
     thread,
-    nextMode,
+    nextMode: rawNextMode,
     activeRun,
     activeTurnItems,
     supportsActiveSteering,
@@ -374,6 +400,23 @@ export function evaluateCoordinatorModeSwitch(
   } = input;
 
   const previousMode = thread.coordinatorMode ?? null;
+  const clearingSessionOverrides =
+    rawNextMode !== null &&
+    rawNextMode.clearSessionOverrides === true &&
+    rawNextMode.source !== "model_auto";
+  const nextMode: ThreadCoordinatorMode | null =
+    rawNextMode === null
+      ? null
+      : (() => {
+          const { clearSessionOverrides: _clear, ...rest } = rawNextMode;
+          return rest;
+        })();
+  const mergeBasePreviousMode: ThreadCoordinatorMode | null =
+    previousMode === null
+      ? null
+      : clearingSessionOverrides
+        ? stripCoordinatorSessionOverrides(previousMode)
+        : previousMode;
   const previousStrategy = resolveThreadCoordinatorStrategy(previousMode);
   const rawNextStrategy = resolveThreadCoordinatorStrategy(nextMode);
   const nextStrategy: CoordinatorStrategy =
@@ -385,8 +428,11 @@ export function evaluateCoordinatorModeSwitch(
 
   const previousReview: CoordinatorReviewSettings =
     previousMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
-  const nextReview: CoordinatorReviewSettings =
-    nextMode?.reviewSettings ?? previousMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const nextReview: CoordinatorReviewSettings = clearingSessionOverrides
+    ? (nextMode?.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS)
+    : (nextMode?.reviewSettings ??
+      previousMode?.reviewSettings ??
+      DEFAULT_COORDINATOR_REVIEW_SETTINGS);
   const reviewPolicyChanged =
     nextMode !== null &&
     (previousReview.planReview !== nextReview.planReview ||
@@ -409,7 +455,7 @@ export function evaluateCoordinatorModeSwitch(
     (nextMode.source === "model_auto" || (!collaborationChanged && !reviewPolicyChanged));
   if (isPolicyMetadataOnlyUpdate) {
     const preserveUserOwnedFields = nextMode.source === "model_auto" && previousMode !== null;
-    const prevSettings = previousMode?.reviewSettings;
+    const prevSettings = mergeBasePreviousMode?.reviewSettings;
     const nextSettings = nextMode.reviewSettings;
     let mergedReviewSettings: CoordinatorReviewSettings | undefined =
       preserveUserOwnedFields && prevSettings !== undefined
@@ -457,7 +503,7 @@ export function evaluateCoordinatorModeSwitch(
       nextMode.reviewAttempts,
     );
     const merged: ThreadCoordinatorMode = {
-      ...previousMode,
+      ...mergeBasePreviousMode,
       ...nextMode,
       ...(preserveUserOwnedFields
         ? {
@@ -466,6 +512,15 @@ export function evaluateCoordinatorModeSwitch(
             templateId: previousMode.templateId,
             ...(previousMode.tierModelOverrides !== undefined
               ? { tierModelOverrides: previousMode.tierModelOverrides }
+              : {}),
+            ...(previousMode.conditionalRoutes !== undefined
+              ? { conditionalRoutes: previousMode.conditionalRoutes }
+              : {}),
+            ...(previousMode.fallbackModelSelection !== undefined
+              ? { fallbackModelSelection: previousMode.fallbackModelSelection }
+              : {}),
+            ...(previousMode.instructionsOverride !== undefined
+              ? { instructionsOverride: previousMode.instructionsOverride }
               : {}),
             ...(previousMode.childRuntimeMode !== undefined
               ? { childRuntimeMode: previousMode.childRuntimeMode }
@@ -559,21 +614,27 @@ export function evaluateCoordinatorModeSwitch(
       nextMode.reviewAttempts,
     );
     const merged: ThreadCoordinatorMode = {
-      ...previousMode,
+      ...mergeBasePreviousMode,
       ...nextMode,
       enabled: previousMode?.enabled ?? nextMode.enabled,
       strategy: previousMode?.strategy ?? nextMode.strategy ?? nextStrategy,
       templateId:
         previousMode?.templateId ?? nextMode.templateId ?? DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
       policyVersion,
-      reviewSettings: {
-        ...previousMode?.reviewSettings,
-        ...nextReview,
-        ...(previousMode?.reviewSettings?.authorizedRepairGrant !== undefined &&
-        nextReview.authorizedRepairGrant === undefined
-          ? { authorizedRepairGrant: previousMode.reviewSettings.authorizedRepairGrant }
-          : {}),
-      },
+      ...(clearingSessionOverrides
+        ? nextMode.reviewSettings !== undefined
+          ? { reviewSettings: nextMode.reviewSettings }
+          : {}
+        : {
+            reviewSettings: {
+              ...previousMode?.reviewSettings,
+              ...nextReview,
+              ...(previousMode?.reviewSettings?.authorizedRepairGrant !== undefined &&
+              nextReview.authorizedRepairGrant === undefined
+                ? { authorizedRepairGrant: previousMode.reviewSettings.authorizedRepairGrant }
+                : {}),
+            },
+          }),
       residentMainModelSelection:
         previousMode?.residentMainModelSelection ??
         nextMode.residentMainModelSelection ??
@@ -677,18 +738,32 @@ export function evaluateCoordinatorModeSwitch(
 
   const baseEnabled = nextMode?.enabled === true;
   const strategyChanged = previousStrategy !== nextStrategy;
-  const relayPermitted =
-    nextStrategy === "auto" || nextStrategy === "model_relay" || nextStrategy === "split_and_relay";
+  const relayPermitted = nextStrategy === "auto";
   const nextHasTierOverrides =
     nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "tierModelOverrides");
   const nextTierModelOverrides = nextHasTierOverrides
     ? nextMode.tierModelOverrides
-    : previousMode?.tierModelOverrides;
+    : mergeBasePreviousMode?.tierModelOverrides;
+  const nextHasConditionalRoutes =
+    nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "conditionalRoutes");
+  const nextConditionalRoutes = nextHasConditionalRoutes
+    ? nextMode.conditionalRoutes
+    : mergeBasePreviousMode?.conditionalRoutes;
+  const nextHasFallbackModelSelection =
+    nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "fallbackModelSelection");
+  const nextFallbackModelSelection = nextHasFallbackModelSelection
+    ? nextMode.fallbackModelSelection
+    : mergeBasePreviousMode?.fallbackModelSelection;
+  const nextHasInstructionsOverride =
+    nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "instructionsOverride");
+  const nextInstructionsOverride = nextHasInstructionsOverride
+    ? nextMode.instructionsOverride
+    : mergeBasePreviousMode?.instructionsOverride;
   const nextHasChildRuntimeMode =
     nextMode !== null && Object.prototype.hasOwnProperty.call(nextMode, "childRuntimeMode");
   const nextChildRuntimeMode = nextHasChildRuntimeMode
     ? nextMode.childRuntimeMode
-    : previousMode?.childRuntimeMode;
+    : mergeBasePreviousMode?.childRuntimeMode;
 
   const isRouteCompatibleWithStrategy = (
     route: CoordinatorExecutionRoute | null | undefined,
@@ -712,7 +787,7 @@ export function evaluateCoordinatorModeSwitch(
 
   const preserveLegacySemantics = rawNextStrategy === "legacy";
   const resolvedMode: ThreadCoordinatorMode = {
-    ...previousMode,
+    ...mergeBasePreviousMode,
     ...nextMode,
     enabled: baseEnabled,
     templateId:
@@ -727,6 +802,21 @@ export function evaluateCoordinatorModeSwitch(
     ...(nextTierModelOverrides === undefined
       ? { tierModelOverrides: undefined }
       : { tierModelOverrides: nextTierModelOverrides }),
+    ...(nextConditionalRoutes !== undefined
+      ? { conditionalRoutes: nextConditionalRoutes }
+      : nextHasConditionalRoutes
+        ? { conditionalRoutes: undefined }
+        : {}),
+    ...(nextFallbackModelSelection !== undefined
+      ? { fallbackModelSelection: nextFallbackModelSelection }
+      : nextHasFallbackModelSelection
+        ? { fallbackModelSelection: undefined }
+        : {}),
+    ...(nextInstructionsOverride !== undefined
+      ? { instructionsOverride: nextInstructionsOverride }
+      : nextHasInstructionsOverride
+        ? { instructionsOverride: undefined }
+        : {}),
     ...(nextChildRuntimeMode !== undefined
       ? { childRuntimeMode: nextChildRuntimeMode }
       : nextHasChildRuntimeMode
@@ -922,6 +1012,15 @@ export function verifyStageHandoffFiles(input: {
 
 export interface EvaluateCoordinatorReviewActionInput {
   readonly mode: ThreadCoordinatorMode;
+  readonly template?: Pick<CoordinatorRoleTemplateConfig, "reviewSettings"> | null | undefined;
+  readonly settings?:
+    | Pick<
+        CoordinatorResolutionSettingsSlice,
+        | "coordinatorRoleTemplates"
+        | "defaultCoordinatorRoleTemplateId"
+        | "coordinatorReviewDefaults"
+      >
+    | undefined;
   readonly taskId: string;
   readonly kind: "plan" | "delivery";
   readonly artifactVersion: string;
@@ -981,10 +1080,19 @@ export function evaluateCoordinatorReviewAction(
   const { mode, taskId, kind, artifactVersion, interactionMode, now } = input;
   const stage = kind === "delivery" ? "delivery" : "design";
   const trigger: CoordinatorReviewTrigger = input.trigger ?? "policy";
+  const resolvedTemplate =
+    input.template !== undefined
+      ? input.template
+      : input.settings !== undefined
+        ? resolveCoordinatorRoleTemplate(input.settings, mode.templateId).template
+        : undefined;
+  const effectiveReviewSettings = resolveEffectiveCoordinatorReviewSettings({
+    coordinatorMode: mode,
+    template: resolvedTemplate,
+    settings: input.settings,
+  });
   const effectiveMode: CoordinatorReviewMode =
-    kind === "plan"
-      ? (mode.reviewSettings?.planReview ?? "auto")
-      : (mode.reviewSettings?.deliveryReview ?? "auto");
+    kind === "plan" ? effectiveReviewSettings.planReview : effectiveReviewSettings.deliveryReview;
 
   // Bridge pre-Track-3b threads that only persisted `latestReview` without `reviewReceipts`.
   const bridgedReceipts: ReadonlyArray<CoordinatorReviewRecord> =
@@ -1067,6 +1175,8 @@ export function evaluateCoordinatorReviewAction(
       mode.reviewReceipts === undefined && bridgedReceipts.length > 0
         ? { ...mode, reviewReceipts: [...bridgedReceipts] }
         : mode,
+    template: resolvedTemplate,
+    settings: input.settings,
     taskId,
     stage,
     trigger,

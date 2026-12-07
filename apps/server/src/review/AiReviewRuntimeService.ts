@@ -6,6 +6,7 @@ import {
   DEFAULT_COORDINATOR_REVIEW_SETTINGS,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   IsoDateTime,
+  resolveThreadCoordinatorStrategy,
   type CoordinatorAuthorizedRepairGrant,
   type CoordinatorOneTimeReviewOverride,
   type CoordinatorPolicySource,
@@ -21,6 +22,7 @@ import {
   type CoordinatorReviewStatus,
   type CoordinatorReviewTrigger,
   type CoordinatorReviewVerdict,
+  type CoordinatorRoleTemplateConfig,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
@@ -51,7 +53,14 @@ import {
   type ReviewManifestVerificationEntry,
 } from "@cobyte/shared/aiReview";
 import {
+  buildNonL0FailoverChain,
+  formatNonL0FailoverNotice,
+  isQuotaOrServiceUnavailableError,
+  resolveCoordinatorModels,
   resolveCoordinatorReviewTarget,
+  resolveCoordinatorRoleTemplate,
+  resolveEffectiveCoordinatorReviewSettings,
+  type CoordinatorResolutionSettingsSlice,
   type ResolvedCoordinatorReviewTarget,
 } from "@cobyte/shared/coordinator";
 import * as DateTime from "effect/DateTime";
@@ -60,9 +69,9 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import { verifyStageHandoffFiles } from "../orchestration-v2/coordinatorRouting.ts";
-import type {
-  TextGeneratorObservedResult,
+import {
   TextGeneratorRequestError,
+  type TextGeneratorObservedResult,
 } from "../textGeneration/textGeneratorDrivers.ts";
 
 const MAX_REVIEW_RECEIPTS = 48;
@@ -446,7 +455,6 @@ export function ensureReviewThreadCoordinatorMode(input: {
     ? {
         ...existing,
         activeTaskId: taskId,
-        reviewSettings: existing.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS,
         ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
       }
     : {
@@ -458,7 +466,6 @@ export function ensureReviewThreadCoordinatorMode(input: {
         policyVersion: 1,
         activeTaskId: taskId,
         residentMainModelSelection: input.thread.modelSelection,
-        reviewSettings: DEFAULT_COORDINATOR_REVIEW_SETTINGS,
         ...(input.clientLocale ? { preferredLocale: input.clientLocale } : {}),
       };
 
@@ -471,6 +478,14 @@ export function ensureReviewThreadCoordinatorMode(input: {
  */
 export function applyReviewPolicyUpdate(input: {
   readonly thread: Pick<OrchestrationV2AppThread, "id" | "modelSelection" | "coordinatorMode">;
+  readonly settings?:
+    | Pick<
+        CoordinatorResolutionSettingsSlice,
+        | "coordinatorRoleTemplates"
+        | "defaultCoordinatorRoleTemplateId"
+        | "coordinatorReviewDefaults"
+      >
+    | undefined;
   readonly planReview?: CoordinatorReviewMode | undefined;
   readonly deliveryReview?: CoordinatorReviewMode | undefined;
   readonly scope?: "task" | "thread" | undefined;
@@ -480,23 +495,43 @@ export function applyReviewPolicyUpdate(input: {
 }): ThreadCoordinatorMode {
   const { mode } = ensureReviewThreadCoordinatorMode({
     thread: input.thread,
+    defaultTemplateId: input.settings?.defaultCoordinatorRoleTemplateId,
     clientLocale: input.clientLocale,
   });
-  const current = mode.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const resolvedTemplate =
+    input.settings !== undefined
+      ? resolveCoordinatorRoleTemplate(input.settings, mode.templateId).template
+      : undefined;
+  const current =
+    input.settings !== undefined
+      ? resolveEffectiveCoordinatorReviewSettings({
+          coordinatorMode: mode,
+          template: resolvedTemplate,
+          settings: input.settings,
+        })
+      : (mode.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS);
   const nextSettings: CoordinatorReviewSettings = {
     ...current,
     ...(input.planReview !== undefined
       ? {
           planReview: input.planReview,
           ...(input.scope !== undefined ? { planReviewScope: input.scope } : {}),
-          ...(input.source !== undefined ? { planReviewSource: input.source } : {}),
+          ...(input.source !== undefined
+            ? { planReviewSource: input.source }
+            : current.planReviewSource === "default"
+              ? { planReviewSource: "user_instruction" as const }
+              : {}),
         }
       : {}),
     ...(input.deliveryReview !== undefined
       ? {
           deliveryReview: input.deliveryReview,
           ...(input.scope !== undefined ? { deliveryReviewScope: input.scope } : {}),
-          ...(input.source !== undefined ? { deliveryReviewSource: input.source } : {}),
+          ...(input.source !== undefined
+            ? { deliveryReviewSource: input.source }
+            : current.deliveryReviewSource === "default"
+              ? { deliveryReviewSource: "user_instruction" as const }
+              : {}),
         }
       : {}),
     ...(input.scope !== undefined ? { scope: input.scope } : {}),
@@ -599,6 +634,8 @@ export interface DispatchAiReviewInput {
   readonly trigger?: CoordinatorReviewTrigger | undefined;
   readonly requestedMethod?: CoordinatorReviewMethod | null | undefined;
   readonly explicitBinding?: ModelSelection | null | undefined;
+  /** Optional list of implementation models to exclude from Stage-2 fallback self-review. */
+  readonly implementationModels?: ReadonlyArray<ModelSelection> | undefined;
   readonly artifactScope: string;
   readonly contentFingerprint?: string | undefined;
   readonly manifestInputs?: ReadonlyArray<ReviewManifestInputEntry> | undefined;
@@ -664,7 +701,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     clientLocale: input.clientLocale,
   });
   const nowIso = IsoDateTime.make(DateTime.formatIso(input.now));
-  const reviewSettings = initialMode.reviewSettings ?? DEFAULT_COORDINATOR_REVIEW_SETTINGS;
+  const resolvedTemplate = resolveCoordinatorRoleTemplate(
+    input.settings,
+    initialMode.templateId,
+  ).template;
+  const reviewSettings = resolveEffectiveCoordinatorReviewSettings({
+    coordinatorMode: initialMode,
+    template: resolvedTemplate,
+    settings: input.settings,
+  });
   const storedPolicy: CoordinatorReviewMode =
     input.stage === "design" ? reviewSettings.planReview : reviewSettings.deliveryReview;
   const trigger: CoordinatorReviewTrigger = input.trigger ?? "policy";
@@ -702,6 +747,29 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         return merged;
       }),
     );
+
+  // Automatic policy-triggered AI Review is disabled while collaboration strategy is "off".
+  // Explicit one-time `$ai-review` overrides (`trigger === "explicit_user_once"`) still run.
+  if (trigger === "policy" && resolveThreadCoordinatorStrategy(initialMode) === "off") {
+    const updatedMode = yield* persistReviewDelta({});
+    return {
+      decision: "skip",
+      taskId,
+      stage: input.stage,
+      method: null,
+      trigger,
+      storedPolicy,
+      providerCalls: 0,
+      reused: false,
+      joinedInFlight: false,
+      stopAfterDesignSignOff: input.stage === "design" && input.thread.interactionMode === "plan",
+      reason:
+        "Automatic policy AI review is disabled while collaboration strategy is off (use explicit $ai-review for a one-time review).",
+      missingEvidence: [],
+      record: null,
+      updatedMode,
+    };
+  }
 
   // Step 1: Decision matrix (evidence-first, policy-aware, never mutates stored policies).
   const decision = evaluateReviewDecisionMatrix({
@@ -940,18 +1008,82 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     verifiedRepairGrantId = grantValidation.grant.grantId;
   }
 
-  // Step 3: Strict method-specific target resolution with ZERO fallback to routine tiers.
-  const targetResolution: ResolvedCoordinatorReviewTarget = resolveCoordinatorReviewTarget({
-    method,
-    coordinatorMode: initialMode,
+  // Step 3: Resolve coordinator config for conditional-route guardrail & 3-stage review failover
+  // (primary -> fallback skipping self-review -> L0 -> error/blocked).
+  const resolvedCoordinatorConfig = resolveCoordinatorModels({
     settings: input.settings,
     providers: input.providers,
     projectId: input.thread.projectId,
+    coordinatorMode: initialMode,
+    templateId: initialMode.templateId,
+    tierModelOverrides: initialMode.tierModelOverrides,
     rootModelSelection: initialMode.residentMainModelSelection ?? input.thread.modelSelection,
     orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
-    explicitSelection: input.explicitBinding,
-    requireWriteAccess: method === "deep" && input.userAuthorizedRepair === true,
   });
+  const hasActiveConditionalRoutes = resolvedCoordinatorConfig.conditionalRoutes.some(
+    (route) => route.enabled,
+  );
+  const resolvedL0Selection: ModelSelection =
+    resolvedCoordinatorConfig.tiers.L0.modelSelection ??
+    initialMode.residentMainModelSelection ??
+    input.thread.modelSelection;
+  const implementationModels: ReadonlyArray<ModelSelection> = input.implementationModels ?? [
+    input.thread.modelSelection,
+    ...(resolvedCoordinatorConfig.tiers.L1.modelSelection
+      ? [resolvedCoordinatorConfig.tiers.L1.modelSelection]
+      : []),
+    ...(resolvedCoordinatorConfig.tiers.L2.modelSelection
+      ? [resolvedCoordinatorConfig.tiers.L2.modelSelection]
+      : []),
+  ];
+
+  const resolveReviewCandidate = (explicitSelection?: ModelSelection | null) =>
+    resolveCoordinatorReviewTarget({
+      method,
+      coordinatorMode: initialMode,
+      settings: input.settings,
+      providers: input.providers,
+      projectId: input.thread.projectId,
+      rootModelSelection: initialMode.residentMainModelSelection ?? input.thread.modelSelection,
+      orchestrationCapableInstanceIds: input.orchestrationCapableInstanceIds,
+      explicitSelection: explicitSelection ?? null,
+      requireWriteAccess: method === "deep" && input.userAuthorizedRepair === true,
+    });
+
+  const primaryResolution = resolveReviewCandidate(input.explicitBinding);
+  const primaryRequestedBinding: ModelSelection | null = primaryResolution.ok
+    ? primaryResolution.resolvedBinding
+    : primaryResolution.requestedBinding;
+  const failoverChain = buildNonL0FailoverChain({
+    primary: primaryRequestedBinding,
+    fallback: resolvedCoordinatorConfig.effectiveFallbackModelSelection,
+    l0: resolvedL0Selection,
+    isReview: true,
+    implementationModels,
+    providers: input.providers,
+  });
+
+  let targetResolution: ResolvedCoordinatorReviewTarget = primaryResolution;
+  let preDispatchFailoverNotice: string | null = null;
+  if (
+    !primaryResolution.ok &&
+    primaryResolution.blockedCode !== "missing_binding" &&
+    isQuotaOrServiceUnavailableError(primaryResolution)
+  ) {
+    for (const candidate of failoverChain) {
+      if (candidate.stage === "primary") continue;
+      const candidateRes = resolveReviewCandidate(candidate.selection);
+      if (candidateRes.ok) {
+        targetResolution = candidateRes;
+        preDispatchFailoverNotice = formatNonL0FailoverNotice({
+          primary: primaryRequestedBinding,
+          selected: candidateRes.resolvedBinding,
+          reason: primaryResolution.reason,
+        });
+        break;
+      }
+    }
+  }
 
   if (!targetResolution.ok) {
     const manualReviewId = `review:${taskId}:${input.stage}:handoff:${DateTime.toEpochMillis(input.now)}`;
@@ -975,6 +1107,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       criteria: input.criteria ?? [],
       evidence: input.evidence ?? [],
       verification: input.verification,
+      specialistStyleGuardrail: hasActiveConditionalRoutes,
       limitations: [
         ...(input.limitations ?? []),
         `Prepared awaiting reviewer: ${targetResolution.reason}`,
@@ -1174,26 +1307,54 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
   }
 
   const executeOwnedAttempt = Effect.gen(function* () {
-    const packet = buildSendableReviewPacket({
-      reviewId,
-      attemptId,
-      rootTaskId: taskId,
-      ownerRef: input.ownerRef ?? input.thread.id,
-      executorRef: input.executorRef ?? input.thread.id,
-      stage: input.stage,
-      method,
-      artifactScope: input.artifactScope,
-      contentFingerprint,
-      protocolRevision: AI_REVIEW_PROTOCOL_REVISION,
-      requestedBindingLabel: targetResolution.bindingLabel,
-      responseLanguage: effectiveLocale,
-      question: input.question,
-      authorizedEditScope: repairScope,
-      criteria: input.criteria ?? [],
-      evidence: input.evidence ?? [],
-      verification: input.verification,
-      limitations: input.limitations,
-    });
+    const buildPacketForBinding = (bindingLabel: string) =>
+      buildSendableReviewPacket({
+        reviewId,
+        attemptId,
+        rootTaskId: taskId,
+        ownerRef: input.ownerRef ?? input.thread.id,
+        executorRef: input.executorRef ?? input.thread.id,
+        stage: input.stage,
+        method,
+        artifactScope: input.artifactScope,
+        contentFingerprint,
+        protocolRevision: AI_REVIEW_PROTOCOL_REVISION,
+        requestedBindingLabel: bindingLabel,
+        responseLanguage: effectiveLocale,
+        question: input.question,
+        authorizedEditScope: repairScope,
+        criteria: input.criteria ?? [],
+        evidence: input.evidence ?? [],
+        verification: input.verification,
+        limitations: input.limitations,
+        specialistStyleGuardrail: hasActiveConditionalRoutes,
+      });
+
+    let activeResolution = targetResolution;
+    let activeFailoverNotice: string | null = preDispatchFailoverNotice;
+    let packet = buildPacketForBinding(activeResolution.bindingLabel);
+    const triedReviewKeys = new Set<string>([
+      `${activeResolution.resolvedBinding.instanceId}\0${activeResolution.resolvedBinding.model.toLowerCase()}`,
+    ]);
+    const pickNextReviewFailoverCandidate = (): Extract<
+      ResolvedCoordinatorReviewTarget,
+      { readonly ok: true }
+    > | null => {
+      for (const candidate of failoverChain) {
+        const key = `${candidate.selection.instanceId}\0${candidate.selection.model.toLowerCase()}`;
+        if (triedReviewKeys.has(key)) continue;
+        triedReviewKeys.add(key);
+        const nextRes = resolveReviewCandidate(candidate.selection);
+        if (nextRes.ok) {
+          return nextRes;
+        }
+      }
+      return null;
+    };
+    const annotateSummaryWithFailover = (summary: string): string =>
+      activeFailoverNotice && !summary.includes(activeFailoverNotice)
+        ? `${activeFailoverNotice}\n\n${summary}`
+        : summary;
 
     const pendingRecord: CoordinatorReviewRecord = {
       reviewId,
@@ -1208,17 +1369,20 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       identity,
       status: "pending",
       verdict: null,
-      verdictSummary: `Review in progress (${targetResolution.bindingLabel}).`,
+      verdictSummary: annotateSummaryWithFailover(
+        `Review in progress (${activeResolution.bindingLabel}).`,
+      ),
       trigger,
-      providerInstanceId: targetResolution.resolvedBinding.instanceId,
-      model: targetResolution.resolvedBinding.model,
-      requestedBinding: targetResolution.requestedBinding,
-      resolvedBinding: targetResolution.resolvedBinding,
+      providerInstanceId: activeResolution.resolvedBinding.instanceId,
+      model: activeResolution.resolvedBinding.model,
+      requestedBinding: primaryRequestedBinding ?? activeResolution.requestedBinding,
+      resolvedBinding: activeResolution.resolvedBinding,
+      ...(activeFailoverNotice ? { fallbackUsed: true, fallbackReason: activeFailoverNotice } : {}),
       observedModel: null,
       observationSource: "unknown",
       provenanceSource:
         method === "single_turn" ? "host_single_pass_adapter" : "host_deep_review_dispatch",
-      enforcedAccessMode: targetResolution.enforcedAccessMode,
+      enforcedAccessMode: activeResolution.enforcedAccessMode,
       observedToolCalls: 0,
       observedProviderCalls: 0,
       workspaceAccessGranted: method === "deep",
@@ -1268,54 +1432,140 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         };
       }
 
-      const reviewInvocationSnapshot = captureInvocationAccountingSnapshot({
-        providerInstanceId: targetResolution.resolvedBinding.instanceId,
-        model: targetResolution.resolvedBinding.model,
-        providers: input.providers,
-        modelProfiles: input.settings.coordinatorModelProfiles,
-        billingPlans: Object.values(input.settings.usageBillingPlans),
-        timestampMs: DateTime.toEpochMillis(input.now),
-      });
-      const frozenReviewAccountingFields = {
-        ...(reviewInvocationSnapshot.canonicalModelAtInvocation === undefined
-          ? {}
-          : { canonicalModelAtInvocation: reviewInvocationSnapshot.canonicalModelAtInvocation }),
-        ...(reviewInvocationSnapshot.tierClassAtInvocation === undefined
-          ? {}
-          : { tierClassAtInvocation: reviewInvocationSnapshot.tierClassAtInvocation }),
-        ...(reviewInvocationSnapshot.billingModeAtInvocation === undefined
-          ? {}
-          : { billingModeAtInvocation: reviewInvocationSnapshot.billingModeAtInvocation }),
-        ...(reviewInvocationSnapshot.billingModeSourceAtInvocation === undefined
-          ? {}
-          : {
-              billingModeSourceAtInvocation: reviewInvocationSnapshot.billingModeSourceAtInvocation,
-            }),
-        ...(reviewInvocationSnapshot.billingAccountIdAtInvocation === undefined
-          ? {}
-          : {
-              billingAccountIdAtInvocation: reviewInvocationSnapshot.billingAccountIdAtInvocation,
-            }),
-        ...(reviewInvocationSnapshot.connectionRateSnapshot === undefined
-          ? {}
-          : { connectionRateSnapshot: reviewInvocationSnapshot.connectionRateSnapshot }),
-        ...(reviewInvocationSnapshot.rateUnavailableAtInvocation === undefined
-          ? {}
-          : { rateUnavailableAtInvocation: reviewInvocationSnapshot.rateUnavailableAtInvocation }),
+      const captureSinglePassAccountingFields = (binding: ModelSelection) => {
+        const snapshot = captureInvocationAccountingSnapshot({
+          providerInstanceId: binding.instanceId,
+          model: binding.model,
+          providers: input.providers,
+          modelProfiles: input.settings.coordinatorModelProfiles,
+          billingPlans: Object.values(input.settings.usageBillingPlans),
+          timestampMs: DateTime.toEpochMillis(input.now),
+        });
+        return {
+          ...(snapshot.canonicalModelAtInvocation === undefined
+            ? {}
+            : { canonicalModelAtInvocation: snapshot.canonicalModelAtInvocation }),
+          ...(snapshot.tierClassAtInvocation === undefined
+            ? {}
+            : { tierClassAtInvocation: snapshot.tierClassAtInvocation }),
+          ...(snapshot.billingModeAtInvocation === undefined
+            ? {}
+            : { billingModeAtInvocation: snapshot.billingModeAtInvocation }),
+          ...(snapshot.billingModeSourceAtInvocation === undefined
+            ? {}
+            : { billingModeSourceAtInvocation: snapshot.billingModeSourceAtInvocation }),
+          ...(snapshot.billingAccountIdAtInvocation === undefined
+            ? {}
+            : { billingAccountIdAtInvocation: snapshot.billingAccountIdAtInvocation }),
+          ...(snapshot.connectionRateSnapshot === undefined
+            ? {}
+            : { connectionRateSnapshot: snapshot.connectionRateSnapshot }),
+          ...(snapshot.rateUnavailableAtInvocation === undefined
+            ? {}
+            : { rateUnavailableAtInvocation: snapshot.rateUnavailableAtInvocation }),
+        };
       };
 
-      const callResult = yield* Effect.result(
-        input.singlePassTransport.runIsolated({
-          instanceId: targetResolution.resolvedBinding.instanceId,
-          model: targetResolution.resolvedBinding.model,
-          modelSelection: targetResolution.resolvedBinding,
-          prompt: packet,
-        }),
+      let totalProviderCalls = 0;
+      let singlePassOutcome:
+        | { readonly ok: true; readonly observed: TextGeneratorObservedResult }
+        | { readonly ok: false; readonly err: TextGeneratorRequestError } = {
+        ok: false,
+        err: new TextGeneratorRequestError({ detail: "No review candidate attempted." }),
+      };
+      let lastAttemptAccountingFields = captureSinglePassAccountingFields(
+        activeResolution.resolvedBinding,
       );
-      const completedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+      let currentAttemptId = attemptId;
+      let currentAttemptOrdinal = attemptOrdinal;
 
-      if (callResult._tag === "Failure") {
+      while (true) {
+        totalProviderCalls += 1;
+        lastAttemptAccountingFields = captureSinglePassAccountingFields(
+          activeResolution.resolvedBinding,
+        );
+        const callResult = yield* Effect.result(
+          input.singlePassTransport.runIsolated({
+            instanceId: activeResolution.resolvedBinding.instanceId,
+            model: activeResolution.resolvedBinding.model,
+            modelSelection: activeResolution.resolvedBinding,
+            prompt: packet,
+          }),
+        );
+        if (callResult._tag === "Success") {
+          singlePassOutcome = { ok: true, observed: callResult.success };
+          break;
+        }
         const err = callResult.failure;
+        if (isQuotaOrServiceUnavailableError(err)) {
+          const nextRes = pickNextReviewFailoverCandidate();
+          if (nextRes !== null) {
+            const failAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+            const failedObservedUsage: CoordinatorReviewObservedUsage | null = err.usage
+              ? {
+                  uncachedInputTokens: err.usage.uncachedInputTokens,
+                  cachedInputTokens: err.usage.cachedInputTokens,
+                  cacheCreationTokens: err.usage.cacheCreationTokens,
+                  outputTokens: err.usage.outputTokens,
+                  reasoningTokens: err.usage.reasoningTokens,
+                  reportedCostUsd: err.usage.reportedCostUsd,
+                }
+              : null;
+            yield* persistReviewDelta({
+              appendAttemptRecord: {
+                attemptId: currentAttemptId,
+                attemptOrdinal: currentAttemptOrdinal,
+                reviewId,
+                taskId,
+                stage: input.stage,
+                method: "single_turn",
+                providerInstanceId: activeResolution.resolvedBinding.instanceId,
+                requestedBinding: primaryRequestedBinding ?? activeResolution.requestedBinding,
+                dispatchedTarget: activeResolution.resolvedBinding,
+                observedModel: err.observedModel ?? null,
+                observedRawModel: err.observedModel ?? null,
+                observationSource: err.observedModel ? "provider_usage_record" : "unknown",
+                providerRequestId: err.providerRequestId ?? null,
+                usageAvailable: failedObservedUsage !== null,
+                usage: failedObservedUsage,
+                status: "failed",
+                startedAt: nowIso,
+                completedAt: failAt,
+                ...(input.activeRun ? { runId: input.activeRun.id } : {}),
+                ...lastAttemptAccountingFields,
+              },
+            });
+            activeFailoverNotice = formatNonL0FailoverNotice({
+              primary: primaryRequestedBinding ?? activeResolution.resolvedBinding,
+              selected: nextRes.resolvedBinding,
+              reason: err.detail,
+              runtimeQuotaHit: true,
+            });
+            activeResolution = nextRes;
+            packet = buildPacketForBinding(activeResolution.bindingLabel);
+            currentAttemptOrdinal += 1;
+            currentAttemptId = `${attemptId}:failover:${currentAttemptOrdinal}`;
+            continue;
+          }
+        }
+        singlePassOutcome = { ok: false, err };
+        break;
+      }
+
+      const completedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+      const activeRecordBase: CoordinatorReviewRecord = {
+        ...pendingRecord,
+        providerInstanceId: activeResolution.resolvedBinding.instanceId,
+        model: activeResolution.resolvedBinding.model,
+        resolvedBinding: activeResolution.resolvedBinding,
+        enforcedAccessMode: activeResolution.enforcedAccessMode,
+        ...(activeFailoverNotice
+          ? { fallbackUsed: true, fallbackReason: activeFailoverNotice }
+          : {}),
+      };
+
+      if (!singlePassOutcome.ok) {
+        const err = singlePassOutcome.err;
         const observedModel = err.observedModel ?? null;
         const providerRequestId = err.providerRequestId ?? null;
         const observedUsage: CoordinatorReviewObservedUsage | null = err.usage
@@ -1329,15 +1579,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
             }
           : null;
         const attemptAccounting: CoordinatorReviewAttemptAccountingRecord = {
-          attemptId,
-          attemptOrdinal,
+          attemptId: currentAttemptId,
+          attemptOrdinal: currentAttemptOrdinal,
           reviewId,
           taskId,
           stage: input.stage,
           method: "single_turn",
-          providerInstanceId: targetResolution.resolvedBinding.instanceId,
-          requestedBinding: targetResolution.requestedBinding,
-          dispatchedTarget: targetResolution.resolvedBinding,
+          providerInstanceId: activeResolution.resolvedBinding.instanceId,
+          requestedBinding: primaryRequestedBinding ?? activeResolution.requestedBinding,
+          dispatchedTarget: activeResolution.resolvedBinding,
           observedModel,
           observedRawModel: observedModel,
           observationSource: observedModel !== null ? "provider_usage_record" : "unknown",
@@ -1348,18 +1598,20 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           startedAt: nowIso,
           completedAt,
           ...(input.activeRun ? { runId: input.activeRun.id } : {}),
-          ...frozenReviewAccountingFields,
+          ...lastAttemptAccountingFields,
         };
         const failedRecord: CoordinatorReviewRecord = {
-          ...pendingRecord,
+          ...activeRecordBase,
           status: "failed",
           verdict: null,
-          verdictSummary: `Single-pass review transport failed (unresolved): ${err.detail}`,
+          verdictSummary: annotateSummaryWithFailover(
+            `Single-pass review transport failed (unresolved): ${err.detail}`,
+          ),
           observedModel,
           observedRawModel: observedModel,
           observationSource: observedModel !== null ? "provider_usage_record" : "unknown",
           providerRequestId,
-          observedProviderCalls: 1,
+          observedProviderCalls: totalProviderCalls,
           observedToolCalls: 0,
           workspaceAccessGranted: false,
           observedUsage,
@@ -1383,7 +1635,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           method,
           trigger,
           storedPolicy,
-          providerCalls: 1,
+          providerCalls: totalProviderCalls,
           reused: false,
           joinedInFlight: false,
           stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
@@ -1394,7 +1646,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         };
       }
 
-      const observed = callResult.success;
+      const observed = singlePassOutcome.observed;
       const observedUsage: CoordinatorReviewObservedUsage | null = observed.usage
         ? {
             uncachedInputTokens: observed.usage.uncachedInputTokens,
@@ -1408,15 +1660,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       const parsedReply = parseStructuredReviewVerdict(observed.text);
 
       const attemptAccounting: CoordinatorReviewAttemptAccountingRecord = {
-        attemptId,
-        attemptOrdinal,
+        attemptId: currentAttemptId,
+        attemptOrdinal: currentAttemptOrdinal,
         reviewId,
         taskId,
         stage: input.stage,
         method: "single_turn",
-        providerInstanceId: targetResolution.resolvedBinding.instanceId,
-        requestedBinding: targetResolution.requestedBinding,
-        dispatchedTarget: targetResolution.resolvedBinding,
+        providerInstanceId: activeResolution.resolvedBinding.instanceId,
+        requestedBinding: primaryRequestedBinding ?? activeResolution.requestedBinding,
+        dispatchedTarget: activeResolution.resolvedBinding,
         observedModel: observed.observedModel,
         observedRawModel: observed.observedModel,
         observationSource: observed.observedModel !== null ? "provider_usage_record" : "unknown",
@@ -1427,20 +1679,22 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         startedAt: nowIso,
         completedAt,
         ...(input.activeRun ? { runId: input.activeRun.id } : {}),
-        ...frozenReviewAccountingFields,
+        ...lastAttemptAccountingFields,
       };
 
       if (!parsedReply.ok) {
         const failedRecord: CoordinatorReviewRecord = {
-          ...pendingRecord,
+          ...activeRecordBase,
           status: "failed",
           verdict: null,
-          verdictSummary: `Single-pass review returned an unusable reply (unresolved): ${parsedReply.reason}`,
+          verdictSummary: annotateSummaryWithFailover(
+            `Single-pass review returned an unusable reply (unresolved): ${parsedReply.reason}`,
+          ),
           observedModel: observed.observedModel,
           observedRawModel: observed.observedModel,
           observationSource: observed.observedModel !== null ? "provider_usage_record" : "unknown",
           providerRequestId: observed.providerRequestId,
-          observedProviderCalls: 1,
+          observedProviderCalls: totalProviderCalls,
           observedToolCalls: 0,
           workspaceAccessGranted: false,
           observedUsage,
@@ -1464,7 +1718,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           method,
           trigger,
           storedPolicy,
-          providerCalls: 1,
+          providerCalls: totalProviderCalls,
           reused: false,
           joinedInFlight: false,
           stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
@@ -1505,10 +1759,10 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         ? "stale"
         : mapReviewVerdictToStatus(verdictPayload.verdict);
       const terminalRecord: CoordinatorReviewRecord = {
-        ...pendingRecord,
+        ...activeRecordBase,
         status: terminalStatus,
         verdict: isLateStale ? null : verdictPayload.verdict,
-        verdictSummary: verdictPayload.summary,
+        verdictSummary: annotateSummaryWithFailover(verdictPayload.summary),
         ...(verdictPayload.blockingFindings.length > 0
           ? { blockingFindings: [...verdictPayload.blockingFindings] }
           : {}),
@@ -1521,7 +1775,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           : {}),
         // Isolated packet-only single-pass reviewers have zero workspace access, so model-authored
         // descriptive `inspectedDependencies` must not be persisted as verified workspace reads.
-        ...(targetResolution.enforcedAccessMode !== "isolated_packet_only" &&
+        ...(activeResolution.enforcedAccessMode !== "isolated_packet_only" &&
         verdictPayload.inspectedDependencies.length > 0
           ? { inspectedDependencies: [...verdictPayload.inspectedDependencies] }
           : {}),
@@ -1532,7 +1786,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         observedRawModel: observed.observedModel,
         observationSource: observed.observedModel !== null ? "provider_usage_record" : "unknown",
         providerRequestId: observed.providerRequestId,
-        observedProviderCalls: 1,
+        observedProviderCalls: totalProviderCalls,
         observedToolCalls: 0,
         workspaceAccessGranted: false,
         observedUsage,
@@ -1563,13 +1817,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         method,
         trigger,
         storedPolicy,
-        providerCalls: 1,
+        providerCalls: totalProviderCalls,
         reused: false,
         joinedInFlight: false,
         stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
         reason: isLateStale
           ? `Late review verdict received for superseded artifact ${contentFingerprint}; marked stale.`
-          : verdictPayload.summary,
+          : (terminalRecord.verdictSummary ?? verdictPayload.summary),
         missingEvidence: verdictPayload.missingEvidence,
         record: terminalRecord,
         updatedMode,
@@ -1623,31 +1877,73 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           exclusiveWritableRoots: true,
           networkAccess: false,
         };
-    const deepResult = yield* Effect.result(
-      input.deepDispatcher.dispatchDeep({
-        reviewId,
-        attemptId,
-        taskId,
-        stage: input.stage,
-        target: targetResolution.resolvedBinding,
-        packet,
-        readOnly: isReadOnlyDeep,
-        runtimeMode: "approval-required",
-        interactionMode: isReadOnlyDeep ? "plan" : "default",
-        approvalPolicy: "never",
-        sandboxPolicy,
-        authorizedRepairScope: repairScope,
-        writableRoots: canonicalWritableRoots,
-      }),
-    );
+    let deepAttemptId = attemptId;
+    let deepAttemptIndex = 0;
+    let deepOutcome:
+      | { readonly ok: true; readonly dispatched: DeepReviewDispatchResult }
+      | { readonly ok: false; readonly err: { readonly message: string } } = {
+      ok: false,
+      err: { message: "No deep review candidate attempted." },
+    };
+    while (true) {
+      const deepResult = yield* Effect.result(
+        input.deepDispatcher.dispatchDeep({
+          reviewId,
+          attemptId: deepAttemptId,
+          taskId,
+          stage: input.stage,
+          target: activeResolution.resolvedBinding,
+          packet,
+          readOnly: isReadOnlyDeep,
+          runtimeMode: "approval-required",
+          interactionMode: isReadOnlyDeep ? "plan" : "default",
+          approvalPolicy: "never",
+          sandboxPolicy,
+          authorizedRepairScope: repairScope,
+          writableRoots: canonicalWritableRoots,
+        }),
+      );
+      if (deepResult._tag === "Success") {
+        deepOutcome = { ok: true, dispatched: deepResult.success };
+        break;
+      }
+      if (isQuotaOrServiceUnavailableError(deepResult.failure)) {
+        const nextRes = pickNextReviewFailoverCandidate();
+        if (nextRes !== null) {
+          activeFailoverNotice = formatNonL0FailoverNotice({
+            primary: primaryRequestedBinding ?? activeResolution.resolvedBinding,
+            selected: nextRes.resolvedBinding,
+            reason: deepResult.failure.message,
+            runtimeQuotaHit: true,
+          });
+          activeResolution = nextRes;
+          packet = buildPacketForBinding(activeResolution.bindingLabel);
+          deepAttemptIndex += 1;
+          deepAttemptId = `${attemptId}:failover:${deepAttemptIndex}`;
+          continue;
+        }
+      }
+      deepOutcome = { ok: false, err: deepResult.failure };
+      break;
+    }
     const completedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+    const activeDeepBase: CoordinatorReviewRecord = {
+      ...pendingRecord,
+      providerInstanceId: activeResolution.resolvedBinding.instanceId,
+      model: activeResolution.resolvedBinding.model,
+      resolvedBinding: activeResolution.resolvedBinding,
+      enforcedAccessMode: activeResolution.enforcedAccessMode,
+      ...(activeFailoverNotice ? { fallbackUsed: true, fallbackReason: activeFailoverNotice } : {}),
+    };
 
-    if (deepResult._tag === "Failure") {
+    if (!deepOutcome.ok) {
       const failedRecord: CoordinatorReviewRecord = {
-        ...pendingRecord,
+        ...activeDeepBase,
         status: "failed",
         verdict: null,
-        verdictSummary: `Deep review dispatch failed: ${deepResult.failure.message}`,
+        verdictSummary: annotateSummaryWithFailover(
+          `Deep review dispatch failed: ${deepOutcome.err.message}`,
+        ),
         observedProviderCalls: 0,
         billingProvenanceVerified: false,
         completedAt,
@@ -1669,14 +1965,14 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         reused: false,
         joinedInFlight: false,
         stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
-        reason: deepResult.failure.message,
+        reason: deepOutcome.err.message,
         missingEvidence: [],
         record: failedRecord,
         updatedMode,
       };
     }
 
-    const dispatched = deepResult.success;
+    const dispatched = deepOutcome.dispatched;
     if (dispatched.completedVerdictText !== undefined) {
       const parsed = parseStructuredReviewVerdict(dispatched.completedVerdictText);
       const currentFingerprint = input.readCurrentArtifactFingerprint
@@ -1692,12 +1988,14 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         (dispatched.observedModel != null || dispatched.providerRequestId != null);
       if (!parsed.ok) {
         const failedRecord: CoordinatorReviewRecord = {
-          ...pendingRecord,
+          ...activeDeepBase,
           reviewRunId: dispatched.reviewRunId,
           ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
           status: "failed",
           verdict: null,
-          verdictSummary: `Deep review returned an unusable reply: ${parsed.reason}`,
+          verdictSummary: annotateSummaryWithFailover(
+            `Deep review returned an unusable reply: ${parsed.reason}`,
+          ),
           observedModel: dispatched.observedModel ?? null,
           observedRawModel: dispatched.observedRawModel ?? dispatched.observedModel ?? null,
           observationSource: dispatched.observedModel != null ? "provider_turn_receipt" : "unknown",
@@ -1739,12 +2037,12 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         verdict: verdictPayload.verdict,
       });
       const terminalRecord: CoordinatorReviewRecord = {
-        ...pendingRecord,
+        ...activeDeepBase,
         reviewRunId: dispatched.reviewRunId,
         ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
         status: isLateStale ? "stale" : mapReviewVerdictToStatus(verdictPayload.verdict),
         verdict: isLateStale ? null : verdictPayload.verdict,
-        verdictSummary: verdictPayload.summary,
+        verdictSummary: annotateSummaryWithFailover(verdictPayload.summary),
         ...(verdictPayload.blockingFindings.length > 0
           ? { blockingFindings: [...verdictPayload.blockingFindings] }
           : {}),
@@ -1798,7 +2096,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         reused: false,
         joinedInFlight: false,
         stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
-        reason: verdictPayload.summary,
+        reason: terminalRecord.verdictSummary ?? verdictPayload.summary,
         missingEvidence: verdictPayload.missingEvidence,
         record: terminalRecord,
         updatedMode,
@@ -1807,13 +2105,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
 
     // Async child delegation proves dispatch only — NOT contacted provider calls or billing provenance.
     const activeDeepRecord: CoordinatorReviewRecord = {
-      ...pendingRecord,
+      ...activeDeepBase,
       reviewRunId: dispatched.reviewRunId,
       ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
       observedProviderCalls: 0,
       workspaceAccessGranted: true,
       billingProvenanceVerified: false,
-      verdictSummary: `Deep review delegated (${targetResolution.bindingLabel}, run ${dispatched.reviewRunId}; awaiting child execution).`,
+      verdictSummary: annotateSummaryWithFailover(
+        `Deep review delegated (${activeResolution.bindingLabel}, run ${dispatched.reviewRunId}; awaiting child execution).`,
+      ),
     };
     const updatedMode = yield* persistReviewDelta({
       latestReview: activeDeepRecord,
@@ -1833,7 +2133,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       reused: false,
       joinedInFlight: false,
       stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
-      reason: `Dispatched bounded deep review (${dispatched.reviewRunId}) with ${targetResolution.enforcedAccessMode}.`,
+      reason: annotateSummaryWithFailover(
+        `Dispatched bounded deep review (${dispatched.reviewRunId}) with ${activeResolution.enforcedAccessMode}.`,
+      ),
       missingEvidence: [],
       record: activeDeepRecord,
       updatedMode,
@@ -1867,6 +2169,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
 
 export interface RecordReviewOutcomeInput {
   readonly mode: ThreadCoordinatorMode;
+  readonly template?: Pick<CoordinatorRoleTemplateConfig, "reviewSettings"> | null | undefined;
+  readonly settings?:
+    | Pick<
+        CoordinatorResolutionSettingsSlice,
+        | "coordinatorRoleTemplates"
+        | "defaultCoordinatorRoleTemplateId"
+        | "coordinatorReviewDefaults"
+      >
+    | undefined;
   readonly taskId: string;
   readonly stage: CoordinatorReviewStage;
   readonly trigger?: CoordinatorReviewTrigger | undefined;
@@ -1931,15 +2242,30 @@ export function recordFullIdentityReviewOutcome(
   const { mode, taskId, stage, contentFingerprint, interactionMode, now } = input;
   const kind = mapReviewStageToKind(stage);
   const trigger: CoordinatorReviewTrigger = input.trigger ?? "policy";
+  const resolvedTemplate =
+    input.template !== undefined
+      ? input.template
+      : input.settings !== undefined
+        ? resolveCoordinatorRoleTemplate(input.settings, mode.templateId).template
+        : undefined;
+  const effectiveReviewSettings = resolveEffectiveCoordinatorReviewSettings({
+    coordinatorMode: mode,
+    template: resolvedTemplate,
+    settings: input.settings,
+  });
   const effectivePolicy: CoordinatorReviewMode =
     stage === "design"
-      ? (mode.reviewSettings?.planReview ?? "auto")
-      : (mode.reviewSettings?.deliveryReview ?? "auto");
+      ? effectiveReviewSettings.planReview
+      : effectiveReviewSettings.deliveryReview;
   const stopAfterPlanDelivery = stage === "design" && interactionMode === "plan";
   const nowIso = IsoDateTime.make(DateTime.formatIso(now));
 
-  // Only policy-triggered reviews skip when stored policy is Off; explicit_user_once still runs!
-  if (trigger === "policy" && effectivePolicy === "off") {
+  // Only policy-triggered reviews skip when collaboration strategy is off or stored policy is Off;
+  // explicit_user_once still runs!
+  if (
+    trigger === "policy" &&
+    (resolveThreadCoordinatorStrategy(mode) === "off" || effectivePolicy === "off")
+  ) {
     return {
       skipped: true,
       reused: false,

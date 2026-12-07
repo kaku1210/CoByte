@@ -86,7 +86,10 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@cobyte/contracts";
 import {
+  buildNonL0FailoverChain,
   buildThreadCoordinatorModeFromConfig,
+  formatNonL0FailoverNotice,
+  isQuotaOrServiceUnavailableError,
   isReviewOnlyModelTarget,
   resolveCoordinatorDelegationTarget,
   resolveCoordinatorModels,
@@ -210,6 +213,8 @@ interface ResolvedTarget {
   readonly expectedTarget: ModelSelection;
   readonly expectedTargetSource: ModelTargetOrigin;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly fallbackUsed?: boolean | undefined;
+  readonly fallbackReason?: string | null | undefined;
 }
 
 type TerminalTaskStatus = Extract<
@@ -1913,22 +1918,135 @@ const make = Effect.gen(function* () {
                 }).tiers.L2.configuredModelSelection?.instanceId)
               : undefined))
           : undefined;
+      const tryNonL0Failover = Effect.fn("OrchestratorMcpService.tryNonL0Failover")(function* (
+        primaryError: OrchestratorMcpFailure,
+        availableProviders: ReadonlyArray<ServerProvider>,
+      ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
+        const mode = input.parent.thread.coordinatorMode;
+        if (
+          input.useCoordinatorTierResolution !== true ||
+          mode?.enabled !== true ||
+          settings === undefined ||
+          !isQuotaOrServiceUnavailableError(primaryError)
+        ) {
+          return yield* primaryError;
+        }
+        const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+        const extraReviewOnly = new Set(mode.reviewSettings?.reviewOnlyInstanceIds ?? []);
+        const resolvedConfig = resolveCoordinatorModels({
+          settings,
+          providers: availableProviders,
+          projectId: input.parent.thread.projectId,
+          coordinatorMode: mode,
+          templateId: mode.templateId,
+          tierModelOverrides: mode.tierModelOverrides,
+          rootModelSelection: mode.residentMainModelSelection ?? input.parent.thread.modelSelection,
+          allowReviewOnly: false,
+          extraReviewOnlyInstanceIds: extraReviewOnly,
+          orchestrationCapableInstanceIds,
+        });
+        const primarySelection: ModelSelection | null =
+          input.target?.providerInstanceId !== undefined && input.target.model !== undefined
+            ? {
+                instanceId: input.target.providerInstanceId,
+                model: input.target.model,
+              }
+            : (resolvedConfig.tiers.L1.configuredModelSelection ??
+              resolvedConfig.tiers.L2.configuredModelSelection ??
+              null);
+        const l0Selection: ModelSelection =
+          resolvedConfig.tiers.L0.modelSelection ??
+          mode.residentMainModelSelection ??
+          input.parent.thread.modelSelection;
+        const implementationModels: ReadonlyArray<ModelSelection> = [
+          input.parent.thread.modelSelection,
+          ...(resolvedConfig.tiers.L1.modelSelection
+            ? [resolvedConfig.tiers.L1.modelSelection]
+            : []),
+          ...(resolvedConfig.tiers.L2.modelSelection
+            ? [resolvedConfig.tiers.L2.modelSelection]
+            : []),
+        ];
+        const chain = buildNonL0FailoverChain({
+          primary: primarySelection,
+          fallback: resolvedConfig.effectiveFallbackModelSelection,
+          l0: l0Selection,
+          isReview: input.role === "review",
+          implementationModels,
+          providers: availableProviders,
+        });
+        const failoverCandidates = chain.filter((candidate) => candidate.stage !== "primary");
+        for (const candidate of failoverCandidates) {
+          const enabledForProject =
+            input.skipProjectEnablementFilter === true ||
+            (yield* threadManagement.isProviderInstanceEnabledForProject({
+              projectId: input.parent.thread.projectId,
+              instanceId: candidate.selection.instanceId,
+            }));
+          if (!enabledForProject) continue;
+          const attempt = yield* Effect.result(
+            resolveTarget({
+              ...input,
+              providers: availableProviders,
+              useCoordinatorTierResolution: false,
+              target: {
+                providerInstanceId: candidate.selection.instanceId,
+                model: candidate.selection.model,
+                ...(candidate.selection.options && candidate.selection.options.length > 0
+                  ? { options: candidate.selection.options }
+                  : {}),
+              },
+            }),
+          );
+          if (attempt._tag === "Success") {
+            const fallbackReason = formatNonL0FailoverNotice({
+              primary: primarySelection,
+              selected: attempt.success.modelSelection,
+              reason: primaryError.message,
+            });
+            yield* Effect.logWarning("orchestrator-mcp.delegate-task.non-l0-failover", {
+              parentThreadId: input.parent.thread.id,
+              primaryTarget: primarySelection
+                ? `${primarySelection.instanceId}/${primarySelection.model}`
+                : null,
+              failoverStage: candidate.stage,
+              selectedTarget: `${attempt.success.modelSelection.instanceId}/${attempt.success.modelSelection.model}`,
+              reason: primaryError.message,
+            });
+            return {
+              ...attempt.success,
+              expectedTarget: primarySelection ?? attempt.success.expectedTarget,
+              fallbackUsed: true,
+              fallbackReason,
+            };
+          }
+        }
+        return yield* primaryError;
+      });
+
       const instanceId =
         input.target?.providerInstanceId ??
         coordinatorPinnedInstanceId ??
         (input.target?.driverKind === undefined
           ? input.parent.thread.modelSelection.instanceId
           : undefined);
-      if (instanceId === undefined) return yield* err;
+      if (instanceId === undefined) {
+        return yield* tryNonL0Failover(err, withWorkspaceModels(input.providers, input.cwd));
+      }
       const refreshedProviders = yield* input.cwd === undefined
         ? providerRegistry.refreshInstance(instanceId)
         : providerRegistry
             .refreshInstance(instanceId)
             .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)));
-      return yield* resolveTarget({
-        ...input,
-        providers: withWorkspaceModels(refreshedProviders, input.cwd),
-      });
+      const refreshedWithWorkspace = withWorkspaceModels(refreshedProviders, input.cwd);
+      const retried = yield* Effect.result(
+        resolveTarget({
+          ...input,
+          providers: refreshedWithWorkspace,
+        }),
+      );
+      if (retried._tag === "Success") return retried.success;
+      return yield* tryNonL0Failover(retried.failure, refreshedWithWorkspace);
     },
   );
 
@@ -2105,6 +2223,12 @@ const make = Effect.gen(function* () {
             expectedTarget: coordinatorResolved.expectedTarget,
             expectedTargetSource: coordinatorResolved.expectedSource,
             supportedRuntimeModes: resolvedProvider.supportedRuntimeModes,
+            ...(coordinatorResolved.fallbackUsed === true
+              ? {
+                  fallbackUsed: true,
+                  fallbackReason: coordinatorResolved.fallbackReason ?? null,
+                }
+              : {}),
           };
         }
       }
@@ -2477,6 +2601,9 @@ const make = Effect.gen(function* () {
       childRun?.expectedTargetSource;
     const dispatchedTarget =
       task.dispatchedTarget ?? executionRun?.modelSelection ?? modelSelection;
+    const fallbackUsed = task.fallbackUsed ?? executionRun?.fallbackUsed ?? childRun?.fallbackUsed;
+    const fallbackReason =
+      task.fallbackReason ?? executionRun?.fallbackReason ?? childRun?.fallbackReason;
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2500,6 +2627,8 @@ const make = Effect.gen(function* () {
       ...(expectedTarget === undefined ? {} : { expectedTarget }),
       ...(expectedTargetSource === undefined ? {} : { expectedTargetSource }),
       dispatchedTarget,
+      ...(fallbackUsed === undefined ? {} : { fallbackUsed }),
+      ...(fallbackReason === undefined ? {} : { fallbackReason }),
       ...(attemptEvidence.length === 0 ? {} : { attemptEvidence }),
       summary: derivedResult,
       resultContextTransferId,
@@ -3357,6 +3486,7 @@ const make = Effect.gen(function* () {
                 settings,
                 providers,
                 projectId: coordinatorOwner.projectId,
+                coordinatorMode: ownerMode,
                 templateId: ownerMode?.templateId,
                 tierModelOverrides: ownerMode?.tierModelOverrides,
                 rootModelSelection:
@@ -3709,10 +3839,7 @@ const make = Effect.gen(function* () {
             parentCoordinatorMode?.activeStageId ?? parentRun.coordinatorStageId;
           const coordinatorRoute: CoordinatorExecutionRoute | undefined =
             parentCoordinatorMode?.enabled === true
-              ? (parentCoordinatorMode.activeRoute ??
-                (resolveThreadCoordinatorStrategy(parentCoordinatorMode) === "split_and_relay"
-                  ? "split_and_relay"
-                  : "background_split"))
+              ? (parentCoordinatorMode.activeRoute ?? "background_split")
               : parentRun.coordinatorRoute;
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
@@ -3747,6 +3874,10 @@ const make = Effect.gen(function* () {
                   : "delegate",
               expectedTarget: target.expectedTarget,
               expectedTargetSource: target.expectedTargetSource,
+              ...(target.fallbackUsed === undefined ? {} : { fallbackUsed: target.fallbackUsed }),
+              ...(target.fallbackReason === undefined
+                ? {}
+                : { fallbackReason: target.fallbackReason }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.

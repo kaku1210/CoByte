@@ -976,6 +976,8 @@ export const OrchestrationV2Run = Schema.Struct({
   coordinatorStepKind: Schema.optional(CoordinatorStepKind),
   expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
   expectedTargetSource: Schema.optional(ModelTargetOrigin),
+  fallbackUsed: Schema.optional(Schema.Boolean),
+  fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1185,6 +1187,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
   expectedTargetSource: Schema.optional(ModelTargetOrigin),
   dispatchedTarget: Schema.optional(ModelSelection),
+  fallbackUsed: Schema.optional(Schema.Boolean),
+  fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
   attemptEvidence: Schema.optional(Schema.Array(AttemptModelEvidence)),
   acceptanceCriteria: Schema.optional(Schema.String),
   responsibleScope: Schema.optional(Schema.String),
@@ -3789,6 +3793,8 @@ export const OrchestrationV2Command = Schema.Union([
     coordinatorStepKind: Schema.optional(CoordinatorStepKind),
     expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
     expectedTargetSource: Schema.optional(ModelTargetOrigin),
+    fallbackUsed: Schema.optional(Schema.Boolean),
+    fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
     dispatchMode: Schema.Union([
       Schema.Struct({
         type: Schema.Literal("defer_start"),
@@ -3973,6 +3979,8 @@ export const OrchestrationV2Command = Schema.Union([
     coordinatorStepKind: Schema.optional(CoordinatorStepKind),
     expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
     expectedTargetSource: Schema.optional(ModelTargetOrigin),
+    fallbackUsed: Schema.optional(Schema.Boolean),
+    fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
     acceptanceCriteria: Schema.optional(Schema.String),
     responsibleScope: Schema.optional(Schema.String),
     createdAt: Schema.optional(Schema.DateTimeUtc),

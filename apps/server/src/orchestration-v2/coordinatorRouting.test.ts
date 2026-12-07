@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  CoordinatorRoleTemplateId,
   DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
   isLegacyThreadCoordinatorMode,
@@ -14,6 +15,7 @@ import {
   type OrchestrationV2AppThread,
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
+import { resetCoordinatorSessionOverrides } from "@cobyte/shared/coordinator";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -202,9 +204,9 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
 
   it("rejects caller-supplied formal pass without explicit hostVerifiedRun and preserves concurrent receipts/policy edits on model_auto", () => {
     const baseMode: ThreadCoordinatorMode = {
-      enabled: false,
+      enabled: true,
       templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      strategy: "off",
+      strategy: "auto",
       policyVersion: 3,
       reviewSettings: { planReview: "deep", deliveryReview: "single_turn" },
       reviewReceipts: [
@@ -240,6 +242,20 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
     expect(spoofed.record?.provenanceSource).toBe("caller_unverified");
     expect(spoofed.record?.status).toBe("blocked");
     expect(spoofed.record?.verdict).toBeNull();
+
+    // Policy-triggered review is skipped when strategy is off (normal chat), while explicit one-time still runs.
+    const offSkipped = evaluateCoordinatorReviewAction({
+      mode: { ...baseMode, enabled: false, strategy: "off" },
+      taskId: "task-1",
+      kind: "delivery",
+      artifactVersion: "v2",
+      status: "passed",
+      verdictSummary: "Should skip.",
+      interactionMode: "default",
+      now: NOW,
+    });
+    expect(offSkipped.skipped).toBe(true);
+    expect(offSkipped.record).toBeNull();
 
     // Concurrent model_auto receipt persistence preserves user-updated policy and existing sibling receipts.
     const thread = {
@@ -358,7 +374,9 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
     });
     expect(safeSteerZh.switchReceipt?.deliveryKind).toBe("safe_steer");
     expect(safeSteerZh.switchReceipt?.status).toBe("delivered");
-    expect(safeSteerZh.steeringInstruction).toContain("模型接力");
+    // Legacy `model_relay` normalizes to `auto`.
+    expect(safeSteerZh.coordinatorMode?.strategy).toBe("auto");
+    expect(safeSteerZh.steeringInstruction).toContain("自动");
 
     // Duplicate click for the same strategy does not double-steer or bump policyVersion.
     const threadAfterRelay = {
@@ -589,5 +607,167 @@ describe("coordinatorRouting regression fixes (B3, H5, H6, M1)", () => {
     });
     expect(explicitUpdate.coordinatorMode?.childRuntimeMode).toBe("approval-required");
     expect(explicitUpdate.steeringInstruction).toBeNull();
+  });
+
+  it("clears all 5 session override types back to template inheritance across JSON RPC round-trip on Reset", () => {
+    const customTemplateId = CoordinatorRoleTemplateId.make("team-custom");
+    const populatedMode: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: customTemplateId,
+      strategy: "auto",
+      policyVersion: 3,
+      tierModelOverrides: {
+        L0: { instanceId: INSTANCE_ID, model: "override-l0" },
+        L1: { instanceId: INSTANCE_ID, model: "override-l1" },
+      },
+      conditionalRoutes: [
+        {
+          id: "route-ui",
+          enabled: true,
+          condition: "UI layout changes",
+          target: { instanceId: INSTANCE_ID, model: "specialist-ui" },
+        },
+      ],
+      fallbackModelSelection: { instanceId: INSTANCE_ID, model: "fallback-model" },
+      instructionsOverride: "Session-specific instructions.",
+      childRuntimeMode: "approval-required",
+      reviewSettings: {
+        planReview: "deep",
+        deliveryReview: "single_turn",
+        reviewModelSelection: { instanceId: INSTANCE_ID, model: "reviewer-custom" },
+      },
+    };
+
+    const thread = {
+      id: ThreadId.make("thread:reset-json-rpc"),
+      modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5" },
+      coordinatorMode: populatedMode,
+    } as unknown as OrchestrationV2AppThread;
+
+    // Simulate WebSocket JSON RPC serialization dropping undefined keys.
+    const resetWirePayload = JSON.parse(
+      JSON.stringify(resetCoordinatorSessionOverrides({ ...populatedMode, source: "user_menu" })),
+    ) as ThreadCoordinatorMode;
+    expect(resetWirePayload.clearSessionOverrides).toBe(true);
+
+    const afterReset = evaluateCoordinatorModeSwitch({
+      thread,
+      nextMode: resetWirePayload,
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+
+    expect(afterReset.coordinatorMode?.tierModelOverrides).toBeUndefined();
+    expect(afterReset.coordinatorMode?.conditionalRoutes).toBeUndefined();
+    expect(afterReset.coordinatorMode?.fallbackModelSelection).toBeUndefined();
+    expect(afterReset.coordinatorMode?.instructionsOverride).toBeUndefined();
+    expect(afterReset.coordinatorMode?.childRuntimeMode).toBeUndefined();
+    expect(afterReset.coordinatorMode?.reviewSettings).toBeUndefined();
+    expect(afterReset.coordinatorMode?.clearSessionOverrides).toBeUndefined();
+
+    // Metadata-only branch (only instructions/routes/fallback overridden, no tier/review change).
+    const metadataOnlyMode: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: customTemplateId,
+      strategy: "auto",
+      policyVersion: 3,
+      conditionalRoutes: populatedMode.conditionalRoutes,
+      fallbackModelSelection: null,
+      instructionsOverride: "Only metadata overrides.",
+    };
+    const resetMetadataWire = JSON.parse(
+      JSON.stringify(
+        resetCoordinatorSessionOverrides({ ...metadataOnlyMode, source: "user_menu" }),
+      ),
+    ) as ThreadCoordinatorMode;
+    const afterMetadataReset = evaluateCoordinatorModeSwitch({
+      thread: { ...thread, coordinatorMode: metadataOnlyMode },
+      nextMode: resetMetadataWire,
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(afterMetadataReset.coordinatorMode?.conditionalRoutes).toBeUndefined();
+    expect(afterMetadataReset.coordinatorMode?.fallbackModelSelection).toBeUndefined();
+    expect(afterMetadataReset.coordinatorMode?.instructionsOverride).toBeUndefined();
+    expect(afterMetadataReset.coordinatorMode?.clearSessionOverrides).toBeUndefined();
+
+    // Review-policy-only branch (only reviewSettings overridden, no tier/strategy change).
+    const reviewOnlyMode: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: customTemplateId,
+      strategy: "auto",
+      policyVersion: 3,
+      reviewSettings: {
+        planReview: "deep",
+        deliveryReview: "off",
+      },
+    };
+    const resetReviewWire = JSON.parse(
+      JSON.stringify(resetCoordinatorSessionOverrides({ ...reviewOnlyMode, source: "user_menu" })),
+    ) as ThreadCoordinatorMode;
+    const afterReviewReset = evaluateCoordinatorModeSwitch({
+      thread: { ...thread, coordinatorMode: reviewOnlyMode },
+      nextMode: resetReviewWire,
+      activeRun: undefined,
+      activeTurnItems: [],
+      supportsActiveSteering: true,
+      activeSteeringInterruptsTools: false,
+      now: NOW,
+    });
+    expect(afterReviewReset.coordinatorMode?.reviewSettings).toBeUndefined();
+    expect(afterReviewReset.coordinatorMode?.clearSessionOverrides).toBeUndefined();
+  });
+
+  it("honors template review policy in evaluateCoordinatorReviewAction when session reviewSettings is omitted", () => {
+    const mode: ThreadCoordinatorMode = {
+      enabled: true,
+      templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+      strategy: "auto",
+    };
+
+    const skippedByTemplate = evaluateCoordinatorReviewAction({
+      mode,
+      template: {
+        reviewSettings: {
+          planReview: "off",
+          deliveryReview: "deep",
+        },
+      },
+      taskId: "task:tpl-review-off",
+      kind: "plan",
+      artifactVersion: "v1",
+      status: "passed",
+      verdictSummary: "Should skip via template planReview=off",
+      interactionMode: "default",
+      now: NOW,
+    });
+    expect(skippedByTemplate.skipped).toBe(true);
+    expect(skippedByTemplate.effectiveMode).toBe("off");
+
+    const deepFromTemplate = evaluateCoordinatorReviewAction({
+      mode,
+      template: {
+        reviewSettings: {
+          planReview: "off",
+          deliveryReview: "deep",
+        },
+      },
+      taskId: "task:tpl-review-deep",
+      kind: "delivery",
+      artifactVersion: "v1",
+      status: "changes_requested",
+      verdictSummary: "Template requested deep delivery review",
+      interactionMode: "default",
+      now: NOW,
+    });
+    expect(deepFromTemplate.skipped).toBe(false);
+    expect(deepFromTemplate.effectiveMode).toBe("deep");
+    expect(deepFromTemplate.method).toBe("deep");
   });
 });

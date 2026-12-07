@@ -164,17 +164,17 @@ async function setup(initialSettings?: Partial<UnifiedSettings>) {
 }
 
 describe("CoordinatorRoleTemplatesSettings", () => {
-  it("renders both built-in templates (default & general-batch) with deterministic follow-current L0/L1/L2 preview", async () => {
+  it("renders single built-in default template with deterministic follow-current L0/L1/L2 preview", async () => {
     await using _screen = await setup();
 
     await expect
       .element(page.getByTestId(`coordinator-template-row-${DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID}`))
       .toBeVisible();
-    await expect
-      .element(
-        page.getByTestId(`coordinator-template-row-${GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID}`),
-      )
-      .toBeVisible();
+    expect(
+      document.querySelector(
+        `[data-testid="coordinator-template-row-${GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID}"]`,
+      ),
+    ).toBeNull();
     await expect
       .element(page.getByTestId("settings-coordinator-preview-model-L0"))
       .toHaveTextContent("Alpha Provider · Vendor Flagship Pro");
@@ -281,12 +281,15 @@ describe("CoordinatorRoleTemplatesSettings", () => {
       .toHaveTextContent("Follows current");
   });
 
-  it("preserves childRuntimeMode and tierModels options when editing and saving a template", async () => {
+  it("preserves childRuntimeMode, conditionalRoutes, reviewSettings, fallbackModelSelection, and tierModels options when editing and saving a template", async () => {
     const customId = CoordinatorRoleTemplateId.make("carbon-resident");
     const alphaId = ProviderInstanceId.make("inst-alpha");
     const l0WithEffort = createModelSelection(alphaId, "vendor-flagship-pro", [
       { id: "reasoningEffort", value: "high" },
     ]);
+    const routeModel = createModelSelection(alphaId, "vendor-balanced-standard");
+    const reviewModel = createModelSelection(alphaId, "vendor-balanced-standard");
+    const fallbackModel = createModelSelection(alphaId, "vendor-fast-mini");
 
     await using _screen = await setup({
       coordinatorRoleTemplates: {
@@ -302,6 +305,20 @@ describe("CoordinatorRoleTemplatesSettings", () => {
             L1: null,
             L2: null,
           },
+          conditionalRoutes: [
+            {
+              id: "r1",
+              enabled: true,
+              condition: "UI aesthetics",
+              target: routeModel,
+            },
+          ],
+          reviewSettings: {
+            planReview: "deep",
+            deliveryReview: "single_turn",
+            reviewModelSelection: reviewModel,
+          },
+          fallbackModelSelection: fallbackModel,
           instructions: "",
         },
       },
@@ -312,6 +329,9 @@ describe("CoordinatorRoleTemplatesSettings", () => {
     await expect
       .element(page.getByTestId("coordinator-template-child-runtime-mode-select"))
       .toHaveTextContent("Auto-accept edits");
+    await expect
+      .element(page.getByTestId("coordinator-template-conditional-route-condition-0"))
+      .toHaveValue("UI aesthetics");
 
     await userEvent.click(page.getByTestId("coordinator-template-save-button"));
 
@@ -323,6 +343,20 @@ describe("CoordinatorRoleTemplatesSettings", () => {
           tierModels: expect.objectContaining({
             L0: l0WithEffort,
           }),
+          conditionalRoutes: [
+            {
+              id: "r1",
+              enabled: true,
+              condition: "UI aesthetics",
+              target: routeModel,
+            },
+          ],
+          reviewSettings: {
+            planReview: "deep",
+            deliveryReview: "single_turn",
+            reviewModelSelection: reviewModel,
+          },
+          fallbackModelSelection: fallbackModel,
         }),
       },
     });

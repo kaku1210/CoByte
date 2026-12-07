@@ -19,10 +19,16 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildNonL0FailoverChain,
   buildPayAsYouGoAntiFragmentationRules,
   countDirectExecutionOps,
   countReconReadItems,
   evaluateAutoRoutingGuardrail,
+  extractCoordinatorTemplateConfigFromSession,
+  formatNonL0FailoverNotice,
+  hasCoordinatorSessionTemplateModifications,
+  isQuotaOrServiceUnavailableError,
+  resetCoordinatorSessionOverrides,
   shouldSuppressAutoRoutingAdvisory,
   turnOutputTokens,
   buildThreadCoordinatorModeFromConfig,
@@ -34,6 +40,7 @@ import {
   resolveCoordinatorRoleTemplate,
   resolveCoordinatorRoleTemplates,
   resolveEffectiveCoordinatorChildRuntimeMode,
+  resolveEffectiveCoordinatorReviewSettings,
   type CoordinatorResolutionSettingsSlice,
 } from "./coordinator.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
@@ -100,7 +107,7 @@ describe("coordinator role template settings & lookup", () => {
 
     expect(hasCoordinatorRoleTemplate(patched, DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID)).toBe(true);
     expect(hasCoordinatorRoleTemplate(patched, GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID)).toBe(
-      true,
+      false,
     );
     expect(hasCoordinatorRoleTemplate(patched, customId)).toBe(true);
     expect(hasCoordinatorRoleTemplate(patched, CoordinatorRoleTemplateId.make("missing-tpl"))).toBe(
@@ -109,24 +116,18 @@ describe("coordinator role template settings & lookup", () => {
     expect(patched.defaultCoordinatorRoleTemplateId).toBe(customId);
 
     const templates = resolveCoordinatorRoleTemplates(patched);
-    expect(templates.map((t) => t.id)).toEqual([
-      DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
-      GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-      customId,
-    ]);
+    expect(templates.map((t) => t.id)).toEqual([DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID, customId]);
     expect(templates[0]?.builtIn).toBe(true);
     expect(templates[0]?.mode).toBe("code");
-    expect(templates[1]?.builtIn).toBe(true);
-    expect(templates[1]?.mode).toBe("general");
-    expect(templates[2]?.builtIn).toBe(false);
+    expect(templates[1]?.builtIn).toBe(false);
 
-    // Setting defaultCoordinatorRoleTemplateId to the built-in general-batch preset is preserved.
-    const generalDefault = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      defaultCoordinatorRoleTemplateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
-    });
-    expect(generalDefault.defaultCoordinatorRoleTemplateId).toBe(
+    // Legacy general-batch reference without a custom template falls back cleanly to "default".
+    const legacyGeneralLookup = resolveCoordinatorRoleTemplate(
+      DEFAULT_SERVER_SETTINGS,
       GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
     );
+    expect(legacyGeneralLookup.template.id).toBe(DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID);
+    expect(legacyGeneralLookup.templateFallbackUsed).toBe(true);
 
     // Deleting the active default custom template resets defaultCoordinatorRoleTemplateId to "default".
     const afterDelete = applyServerSettingsPatch(patched, {
@@ -405,7 +406,19 @@ describe("resolveCoordinatorModels", () => {
     });
 
     const unpinnedL2 = resolveCoordinatorModels({
-      settings: DEFAULT_SERVER_SETTINGS,
+      settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        coordinatorRoleTemplates: {
+          [GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID]: {
+            name: "Custom General Batch",
+            description: "User-defined general template",
+            mode: "general",
+            tierModels: { L0: null, L1: null, L2: null },
+            preferDelegation: true,
+            delegationStrategy: "tiered",
+            instructions: "",
+          },
+        },
+      }),
       providers: [providerA, providerB],
       projectId: null,
       templateId: GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID,
@@ -853,7 +866,16 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
       settings,
     });
     expect(relayed.residentMainModelSelection).toEqual(rootModel);
-    expect(relayed.strategy).toBe("model_relay");
+    // Legacy `model_relay` normalizes to `auto`, and `split_and_relay` normalizes to `background_split`.
+    expect(relayed.strategy).toBe("auto");
+
+    const splitRelayed = buildThreadCoordinatorModeFromConfig({
+      config: { strategy: "split_and_relay" },
+      currentMode: enabledAuto,
+      rootModelSelection: rootModel,
+      settings,
+    });
+    expect(splitRelayed.strategy).toBe("background_split");
 
     // Disabling forces strategy to "off".
     const disabled = buildThreadCoordinatorModeFromConfig({
@@ -1261,5 +1283,410 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
       settings,
     });
     expect(updated.childRuntimeMode).toBe("inherit");
+  });
+});
+
+describe("session draft overrides, L0 resolution, and 3-stage non-L0 failover", () => {
+  it("resolves L0 priority (session override -> template L0 -> thread current) and unpinned L1/L2 follow resolved L0", () => {
+    const providerA = makeProvider("provider-a", [
+      makeModel("thread-model"),
+      makeModel("template-l0"),
+      makeModel("session-l0"),
+      makeModel("fallback-model"),
+      makeModel("reviewer-model"),
+    ]);
+    const tplId = CoordinatorRoleTemplateId.make("l0-pinned");
+    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      fallbackModelSelection: {
+        instanceId: ProviderInstanceId.make("provider-a"),
+        model: "fallback-model",
+      },
+      coordinatorRoleTemplates: {
+        [tplId]: {
+          name: "L0 Pinned",
+          description: "Pinned L0",
+          mode: "code",
+          tierModels: {
+            L0: { instanceId: ProviderInstanceId.make("provider-a"), model: "template-l0" },
+            L1: null,
+            L2: null,
+          },
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          instructions: "Template instructions",
+          conditionalRoutes: [
+            {
+              id: "r-tpl",
+              enabled: true,
+              condition: "UI tasks",
+              target: { instanceId: ProviderInstanceId.make("provider-a"), model: "session-l0" },
+            },
+          ],
+          reviewSettings: {
+            planReview: "single_turn",
+            deliveryReview: "deep",
+            reviewModelSelection: {
+              instanceId: ProviderInstanceId.make("provider-a"),
+              model: "reviewer-model",
+            },
+          },
+        },
+      },
+    });
+
+    // Template L0 beats thread current, and unpinned L1/L2 follow resolved L0!
+    const fromTemplate = resolveCoordinatorModels({
+      settings,
+      providers: [providerA],
+      projectId: null,
+      templateId: tplId,
+      rootModelSelection: {
+        instanceId: ProviderInstanceId.make("provider-a"),
+        model: "thread-model",
+      },
+    });
+    expect(fromTemplate.tiers.L0.modelSelection?.model).toBe("template-l0");
+    expect(fromTemplate.tiers.L0.source).toBe("template_configured");
+    expect(fromTemplate.tiers.L1.modelSelection?.model).toBe("template-l0");
+    expect(fromTemplate.tiers.L2.modelSelection?.model).toBe("template-l0");
+    expect(fromTemplate.conditionalRoutes).toHaveLength(1);
+    expect(fromTemplate.effectiveInstructions).toBe("Template instructions");
+    expect(fromTemplate.effectiveFallbackModelSelection?.model).toBe("fallback-model");
+    expect(fromTemplate.effectiveReviewSettings.planReview).toBe("single_turn");
+    expect(fromTemplate.effectiveReviewSettings.singleTurnModelSelection?.model).toBe(
+      "reviewer-model",
+    );
+    expect(fromTemplate.effectiveReviewSettings.deepReviewModelSelection?.model).toBe(
+      "reviewer-model",
+    );
+
+    // Session L0 override beats template L0, and unpinned L1/L2 follow the session L0 override!
+    const sessionMode: ThreadCoordinatorMode = {
+      enabled: true,
+      strategy: "auto",
+      templateId: tplId,
+      tierModelOverrides: {
+        L0: { instanceId: ProviderInstanceId.make("provider-a"), model: "session-l0" },
+      },
+      conditionalRoutes: [],
+      fallbackModelSelection: null,
+      instructionsOverride: "Session custom instructions",
+    };
+    const fromSession = resolveCoordinatorModels({
+      settings,
+      providers: [providerA],
+      projectId: null,
+      coordinatorMode: sessionMode,
+      rootModelSelection: {
+        instanceId: ProviderInstanceId.make("provider-a"),
+        model: "thread-model",
+      },
+    });
+    expect(fromSession.tiers.L0.modelSelection?.model).toBe("session-l0");
+    expect(fromSession.tiers.L0.source).toBe("thread_override");
+    expect(fromSession.tiers.L1.modelSelection?.model).toBe("session-l0");
+    expect(fromSession.tiers.L2.modelSelection?.model).toBe("session-l0");
+    expect(fromSession.conditionalRoutes).toEqual([]);
+    expect(fromSession.effectiveInstructions).toBe("Session custom instructions");
+    expect(fromSession.effectiveFallbackModelSelection).toBeNull();
+  });
+
+  it("detects session template modifications, extracts full template config, and resets session overrides", () => {
+    const providerA = ProviderInstanceId.make("provider-a");
+    const baseTemplate = resolveCoordinatorRoleTemplate(DEFAULT_SERVER_SETTINGS).template;
+    const cleanMode: ThreadCoordinatorMode = {
+      enabled: true,
+      strategy: "auto",
+      templateId: baseTemplate.id,
+    };
+    expect(
+      hasCoordinatorSessionTemplateModifications({
+        coordinatorMode: cleanMode,
+        template: baseTemplate,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBe(false);
+
+    const modifiedMode: ThreadCoordinatorMode = {
+      ...cleanMode,
+      tierModelOverrides: {
+        L0: { instanceId: providerA, model: "l0-custom" },
+        L1: { instanceId: providerA, model: "l1-custom" },
+      },
+      conditionalRoutes: [
+        {
+          id: "ui-route",
+          enabled: true,
+          condition: "Frontend visual design",
+          target: { instanceId: providerA, model: "gemini-ui" },
+        },
+      ],
+      fallbackModelSelection: { instanceId: providerA, model: "fallback-1" },
+      instructionsOverride: "Ship concise diffs.",
+      reviewSettings: {
+        planReview: "single_turn",
+        deliveryReview: "deep",
+        reviewModelSelection: { instanceId: providerA, model: "reviewer-1" },
+      },
+    };
+    expect(
+      hasCoordinatorSessionTemplateModifications({
+        coordinatorMode: modifiedMode,
+        template: baseTemplate,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBe(true);
+
+    const extracted = extractCoordinatorTemplateConfigFromSession({
+      coordinatorMode: modifiedMode,
+      baseTemplate,
+      settings: DEFAULT_SERVER_SETTINGS,
+      name: "Saved Session Template",
+    });
+    expect(extracted.name).toBe("Saved Session Template");
+    expect(extracted.tierModels.L0?.model).toBe("l0-custom");
+    expect(extracted.tierModels.L1?.model).toBe("l1-custom");
+    expect(extracted.conditionalRoutes).toHaveLength(1);
+    expect(extracted.fallbackModelSelection?.model).toBe("fallback-1");
+    expect(extracted.instructions).toBe("Ship concise diffs.");
+    expect(extracted.reviewSettings?.reviewModelSelection?.model).toBe("reviewer-1");
+
+    const reset = resetCoordinatorSessionOverrides(modifiedMode);
+    expect(reset.tierModelOverrides).toBeUndefined();
+    expect(reset.conditionalRoutes).toBeUndefined();
+    expect(reset.fallbackModelSelection).toBeUndefined();
+    expect(reset.instructionsOverride).toBeUndefined();
+    expect(
+      hasCoordinatorSessionTemplateModifications({
+        coordinatorMode: reset,
+        template: baseTemplate,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBe(false);
+    expect(
+      resolveEffectiveCoordinatorReviewSettings({
+        coordinatorMode: modifiedMode,
+        template: baseTemplate,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }).singleTurnModelSelection?.model,
+    ).toBe("reviewer-1");
+
+    // Reset with an unconsumed oneTimeOverride preserves the override WITHOUT masking template policy ("off").
+    const templateWithOffPolicy = {
+      ...baseTemplate,
+      reviewSettings: {
+        planReview: "off" as const,
+        deliveryReview: "deep" as const,
+      },
+    };
+    const modeWithActiveOverride: ThreadCoordinatorMode = {
+      enabled: true,
+      strategy: "auto",
+      templateId: templateWithOffPolicy.id,
+      reviewSettings: {
+        planReview: "single_turn",
+        deliveryReview: "off",
+        oneTimeOverride: {
+          overrideId: "ovr-active",
+          stage: "delivery",
+          method: "single_turn",
+          requestedAt: "2026-12-07T10:00:00.000Z" as never,
+        },
+        authorizedRepairGrant: {
+          grantId: "grant-consumed",
+          stage: "delivery",
+          allowedPaths: ["apps/web/src/a.ts"],
+          grantedBy: "user",
+          grantedAt: "2026-12-07T09:00:00.000Z" as never,
+          consumedAt: "2026-12-07T09:30:00.000Z" as never,
+        },
+      },
+    };
+    const resetWithOverride = resetCoordinatorSessionOverrides(modeWithActiveOverride);
+    expect(resetWithOverride.reviewSettings?.oneTimeOverride?.overrideId).toBe("ovr-active");
+    expect(resetWithOverride.reviewSettings?.authorizedRepairGrant).toBeUndefined();
+    const effectiveAfterReset = resolveEffectiveCoordinatorReviewSettings({
+      coordinatorMode: resetWithOverride,
+      template: templateWithOffPolicy,
+      settings: DEFAULT_SERVER_SETTINGS,
+    });
+    expect(effectiveAfterReset.planReview).toBe("off");
+    expect(effectiveAfterReset.deliveryReview).toBe("deep");
+    expect(effectiveAfterReset.oneTimeOverride?.overrideId).toBe("ovr-active");
+    expect(
+      hasCoordinatorSessionTemplateModifications({
+        coordinatorMode: resetWithOverride,
+        template: templateWithOffPolicy,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBe(false);
+
+    // Consumed oneTimeOverride is stripped completely on reset.
+    const modeWithConsumedOverride: ThreadCoordinatorMode = {
+      enabled: true,
+      strategy: "auto",
+      templateId: templateWithOffPolicy.id,
+      reviewSettings: {
+        planReview: "single_turn",
+        deliveryReview: "single_turn",
+        oneTimeOverride: {
+          overrideId: "ovr-consumed",
+          stage: "delivery",
+          method: "single_turn",
+          requestedAt: "2026-12-07T10:00:00.000Z" as never,
+          consumedAt: "2026-12-07T10:05:00.000Z" as never,
+        },
+      },
+    };
+    expect(
+      resetCoordinatorSessionOverrides(modeWithConsumedOverride).reviewSettings,
+    ).toBeUndefined();
+  });
+
+  it("classifies genuine quota/unavailable errors strictly and rejects normal code/test/validation errors", () => {
+    // Positive cases
+    expect(isQuotaOrServiceUnavailableError({ class: "usage_limit", message: "limit hit" })).toBe(
+      true,
+    );
+    expect(isQuotaOrServiceUnavailableError(429)).toBe(true);
+    expect(isQuotaOrServiceUnavailableError(402)).toBe(true);
+    expect(isQuotaOrServiceUnavailableError(503)).toBe(true);
+    expect(isQuotaOrServiceUnavailableError({ status: 502, message: "Bad Gateway" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError({ code: "provider_unavailable" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError({ blockedCode: "binding_disabled" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError("HTTP 429 Too Many Requests")).toBe(true);
+    expect(
+      isQuotaOrServiceUnavailableError("Error: insufficient_quota / credit balance is too low"),
+    ).toBe(true);
+    expect(isQuotaOrServiceUnavailableError('Provider "codex" is disabled for this project.')).toBe(
+      true,
+    );
+    expect(isQuotaOrServiceUnavailableError("connect ECONNREFUSED 127.0.0.1:8080")).toBe(true);
+
+    // Negative cases — MUST NEVER trigger model failover
+    expect(isQuotaOrServiceUnavailableError(null)).toBe(false);
+    expect(isQuotaOrServiceUnavailableError(400)).toBe(false);
+    expect(
+      isQuotaOrServiceUnavailableError({ code: "invalid_request", message: "Bad input" }),
+    ).toBe(false);
+    expect(isQuotaOrServiceUnavailableError({ blockedCode: "missing_binding" })).toBe(false);
+    expect(
+      isQuotaOrServiceUnavailableError(
+        "TypeError: Cannot read properties of undefined (reading 'id')",
+      ),
+    ).toBe(false);
+    expect(
+      isQuotaOrServiceUnavailableError("AssertionError: expected 402 to equal 200 in unit test"),
+    ).toBe(false);
+    expect(
+      isQuotaOrServiceUnavailableError("ENOENT: no such file or directory, open 'foo.ts'"),
+    ).toBe(false);
+    expect(isQuotaOrServiceUnavailableError("Reviewer reply contained malformed JSON.")).toBe(
+      false,
+    );
+  });
+
+  it("builds deduplicated 3-stage failover chains and skips self-review fallback collisions", () => {
+    const pA = ProviderInstanceId.make("provider-a");
+    const pB = ProviderInstanceId.make("provider-b");
+    const pC = ProviderInstanceId.make("provider-c");
+
+    const primary = { instanceId: pA, model: "worker-primary" };
+    const fallback = { instanceId: pB, model: "worker-fallback" };
+    const l0 = { instanceId: pC, model: "l0-main" };
+
+    expect(
+      buildNonL0FailoverChain({ primary, fallback, l0 }).map((c) => [c.stage, c.selection.model]),
+    ).toEqual([
+      ["primary", "worker-primary"],
+      ["fallback", "worker-fallback"],
+      ["l0", "l0-main"],
+    ]);
+
+    // Deduplicates when fallback === primary or l0 === primary
+    expect(
+      buildNonL0FailoverChain({ primary, fallback: primary, l0: primary }).map((c) => c.stage),
+    ).toEqual(["primary"]);
+
+    // Review mode skips fallback when it matches an implementation model (prevents self-review),
+    // and falls back to L0 only when L0 itself is distinct from the implementer.
+    expect(
+      buildNonL0FailoverChain({
+        primary: { instanceId: pA, model: "reviewer-primary" },
+        fallback,
+        l0,
+        isReview: true,
+        implementationModels: [fallback],
+      }).map((c) => [c.stage, c.selection.model]),
+    ).toEqual([
+      ["primary", "reviewer-primary"],
+      ["l0", "l0-main"],
+    ]);
+
+    // When L0 ALSO matches an implementation model (e.g. L0 itself implemented the change),
+    // review mode skips L0 too so the chain terminates cleanly without self-review.
+    expect(
+      buildNonL0FailoverChain({
+        primary: { instanceId: pA, model: "reviewer-primary" },
+        fallback,
+        l0,
+        isReview: true,
+        implementationModels: [fallback, l0],
+      }).map((c) => [c.stage, c.selection.model]),
+    ).toEqual([["primary", "reviewer-primary"]]);
+
+    expect(
+      buildNonL0FailoverChain({
+        primary: { instanceId: pA, model: "reviewer-primary" },
+        fallback: null,
+        l0,
+        isReview: true,
+        implementationModels: [l0],
+      }).map((c) => [c.stage, c.selection.model]),
+    ).toEqual([["primary", "reviewer-primary"]]);
+
+    expect(
+      formatNonL0FailoverNotice({
+        primary,
+        selected: fallback,
+        reason: "429 Too Many Requests",
+        runtimeQuotaHit: true,
+      }),
+    ).toBe(
+      "⚠️ Primary model provider-a/worker-primary hit quota/unavailable (429 Too Many Requests); switched to fallback provider-b/worker-fallback",
+    );
+
+    // Alias-based self-review guard: L0 or fallback configured via a provider alias or modelAliases
+    // of the implementer model cannot bypass the isReview self-review check.
+    const providerBWithAlias = makeProvider(pB, [
+      makeModel("worker-fallback", { aliases: ["worker-fallback-latest"] }),
+    ]);
+    const providerCWithAlias = makeProvider(pC, [
+      makeModel("l0-main", { aliases: ["l0-main-alias"] }),
+    ]);
+    expect(
+      buildNonL0FailoverChain({
+        primary: { instanceId: pA, model: "reviewer-primary" },
+        fallback: { instanceId: pB, model: "worker-fallback-latest" },
+        l0: { instanceId: pC, model: "l0-main-alias" },
+        isReview: true,
+        implementationModels: [fallback, l0],
+        providers: [providerBWithAlias, providerCWithAlias],
+      }).map((c) => [c.stage, c.selection.model]),
+    ).toEqual([["primary", "reviewer-primary"]]);
+
+    expect(
+      buildNonL0FailoverChain({
+        primary: { instanceId: pA, model: "reviewer-primary" },
+        fallback: { instanceId: pB, model: "custom-alias-fb" },
+        l0: { instanceId: pC, model: "custom-alias-l0" },
+        isReview: true,
+        implementationModels: [fallback],
+        modelAliases: { "custom-alias-fb": "worker-fallback" },
+      }).map((c) => [c.stage, c.selection.model]),
+    ).toEqual([
+      ["primary", "reviewer-primary"],
+      ["l0", "custom-alias-l0"],
+    ]);
   });
 });

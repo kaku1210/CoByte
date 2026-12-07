@@ -279,6 +279,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   expectedTarget: Schema.optional(Schema.NullOr(ModelSelection)),
   expectedTargetSource: Schema.optional(ModelTargetOrigin),
   dispatchedTarget: Schema.optional(ModelSelection),
+  fallbackUsed: Schema.optional(Schema.Boolean),
+  fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
   attemptEvidence: Schema.optional(Schema.Array(AttemptModelEvidence)),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),

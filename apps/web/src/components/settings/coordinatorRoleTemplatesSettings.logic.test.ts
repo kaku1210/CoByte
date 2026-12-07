@@ -112,7 +112,7 @@ describe("coordinatorRoleTemplatesSettings.logic", () => {
     expect(validEdit.ok).toBe(true);
   });
 
-  it("detects built-in customization per built-in template and max template count limit", () => {
+  it("detects built-in customization for default template and max template count limit", () => {
     expect(isBuiltInTemplateCustomized(DEFAULT_SERVER_SETTINGS)).toBe(false);
     expect(
       isBuiltInTemplateCustomized(
@@ -146,7 +146,7 @@ describe("coordinatorRoleTemplatesSettings.logic", () => {
     );
     expect(
       isBuiltInTemplateCustomized(customized, GENERAL_BATCH_COORDINATOR_ROLE_TEMPLATE_ID),
-    ).toBe(true);
+    ).toBe(false);
 
     const fullMap: Record<CoordinatorRoleTemplateId, CoordinatorRoleTemplateConfig> = {};
     for (let i = 0; i < COORDINATOR_ROLE_TEMPLATE_MAX_COUNT; i += 1) {
@@ -196,9 +196,9 @@ describe("coordinatorRoleTemplatesSettings.logic", () => {
     expect(resolved.template.mode).toBe("general");
     expect(resolved.tiers.L0.modelSelection?.model).toBe("flagship-pro");
     expect(resolved.tiers.L0.source).toBe("template_configured");
-    expect(resolved.tiers.L1.modelSelection?.model).toBe("balanced-standard");
+    expect(resolved.tiers.L1.modelSelection?.model).toBe("flagship-pro");
     expect(resolved.tiers.L1.source).toBe("root_thread");
-    expect(resolved.tiers.L2.modelSelection?.model).toBe("balanced-standard");
+    expect(resolved.tiers.L2.modelSelection?.model).toBe("flagship-pro");
     expect(summarizeTierOverrides(draft.tierModels)).toBe("Custom L0");
     expect(summarizeTierOverrides({ L0: null, L1: null, L2: null })).toBe(
       "All tiers follow current",
@@ -262,5 +262,57 @@ describe("coordinatorRoleTemplatesSettings.logic", () => {
       externalCompactionTriggerTokens: 65_000,
     });
     expect(editDraft.externalCompactionTriggerTokensInput).toBe("65000");
+  });
+
+  it("preserves and validates conditionalRoutes, reviewSettings, and fallbackModelSelection", () => {
+    const p1 = ProviderInstanceId.make("p1");
+    const routeModel = createModelSelection(p1, "alpha-pro", [{ id: "effort", value: "high" }]);
+    const reviewModel = createModelSelection(p1, "alpha-review");
+    const fallbackModel = createModelSelection(p1, "alpha-mini");
+
+    const editDraft = createEditCoordinatorTemplateDraft({
+      id: CoordinatorRoleTemplateId.make("studio-template"),
+      builtIn: false,
+      name: "Studio Template",
+      description: "",
+      mode: "code",
+      tierModels: { L0: null, L1: null, L2: null },
+      preferDelegation: true,
+      delegationStrategy: "tiered",
+      instructions: "",
+      conditionalRoutes: [
+        {
+          id: "r1",
+          enabled: true,
+          condition: "UI aesthetics",
+          target: routeModel,
+        },
+      ],
+      reviewSettings: {
+        planReview: "deep",
+        deliveryReview: "single_turn",
+        reviewModelSelection: reviewModel,
+      },
+      fallbackModelSelection: fallbackModel,
+    });
+
+    const validated = validateCoordinatorTemplateDraft(editDraft, new Set(["default"]));
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.config.conditionalRoutes).toEqual([
+        {
+          id: "r1",
+          enabled: true,
+          condition: "UI aesthetics",
+          target: routeModel,
+        },
+      ]);
+      expect(validated.config.reviewSettings).toEqual({
+        planReview: "deep",
+        deliveryReview: "single_turn",
+        reviewModelSelection: reviewModel,
+      });
+      expect(validated.config.fallbackModelSelection).toEqual(fallbackModel);
+    }
   });
 });

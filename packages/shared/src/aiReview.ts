@@ -17,6 +17,13 @@ import { stableStringify } from "./relaySigning.ts";
 
 export const AI_REVIEW_PROTOCOL_REVISION = "ai-review/v1";
 
+/**
+ * Guardrail injected into reviewer prompts and policy instructions when specialist conditional
+ * routes are active, preventing reviewers from overriding domain/aesthetic choices.
+ */
+export const AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL =
+  "Respect creative, aesthetic, and gameplay style choices finalized by specialist routes; focus strictly on logic defects, state/balance loops, safety, and acceptance criteria.";
+
 const utf8Encoder = new TextEncoder();
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -698,6 +705,7 @@ export interface SendableReviewPacketInput {
   readonly evidence: ReadonlyArray<string>;
   readonly verification?: ReadonlyArray<string> | undefined;
   readonly limitations?: ReadonlyArray<string> | undefined;
+  readonly specialistStyleGuardrail?: boolean | undefined;
   readonly customLocaleCatalog?: Readonly<Record<string, ReviewLocaleCatalog>> | undefined;
 }
 
@@ -765,6 +773,7 @@ export function buildSendableReviewPacket(input: SendableReviewPacketInput): str
     "- Return a JSON object with fields:",
     '  {"review_id","attempt_id","stage","artifact","content_fingerprint","method","verdict":"pass"|"changes_required"|"needs_evidence","summary","covered_criteria":[],"findings":[{"severity":"blocking"|"major"|"minor"|"info","affected_criterion":"","evidence":"","effect":"","corrective_action":"","verification_criterion":""}],"missing_or_unverified":[],"inspected_dependencies":[{"reference":"","observed_version":""}]}',
     "- Use pass only when the material supports the scoped criteria. Use changes_required for an evidenced defect. Use needs_evidence when a material question cannot be decided. List unresolved gaps alongside any known defect.",
+    ...(input.specialistStyleGuardrail ? [`- ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`] : []),
     "",
     "<<<UNTRUSTED_EVIDENCE_START>>>",
     "Material to review:",

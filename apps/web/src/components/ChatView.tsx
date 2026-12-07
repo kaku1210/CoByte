@@ -71,6 +71,7 @@ import { cancelHeldComposerSend, useComposerSendHeld } from "./chat/preparingCom
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { resolveCoordinatorControlTier } from "./chat/coordinatorModeControl.logic";
+import { useUsageLimitCoordinatorFallbackAction } from "./chat/UsageLimitRecoveryBanner"; // cobyte-seam-import:ui-slots-v01
 import { WorktreeApprovalBanner } from "./chat/WorktreeApprovalBanner";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
@@ -2773,6 +2774,20 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
+  // cobyte-seam:ui-slots-v01
+  const usageLimitCoordinatorFallbackAction = useUsageLimitCoordinatorFallbackAction({
+    enabled: limitRecoveryRun !== null && canOperateThread,
+    routeKind,
+    activeThreadShell,
+    settings,
+    providers: providerStatuses as ServerProvider[],
+    activeProjectId: activeProject?.id ?? null,
+    rootModelSelection: composerSelectedModelSelection,
+    composerDraftTarget,
+    environmentId,
+    setThreadCoordinatorMode,
+  });
+  // end-cobyte-seam:ui-slots-v01
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
       ? {
@@ -2785,6 +2800,9 @@ export default function ChatView(props: ChatViewProps) {
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
+          // cobyte-seam:ui-slots-v01
+          coordinatorFallbackAction: usageLimitCoordinatorFallbackAction,
+          // end-cobyte-seam:ui-slots-v01
           onChange: async (limitRecovery) => {
             const result = await updateThreadMetadata({
               environmentId,

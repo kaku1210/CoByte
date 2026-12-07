@@ -2,19 +2,32 @@ import { T, msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@cobyte/client-runtime/errors";
 import { m, type MessageResolver } from "~/i18n/messages";
 import {
+  type EnvironmentId,
+  type ModelSelection,
   type OrchestrationV2LimitRecovery,
   type OrchestrationV2LimitRecoveryUpdate,
+  type OrchestrationV2ThreadShell,
+  type ProjectId,
   type RunId,
+  type ScopedThreadRef,
+  type ServerProvider,
+  type ThreadCoordinatorMode,
+  type ThreadId,
 } from "@cobyte/contracts";
 import { type TimestampFormat } from "@cobyte/contracts/settings";
 import { deadlineStore } from "@cobyte/client-runtime/clock";
 import { limitRecoveryOwnsSnooze } from "@cobyte/client-runtime/state/thread-execution";
+import {
+  resolveCoordinatorModels,
+  type CoordinatorResolutionSettingsSlice,
+} from "@cobyte/shared/coordinator";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@cobyte/shared/usageLimits";
 import { GaugeIcon } from "lucide-react";
 import { useState } from "react";
+import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
@@ -22,7 +35,14 @@ import { Button, InlineButton } from "../ui/button";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+import {
+  buildCoordinatorApplyFallbackToL0Mode,
+  formatCoordinatorModelShortName,
+  isCollaborationModelPickerFrozen,
+  resolveCoordinatorControlTier,
+} from "./coordinatorModeControl.logic";
 import { copyAdminRequest } from "./ThreadErrorBanner";
+import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 
 type RecoveryProps = {
   runId: RunId;
@@ -37,6 +57,13 @@ type RecoveryProps = {
   resetPassed?: boolean;
   displayPassed?: boolean;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
+  coordinatorFallbackAction?:
+    | {
+        readonly modelLabel: string;
+        readonly onSwitchToFallback: () => void;
+      }
+    | null
+    | undefined;
 };
 
 function parseEpochMs(isoDate: string | null): number | null {
@@ -72,6 +99,83 @@ function limitRecoveryScheduleState(
   return { canSchedule, resumes, displayAt };
 }
 
+export function useUsageLimitCoordinatorFallbackAction(input: {
+  readonly enabled: boolean;
+  readonly routeKind: "server" | "draft";
+  readonly activeThreadShell:
+    | (Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "modelSelection"> & {
+        readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"] | null | undefined;
+        readonly coordinatorMode?: ThreadCoordinatorMode | null | undefined;
+      })
+    | null;
+  readonly settings: CoordinatorResolutionSettingsSlice;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly activeProjectId: ProjectId | null;
+  readonly rootModelSelection: ModelSelection | null | undefined;
+  readonly composerDraftTarget: ScopedThreadRef | DraftId;
+  readonly environmentId: EnvironmentId;
+  readonly setThreadCoordinatorMode: (args: {
+    readonly environmentId: EnvironmentId;
+    readonly input: {
+      readonly threadId: ThreadId;
+      readonly coordinatorMode: ThreadCoordinatorMode;
+      readonly createdAt: string;
+    };
+  }) => Promise<unknown>;
+}): RecoveryProps["coordinatorFallbackAction"] {
+  const applyThreadModelPick = useApplyThreadModelPick();
+  if (
+    !input.enabled ||
+    input.activeThreadShell === null ||
+    resolveCoordinatorControlTier({
+      routeKind: input.routeKind,
+      thread: input.activeThreadShell,
+    }) !== "L0"
+  ) {
+    return null;
+  }
+  const mode = input.activeThreadShell.coordinatorMode ?? null;
+  if (!mode || !isCollaborationModelPickerFrozen(mode)) {
+    return null;
+  }
+  const resolved = resolveCoordinatorModels({
+    settings: input.settings,
+    providers: input.providers,
+    projectId: input.activeProjectId,
+    coordinatorMode: mode,
+    rootModelSelection: input.rootModelSelection ?? input.activeThreadShell.modelSelection,
+  });
+  const fallbackSelection = resolved.effectiveFallbackModelSelection;
+  if (fallbackSelection === null) {
+    return null;
+  }
+  const threadId = input.activeThreadShell.id;
+  return {
+    modelLabel: formatCoordinatorModelShortName(fallbackSelection, input.providers),
+    onSwitchToFallback: () => {
+      const nextMode = buildCoordinatorApplyFallbackToL0Mode({
+        currentMode: mode,
+        fallbackSelection,
+      });
+      const draftStore = useComposerDraftStore.getState();
+      draftStore.setModelSelection(input.composerDraftTarget, fallbackSelection, {
+        explicit: true,
+        replaceOptions: true,
+      });
+      draftStore.setStickyModelSelection(fallbackSelection);
+      void applyThreadModelPick(input.composerDraftTarget);
+      void input.setThreadCoordinatorMode({
+        environmentId: input.environmentId,
+        input: {
+          threadId,
+          coordinatorMode: nextMode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    },
+  };
+}
+
 export function useUsageLimitRecoveryBannerItem(
   props: RecoveryProps | null,
   resolve: MessageResolver = m,
@@ -98,6 +202,16 @@ export function usageLimitRecoveryBannerItem(
   const recoveryActions = canSchedule ? (
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
+  const coordinatorFallbackButton = props.coordinatorFallbackAction ? (
+    <Button
+      size="xs"
+      variant="outline"
+      data-testid="usage-limit-switch-l0-fallback"
+      onClick={props.coordinatorFallbackAction.onSwitchToFallback}
+    >
+      {resolve(msg("Switch L0 to {model}", { model: props.coordinatorFallbackAction.modelLabel }))}
+    </Button>
+  ) : null;
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
@@ -119,7 +233,13 @@ export function usageLimitRecoveryBannerItem(
       icon: <GaugeIcon />,
       title: resolve(msg("Usage limit reached")),
       description: resetDescription,
-      actions: recoveryActions,
+      actions:
+        recoveryActions !== null || coordinatorFallbackButton !== null ? (
+          <>
+            {coordinatorFallbackButton}
+            {recoveryActions}
+          </>
+        ) : null,
     };
   }
   // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
@@ -136,6 +256,7 @@ export function usageLimitRecoveryBannerItem(
       : resetDescription,
     actions: (
       <>
+        {coordinatorFallbackButton}
         {recoveryActions}
         {workspaceLimit ? (
           <Button size="xs" variant="ghost" onClick={copyAdminRequest}>
