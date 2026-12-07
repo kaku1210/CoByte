@@ -47,6 +47,7 @@ import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 type RecoveryProps = {
   runId: RunId;
   errorCode: string | null;
+  errorMessage?: string | null;
   resetAt: string | null;
   stoppedAt: string;
   settled: boolean;
@@ -65,6 +66,27 @@ type RecoveryProps = {
     | null
     | undefined;
 };
+
+const BILLING_DEPLETION_CODES = new Set([
+  "api_error_402",
+  "billing_error",
+  "insufficient_balance",
+  "payment_required",
+  "billing_hard_limit_reached",
+]);
+
+const BILLING_DEPLETION_PATTERN =
+  /\b(?:api\s+error:\s*402|(?:http\s*|status(?:\s+code)?\s*[:=]?\s*)402|402\s+payment\s+required|insufficient[_\s-]?(?:balance|credits?|funds)|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits|payment\s+required|billing[_\s-]?error|billing\s+hard\s+limit)\b/i;
+
+function isBillingDepletionLimit(
+  errorCode: string | null,
+  errorMessage: string | null | undefined,
+): boolean {
+  if (errorCode !== null && BILLING_DEPLETION_CODES.has(errorCode.toLowerCase())) {
+    return true;
+  }
+  return errorMessage != null && BILLING_DEPLETION_PATTERN.test(errorMessage);
+}
 
 function parseEpochMs(isoDate: string | null): number | null {
   if (isoDate === null) return null;
@@ -217,6 +239,8 @@ export function usageLimitRecoveryBannerItem(
   const formattedTime = shownAt
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
     : null;
+  const billingDepletion = isBillingDepletionLimit(errorCode, props.errorMessage);
+  const trimmedErrorMessage = props.errorMessage?.trim() ? props.errorMessage.trim() : null;
   const resetDescription =
     formattedTime !== null
       ? resumesUpcoming
@@ -224,7 +248,9 @@ export function usageLimitRecoveryBannerItem(
         : resetPassed
           ? resolve(msg("Reset {time}", { time: formattedTime }))
           : resolve(msg("Resets {time}", { time: formattedTime }))
-      : resolve(msg("Reset time unavailable; retry manually"));
+      : billingDepletion
+        ? (trimmedErrorMessage ?? resolve(msg("No extra credits available")))
+        : resolve(msg("Reset time unavailable; retry manually"));
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,

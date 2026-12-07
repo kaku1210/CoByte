@@ -37,12 +37,14 @@ import {
   type ServerSettings,
   type TextGeneratorKind,
   type ThreadCoordinatorMode,
+  type UsageLimitSourceSnapshots,
 } from "@cobyte/contracts";
 import {
   computeResolvedBindingRevision,
   supportsDeepReviewSandboxEnforcement,
 } from "./aiReview.ts";
 import { createModelSelection } from "./model.ts";
+import { exhaustedHttpQuotaWindow } from "./usageLimits.ts";
 
 export type CoordinatorTemplateSettingsSlice = Pick<
   ServerSettings,
@@ -85,6 +87,8 @@ export interface ResolveCoordinatorModelsInput {
   /** Review-only connections are excluded from routine execution unless explicitly permitted. */
   readonly allowReviewOnly?: boolean | undefined;
   readonly extraReviewOnlyInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+  readonly now?: number | undefined;
 }
 
 /** Collects provider instance IDs designated strictly for independent review (excluded from routine execution). */
@@ -305,6 +309,8 @@ function providerUnavailabilityReason(input: {
   readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
   readonly allowReviewOnly?: boolean | undefined;
   readonly reviewOnlyInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+  readonly now?: number | undefined;
 }): string | null {
   const {
     provider,
@@ -313,6 +319,8 @@ function providerUnavailabilityReason(input: {
     orchestrationCapableInstanceIds,
     allowReviewOnly,
     reviewOnlyInstanceIds,
+    usageLimitSources,
+    now,
   } = input;
   if (allowReviewOnly !== true && reviewOnlyInstanceIds?.has(provider.instanceId)) {
     return `Provider "${provider.instanceId}" is reserved for independent review and cannot run routine execution tasks.`;
@@ -356,6 +364,13 @@ function providerUnavailabilityReason(input: {
   }
   if (provider.auth.status === "unauthenticated") {
     return `Provider "${provider.instanceId}" is not authenticated.`;
+  }
+  const exhaustedHttpQuota = exhaustedHttpQuotaWindow(provider.instanceId, usageLimitSources, now);
+  if (exhaustedHttpQuota !== undefined) {
+    const detail = exhaustedHttpQuota.window.displayValue
+      ? ` (${exhaustedHttpQuota.window.displayValue})`
+      : "";
+    return `Provider "${provider.instanceId}" quota exhausted (${exhaustedHttpQuota.window.label}${detail}).`;
   }
   return null;
 }
@@ -577,6 +592,8 @@ export function resolveCoordinatorModels(
     callerTier = "L0",
     allowReviewOnly = false,
     extraReviewOnlyInstanceIds,
+    usageLimitSources,
+    now,
   } = input;
   const effectiveTemplateId = input.templateId ?? coordinatorMode?.templateId;
   const tierModelOverrides =
@@ -599,6 +616,8 @@ export function resolveCoordinatorModels(
       orchestrationCapableInstanceIds,
       allowReviewOnly,
       reviewOnlyInstanceIds,
+      usageLimitSources,
+      now,
     });
     if (reason === null) {
       usableProviders.push(provider);
@@ -651,6 +670,21 @@ export function resolveCoordinatorModels(
       return {
         ok: false,
         reason: `Model "${resolvedSelection.instanceId}/${resolvedSelection.model}" is designated as review-only and cannot be selected for routine execution.`,
+      };
+    }
+    const exhaustedHttpQuota = exhaustedHttpQuotaWindow(
+      provider.instanceId,
+      usageLimitSources,
+      now,
+      resolvedSelection.model,
+    );
+    if (exhaustedHttpQuota !== undefined) {
+      const detail = exhaustedHttpQuota.window.displayValue
+        ? ` (${exhaustedHttpQuota.window.displayValue})`
+        : "";
+      return {
+        ok: false,
+        reason: `Provider "${provider.instanceId}" quota exhausted for model "${resolvedSelection.model}" (${exhaustedHttpQuota.window.label}${detail}).`,
       };
     }
     return {
@@ -2157,6 +2191,9 @@ export function resetCoordinatorSessionOverrides(
 const QUOTA_OR_UNAVAILABLE_CODES = new Set([
   "usage_limit",
   "usagelimitexceeded",
+  "api_error_402",
+  "api_error_429",
+  "billing_error",
   "rate_limit_error",
   "rate_limit_exceeded",
   "insufficient_quota",
@@ -2197,6 +2234,7 @@ const QUOTA_OR_UNAVAILABLE_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
   /\bprovider\s+(?:"[^"]+"\s+|\S+\s+)?(?:is\s+)?(?:disabled|unavailable|not installed|not authenticated|disconnected|not registered|cannot run)\b/i,
   /\bmodel\s+(?:"[^"]+"\s+|\S+\s+)?(?:is\s+)?(?:unavailable|not available)\b/i,
   /\b(?:http\s*|status(?:\s+code)?\s*[:=]?\s*)(?:402|429|502|503|504)\b/i,
+  /\bapi\s+error:\s*(?:402|429|502|503|504)\b/i,
   /\b(?:402|429|502|503|504)\s+(?:payment required|too many requests|bad gateway|service unavailable|gateway timeout)\b/i,
   /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/,
 ];

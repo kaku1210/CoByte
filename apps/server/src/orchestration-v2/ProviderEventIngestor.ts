@@ -21,6 +21,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -28,7 +29,12 @@ import { AgentScope } from "@cobyte/shared/AgentScope";
 import { modelSelectionsEqual } from "@cobyte/shared/model";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
+import {
+  extractRuntimeBillingDepletionDetails,
+  isRuntimeBillingDepletionFailure,
+  RuntimeQuotaDepletionGuard,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
+import { UsageLimitResetFallback, UsageLimitSources } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@cobyte/provider-core/server/IdAllocator";
@@ -188,6 +194,8 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
+    const usageLimitSourcesOption = yield* Effect.serviceOption(UsageLimitSources);
+    const depletionGuard = yield* RuntimeQuotaDepletionGuard;
     const scope = yield* Effect.scope;
 
     const makeDomainEvent =
@@ -633,7 +641,9 @@ export const layer: Layer.Layer<
                 : input.event.failure;
               // A proxied CLI can drop the reset time; the hub still knows when its pool refills.
               const endpoint =
-                reported.class === "usage_limit" && reported.resetAt == null
+                reported.class === "usage_limit" &&
+                reported.resetAt == null &&
+                !isRuntimeBillingDepletionFailure(reported)
                   ? (yield* Effect.flatMap(
                       instances.getInstance(input.providerInstanceId),
                       (instance) => instance?.snapshot.getSnapshot ?? Effect.undefined,
@@ -753,12 +763,39 @@ export const layer: Layer.Layer<
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
                   if (
+                    (input.event.type === "turn.terminal" && input.event.status === "completed") ||
+                    (input.event.type === "provider_turn.updated" &&
+                      input.event.providerTurn.status === "completed")
+                  ) {
+                    depletionGuard.clearDepleted(input.providerInstanceId);
+                    return;
+                  }
+                  if (
                     storedEvents.length === 0 ||
                     input.event.type !== "turn.terminal" ||
-                    input.event.status !== "failed" ||
-                    input.event.failure.class !== "usage_limit"
-                  )
+                    input.event.status !== "failed"
+                  ) {
                     return;
+                  }
+                  if (isRuntimeBillingDepletionFailure(input.event.failure)) {
+                    const details = extractRuntimeBillingDepletionDetails(input.event.failure);
+                    depletionGuard.markDepleted({
+                      providerInstanceId: input.providerInstanceId,
+                      reason: details.reason,
+                      code: details.code,
+                      depletedAtMs: DateTime.toEpochMillis(yield* DateTime.now),
+                    });
+                    const refreshSources = Option.isSome(usageLimitSourcesOption)
+                      ? usageLimitSourcesOption.value.refresh
+                      : usageLimitResets.refreshSources;
+                    if (refreshSources !== undefined) {
+                      yield* refreshSources.pipe(
+                        Effect.ignoreCause({ log: true }),
+                        Effect.forkIn(scope, { startImmediately: true }),
+                      );
+                    }
+                  }
+                  if (input.event.failure.class !== "usage_limit") return;
                   const instance = yield* instances.getInstance(input.providerInstanceId);
                   if (!instance?.snapshot.refreshUsage) return;
                   yield* instance.snapshot.refreshUsage.pipe(

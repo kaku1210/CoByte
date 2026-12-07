@@ -105,6 +105,9 @@ import { latestUnheldRun, runRanAfter } from "@cobyte/shared/orchestrationV2Thre
 import { resolveProjectSettings } from "@cobyte/shared/projectSettings";
 import { formatThreadLink } from "@cobyte/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@cobyte/shared/threadPullRequests";
+import { exhaustedHttpQuotaWindow } from "@cobyte/shared/usageLimits";
+import { RuntimeQuotaDepletionGuard } from "../usage/RuntimeQuotaDepletionGuard.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -1507,6 +1510,29 @@ const make = Effect.gen(function* () {
   const sharedWorktree = yield* Effect.serviceOption(
     SharedWorktreeCoordinationService.SharedWorktreeCoordinationService,
   );
+  const depletionGuard = yield* RuntimeQuotaDepletionGuard;
+  const usageLimitSourcesOption = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+
+  const getInstanceDepletionReason = Effect.fn("OrchestratorMcpService.getInstanceDepletionReason")(
+    function* (instanceId: ServerProvider["instanceId"], model?: string) {
+      const depleted = depletionGuard.getDepleted(instanceId);
+      if (depleted !== undefined) {
+        return depleted.reason;
+      }
+      if (Option.isSome(usageLimitSourcesOption)) {
+        const sources = yield* usageLimitSourcesOption.value.current.pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const hit = exhaustedHttpQuotaWindow(instanceId, sources, nowMs, model);
+        if (hit !== undefined) {
+          const detail = hit.window.displayValue ? ` (${hit.window.displayValue})` : "";
+          return `Provider "${instanceId}" quota exhausted (${hit.window.label}${detail}).`;
+        }
+      }
+      return null;
+    },
+  );
 
   const mapSharedWorktreeFailure = (
     error: SharedWorktreeCoordinationError,
@@ -1872,55 +1898,20 @@ const make = Effect.gen(function* () {
 
   const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")(
     function* (input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined }) {
+      const workspaceProviders = withWorkspaceModels(input.providers, input.cwd);
       const initial = yield* Effect.result(
         resolveTarget({
           ...input,
-          providers: withWorkspaceModels(input.providers, input.cwd),
+          providers: workspaceProviders,
         }),
       );
-      if (initial._tag === "Success") return initial.success;
-      const err = initial.failure;
-      if (err.code !== "provider_unavailable" && err.code !== "model_unavailable") {
-        return yield* err;
-      }
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.orElseSucceed(() => undefined),
       );
-      const coordinatorMode = input.parent.thread.coordinatorMode;
-      const coordinatorPinnedInstanceId =
-        input.useCoordinatorTierResolution === true &&
-        input.target?.providerInstanceId === undefined &&
-        input.target?.driverKind === undefined &&
-        input.target?.model === undefined &&
-        coordinatorMode?.enabled === true
-          ? (coordinatorMode.tierModelOverrides?.L1?.instanceId ??
-            coordinatorMode.tierModelOverrides?.L2?.instanceId ??
-            (settings !== undefined
-              ? (resolveCoordinatorModels({
-                  settings,
-                  providers: input.providers,
-                  projectId: input.parent.thread.projectId,
-                  templateId: coordinatorMode.templateId,
-                  tierModelOverrides: coordinatorMode.tierModelOverrides,
-                  rootModelSelection:
-                    coordinatorMode.residentMainModelSelection ??
-                    input.parent.thread.modelSelection,
-                }).tiers.L1.configuredModelSelection?.instanceId ??
-                resolveCoordinatorModels({
-                  settings,
-                  providers: input.providers,
-                  projectId: input.parent.thread.projectId,
-                  templateId: coordinatorMode.templateId,
-                  tierModelOverrides: coordinatorMode.tierModelOverrides,
-                  rootModelSelection:
-                    coordinatorMode.residentMainModelSelection ??
-                    input.parent.thread.modelSelection,
-                }).tiers.L2.configuredModelSelection?.instanceId)
-              : undefined))
-          : undefined;
       const tryNonL0Failover = Effect.fn("OrchestratorMcpService.tryNonL0Failover")(function* (
         primaryError: OrchestratorMcpFailure,
         availableProviders: ReadonlyArray<ServerProvider>,
+        resolvedPrimary?: ModelSelection,
       ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
         const mode = input.parent.thread.coordinatorMode;
         if (
@@ -1946,14 +1937,15 @@ const make = Effect.gen(function* () {
           orchestrationCapableInstanceIds,
         });
         const primarySelection: ModelSelection | null =
-          input.target?.providerInstanceId !== undefined && input.target.model !== undefined
+          resolvedPrimary ??
+          (input.target?.providerInstanceId !== undefined && input.target.model !== undefined
             ? {
                 instanceId: input.target.providerInstanceId,
                 model: input.target.model,
               }
             : (resolvedConfig.tiers.L1.configuredModelSelection ??
               resolvedConfig.tiers.L2.configuredModelSelection ??
-              null);
+              null));
         const l0Selection: ModelSelection =
           resolvedConfig.tiers.L0.modelSelection ??
           mode.residentMainModelSelection ??
@@ -1977,6 +1969,11 @@ const make = Effect.gen(function* () {
         });
         const failoverCandidates = chain.filter((candidate) => candidate.stage !== "primary");
         for (const candidate of failoverCandidates) {
+          const candidateDepleted = yield* getInstanceDepletionReason(
+            candidate.selection.instanceId,
+            candidate.selection.model,
+          );
+          if (candidateDepleted !== null) continue;
           const enabledForProject =
             input.skipProjectEnablementFilter === true ||
             (yield* threadManagement.isProviderInstanceEnabledForProject({
@@ -2024,6 +2021,63 @@ const make = Effect.gen(function* () {
         return yield* primaryError;
       });
 
+      if (initial._tag === "Success") {
+        if (
+          input.useCoordinatorTierResolution === true &&
+          input.skipProjectEnablementFilter !== true &&
+          input.parent.thread.coordinatorMode?.enabled === true
+        ) {
+          const depletedReason = yield* getInstanceDepletionReason(
+            initial.success.modelSelection.instanceId,
+            initial.success.modelSelection.model,
+          );
+          if (depletedReason !== null) {
+            return yield* tryNonL0Failover(
+              failure("provider_unavailable", depletedReason),
+              workspaceProviders,
+              initial.success.modelSelection,
+            );
+          }
+        }
+        return initial.success;
+      }
+      const err = initial.failure;
+      if (err.code !== "provider_unavailable" && err.code !== "model_unavailable") {
+        return yield* err;
+      }
+      const coordinatorMode = input.parent.thread.coordinatorMode;
+      const coordinatorPinnedInstanceId =
+        input.useCoordinatorTierResolution === true &&
+        input.target?.providerInstanceId === undefined &&
+        input.target?.driverKind === undefined &&
+        input.target?.model === undefined &&
+        coordinatorMode?.enabled === true
+          ? (coordinatorMode.tierModelOverrides?.L1?.instanceId ??
+            coordinatorMode.tierModelOverrides?.L2?.instanceId ??
+            (settings !== undefined
+              ? (resolveCoordinatorModels({
+                  settings,
+                  providers: input.providers,
+                  projectId: input.parent.thread.projectId,
+                  templateId: coordinatorMode.templateId,
+                  tierModelOverrides: coordinatorMode.tierModelOverrides,
+                  rootModelSelection:
+                    coordinatorMode.residentMainModelSelection ??
+                    input.parent.thread.modelSelection,
+                }).tiers.L1.configuredModelSelection?.instanceId ??
+                resolveCoordinatorModels({
+                  settings,
+                  providers: input.providers,
+                  projectId: input.parent.thread.projectId,
+                  templateId: coordinatorMode.templateId,
+                  tierModelOverrides: coordinatorMode.tierModelOverrides,
+                  rootModelSelection:
+                    coordinatorMode.residentMainModelSelection ??
+                    input.parent.thread.modelSelection,
+                }).tiers.L2.configuredModelSelection?.instanceId)
+              : undefined))
+          : undefined;
+
       const instanceId =
         input.target?.providerInstanceId ??
         coordinatorPinnedInstanceId ??
@@ -2031,7 +2085,7 @@ const make = Effect.gen(function* () {
           ? input.parent.thread.modelSelection.instanceId
           : undefined);
       if (instanceId === undefined) {
-        return yield* tryNonL0Failover(err, withWorkspaceModels(input.providers, input.cwd));
+        return yield* tryNonL0Failover(err, workspaceProviders);
       }
       const refreshedProviders = yield* input.cwd === undefined
         ? providerRegistry.refreshInstance(instanceId)
@@ -2045,7 +2099,26 @@ const make = Effect.gen(function* () {
           providers: refreshedWithWorkspace,
         }),
       );
-      if (retried._tag === "Success") return retried.success;
+      if (retried._tag === "Success") {
+        if (
+          input.useCoordinatorTierResolution === true &&
+          input.skipProjectEnablementFilter !== true &&
+          input.parent.thread.coordinatorMode?.enabled === true
+        ) {
+          const depletedReason = yield* getInstanceDepletionReason(
+            retried.success.modelSelection.instanceId,
+            retried.success.modelSelection.model,
+          );
+          if (depletedReason !== null) {
+            return yield* tryNonL0Failover(
+              failure("provider_unavailable", depletedReason),
+              refreshedWithWorkspace,
+              retried.success.modelSelection,
+            );
+          }
+        }
+        return retried.success;
+      }
       return yield* tryNonL0Failover(retried.failure, refreshedWithWorkspace);
     },
   );

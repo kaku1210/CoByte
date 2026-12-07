@@ -22,6 +22,7 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  isHttpQuotaAccountExhausted,
   codexCanUseExtraCredits,
   supportsExtraCredits,
   paceOf,
@@ -2275,5 +2276,76 @@ describe("ChatGPT sharing presentation", () => {
         auth: { status: "unauthenticated", subscriptionSharing: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("HTTP quota exhaustion", () => {
+  it("treats HTTP quota windows with tone=error or usedPercent>=100 as exhausted", () => {
+    const fableInstance = ProviderInstanceId.make("claudeAgent_fableai");
+    const fableProvider = provider({
+      instanceId: fableInstance,
+      driver: ProviderDriverKind.make("claudeAgent"),
+    });
+    const balanceErrorAccount = {
+      id: "fable-balance",
+      label: "FableAI Balance",
+      providerInstanceId: fableInstance,
+      windows: [
+        {
+          id: "balance",
+          kind: "other" as const,
+          label: "Balance",
+          displayValue: "$0.01",
+          tone: "error" as const,
+        },
+      ],
+    };
+    const healthyAccount = {
+      id: "fable-ok",
+      label: "FableAI Balance",
+      providerInstanceId: fableInstance,
+      windows: [
+        {
+          id: "balance",
+          kind: "other" as const,
+          label: "Balance",
+          displayValue: "$15.00",
+          tone: "ok" as const,
+        },
+      ],
+    };
+    const percentExhaustedAccount = {
+      id: "fable-pct",
+      label: "FableAI Quota",
+      providerInstanceId: fableInstance,
+      windows: [
+        {
+          id: "daily",
+          kind: "other" as const,
+          label: "Daily",
+          usedPercent: 100,
+        },
+      ],
+    };
+
+    expect(isHttpQuotaAccountExhausted(balanceErrorAccount, now)).toBe(true);
+    expect(isHttpQuotaAccountExhausted(percentExhaustedAccount, now)).toBe(true);
+    expect(isHttpQuotaAccountExhausted(healthyAccount, now)).toBe(false);
+
+    const sources = [
+      {
+        id: UsageLimitSourceId.make("fable-http"),
+        kind: "http" as const,
+        label: "FableAI",
+        checkedAt: "2026-09-03T11:59:00.000Z",
+        accounts: [],
+        quotaAccounts: [balanceErrorAccount],
+      },
+    ];
+    expect(exhaustedUsageWindow(fableProvider, now, "claude-opus-4-6", sources)).toMatchObject({
+      id: "balance",
+      usedPercent: 100,
+    });
+    expect(exhaustedUsageWindow(fableProvider, now, "claude-opus-4-6")).toBeUndefined();
   });
 });

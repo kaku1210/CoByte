@@ -14,6 +14,7 @@ import {
   type ServerProvider,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
+  type HttpQuotaWindow,
   type UsageLimitSourceAccount,
   type UsageLimitSourceSnapshot,
   type UsageLimitSourceSnapshots,
@@ -98,14 +99,112 @@ export function codexCanUseExtraCredits(
   return !individualExhausted;
 }
 
+type HttpQuotaAccountSnapshot = NonNullable<UsageLimitSourceSnapshot["quotaAccounts"]>[number];
+
+function matchesHttpQuotaModel(
+  modelIds: ReadonlyArray<string> | undefined,
+  model: string | null | undefined,
+): boolean {
+  if (!modelIds || modelIds.length === 0 || !model) return true;
+  const normalized = model.replace(/\[1m\]$/i, "");
+  return modelIds.includes(model) || modelIds.includes(normalized);
+}
+
+/** True when an HTTP balance/quota window is exhausted (error tone or >=100% used) at `now`. */
+export function isHttpQuotaWindowExhaustedAt(window: HttpQuotaWindow, now?: number): boolean {
+  const exhausted =
+    window.tone === "error" || (window.usedPercent !== undefined && window.usedPercent >= 100);
+  if (!exhausted) return false;
+  return (
+    now === undefined ||
+    !window.resetsAt ||
+    !Number.isFinite(Date.parse(window.resetsAt)) ||
+    Date.parse(window.resetsAt) > now
+  );
+}
+
+/** Returns the first exhausted HTTP quota window matching an account (and optional model) at `now`. */
+export function exhaustedHttpQuotaWindowForAccount(
+  account: HttpQuotaAccountSnapshot,
+  now?: number,
+  model?: string | null,
+): HttpQuotaWindow | undefined {
+  if (model === undefined) {
+    // Without a model filter, only unscoped account/window rows can declare the whole instance exhausted.
+    if (account.modelIds && account.modelIds.length > 0) return undefined;
+    return account.windows.find(
+      (window) =>
+        (!window.modelIds || window.modelIds.length === 0) &&
+        isHttpQuotaWindowExhaustedAt(window, now),
+    );
+  }
+  if (!matchesHttpQuotaModel(account.modelIds, model)) return undefined;
+  return account.windows.find(
+    (window) =>
+      matchesHttpQuotaModel(window.modelIds, model) && isHttpQuotaWindowExhaustedAt(window, now),
+  );
+}
+
+/** True when an HTTP quota account has an exhausted balance/quota window (`tone === "error"` or `usedPercent >= 100`). */
+export function isHttpQuotaAccountExhausted(
+  account: HttpQuotaAccountSnapshot,
+  now?: number,
+  model?: string | null,
+): boolean {
+  return exhaustedHttpQuotaWindowForAccount(account, now, model) !== undefined;
+}
+
+/** Finds an exhausted HTTP balance/quota window for a provider instance across HTTP usage limit sources. */
+export function exhaustedHttpQuotaWindow(
+  providerInstanceId: ProviderInstanceId,
+  sources: UsageLimitSourceSnapshots | undefined,
+  now?: number,
+  model?: string | null,
+):
+  | {
+      readonly source: UsageLimitSourceSnapshot;
+      readonly account: HttpQuotaAccountSnapshot;
+      readonly window: HttpQuotaWindow;
+    }
+  | undefined {
+  if (!sources || sources.length === 0) return undefined;
+  for (const source of sources) {
+    if (source.kind !== "http" || !source.quotaAccounts?.length) continue;
+    for (const account of source.quotaAccounts) {
+      if (account.providerInstanceId !== providerInstanceId) continue;
+      const window = exhaustedHttpQuotaWindowForAccount(account, now, model);
+      if (window !== undefined) {
+        return { source, account, window };
+      }
+    }
+  }
+  return undefined;
+}
+
+function toExhaustedProviderWindow(window: HttpQuotaWindow): ServerProviderUsageWindow {
+  return {
+    id: window.id,
+    kind: window.kind,
+    label: window.label,
+    usedPercent: window.usedPercent ?? 100,
+    ...(window.modelIds !== undefined ? { modelIds: window.modelIds } : {}),
+    ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+  };
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string,
-) {
+  sources?: UsageLimitSourceSnapshots,
+): ServerProviderUsageWindow | undefined {
+  const httpExhausted =
+    provider !== undefined
+      ? exhaustedHttpQuotaWindow(provider.instanceId, sources, now, model)
+      : undefined;
   // Devin's account quota does not describe free-model limits or linked billing plans.
   if (provider?.driver === "acpRegistry" && provider.usageLimits?.provider?.id === "devin")
-    return undefined;
+    return httpExhausted ? toExhaustedProviderWindow(httpExhausted.window) : undefined;
   const windows = provider?.usageLimits?.windows ?? [];
   const codexCreditsActive = codexCanUseExtraCredits(provider, now);
   const exhausted = windows.filter(
@@ -117,39 +216,51 @@ export function exhaustedUsageWindow(
         window.providerIds === undefined ||
         window.providerIds.includes(model.split("/")[0] ?? "")),
   );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "antigravity": {
-      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|claude|gpt|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          pool === family ||
-          (pool === "3p" && (family === "claude" || family === "gpt"))
+  let nativeExhausted: ServerProviderUsageWindow | undefined;
+  if (model === undefined) {
+    nativeExhausted = exhausted[0];
+  } else {
+    switch (provider?.driver) {
+      case "cursor": {
+        const api = exhausted.find((window) => window.id === "apiPercentUsed");
+        const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+        nativeExhausted = /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
+        break;
+      }
+      case "antigravity": {
+        const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+        nativeExhausted = exhausted.find((window) => {
+          const pool = window.id.match(/^(gemini|claude|gpt|3p)-/)?.[1];
+          return (
+            pool === undefined ||
+            family === undefined ||
+            pool === family ||
+            (pool === "3p" && (family === "claude" || family === "gpt"))
+          );
+        });
+        break;
+      }
+      case "codex": {
+        // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
+        const hasPlanWindows = windows.some(
+          (window) => window.id === "primary" || window.id === "secondary",
         );
-      });
+        nativeExhausted = exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
+        break;
+      }
+      case "opencode":
+        nativeExhausted = exhausted.find(
+          (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
+        );
+        break;
+      default:
+        nativeExhausted = exhausted[0];
+        break;
     }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
   }
+  return (
+    nativeExhausted ?? (httpExhausted ? toExhaustedProviderWindow(httpExhausted.window) : undefined)
+  );
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -160,12 +271,18 @@ export function resolveNewThreadModelSelection(input: {
   readonly now: number;
   readonly settings?: ServerSettings;
   readonly projectId?: ProjectId | null;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots;
 }) {
   const selection = input.explicitSelection ?? input.defaultSelection;
   const unchanged = { selection, fallback: null };
   if (input.explicitSelection || !selection || !input.fallbackSelection) return unchanged;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
-  const window = exhaustedUsageWindow(provider, input.now, selection.model);
+  const window = exhaustedUsageWindow(
+    provider,
+    input.now,
+    selection.model,
+    input.usageLimitSources,
+  );
   const fallback = input.providers.find(
     (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
   );
@@ -176,7 +293,12 @@ export function resolveNewThreadModelSelection(input: {
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
-    exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
+    exhaustedUsageWindow(
+      fallback,
+      input.now,
+      input.fallbackSelection.model,
+      input.usageLimitSources,
+    ) ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(
         input.settings,

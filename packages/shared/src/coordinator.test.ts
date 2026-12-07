@@ -1553,8 +1553,20 @@ describe("session draft overrides, L0 resolution, and 3-stage non-L0 failover", 
     expect(isQuotaOrServiceUnavailableError(503)).toBe(true);
     expect(isQuotaOrServiceUnavailableError({ status: 502, message: "Bad Gateway" })).toBe(true);
     expect(isQuotaOrServiceUnavailableError({ code: "provider_unavailable" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError({ code: "api_error_402" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError({ code: "api_error_429" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError({ code: "billing_error" })).toBe(true);
+    expect(isQuotaOrServiceUnavailableError("api_error_402")).toBe(true);
+    expect(isQuotaOrServiceUnavailableError("billing_error")).toBe(true);
     expect(isQuotaOrServiceUnavailableError({ blockedCode: "binding_disabled" })).toBe(true);
     expect(isQuotaOrServiceUnavailableError("HTTP 429 Too Many Requests")).toBe(true);
+    expect(
+      isQuotaOrServiceUnavailableError(
+        "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance",
+      ),
+    ).toBe(true);
+    expect(isQuotaOrServiceUnavailableError("API Error: 402")).toBe(true);
+    expect(isQuotaOrServiceUnavailableError("API Error: 503 Upstream unavailable")).toBe(true);
     expect(
       isQuotaOrServiceUnavailableError("Error: insufficient_quota / credit balance is too low"),
     ).toBe(true);

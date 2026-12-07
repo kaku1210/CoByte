@@ -107,4 +107,45 @@ describe("usageLimitRecoveryBannerItem", () => {
     });
     expect(item.actions).not.toBeNull();
   });
+
+  it("preserves HTTP 402 insufficient balance detail without awkward reset-time copy and keeps L0 fallback action", () => {
+    const onSwitchToFallback = vi.fn();
+    const balanceMessage =
+      "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance";
+    const item = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-402"),
+      errorCode: "api_error_402",
+      errorMessage: balanceMessage,
+      resetAt: null,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      onChange: async () => {},
+      coordinatorFallbackAction: {
+        modelLabel: "Gemini 4 Neon",
+        onSwitchToFallback,
+      },
+    });
+    expect(item.title).toBe("Usage limit reached");
+    expect(item.description).toBe(balanceMessage);
+    expect(item.actions).not.toBeNull();
+
+    const withoutMessage = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-billing"),
+      errorCode: "billing_error",
+      errorMessage: null,
+      resetAt: null,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      onChange: async () => {},
+    });
+    expect(withoutMessage.description).toBe("No extra credits available");
+  });
 });

@@ -51,6 +51,10 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
+import {
+  makeRuntimeQuotaDepletionStore,
+  RuntimeQuotaDepletionGuard,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
 import * as ProviderAdapter from "@cobyte/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@cobyte/provider-core/server/driver";
 import type { ServerProvider } from "@cobyte/contracts";
@@ -350,6 +354,92 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
       }),
     );
   }),
+);
+
+it.effect(
+  "marks runtime quota depletion and refreshes usage limit sources on 402 billing failure, then clears depletion when a later turn completes",
+  () =>
+    Effect.gen(function* () {
+      const depletionStore = makeRuntimeQuotaDepletionStore();
+      const sourcesRefreshed = yield* Deferred.make<void>();
+      const instanceId = ProviderInstanceId.make("claudeAgent_fableai");
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: () => Effect.undefined,
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        const threadId = threadEvent.threadId;
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: instanceId,
+          threadId,
+        });
+        const providerThreadId = ProviderThreadId.make("provider-thread:fable-402");
+        const balanceMessage =
+          "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance";
+
+        const stored = yield* ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: instanceId,
+          threadId,
+          event: {
+            type: "turn.terminal",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerThreadId,
+            providerTurnId: ProviderTurnId.make("provider-turn:402-fail"),
+            runOrdinal: 1,
+            failureItemOrdinal: 1,
+            status: "failed",
+            failure: makeProviderFailure({
+              class: "usage_limit",
+              code: "api_error_402",
+              message: balanceMessage,
+              retryable: false,
+            }),
+            threadDisposition: "reusable",
+          },
+        });
+        assert.equal(stored.length, 1);
+        assert.equal(depletionStore.getDepleted(instanceId)?.code, "api_error_402");
+        assert.equal(depletionStore.getDepleted(instanceId)?.reason, balanceMessage);
+        yield* Deferred.await(sourcesRefreshed);
+
+        // A subsequent completed turn on the same instance clears runtime depletion even when no events are emitted.
+        const completedStored = yield* ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: instanceId,
+          threadId,
+          event: {
+            type: "turn.terminal",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerThreadId,
+            providerTurnId: ProviderTurnId.make("provider-turn:402-recovered"),
+            runOrdinal: 2,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          },
+        });
+        assert.equal(completedStored.length, 0);
+        assert.isUndefined(depletionStore.getDepleted(instanceId));
+      }).pipe(
+        Effect.provide(
+          makeLayerTest(layerTestEventSink, instances).pipe(
+            Layer.provide(Layer.succeed(RuntimeQuotaDepletionGuard, depletionStore)),
+            Layer.provide(
+              Layer.succeed(UsageLimitResetFallback, {
+                resetAt: () => Effect.succeed(null),
+                refreshSources: Deferred.succeed(sourcesRefreshed, undefined).pipe(Effect.asVoid),
+              }),
+            ),
+          ),
+        ),
+      );
+    }),
 );
 
 it.effect(

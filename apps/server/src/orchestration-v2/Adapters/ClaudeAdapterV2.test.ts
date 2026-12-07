@@ -3703,6 +3703,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly uuid: string;
     readonly error:
       | "authentication_failed"
+      | "billing_error"
       | "invalid_request"
       | "rate_limit"
       | "server_error"
@@ -9949,6 +9950,139 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "classifies HTTP 402 insufficient balance as non-retryable usage_limit preserving the recharge URL",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const balanceError =
+          "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance";
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-402-balance"),
+            text: "Continue.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000701",
+            result: balanceError,
+            terminalReason: "api_error",
+            apiErrorStatus: 402,
+            isError: true,
+          }),
+        );
+
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(terminal.status, "failed");
+        if (terminal.status !== "failed") return;
+        assert.equal(terminal.failure.class, "usage_limit");
+        assert.equal(terminal.failure.code, "api_error_402");
+        assert.equal(terminal.failure.retryable, false);
+        assert.isUndefined(terminal.failure.resetAt);
+        assert.equal(terminal.failure.message, balanceError);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "classifies SDK assistant billing_error and fails subtype success with is_error true even without terminal_reason",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const creditMessage =
+          "Your credit balance is too low to access the Anthropic API. Visit https://fableaiapi.com/dashboard/balance";
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-billing-error"),
+            text: "First turn.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offerAll(harness.sdkMessages, [
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000702",
+            error: "billing_error",
+            text: creditMessage,
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000703",
+            result: creditMessage,
+            terminalReason: null,
+            isError: true,
+          }),
+        ]);
+
+        const billingTerminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(billingTerminal.status, "failed");
+        if (billingTerminal.status !== "failed") return;
+        assert.equal(billingTerminal.failure.class, "usage_limit");
+        assert.equal(billingTerminal.failure.code, "billing_error");
+        assert.equal(billingTerminal.failure.retryable, false);
+        assert.isUndefined(billingTerminal.failure.resetAt);
+        assert.equal(billingTerminal.failure.message, creditMessage);
+
+        // Generic subtype="success" with is_error=true and no terminal_reason must also fail, never complete.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-is-error-no-terminal-reason"),
+            text: "Second turn.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000704",
+            result: "Unexpected upstream failure without terminal reason",
+            terminalReason: null,
+            isError: true,
+          }),
+        );
+
+        const genericTerminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(genericTerminal.status, "failed");
+        if (genericTerminal.status !== "failed") return;
+        assert.equal(genericTerminal.failure.class, "provider_error");
+        assert.equal(genericTerminal.failure.code, "sdk_result_error");
+        assert.equal(
+          genericTerminal.failure.message,
+          "Unexpected upstream failure without terminal reason",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect("names an expired Claude login instead of the terminal API error", () =>

@@ -32,6 +32,13 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@cobyte/shared/orchestrationV2ThreadError";
+import { exhaustedHttpQuotaWindow } from "@cobyte/shared/usageLimits";
+import {
+  extractRuntimeBillingDepletionDetails,
+  isRuntimeBillingDepletionFailure,
+  RuntimeQuotaDepletionGuard,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import { threadIssueKeysEqual } from "@cobyte/contracts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -1844,6 +1851,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     SubtaskSummaryCacheService.SubtaskSummaryCacheService,
   );
   const providerRegistryOption = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const depletionGuard = yield* RuntimeQuotaDepletionGuard;
+  const usageLimitSourcesOption = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
   const messageIntake = yield* KeyedLock.make<ThreadId>();
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
@@ -19597,6 +19606,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (latest?.id !== failedRun.id) return false;
       const failure = latestRootProviderFailure(failedRun, child.turnItems);
       if (!isQuotaOrServiceUnavailableError(failure)) return false;
+      if (failure !== null && isRuntimeBillingDepletionFailure(failure)) {
+        const details = extractRuntimeBillingDepletionDetails(failure);
+        depletionGuard.markDepleted({
+          providerInstanceId: failedRun.providerInstanceId,
+          reason: details.reason,
+          code: details.code,
+          depletedAtMs: DateTime.toEpochMillis(yield* DateTime.now),
+        });
+      }
 
       const failedCount = child.runs.filter((candidate) => candidate.status === "failed").length;
       if (failedCount > 2) return false;
@@ -19680,10 +19698,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             )
           : undefined;
 
+      const usageLimitSources = Option.isSome(usageLimitSourcesOption)
+        ? yield* usageLimitSourcesOption.value.current.pipe(Effect.orElseSucceed(() => []))
+        : [];
+      const failoverNowMs = DateTime.toEpochMillis(yield* DateTime.now);
       let nextSelection: ModelSelection | null = null;
       for (const candidate of chain) {
         const key = `${candidate.selection.instanceId}\0${candidate.selection.model.toLowerCase()}`;
         if (triedKeys.has(key)) continue;
+        if (depletionGuard.getDepleted(candidate.selection.instanceId) !== undefined) {
+          continue;
+        }
+        if (
+          exhaustedHttpQuotaWindow(
+            candidate.selection.instanceId,
+            usageLimitSources,
+            failoverNowMs,
+            candidate.selection.model,
+          ) !== undefined
+        ) {
+          continue;
+        }
         if (
           orchestrationCapableInstanceIds.size > 0 &&
           !orchestrationCapableInstanceIds.has(candidate.selection.instanceId)
@@ -19811,6 +19846,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stored.event.type !== "run.updated") return;
       const threadId = stored.event.threadId;
       const run = stored.event.payload;
+      if (run.status === "completed") {
+        depletionGuard.clearDepleted(run.providerInstanceId);
+      }
       let childFailedOver = false;
       if (run.status === "waiting" || delegatedTaskTerminalStatus(run.status) !== null) {
         yield* threadDispatch

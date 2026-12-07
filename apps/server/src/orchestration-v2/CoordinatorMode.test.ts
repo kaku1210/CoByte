@@ -22,7 +22,9 @@ import {
 } from "@cobyte/contracts";
 import * as ProviderAdapter from "@cobyte/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
@@ -43,6 +45,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as SharedWorktreeCoordinationService from "./SharedWorktreeCoordinationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import {
+  makeRuntimeQuotaDepletionStore,
+  RuntimeQuotaDepletionGuard,
+  type RuntimeQuotaDepletionStore,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
 
 function makeCoordinatorTestLayer(
   name: string,
@@ -2360,6 +2367,238 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
         assert.strictEqual(failoverRun.fallbackUsed, true);
         assert.include(failoverRun.fallbackReason ?? "", "codex/model-alpha");
       }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "fails over a delegated child on HTTP 402 insufficient balance, skips other models on the depleted instance, and clears depletion on success",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const codexInstanceId = ProviderInstanceId.make("codex");
+      const fableInstanceId = ProviderInstanceId.make("claudeAgent_fableai");
+      const clearedDepletion = Deferred.makeUnsafe<void>();
+      const baseDepletionStore = makeRuntimeQuotaDepletionStore();
+      const depletionStore: RuntimeQuotaDepletionStore = {
+        ...baseDepletionStore,
+        clearDepleted: (providerInstanceId) => {
+          baseDepletionStore.clearDepleted(providerInstanceId);
+          if (providerInstanceId === fableInstanceId) {
+            Deferred.doneUnsafe(clearedDepletion, Exit.void);
+          }
+        },
+      };
+      const providers: ReadonlyArray<ServerProvider> = [
+        ...sampleProviders(codexInstanceId),
+        {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          instanceId: fableInstanceId,
+          displayName: "FableAI Claude",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-08T00:00:00.000Z",
+          models: [
+            {
+              slug: "claude-sonnet-4-6",
+              name: "Claude Sonnet 4.6",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "claude-haiku-4-5",
+              name: "Claude Haiku 4.5",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+      const { modelSelection, layer } = makeCoordinatorTestLayer("coordinator-402-child-failover", {
+        capturedTurns,
+        providers,
+        extraAdapterInstanceIds: [fableInstanceId],
+        serverSettings: {
+          // Fallback points to another model on the same FableAI instance; 402 must skip it and jump to L0 (codex).
+          fallbackModelSelection: { instanceId: fableInstanceId, model: "claude-haiku-4-5" },
+        },
+      });
+      const existingWorktreePath = NodeOS.tmpdir();
+      const isolatedLayer = layer.pipe(
+        Layer.provide(Layer.succeed(RuntimeQuotaDepletionGuard, depletionStore)),
+      );
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const projectId = ProjectId.make("proj:coord-402-child-failover");
+        const l0Id = ThreadId.make("thread:coord-402-child-l0");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-402-l0"),
+          threadId: l0Id,
+          projectId,
+          title: "L0 402 Failover Root",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+            tierModelOverrides: {
+              L1: { instanceId: fableInstanceId, model: "claude-sonnet-4-6" },
+            },
+          },
+          branch: "main",
+          worktreePath: existingWorktreePath,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:start-402-l0"),
+          threadId: l0Id,
+          messageId: MessageId.make("msg:402-l0"),
+          text: "Delegate a task to FableAI",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* drainWorker;
+
+        const l0Projection = yield* projectionStore.getThreadProjection(l0Id);
+        const l0Run = l0Projection.runs[0]!;
+        const delegatedResult = yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("cmd:delegate-402-child"),
+          parentThreadId: l0Id,
+          parentRunId: l0Run.id,
+          parentNodeId: l0Run.rootNodeId!,
+          task: "Analyze billing error",
+          title: "L1 FableAI Child",
+          modelSelection: { instanceId: fableInstanceId, model: "claude-sonnet-4-6" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* drainWorker;
+
+        const subagentEvent = delegatedResult.storedEvents.find(
+          (stored) =>
+            stored.event.type === "subagent.updated" && stored.event.payload.origin === "app_owned",
+        );
+        const childThreadId =
+          subagentEvent?.event.type === "subagent.updated"
+            ? subagentEvent.event.payload.childThreadId
+            : null;
+        assert.isNotNull(childThreadId);
+
+        const childBefore = yield* projectionStore.getThreadProjection(childThreadId!);
+        const childRun = childBefore.runs[0]!;
+        const now = yield* DateTime.now;
+        const balanceError =
+          "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance";
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev:child-402-error-item"),
+              type: "turn-item.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: fableInstanceId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:child-402-error"),
+                threadId: childThreadId!,
+                runId: childRun.id,
+                nodeId: childRun.rootNodeId,
+                providerThreadId: childBefore.providerThreads[0]?.id ?? null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                status: "failed",
+                title: "Insufficient balance",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: balanceError,
+                  code: "api_error_402",
+                  retryable: false,
+                },
+              },
+            },
+            {
+              id: EventId.make("ev:child-402-run-failed"),
+              type: "run.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: fableInstanceId,
+              occurredAt: now,
+              payload: {
+                ...childRun,
+                status: "failed",
+                completedAt: now,
+              },
+            },
+          ],
+        });
+
+        yield* sink
+          .stream({ afterSequence: 0, threadId: childThreadId!, eventType: "run.created" })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "run.created" && stored.event.payload.id !== childRun.id,
+            ),
+            Stream.runHead,
+          );
+        yield* drainWorker;
+
+        const childAfter = yield* projectionStore.getThreadProjection(childThreadId!);
+        assert.strictEqual(childAfter.runs.length, 2);
+        const failoverRun = childAfter.runs[1]!;
+        assert.deepStrictEqual(failoverRun.modelSelection, {
+          instanceId: codexInstanceId,
+          model: "model-alpha",
+        });
+        assert.strictEqual(failoverRun.fallbackUsed, true);
+        assert.include(failoverRun.fallbackReason ?? "", "Insufficient balance");
+        assert.isDefined(depletionStore.getDepleted(fableInstanceId));
+
+        // A subsequent completed run on claudeAgent_fableai clears its runtime depletion entry immediately.
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev:fable-recovered-completed"),
+              type: "run.updated",
+              threadId: childThreadId!,
+              runId: childRun.id,
+              providerInstanceId: fableInstanceId,
+              occurredAt: now,
+              payload: {
+                ...childRun,
+                status: "completed",
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        yield* Deferred.await(clearedDepletion);
+        assert.isUndefined(depletionStore.getDepleted(fableInstanceId));
+      }).pipe(Effect.provide(isolatedLayer));
     },
   );
 });

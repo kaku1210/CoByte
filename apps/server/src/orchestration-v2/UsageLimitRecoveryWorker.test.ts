@@ -115,4 +115,24 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS + 1);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
   });
+
+  it("never arms or auto-resumes a usage_limit failure without usageLimitResetAt (e.g. HTTP 402 balance exhaustion)", () => {
+    const failedAt = DateTime.makeUnsafe(nowMs - HOUR_MS);
+    const billingDepletedThread: ProjectionStore.ProjectionLimitRecoveryCandidate = {
+      id: ThreadId.make("thread:billing-402"),
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: null,
+      latestRunId: RunId.make("run:billing-402"),
+      latestRunCompletedAt: failedAt,
+      updatedAt: failedAt,
+      archivedAt: null,
+      settledOverride: null,
+      pendingRuntimeRequest: null,
+      limitRecovery: null,
+      snoozedUntil: null,
+    };
+    assert.isNull(limitRecoveryCommand(billingDepletedThread, true, nowMs));
+    assert.isNull(limitRecoveryCommand(billingDepletedThread, true, nowMs, true));
+  });
 });

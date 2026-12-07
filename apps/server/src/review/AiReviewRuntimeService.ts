@@ -32,6 +32,7 @@ import {
   type ServerProvider,
   type ServerSettings,
   type ThreadCoordinatorMode,
+  type UsageLimitSourceSnapshots,
 } from "@cobyte/contracts";
 import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import {
@@ -63,9 +64,11 @@ import {
   type CoordinatorResolutionSettingsSlice,
   type ResolvedCoordinatorReviewTarget,
 } from "@cobyte/shared/coordinator";
+import { exhaustedHttpQuotaWindow } from "@cobyte/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 import { verifyStageHandoffFiles } from "../orchestration-v2/coordinatorRouting.ts";
@@ -73,6 +76,11 @@ import {
   TextGeneratorRequestError,
   type TextGeneratorObservedResult,
 } from "../textGeneration/textGeneratorDrivers.ts";
+import {
+  isRuntimeBillingDepletionFailure,
+  RuntimeQuotaDepletionGuard,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 
 const MAX_REVIEW_RECEIPTS = 48;
 const MAX_REVIEW_ATTEMPTS = 96;
@@ -628,6 +636,7 @@ export interface DispatchAiReviewInput {
   readonly latestRun?: Pick<OrchestrationV2Run, "id" | "coordinatorTaskId"> | undefined;
   readonly settings: ServerSettings;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
   readonly orchestrationCapableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
   readonly workspaceCwd?: string | null | undefined;
   readonly stage: CoordinatorReviewStage;
@@ -1050,6 +1059,41 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       requireWriteAccess: method === "deep" && input.userAuthorizedRepair === true,
     });
 
+  const depletionGuard = yield* RuntimeQuotaDepletionGuard;
+  const usageLimitSourcesOption = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+  const effectiveUsageLimitSources: UsageLimitSourceSnapshots =
+    input.usageLimitSources ??
+    (Option.isSome(usageLimitSourcesOption)
+      ? yield* usageLimitSourcesOption.value.current.pipe(Effect.orElseSucceed(() => []))
+      : []);
+  const nowMs = DateTime.toEpochMillis(input.now);
+  const getDepletionReason = (binding: ModelSelection): string | null => {
+    const depleted = depletionGuard.getDepleted(binding.instanceId);
+    if (depleted !== undefined) {
+      return depleted.reason;
+    }
+    const httpExhausted = exhaustedHttpQuotaWindow(
+      binding.instanceId,
+      effectiveUsageLimitSources,
+      nowMs,
+      binding.model,
+    );
+    if (httpExhausted !== undefined) {
+      const detail = httpExhausted.window.displayValue
+        ? ` (${httpExhausted.window.displayValue})`
+        : "";
+      return `Provider "${binding.instanceId}" quota exhausted (${httpExhausted.window.label}${detail}).`;
+    }
+    return null;
+  };
+  const triggerUsageLimitRefresh = () =>
+    Option.isSome(usageLimitSourcesOption)
+      ? usageLimitSourcesOption.value.refresh.pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.forkDetach,
+        )
+      : Effect.void;
+
   const primaryResolution = resolveReviewCandidate(input.explicitBinding);
   const primaryRequestedBinding: ModelSelection | null = primaryResolution.ok
     ? primaryResolution.resolvedBinding
@@ -1065,13 +1109,40 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
 
   let targetResolution: ResolvedCoordinatorReviewTarget = primaryResolution;
   let preDispatchFailoverNotice: string | null = null;
-  if (
+  const primaryDepletedReason = primaryResolution.ok
+    ? getDepletionReason(primaryResolution.resolvedBinding)
+    : null;
+  if (primaryDepletedReason !== null) {
+    let failoverTarget: ResolvedCoordinatorReviewTarget | null = null;
+    for (const candidate of failoverChain) {
+      if (candidate.stage === "primary") continue;
+      if (getDepletionReason(candidate.selection) !== null) continue;
+      const candidateRes = resolveReviewCandidate(candidate.selection);
+      if (candidateRes.ok) {
+        failoverTarget = candidateRes;
+        preDispatchFailoverNotice = formatNonL0FailoverNotice({
+          primary: primaryRequestedBinding,
+          selected: candidateRes.resolvedBinding,
+          reason: primaryDepletedReason,
+        });
+        break;
+      }
+    }
+    targetResolution = failoverTarget ?? {
+      ok: false,
+      method,
+      blockedCode: "binding_unavailable",
+      requestedBinding: primaryRequestedBinding,
+      reason: primaryDepletedReason,
+    };
+  } else if (
     !primaryResolution.ok &&
     primaryResolution.blockedCode !== "missing_binding" &&
     isQuotaOrServiceUnavailableError(primaryResolution)
   ) {
     for (const candidate of failoverChain) {
       if (candidate.stage === "primary") continue;
+      if (getDepletionReason(candidate.selection) !== null) continue;
       const candidateRes = resolveReviewCandidate(candidate.selection);
       if (candidateRes.ok) {
         targetResolution = candidateRes;
@@ -1344,6 +1415,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         const key = `${candidate.selection.instanceId}\0${candidate.selection.model.toLowerCase()}`;
         if (triedReviewKeys.has(key)) continue;
         triedReviewKeys.add(key);
+        if (getDepletionReason(candidate.selection) !== null) continue;
         const nextRes = resolveReviewCandidate(candidate.selection);
         if (nextRes.ok) {
           return nextRes;
@@ -1493,10 +1565,20 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           }),
         );
         if (callResult._tag === "Success") {
+          depletionGuard.clearDepleted(activeResolution.resolvedBinding.instanceId);
           singlePassOutcome = { ok: true, observed: callResult.success };
           break;
         }
         const err = callResult.failure;
+        if (isRuntimeBillingDepletionFailure(err)) {
+          depletionGuard.markDepleted({
+            providerInstanceId: activeResolution.resolvedBinding.instanceId,
+            reason: err.detail,
+            code: /\b402\b/.test(err.detail) ? "api_error_402" : "billing_error",
+            depletedAtMs: DateTime.toEpochMillis(yield* DateTime.now),
+          });
+          yield* triggerUsageLimitRefresh();
+        }
         if (isQuotaOrServiceUnavailableError(err)) {
           const nextRes = pickNextReviewFailoverCandidate();
           if (nextRes !== null) {
@@ -1906,6 +1988,15 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       if (deepResult._tag === "Success") {
         deepOutcome = { ok: true, dispatched: deepResult.success };
         break;
+      }
+      if (isRuntimeBillingDepletionFailure(deepResult.failure)) {
+        depletionGuard.markDepleted({
+          providerInstanceId: activeResolution.resolvedBinding.instanceId,
+          reason: deepResult.failure.message,
+          code: "api_error_402",
+          depletedAtMs: DateTime.toEpochMillis(yield* DateTime.now),
+        });
+        yield* triggerUsageLimitRefresh();
       }
       if (isQuotaOrServiceUnavailableError(deepResult.failure)) {
         const nextRes = pickNextReviewFailoverCandidate();

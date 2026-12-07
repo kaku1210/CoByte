@@ -82,6 +82,10 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import {
+  makeRuntimeQuotaDepletionStore,
+  RuntimeQuotaDepletionGuard,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@cobyte/provider-core/server/ProviderAdapter";
 
@@ -6810,6 +6814,238 @@ describe("OrchestratorMcpService coordinator capabilities (P3-B2)", () => {
           expectedInstanceId: null,
           expectedModel: null,
         });
+      }),
+  );
+
+  it.effect(
+    "immediately fails over delegate_task when primary instance is runtime-depleted from HTTP 402 and resumes primary after depletion clears",
+    () =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("project:coord-402-guard");
+        const parentThreadId = ThreadId.make("thread:coord-402-parent");
+        const childThreadId = ThreadId.make("thread:coord-402-child");
+        const parentRunId = RunId.make("run:coord-402-parent");
+        const parentNodeId = NodeId.make("node:coord-402-parent");
+        const taskId = NodeId.make("node:coord-402-task");
+        const l0InstanceId = ProviderInstanceId.make("codex-l0");
+        const fableInstanceId = ProviderInstanceId.make("claudeAgent_fableai");
+        const fallbackInstanceId = ProviderInstanceId.make("antigravity_backup");
+        const l0Driver = ProviderDriverKind.make("codex");
+        const claudeDriver = ProviderDriverKind.make("claudeAgent");
+        const fallbackDriver = ProviderDriverKind.make("antigravity");
+        const depletionStore = makeRuntimeQuotaDepletionStore();
+        const balanceError =
+          "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance";
+        depletionStore.markDepleted({
+          providerInstanceId: fableInstanceId,
+          reason: balanceError,
+          code: "api_error_402",
+        });
+
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:coord-402-guard"),
+          requestNamespace: "coord-402-guard",
+          capabilities: new Set(["orchestration"]),
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:coord-402-guard",
+            providerInstanceId: l0InstanceId,
+          },
+          client: undefined,
+          issuedAt: 1,
+        };
+        const makeReadyProvider = (
+          instanceId: ProviderInstanceId,
+          driver: ProviderDriverKind,
+          model: string,
+        ): ServerProvider => ({
+          driver,
+          instanceId,
+          displayName: instanceId,
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-08T00:00:00.000Z",
+          models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        });
+
+        const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        let delegatedTask: Record<string, unknown> | null = null;
+        const parentModelSelection = { instanceId: l0InstanceId, model: "gpt-5.4" };
+        const baseParent = idleThreadProjection(liveThreadShell(parentThreadId));
+        const parentRecord = {
+          ...baseParent,
+          thread: {
+            ...baseParent.thread,
+            projectId,
+            providerInstanceId: l0InstanceId,
+            modelSelection: parentModelSelection,
+            runtimeMode: "full-access",
+            coordinatorMode: {
+              enabled: true,
+              templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+              strategy: "auto",
+              tierModelOverrides: {
+                L1: { instanceId: fableInstanceId, model: "claude-sonnet-4-6" },
+              },
+              fallbackModelSelection: {
+                instanceId: fallbackInstanceId,
+                model: "gemini-4-neon",
+              },
+            },
+          },
+          runs: [
+            {
+              id: parentRunId,
+              ordinal: 1,
+              status: "running",
+              rootNodeId: parentNodeId,
+              userMessageId: MessageId.make("msg:coord-402-parent"),
+              providerInstanceId: l0InstanceId,
+              modelSelection: parentModelSelection,
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childRecord = idleThreadProjection(liveThreadShell(childThreadId));
+        const providers: ReadonlyArray<ServerProvider> = [
+          makeReadyProvider(l0InstanceId, l0Driver, "gpt-5.4"),
+          makeReadyProvider(fableInstanceId, claudeDriver, "claude-sonnet-4-6"),
+          makeReadyProvider(fallbackInstanceId, fallbackDriver, "gemini-4-neon"),
+        ];
+        const adapterIds = [l0InstanceId, fableInstanceId, fallbackInstanceId];
+
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(RuntimeQuotaDepletionGuard, depletionStore),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                (threadId === parentThreadId
+                  ? {
+                      ...parentRecord,
+                      subagents: delegatedTask ? [delegatedTask] : [],
+                    }
+                  : childRecord) as never,
+              ),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    const req = command as {
+                      modelSelection: { instanceId: ProviderInstanceId; model: string };
+                      fallbackUsed?: boolean;
+                      fallbackReason?: string;
+                    };
+                    delegatedTask = {
+                      id: taskId,
+                      threadId: parentThreadId,
+                      runId: parentRunId,
+                      parentNodeId,
+                      origin: "app_owned" as const,
+                      createdBy: "agent" as const,
+                      driver:
+                        req.modelSelection.instanceId === fableInstanceId
+                          ? claudeDriver
+                          : fallbackDriver,
+                      providerInstanceId: req.modelSelection.instanceId,
+                      providerThreadId: null,
+                      childThreadId,
+                      nativeTaskRef: null,
+                      prompt: "Run task",
+                      title: null,
+                      model: req.modelSelection.model,
+                      status: "running" as const,
+                      result: null,
+                      startedAt: null,
+                      completedAt: null,
+                      ...(req.fallbackUsed === undefined ? {} : { fallbackUsed: req.fallbackUsed }),
+                      ...(req.fallbackReason === undefined
+                        ? {}
+                        : { fallbackReason: req.fallbackReason }),
+                    };
+                  }),
+                ),
+                Effect.map(
+                  () =>
+                    ({
+                      sequence: 1,
+                      storedEvents: [
+                        {
+                          sequence: 1,
+                          commandId: null,
+                          event: { type: "subagent.updated", payload: delegatedTask },
+                        },
+                      ],
+                    }) as never,
+                ),
+              ),
+          }),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [l0InstanceId]: { driver: l0Driver, enabled: true },
+              [fableInstanceId]: { driver: claudeDriver, enabled: true },
+              [fallbackInstanceId]: { driver: fallbackDriver, enabled: true },
+            },
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed(providers),
+            refreshInstance: () => Effect.succeed(providers),
+          }),
+          Layer.succeed(
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+              list: () => Effect.succeed(adapterIds),
+              get: (instanceId) =>
+                Effect.succeed({
+                  instanceId,
+                } as unknown as ProviderAdapter.ProviderAdapterV2["Service"]),
+            }),
+          ),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          // While claudeAgent_fableai is runtime-depleted, omit-target L1 delegation immediately fails over to fallback.
+          const failedOver = yield* service.delegateTask(scope, {
+            task: "Investigate balance guard",
+            mode: "async",
+            clientRequestId: "delegate-402-depleted",
+          });
+          assert.equal(failedOver.fallbackUsed, true);
+          assert.include(failedOver.fallbackReason ?? "", "Insufficient balance");
+          assert.include(failedOver.fallbackReason ?? "", "antigravity_backup/gemini-4-neon");
+          const firstCmd = (yield* Ref.get(dispatched))[0] as {
+            modelSelection: { instanceId: string; model: string };
+          };
+          assert.equal(firstCmd.modelSelection.instanceId, fallbackInstanceId);
+          assert.equal(firstCmd.modelSelection.model, "gemini-4-neon");
+
+          // Once a subsequent turn succeeds on claudeAgent_fableai and clears the depletion guard, primary resumes.
+          depletionStore.clearDepleted(fableInstanceId);
+          const resumed = yield* service.delegateTask(scope, {
+            task: "Resume after top-up",
+            mode: "async",
+            clientRequestId: "delegate-402-recovered",
+          });
+          assert.isUndefined(resumed.fallbackUsed);
+          const secondCmd = (yield* Ref.get(dispatched))[1] as {
+            modelSelection: { instanceId: string; model: string };
+          };
+          assert.equal(secondCmd.modelSelection.instanceId, fableInstanceId);
+          assert.equal(secondCmd.modelSelection.model, "claude-sonnet-4-6");
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
 });

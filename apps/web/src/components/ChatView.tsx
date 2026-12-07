@@ -2801,6 +2801,7 @@ export default function ChatView(props: ChatViewProps) {
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
           // cobyte-seam:ui-slots-v01
+          errorMessage: serverRuntime?.lastError ?? null,
           coordinatorFallbackAction: usageLimitCoordinatorFallbackAction,
           // end-cobyte-seam:ui-slots-v01
           onChange: async (limitRecovery) => {

@@ -5043,10 +5043,11 @@ function terminalStatusFromResult(
   }
   if (message.subtype === "success") {
     // The SDK can report API failures as subtype "success" with is_error set.
-    return isOverloadedResult(message) ||
+    return message.is_error ||
+      isOverloadedResult(message) ||
       message.api_error_status === 429 ||
-      terminalResultError(message.terminal_reason, failureHint) !== undefined ||
-      (message.is_error && failureHint !== undefined)
+      message.api_error_status === 402 ||
+      terminalResultError(message.terminal_reason, failureHint) !== undefined
       ? "failed"
       : "completed";
   }
@@ -5214,11 +5215,29 @@ function claudeRewrittenVersion(
     : undefined;
 }
 
+const CLAUDE_BILLING_OR_BALANCE_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bapi\s+error:\s*402\b/i,
+  /\b(?:http\s*|status(?:\s+code)?\s*[:=]?\s*)402\b/i,
+  /\b402\s+payment\s+required\b/i,
+  /\binsufficient[_\s-]?(?:balance|credits?|funds)\b/i,
+  /\bcredit\s+balance\s+is\s+too\s+low\b/i,
+  /\bout\s+of\s+credits\b/i,
+  /\bpayment\s+required\b/i,
+  /\bbilling[_\s-]?error\b/i,
+  /\bbilling\s+hard\s+limit\b/i,
+];
+
+function isClaudeBillingOrBalanceErrorText(value: string | undefined): boolean {
+  if (value === undefined || value.trim().length === 0) return false;
+  return CLAUDE_BILLING_OR_BALANCE_ERROR_PATTERNS.some((pattern) => pattern.test(value));
+}
+
 function providerFailureFromResult(
   message: SDKResultMessage,
   receivedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
+  billingError = false,
 ): OrchestrationV2ProviderFailure | null {
   const gatewayResetAt =
     failureHint === undefined &&
@@ -5242,11 +5261,37 @@ function providerFailureFromResult(
       resetAt: gatewayResetAt,
     });
   }
+  const listedError = resultUserFacingError(message);
+  const rawResultText =
+    message.subtype === "success" ? message.result.trim() : message.errors.join("\n").trim();
+  const apiErrorStatus = message.subtype === "success" ? (message.api_error_status ?? null) : null;
+  const isBillingFailure =
+    apiErrorStatus === 402 ||
+    billingError ||
+    ((message.subtype !== "success" || message.is_error) &&
+      (isClaudeBillingOrBalanceErrorText(listedError) ||
+        isClaudeBillingOrBalanceErrorText(rawResultText) ||
+        isClaudeBillingOrBalanceErrorText(failureHint)));
+  if (isBillingFailure) {
+    const billingMessage =
+      listedError ??
+      (rawResultText.length > 0 ? rawResultText : undefined) ??
+      failureHint ??
+      "Insufficient balance or billing limit reached.";
+    return makeProviderFailure({
+      class: "usage_limit",
+      message: withoutTrailingHighSurrogate(
+        makeProviderFailure({ message: billingMessage }).message.slice(0, 500),
+      ),
+      code: apiErrorStatus === 402 ? "api_error_402" : "billing_error",
+      retryable: false,
+      resetAt: null,
+    });
+  }
   const failureClass =
     (message.subtype === "success" && message.api_error_status === 429) || usageLimited
       ? "usage_limit"
       : "provider_error";
-  const listedError = resultUserFacingError(message);
   const apiErrorMessage =
     message.subtype === "success" &&
     message.terminal_reason === "api_error" &&
@@ -5270,7 +5315,6 @@ function providerFailureFromResult(
   if (!message.is_error && structuredError === undefined) {
     return null;
   }
-  const apiErrorStatus = message.api_error_status ?? null;
   // API-key sessions get no rate_limit_info, so a gateway's 429 carries its reset only as text.
   const resetAt =
     apiErrorStatus === 429 && message.result.startsWith("API Error:")
@@ -5293,7 +5337,9 @@ function providerFailureFromResult(
     message: listedError ?? structuredError ?? failureHint ?? message.result,
     code:
       apiErrorStatus === null
-        ? (message.terminal_reason ?? "sdk_result_error")
+        ? message.terminal_reason && message.terminal_reason !== "completed"
+          ? message.terminal_reason
+          : "sdk_result_error"
         : `api_error_${apiErrorStatus}`,
     class: failureClass,
     retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
@@ -5303,6 +5349,7 @@ function providerFailureFromResult(
 
 function providerFailureFromApiRetry(message: SDKAPIRetryMessage): OrchestrationV2ProviderFailure {
   const errorName = message.error.replaceAll("_", " ");
+  const isBilling = message.error_status === 402 || message.error === "billing_error";
   return makeProviderFailure({
     message: `Claude API ${errorName}.`,
     code:
@@ -5310,12 +5357,12 @@ function providerFailureFromApiRetry(message: SDKAPIRetryMessage): Orchestration
         ? message.error
         : `api_error_${Math.trunc(message.error_status)}`,
     class:
-      message.error_status === 429
+      message.error_status === 429 || isBilling
         ? "usage_limit"
         : message.error_status === null
           ? "transport_error"
           : "provider_error",
-    retryable: true,
+    retryable: !isBilling,
   });
 }
 
@@ -5538,6 +5585,9 @@ interface ActiveClaudeTurnContext {
   latestAssistantRateLimit: {
     readonly type: string | null;
     readonly resetAt: string | null;
+  } | null;
+  latestAssistantBillingError: {
+    readonly message: string | undefined;
   } | null;
   // Set while this turn's latest compaction status reports a failure, with
   // Claude's error text when it sent one.
@@ -11741,6 +11791,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.nativeMessageCursor = message.uuid;
               context.latestAssistantRateLimit =
                 message.error === "rate_limit" ? { type: null, resetAt: null } : null;
+              context.latestAssistantBillingError =
+                message.error === "billing_error"
+                  ? {
+                      message: textFromClaudeContent(message.message.content).trim() || undefined,
+                    }
+                  : null;
               if (message.error === "rate_limit" && isClaudeBlockedAssistantRateLimit(message)) {
                 const info = message.api_error_params.rate_limit_info;
                 const overageAllowed =
@@ -12766,12 +12822,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               endpointHost === undefined
                 ? undefined
                 : `The custom API endpoint ${endpointHost} reported Claude Code ${rewrittenVersion}, but this session runs Claude Code ${liveQuery.claudeCodeVersion}. Running claude update will not fix this; the endpoint or a proxy behind it rewrote the version.`;
+            const billingError = context.latestAssistantBillingError;
             const failureHint = permissionDenied
               ? message.result
               : (context.authenticationFailureMessage ??
-                (usageLimited
-                  ? "Claude usage limit reached. Send the message again once the limit resets."
-                  : rewrittenVersionError));
+                (billingError !== null
+                  ? (billingError.message ??
+                    (message.subtype === "success" && message.result.trim().length > 0
+                      ? message.result.trim()
+                      : undefined))
+                  : usageLimited
+                    ? "Claude usage limit reached. Send the message again once the limit resets."
+                    : rewrittenVersionError));
             // Usage-limited /compact reports success; fail it so queued messages wait for the limit to clear.
             const limitedCompaction =
               usageLimited && message.subtype === "success" && message.local_command === "compact"
@@ -12790,9 +12852,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     bufferedResultArrivals.get(message) ?? completedAt,
                     failureHint,
                     usageLimited,
+                    billingError !== null,
                   );
+            const isBillingTerminalFailure =
+              resultFailure?.class === "usage_limit" &&
+              (resultFailure.code === "api_error_402" || resultFailure.code === "billing_error");
             const resultResetAt =
-              resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
+              resultFailure?.class === "usage_limit" && !isBillingTerminalFailure
+                ? resultFailure.resetAt
+                : null;
             // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
             const resetTimes = Array.from(context.rateLimitResetTimes)
               .filter(
@@ -12814,12 +12882,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? resetTimes.reduce((latest, time) => (time! > latest ? time! : latest), "")
                 : null;
             const terminalFailure =
-              resultFailure?.class === "usage_limit"
+              resultFailure?.class === "usage_limit" && !isBillingTerminalFailure
                 ? { ...resultFailure, resetAt }
                 : resultFailure;
             const status = interrupted
               ? "interrupted"
-              : limitedCompaction !== null
+              : limitedCompaction !== null || isBillingTerminalFailure
                 ? "failed"
                 : terminalStatusFromResult(message, failureHint);
             // Claude answers a steer it has not read yet as the next native turn, which echoes
@@ -14373,6 +14441,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               rejectedRateLimitTypes: new Set(),
               rateLimitResetTimes: new Map(),
               latestAssistantRateLimit: null,
+              latestAssistantBillingError: null,
               compactionFailure: null,
               nativeSessionTitle: null,
               steeredSegmentUsage: [],

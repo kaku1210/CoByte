@@ -42,6 +42,10 @@ import {
   type FamilyThreadAccountingRecords,
 } from "../usage/taskAccounting.ts";
 import {
+  makeRuntimeQuotaDepletionStore,
+  RuntimeQuotaDepletionGuard,
+} from "../usage/RuntimeQuotaDepletionGuard.ts";
+import {
   InFlightReviewRegistry,
   applyReviewPolicyUpdate,
   dispatchAiReview,
@@ -2081,7 +2085,9 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
               });
             },
           },
-        });
+        }).pipe(
+          Effect.provideService(RuntimeQuotaDepletionGuard, makeRuntimeQuotaDepletionStore()),
+        );
         expect(skipSelfReview.record?.status).toBe("passed");
         expect(skipSelfReview.record?.fallbackUsed).toBe(true);
         expect(l0Attempted).toEqual(["fableai/gpt-5.4-mini", "l0-main/l0-model"]);
@@ -2184,6 +2190,142 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         expect(noSelfReview.decision).toBe("dispatched");
         expect(noSelfReview.record?.status).toBe("failed");
         expect(noSelfReviewAttempted).toEqual(["fableai/gpt-5.4-mini"]);
+      }),
+  );
+
+  effectIt.effect(
+    "pre-flight fails over AI review when primary instance is runtime-depleted from HTTP 402 and clears depletion on success",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-08T01:00:00.000Z");
+        const FALLBACK_ID = ProviderInstanceId.make("fallback-gen");
+        const depletionStore = makeRuntimeQuotaDepletionStore();
+        const balanceError =
+          "API Error: 402 Insufficient balance ($0.0169 available). Redeem a coupon at https://fableaiapi.com/dashboard/balance";
+        depletionStore.markDepleted({
+          providerInstanceId: FABLE_ID,
+          reason: balanceError,
+          code: "api_error_402",
+        });
+
+        const settings = makeSettings({
+          fallbackModelSelection: createModelSelection(FALLBACK_ID, "fallback-mini"),
+          textGenerators: {
+            [FABLE_ID]: {
+              label: "FableAI",
+              kind: "openaiCompatible",
+              baseUrl: "https://fableaiapi.com/v1",
+              apiKey: "test-key",
+              enabled: true,
+            },
+            [FALLBACK_ID]: {
+              label: "Fallback Gen",
+              kind: "openaiCompatible",
+              baseUrl: "https://fallback.example/v1",
+              apiKey: "test-key",
+              enabled: true,
+            },
+          },
+          coordinatorReviewDefaults: {
+            ...DEFAULT_COORDINATOR_REVIEW_SETTINGS,
+            singleTurnModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+          },
+        });
+        const mode: ThreadCoordinatorMode = {
+          ...ENABLED_COORDINATOR_BASE,
+          reviewSettings: {
+            planReview: "single_turn",
+            deliveryReview: "single_turn",
+            singleTurnModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+          },
+        };
+        const attempted: Array<string> = [];
+        const preflightFailover = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: [makeProvider(CODEX_ID, ["gpt-5.4"])],
+          stage: "delivery",
+          artifactScope: "preflight-402-guard-test",
+          question: "Verify pre-flight failover skips depleted FableAI",
+          manifestInputs: [{ ref: "src/billing.ts", content: "export const ok = true;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              attempted.push(`${req.instanceId}/${req.model}`);
+              return Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Looks clean on fallback.",
+                  blockingFindings: [],
+                  advisoryFindings: [],
+                  missingEvidence: [],
+                }),
+                observedModel: req.model,
+                providerRequestId: "req-fallback-ok",
+                usage: null,
+                finishReason: "stop",
+              });
+            },
+          },
+        }).pipe(Effect.provideService(RuntimeQuotaDepletionGuard, depletionStore));
+
+        expect(preflightFailover.decision).toBe("dispatched");
+        expect(preflightFailover.record?.status).toBe("passed");
+        expect(preflightFailover.record?.fallbackUsed).toBe(true);
+        expect(preflightFailover.record?.fallbackReason).toContain("Insufficient balance");
+        // FableAI was NEVER called because runtime depletion guard intercepted it pre-flight.
+        expect(attempted).toEqual(["fallback-gen/fallback-mini"]);
+
+        // Clearing depletion lets FableAI run directly again.
+        depletionStore.clearDepleted(FABLE_ID);
+        attempted.length = 0;
+        const recovered = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: [makeProvider(CODEX_ID, ["gpt-5.4"])],
+          stage: "delivery",
+          artifactScope: "preflight-402-recovered-test",
+          question: "Verify FableAI runs after top-up clears depletion",
+          manifestInputs: [{ ref: "src/billing2.ts", content: "export const ok = 2;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              attempted.push(`${req.instanceId}/${req.model}`);
+              return Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: "FableAI recovered.",
+                  blockingFindings: [],
+                  advisoryFindings: [],
+                  missingEvidence: [],
+                }),
+                observedModel: req.model,
+                providerRequestId: "req-fable-ok",
+                usage: null,
+                finishReason: "stop",
+              });
+            },
+          },
+        }).pipe(Effect.provideService(RuntimeQuotaDepletionGuard, depletionStore));
+
+        expect(recovered.decision).toBe("dispatched");
+        expect(recovered.record?.status).toBe("passed");
+        expect(recovered.record?.fallbackUsed).toBeUndefined();
+        expect(attempted).toEqual(["fableai/gpt-5.4-mini"]);
       }),
   );
 
