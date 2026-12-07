@@ -12,12 +12,21 @@ import type {
   ApnsDirectClient,
   ApnsEnvironment,
   ApnsPushEventInput,
+  GatewaySessionPersistenceAdapter,
   LanDirectRawEndpoint,
+  PersistedRemoteDeviceRecord,
   RemoteDeviceAccess,
   RemoteDiagnosticTransportKind,
   RemoteGateway,
   TailscaleDiagnosticSnapshot,
 } from "@cobyte/plugin-remote-gateway";
+import {
+  exportModuleSigningKeys,
+  importModuleSigningKeys,
+  moduleSigningKeys,
+  type SerializedHostRemoteSession,
+  type SerializedModuleSigningKeys,
+} from "@cobyte/surface-bridge/remote";
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
 import { buildTailscaleHttpsBaseUrl, readTailscaleStatus } from "@cobyte/tailscale";
 import * as ByteSize from "effect/ByteSize";
@@ -53,10 +62,17 @@ const LEGACY_RELAY_HOST_TOKEN_SECRET_NAME = "remote-gateway-relay-host-token";
 const LAN_DIRECT_ENABLED_SECRET_NAME = "remote-gateway-lan-direct-enabled";
 const APNS_CONFIG_SECRET_NAME = "remote-gateway-apns-config";
 const APNS_DEVICES_META_SECRET_NAME = "remote-gateway-apns-devices-meta";
+const REMOTE_DEVICES_META_SECRET_NAME = "remote-gateway-devices-meta";
 const RELAY_KEYRING_SERVICE = "cobyte-remote-relay";
+const ROUTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/u;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const testRelayKeyring = new Map<string, string>();
+
+interface StoredRemoteDeviceMeta {
+  readonly access: RemoteDeviceAccess;
+  readonly lastSeen: number;
+}
 
 interface StoredApnsConfigMeta {
   readonly enabled: boolean;
@@ -83,6 +99,25 @@ function apnsDeviceKeyringAccount(environmentId: string, deviceId: string): stri
     .update(`${environmentId}\0${deviceId}`)
     .digest("base64url");
   return `apns-device-token:${digest}`;
+}
+
+function deviceSessionKeyringAccount(environmentId: string, deviceId: string): string {
+  const digest = NodeCrypto.createHash("sha256")
+    .update(`${environmentId}\0${deviceId}`)
+    .digest("base64url");
+  return `device-session:${digest}`;
+}
+
+function hostSigningKeyKeyringAccount(environmentId: string): string {
+  const digest = NodeCrypto.createHash("sha256").update(environmentId).digest("base64url");
+  return `signing-key:${digest}`;
+}
+
+function relayRouteTokenKeyringAccount(environmentId: string, origin: string): string {
+  const digest = NodeCrypto.createHash("sha256")
+    .update(`${environmentId}\0${origin}`)
+    .digest("base64url");
+  return `route-token:${digest}`;
 }
 
 function normalizeRelayWebSocketUrl(raw: string): string {
@@ -348,6 +383,7 @@ const routes = Effect.gen(function* () {
   let current: RemoteGateway | undefined;
   let apnsClient: ApnsDirectClient | undefined;
   let apnsWatcherAbort: AbortController | undefined;
+  let startupRestoreReady: Promise<void> | null = null;
   let activeBaseOrigin = "";
   let epoch = 0;
   let routeToken = "";
@@ -410,6 +446,218 @@ const routes = Effect.gen(function* () {
 
   const writeApnsDevicesMeta = async (map: Record<string, StoredApnsDeviceMeta>) => {
     await writeSecretString(APNS_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+  };
+
+  const readDevicesMeta = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
+    const raw = await readSecretString(REMOTE_DEVICES_META_SECRET_NAME);
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw) as Record<string, Partial<StoredRemoteDeviceMeta>>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out: Record<string, StoredRemoteDeviceMeta> = {};
+      for (const [deviceId, entry] of Object.entries(parsed)) {
+        if (
+          entry &&
+          typeof entry === "object" &&
+          (entry.access === "read" || entry.access === "chat" || entry.access === "full") &&
+          typeof entry.lastSeen === "number" &&
+          Number.isFinite(entry.lastSeen)
+        ) {
+          out[deviceId] = { access: entry.access, lastSeen: entry.lastSeen };
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
+
+  const writeDevicesMeta = async (map: Record<string, StoredRemoteDeviceMeta>) => {
+    if (Object.keys(map).length === 0) {
+      await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+      return;
+    }
+    await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, JSON.stringify(map));
+  };
+
+  const loadOrCreateHostSigningKeys = async (environmentId: string) => {
+    const account = hostSigningKeyKeyringAccount(environmentId);
+    const stored = await readKeyringToken(account);
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored) as Partial<SerializedModuleSigningKeys>;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          parsed.privateKeyJwk &&
+          typeof parsed.publicKeySpki === "string"
+        ) {
+          return await importModuleSigningKeys(
+            {
+              privateKeyJwk: parsed.privateKeyJwk,
+              publicKeySpki: parsed.publicKeySpki,
+            },
+            { extractable: false },
+          );
+        }
+      } catch {
+        // Fall through to generate fresh host signing keys if stored JWK is unreadable.
+      }
+    }
+    const generated = await moduleSigningKeys(true);
+    const serialized = await exportModuleSigningKeys(generated);
+    await writeKeyringToken(account, JSON.stringify(serialized)).catch(() => undefined);
+    return await importModuleSigningKeys(serialized, { extractable: false });
+  };
+
+  const resolveOrCreateRouteToken = async (
+    environmentId: string,
+    relayUrl: string,
+    preserve: boolean,
+  ): Promise<string> => {
+    const account = relayRouteTokenKeyringAccount(environmentId, relayUrl);
+    if (preserve) {
+      if (activeRelay?.url === relayUrl && ROUTE_TOKEN_PATTERN.test(routeToken)) {
+        return routeToken;
+      }
+      const persisted = await readKeyringToken(account);
+      if (persisted && ROUTE_TOKEN_PATTERN.test(persisted)) {
+        return persisted;
+      }
+    }
+    const generated = NodeCrypto.randomBytes(32).toString("base64url");
+    await writeKeyringToken(account, generated).catch(() => undefined);
+    return generated;
+  };
+
+  const makeSessionPersistenceAdapter = (
+    environmentId: string,
+  ): GatewaySessionPersistenceAdapter => ({
+    saveDevice: async (record) => {
+      await writeKeyringToken(
+        deviceSessionKeyringAccount(environmentId, record.session.deviceId),
+        JSON.stringify(record.session),
+      );
+      const devicesMeta = await readDevicesMeta();
+      devicesMeta[record.session.deviceId] = {
+        access: record.access,
+        lastSeen: record.lastSeen,
+      };
+      await writeDevicesMeta(devicesMeta);
+    },
+    updateDeviceMetadata: async ({ deviceId, access, lastSeen }) => {
+      const devicesMeta = await readDevicesMeta();
+      if (!(deviceId in devicesMeta)) return;
+      devicesMeta[deviceId] = { access, lastSeen };
+      await writeDevicesMeta(devicesMeta);
+    },
+    deleteDevice: async (deviceId) => {
+      await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
+        () => undefined,
+      );
+      const devicesMeta = await readDevicesMeta();
+      if (deviceId in devicesMeta) {
+        delete devicesMeta[deviceId];
+        await writeDevicesMeta(devicesMeta);
+      }
+    },
+    clearAllDevices: async () => {
+      const devicesMeta = await readDevicesMeta();
+      for (const deviceId of Object.keys(devicesMeta)) {
+        await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
+          () => undefined,
+        );
+      }
+      await writeDevicesMeta({});
+    },
+    loadDevices: async () => {
+      const [devicesMeta, apnsMeta] = await Promise.all([readDevicesMeta(), readApnsDevicesMeta()]);
+      const records: PersistedRemoteDeviceRecord[] = [];
+      for (const [deviceId, meta] of Object.entries(devicesMeta)) {
+        const rawSession = await readKeyringToken(
+          deviceSessionKeyringAccount(environmentId, deviceId),
+        );
+        if (!rawSession) continue;
+        let session: SerializedHostRemoteSession;
+        try {
+          const parsed = JSON.parse(rawSession) as Partial<SerializedHostRemoteSession>;
+          if (
+            !parsed ||
+            typeof parsed !== "object" ||
+            parsed.deviceId !== deviceId ||
+            typeof parsed.signingKey !== "string" ||
+            typeof parsed.identitySpki !== "string" ||
+            !parsed.writeKeyJwk ||
+            !parsed.readKeyJwk
+          ) {
+            continue;
+          }
+          session = {
+            deviceId: parsed.deviceId,
+            signingKey: parsed.signingKey,
+            writeKeyJwk: parsed.writeKeyJwk,
+            readKeyJwk: parsed.readKeyJwk,
+            identitySpki: parsed.identitySpki,
+          };
+        } catch {
+          continue;
+        }
+        let apnsRegistration: ApnsDeviceRegistration | undefined;
+        let pushTokenStatus: PersistedRemoteDeviceRecord["pushTokenStatus"] = "none";
+        const deviceApnsMeta = apnsMeta[deviceId];
+        if (deviceApnsMeta) {
+          pushTokenStatus = deviceApnsMeta.status;
+          if (deviceApnsMeta.status === "registered") {
+            const apnsToken = await readKeyringToken(
+              apnsDeviceKeyringAccount(environmentId, deviceId),
+            );
+            if (apnsToken) {
+              apnsRegistration = {
+                deviceId,
+                apnsToken,
+                apnsEnv: deviceApnsMeta.apnsEnv,
+                bundleId: deviceApnsMeta.bundleId,
+                registeredAt: deviceApnsMeta.registeredAt,
+                status: "registered",
+              };
+            } else {
+              pushTokenStatus = "none";
+            }
+          }
+        }
+        records.push({
+          session,
+          access: meta.access,
+          lastSeen: meta.lastSeen,
+          ...(apnsRegistration ? { apnsRegistration } : {}),
+          pushTokenStatus,
+        });
+      }
+      return records;
+    },
+  });
+
+  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
+    const [devicesMeta, apnsMeta] = await Promise.all([readDevicesMeta(), readApnsDevicesMeta()]);
+    const allDeviceIds = new Set([...Object.keys(devicesMeta), ...Object.keys(apnsMeta)]);
+    for (const deviceId of allDeviceIds) {
+      await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
+        () => undefined,
+      );
+      await writeKeyringToken(apnsDeviceKeyringAccount(environmentId, deviceId), null).catch(
+        () => undefined,
+      );
+    }
+    await writeDevicesMeta({});
+    await writeSecretString(APNS_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+    await writeKeyringToken(hostSigningKeyKeyringAccount(environmentId), null).catch(
+      () => undefined,
+    );
+    if (relayUrl) {
+      await writeKeyringToken(relayRouteTokenKeyringAccount(environmentId, relayUrl), null).catch(
+        () => undefined,
+      );
+    }
   };
 
   const resolveLanDirectEndpoints = async (
@@ -844,17 +1092,27 @@ const routes = Effect.gen(function* () {
     gateway: RemoteGateway,
     relayUrl: string,
     hostToken: string,
-    options?: { readonly preserveRouteToken?: boolean; readonly replaceAfterDial?: boolean },
+    options?: {
+      readonly environmentId?: string;
+      readonly preserveRouteToken?: boolean;
+      readonly replaceAfterDial?: boolean;
+      readonly retryInitialConnect?: boolean;
+    },
   ) => {
-    const nextRouteToken =
-      options?.preserveRouteToken && routeToken
-        ? routeToken
-        : NodeCrypto.randomBytes(32).toString("base64url");
+    const environmentId =
+      options?.environmentId ??
+      (await resolveHostInfo().catch(() => ({ environmentId: "local" }))).environmentId;
+    const nextRouteToken = await resolveOrCreateRouteToken(
+      environmentId,
+      relayUrl,
+      options?.preserveRouteToken !== false,
+    );
     await gateway.startRelay({
       url: relayUrl,
       hostToken,
       routeToken: nextRouteToken,
       replaceAfterDial: options?.replaceAfterDial === true,
+      retryInitialConnect: options?.retryInitialConnect === true,
       lookup: makeValidatedLookup(),
       authorizeEgress: async (url) => {
         if (
@@ -1005,7 +1263,7 @@ const routes = Effect.gen(function* () {
     })();
   };
 
-  const pause = async () => {
+  const shutdown = async () => {
     epoch++;
     const gateway = current;
     current = undefined;
@@ -1015,7 +1273,29 @@ const routes = Effect.gen(function* () {
     apnsClient = undefined;
     routeToken = "";
     activeRelay = null;
+    if (gateway) await gateway.shutdown();
+  };
+
+  const pause = async () => {
+    epoch++;
+    const gateway = current;
+    const previousRelayUrl = activeRelay?.url ?? null;
+    current = undefined;
+    apnsWatcherAbort?.abort();
+    apnsWatcherAbort = undefined;
+    apnsClient?.invalidateJwtCache();
+    apnsClient = undefined;
+    routeToken = "";
+    activeRelay = null;
     if (gateway) await gateway.pause();
+    const host = await resolveHostInfo().catch(() => ({
+      environmentId: "local",
+      label: "CoByte Host",
+    }));
+    const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
+      url: undefined,
+    }));
+    await clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url);
   };
   const id = "builtin.remote-gateway";
   const setPlugin = (enabled: boolean) =>
@@ -1026,6 +1306,146 @@ const routes = Effect.gen(function* () {
         actor: { kind: "host-client", actorId: "remote-control" },
       }),
     );
+
+  const activateGateway = async (options: {
+    readonly base: string;
+    readonly isAutoResume?: boolean;
+    readonly onLocalReady?: () => void;
+  }) => {
+    if (current) {
+      options.onLocalReady?.();
+      return;
+    }
+    const generation = ++epoch;
+    const { ApnsDirectClient, RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
+    if (generation !== epoch) throw new Error("Superseded.");
+    if (!options.isAutoResume) {
+      const enabled = await setPlugin(true);
+      if (enabled.status !== "applied" || generation !== epoch)
+        throw new Error("Activation superseded.");
+    }
+    const host = await resolveHostInfo().catch(() => ({
+      environmentId: "local",
+      label: "CoByte Host",
+    }));
+    const directApnsClient = new ApnsDirectClient({
+      getConfig: async () => {
+        const meta = await readApnsConfigMeta();
+        if (!meta.enabled || !meta.teamId || !meta.keyId || !meta.bundleId) return null;
+        const privateKeyPem = await readKeyringToken(
+          apnsProviderKeyringAccount(host.environmentId),
+        );
+        if (!privateKeyPem) return null;
+        return {
+          teamId: meta.teamId,
+          keyId: meta.keyId,
+          bundleId: meta.bundleId,
+          environment: meta.environment,
+          privateKeyPem,
+        };
+      },
+      authorizeEgress: async (url) => {
+        if (
+          !plane.kernel.egress.evaluateRequest({
+            pluginId: "builtin.remote-gateway",
+            url,
+            method: "POST",
+          }).allowed
+        ) {
+          await audit("remote.apns.blocked");
+          throw new Error("APNs delivery denied by host egress policy.");
+        }
+      },
+      lookup: makeValidatedLookup(),
+    });
+    const signingKeysPromise = loadOrCreateHostSigningKeys(host.environmentId);
+    const gateway = new RemoteGateway({
+      ...adapter,
+      postConfirmTtlMs: 180_000,
+      signingKeys: signingKeysPromise,
+      sessions: makeSessionPersistenceAdapter(host.environmentId),
+      audit,
+      thumbnails,
+      lanDirect: {
+        isEnabled: () => readLanDirectEnabled(),
+        listEndpoints: () => resolveLanDirectEndpoints(activeBaseOrigin || options.base),
+      },
+      apns: {
+        registerDevice: async (registration: ApnsDeviceRegistration) => {
+          await writeKeyringToken(
+            apnsDeviceKeyringAccount(host.environmentId, registration.deviceId),
+            registration.apnsToken,
+          );
+          const devicesMeta = await readApnsDevicesMeta();
+          devicesMeta[registration.deviceId] = {
+            apnsEnv: registration.apnsEnv,
+            bundleId: registration.bundleId,
+            registeredAt: registration.registeredAt,
+            status: "registered",
+          };
+          await writeApnsDevicesMeta(devicesMeta);
+        },
+        revokeDevice: async (deviceId: string) => {
+          await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
+          const devicesMeta = await readApnsDevicesMeta();
+          if (deviceId in devicesMeta) {
+            delete devicesMeta[deviceId];
+            await writeApnsDevicesMeta(devicesMeta);
+          }
+        },
+        markTokenInvalid: async (deviceId: string) => {
+          await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
+          const devicesMeta = await readApnsDevicesMeta();
+          const existing = devicesMeta[deviceId];
+          devicesMeta[deviceId] = {
+            apnsEnv: existing?.apnsEnv ?? "production",
+            bundleId: existing?.bundleId ?? "eat.didyou.cobyte",
+            registeredAt: existing?.registeredAt ?? 0,
+            status: "push_token_invalid",
+          };
+          await writeApnsDevicesMeta(devicesMeta);
+        },
+        defaultBundleId: "eat.didyou.cobyte",
+        client: directApnsClient,
+      },
+    });
+    gateway.enable();
+    await signingKeysPromise;
+    await gateway.restorePersistedDevices();
+    if (generation !== epoch) {
+      await gateway.shutdown();
+      throw new Error("Superseded.");
+    }
+    apnsClient = directApnsClient;
+    current = gateway;
+    startApnsEventWatcher(gateway);
+    options.onLocalReady?.();
+    try {
+      await audit(options.isAutoResume ? "remote.resumed" : "remote.enabled");
+      if (current !== gateway) throw new Error("Superseded.");
+      const relayConfig = await resolveRelayConfig({ allowMigration: true });
+      if (relayConfig.url) {
+        if (!relayConfig.hostToken) {
+          if (options.isAutoResume) return;
+          throw new Error("Relay host token required.");
+        }
+        await startRelayTunnel(gateway, relayConfig.url, relayConfig.hostToken, {
+          environmentId: host.environmentId,
+          preserveRouteToken: true,
+          retryInitialConnect: options.isAutoResume === true,
+        });
+      }
+      if (current !== gateway) throw new Error("Superseded.");
+    } catch (error) {
+      if (options.isAutoResume) return;
+      if (current === gateway) {
+        await shutdown();
+        await setPlugin(false);
+      }
+      throw error;
+    }
+  };
+
   const unsubscribe = plane.onPluginsSynced((state) => {
     if (current && !state.enabledByPlugin[id])
       void pause().catch(() => run(Effect.logError("Remote gateway audit write failed.")));
@@ -1033,12 +1453,34 @@ const routes = Effect.gen(function* () {
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       unsubscribe();
-      await pause();
+      await shutdown();
     }),
   );
 
+  const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
+  if (shouldAutoResume) {
+    let resolveLocalReady!: () => void;
+    startupRestoreReady = new Promise<void>((resolve) => {
+      resolveLocalReady = resolve;
+    });
+    void activateGateway({
+      base: "",
+      isAutoResume: true,
+      onLocalReady: () => resolveLocalReady(),
+    })
+      .catch(() => undefined)
+      .finally(() => resolveLocalReady());
+  }
+
+  const waitForStartupRestore = async () => {
+    if (startupRestoreReady) {
+      await startupRestoreReady;
+    }
+  };
+
   async function control(body: unknown, base: string) {
     activeBaseOrigin = base;
+    await waitForStartupRestore();
     if (!body || typeof body !== "object" || !("action" in body))
       throw new Error("Invalid action.");
     if (body.action === "status") return buildStatus(base);
@@ -1202,6 +1644,10 @@ const routes = Effect.gen(function* () {
             relayKeyringAccount(previousConfig.environmentId, previousUrl),
             null,
           );
+          await writeKeyringToken(
+            relayRouteTokenKeyringAccount(previousConfig.environmentId, previousUrl),
+            null,
+          ).catch(() => undefined);
         }
         await writeSecretString(LEGACY_RELAY_HOST_TOKEN_SECRET_NAME, null).catch(() => undefined);
         await writeSecretString(RELAY_URL_SECRET_NAME, null);
@@ -1229,116 +1675,8 @@ const routes = Effect.gen(function* () {
       return buildStatus();
     }
     if (body.action === "enable") {
-      if (current) return buildStatus(base);
-      const generation = ++epoch;
-      const { ApnsDirectClient, RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
-      if (generation !== epoch) throw new Error("Superseded.");
-      const enabled = await setPlugin(true);
-      if (enabled.status !== "applied" || generation !== epoch)
-        throw new Error("Activation superseded.");
-      const host = await resolveHostInfo().catch(() => ({
-        environmentId: "local",
-        label: "CoByte Host",
-      }));
-      const directApnsClient = new ApnsDirectClient({
-        getConfig: async () => {
-          const meta = await readApnsConfigMeta();
-          if (!meta.enabled || !meta.teamId || !meta.keyId || !meta.bundleId) return null;
-          const privateKeyPem = await readKeyringToken(
-            apnsProviderKeyringAccount(host.environmentId),
-          );
-          if (!privateKeyPem) return null;
-          return {
-            teamId: meta.teamId,
-            keyId: meta.keyId,
-            bundleId: meta.bundleId,
-            environment: meta.environment,
-            privateKeyPem,
-          };
-        },
-        authorizeEgress: async (url) => {
-          if (
-            !plane.kernel.egress.evaluateRequest({
-              pluginId: "builtin.remote-gateway",
-              url,
-              method: "POST",
-            }).allowed
-          ) {
-            await audit("remote.apns.blocked");
-            throw new Error("APNs delivery denied by host egress policy.");
-          }
-        },
-        lookup: makeValidatedLookup(),
-      });
-      apnsClient = directApnsClient;
-      const gateway = new RemoteGateway({
-        ...adapter,
-        postConfirmTtlMs: 180_000,
-        audit,
-        thumbnails,
-        lanDirect: {
-          isEnabled: () => readLanDirectEnabled(),
-          listEndpoints: () => resolveLanDirectEndpoints(activeBaseOrigin || base),
-        },
-        apns: {
-          registerDevice: async (registration: ApnsDeviceRegistration) => {
-            await writeKeyringToken(
-              apnsDeviceKeyringAccount(host.environmentId, registration.deviceId),
-              registration.apnsToken,
-            );
-            const devicesMeta = await readApnsDevicesMeta();
-            devicesMeta[registration.deviceId] = {
-              apnsEnv: registration.apnsEnv,
-              bundleId: registration.bundleId,
-              registeredAt: registration.registeredAt,
-              status: "registered",
-            };
-            await writeApnsDevicesMeta(devicesMeta);
-          },
-          revokeDevice: async (deviceId: string) => {
-            await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
-            const devicesMeta = await readApnsDevicesMeta();
-            if (deviceId in devicesMeta) {
-              delete devicesMeta[deviceId];
-              await writeApnsDevicesMeta(devicesMeta);
-            }
-          },
-          markTokenInvalid: async (deviceId: string) => {
-            await writeKeyringToken(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
-            const devicesMeta = await readApnsDevicesMeta();
-            const existing = devicesMeta[deviceId];
-            devicesMeta[deviceId] = {
-              apnsEnv: existing?.apnsEnv ?? "production",
-              bundleId: existing?.bundleId ?? "eat.didyou.cobyte",
-              registeredAt: existing?.registeredAt ?? 0,
-              status: "push_token_invalid",
-            };
-            await writeApnsDevicesMeta(devicesMeta);
-          },
-          defaultBundleId: "eat.didyou.cobyte",
-          client: directApnsClient,
-        },
-      });
-      gateway.enable();
-      current = gateway;
-      startApnsEventWatcher(gateway);
-      try {
-        await audit("remote.enabled");
-        if (current !== gateway) throw new Error("Superseded.");
-        const relayConfig = await resolveRelayConfig({ allowMigration: true });
-        if (relayConfig.url) {
-          if (!relayConfig.hostToken) throw new Error("Relay host token required.");
-          await startRelayTunnel(gateway, relayConfig.url, relayConfig.hostToken);
-        }
-        if (current !== gateway) throw new Error("Superseded.");
-        return buildStatus();
-      } catch (error) {
-        if (current === gateway) {
-          await pause();
-          await setPlugin(false);
-        }
-        throw error;
-      }
+      await activateGateway({ base, isAutoResume: false });
+      return buildStatus(base);
     }
     const gateway = current;
     if (!gateway) throw new Error("Remote access is disabled.");
@@ -1518,7 +1856,10 @@ const routes = Effect.gen(function* () {
       )
         return json({}, 403);
       return yield* Effect.tryPromise({
-        try: () => buildDiagnostics(url.value.origin),
+        try: async () => {
+          await waitForStartupRestore();
+          return buildDiagnostics(url.value.origin);
+        },
         catch: responseError,
       }).pipe(
         Effect.map((v) => json(v)),
@@ -1528,6 +1869,7 @@ const routes = Effect.gen(function* () {
   );
 
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
+    yield* Effect.promise(() => waitForStartupRestore());
     const gateway = current;
     if (!gateway) return json({}, 403);
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -1595,6 +1937,7 @@ const routes = Effect.gen(function* () {
     "GET",
     "/remote/*",
     Effect.gen(function* () {
+      yield* Effect.promise(() => waitForStartupRestore());
       if (!current) return Response.empty({ status: 404 });
       const req = yield* HttpServerRequest.HttpServerRequest;
       const url = requestUrl(req);

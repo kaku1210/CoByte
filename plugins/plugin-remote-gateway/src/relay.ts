@@ -23,6 +23,8 @@ export interface RelayOptions {
   authorizeEgress: (url: string) => Promise<void>;
   lookup?: NodeNet.LookupFunction;
   onStateChange?: (state: RelayTunnelState) => void;
+  /** When true (e.g. startup auto-resume), keep retrying in the background if the first dial fails. */
+  retryInitialConnect?: boolean;
 }
 const maxBody = 512 * 1024;
 const maxHeaders = 8192;
@@ -285,10 +287,53 @@ export async function connectRelay(
   const onAbort = () => report("disconnected");
   signal.addEventListener("abort", onAbort, { once: true });
   report("connecting");
+  const startReconnectLoop = (
+    initialConnection: { closed: Promise<void> } | null,
+    initialError?: unknown,
+  ) => {
+    void (async () => {
+      let connection = initialConnection;
+      if (connection === null && !signal.aborted) {
+        report("reconnecting", {
+          lastError: initialError instanceof Error ? initialError.message : String(initialError),
+        });
+      }
+      while (!signal.aborted) {
+        if (connection !== null) {
+          await connection.closed;
+          if (signal.aborted) break;
+          report("reconnecting");
+        }
+        let backoff = 1000;
+        while (!signal.aborted) {
+          await NodeTimersPromises.setTimeout(backoff, undefined, { signal });
+          try {
+            connection = await dial(options, gateway, signal);
+            // @effect-diagnostics-next-line globalDate:off -- Wall-clock timestamp for local operator telemetry.
+            report("connected", { connectedAt: Date.now() });
+            break;
+          } catch (error) {
+            if (!signal.aborted) {
+              report("reconnecting", {
+                lastError: error instanceof Error ? error.message : String(error),
+              });
+            }
+            backoff = Math.min(30_000, backoff * 2);
+          }
+        }
+      }
+    })().catch((error: unknown) => {
+      if (!signal.aborted) throw error;
+    });
+  };
   let first: { closed: Promise<void> };
   try {
     first = await dial(options, gateway, signal);
   } catch (error) {
+    if (options.retryInitialConnect && !signal.aborted) {
+      startReconnectLoop(null, error);
+      return;
+    }
     signal.removeEventListener("abort", onAbort);
     if (!signal.aborted) {
       report("error", { lastError: error instanceof Error ? error.message : String(error) });
@@ -297,31 +342,5 @@ export async function connectRelay(
   }
   // @effect-diagnostics-next-line globalDate:off -- Wall-clock timestamp for local operator telemetry.
   report("connected", { connectedAt: Date.now() });
-  void (async () => {
-    let connection = first;
-    while (!signal.aborted) {
-      await connection.closed;
-      if (signal.aborted) break;
-      report("reconnecting");
-      let backoff = 1000;
-      while (!signal.aborted) {
-        await NodeTimersPromises.setTimeout(backoff, undefined, { signal });
-        try {
-          connection = await dial(options, gateway, signal);
-          // @effect-diagnostics-next-line globalDate:off -- Wall-clock timestamp for local operator telemetry.
-          report("connected", { connectedAt: Date.now() });
-          break;
-        } catch (error) {
-          if (!signal.aborted) {
-            report("reconnecting", {
-              lastError: error instanceof Error ? error.message : String(error),
-            });
-          }
-          backoff = Math.min(30_000, backoff * 2);
-        }
-      }
-    }
-  })().catch((error: unknown) => {
-    if (!signal.aborted) throw error;
-  });
+  startReconnectLoop(first);
 }

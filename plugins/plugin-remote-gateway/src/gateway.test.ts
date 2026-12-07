@@ -2,8 +2,10 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   beginPair,
+  exportModuleSigningKeys,
   fromBase64url,
   identityKeys,
+  importModuleSigningKeys,
   moduleSigningKeys,
   openReply,
   publicKey,
@@ -12,7 +14,12 @@ import {
   type SignedModule,
 } from "@cobyte/surface-bridge/remote";
 import { REMOTE_UI_MODULE_IDS, type RemoteUiModuleDescriptor } from "@cobyte/surface-bridge";
-import { RemoteGateway, type GatewayOptions } from "./index.ts";
+import {
+  RemoteGateway,
+  type GatewayOptions,
+  type GatewaySessionPersistenceAdapter,
+  type PersistedRemoteDeviceRecord,
+} from "./index.ts";
 
 const epoch = 1_800_000_000_000;
 beforeEach(() => {
@@ -342,5 +349,77 @@ describe("consented remote sessions", () => {
     expect(gateway.status().devices[0]?.access).toBe("read");
     const hb = await sealRequest(session, "hb", {});
     expect(await openReply(session, hb, await gateway.handle(hb))).toEqual({ op: "hb" });
+  });
+  it("persists paired sessions and signing keys across graceful shutdown while explicit pause clears them", async () => {
+    const persisted = new Map<string, PersistedRemoteDeviceRecord>();
+    const sessions: GatewaySessionPersistenceAdapter = {
+      saveDevice: async (record) => {
+        persisted.set(record.session.deviceId, record);
+      },
+      updateDeviceMetadata: async ({ deviceId, access, lastSeen }) => {
+        const existing = persisted.get(deviceId);
+        if (existing) persisted.set(deviceId, { ...existing, access, lastSeen });
+      },
+      deleteDevice: async (deviceId) => {
+        persisted.delete(deviceId);
+      },
+      clearAllDevices: async () => {
+        persisted.clear();
+      },
+      loadDevices: async () => [...persisted.values()],
+    };
+    const serializedSigning = await exportModuleSigningKeys(await moduleSigningKeys(true));
+    const revokeDevice = vi.fn(async () => {});
+
+    const { gateway: first, audit: firstAudit } = host({
+      signingKeys: importModuleSigningKeys(serializedSigning, { extractable: false }),
+      sessions,
+      apns: { registerDevice: async () => {}, revokeDevice },
+    });
+    const { session } = await paired(first);
+    await first.setAccess(session.deviceId, "full");
+    expect(persisted.size).toBe(1);
+    expect(persisted.get(session.deviceId)?.access).toBe("full");
+
+    // Graceful shutdown closes live gateway without wiping persisted sessions or revoking APNs tokens.
+    await first.shutdown();
+    expect(persisted.size).toBe(1);
+    expect(revokeDevice).not.toHaveBeenCalled();
+    expect(firstAudit).toHaveBeenCalledWith("remote.shutdown");
+
+    // Restored gateway accepts existing E2EE session, preserves "full" access, and signs with the same Ed25519 key.
+    const { gateway: restored } = host({
+      signingKeys: importModuleSigningKeys(serializedSigning, { extractable: false }),
+      sessions,
+      apns: { registerDevice: async () => {}, revokeDevice },
+    });
+    restored.enable();
+    expect(await restored.restorePersistedDevices()).toBe(1);
+    const infoWire = await sealRequest(session, "host.info", {});
+    expect(await openReply(session, infoWire, await restored.handle(infoWire))).toMatchObject({
+      access: "full",
+    });
+    const modWire = await sealRequest(session, "module.load", {
+      moduleId: REMOTE_UI_MODULE_IDS[0],
+    });
+    const modBundle = (await openReply(
+      session,
+      modWire,
+      await restored.handle(modWire),
+    )) as SignedModule;
+    expect((await verifySignedModule(session.signingKey, modBundle)).length).toBeGreaterThan(0);
+
+    // Explicit pause acts as the kill switch and wipes persisted device records.
+    await restored.pause();
+    expect(persisted.size).toBe(0);
+    const { gateway: afterPause } = host({
+      signingKeys: importModuleSigningKeys(serializedSigning, { extractable: false }),
+      sessions,
+    });
+    afterPause.enable();
+    expect(await afterPause.restorePersistedDevices()).toBe(0);
+    await expect(afterPause.handle(await sealRequest(session, "hb", {}))).rejects.toMatchObject({
+      status: 401,
+    });
   });
 });

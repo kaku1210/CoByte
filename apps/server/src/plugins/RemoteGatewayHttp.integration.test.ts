@@ -15,6 +15,7 @@ import {
 import { decodeRemoteReply, encodeRemoteRequest } from "@cobyte/surface-bridge/transport";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -27,6 +28,7 @@ import { SessionStore } from "../auth/SessionStore.ts";
 import { ServerConfig } from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Fiber from "effect/Fiber";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { createThread, layer as runtime } from "./testkit/remoteSync.ts";
@@ -97,7 +99,7 @@ function httpClient(origin: string, ownerToken: string) {
   const admin = (body: unknown, token?: string, headers?: Record<string, string>) =>
     post("/api/remote/control", body, token, headers);
   const exchange = (body: unknown) => post("/v1/remote/exchange", body);
-  const pairDevice = async (access: "read" | "chat") => {
+  const pairDevice = async (access: "read" | "chat" | "full") => {
     const invitation = (await (await admin({ action: "invite" }, ownerToken)).json()) as {
       fragment: string;
       clientOrigin: string;
@@ -592,5 +594,165 @@ it.effect(
           ).status,
         ).toBe(403);
       });
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
+
+it.effect(
+  "auto-resumes remote access and preserves paired full-access sessions, APNs registration, and host fingerprint across server restarts until explicitly paused",
+  () =>
+    Effect.gen(function* () {
+      const sharedServices = Layer.mergeAll(auth, runtime).pipe(
+        Layer.provideMerge(config),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const sharedCtx = yield* Layer.build(sharedServices);
+      const secretStore = Context.get(sharedCtx, SecretStore.ServerSecretStore);
+      const sessions = Context.get(sharedCtx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+      const sharedLayer = Layer.succeedContext(sharedCtx);
+      const bootInstance = () =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(
+            Layer.provideMerge(plane),
+            Layer.provideMerge(sharedLayer),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+          );
+          const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
+          const address = Context.get(ctx, HttpServer.HttpServer).address;
+          if (!("port" in address)) throw new Error("Expected loopback TCP listener");
+          return {
+            scope,
+            origin: "http://127.0.0.1:" + address.port,
+          };
+        });
+
+      const deviceToken = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+      const { privateKey } = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+
+      // 1. First server process: enable remote access, pair a full-access device, register APNs, then gracefully shut down.
+      const first = yield* bootInstance();
+      const firstClient = httpClient(first.origin, owner.token);
+      const { pair, firstFingerprint } = yield* Effect.promise(async () => {
+        expect((await firstClient.admin({ action: "enable" }, owner.token)).status).toBe(200);
+        expect(
+          (await firstClient.admin({ action: "configure-lan-direct", enabled: true }, owner.token))
+            .status,
+        ).toBe(200);
+        expect(
+          (
+            await firstClient.admin(
+              {
+                action: "configure-apns",
+                enabled: true,
+                teamId: "TEAM123456",
+                keyId: "KEY1234567",
+                bundleId: "eat.didyou.cobyte",
+                environment: "production",
+                privateKeyPem,
+              },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        const paired = await firstClient.pairDevice("full");
+        expect(
+          await paired.send("push.register", {
+            apnsToken: deviceToken,
+            apnsEnv: "production",
+            bundleId: "eat.didyou.cobyte",
+          }),
+        ).toEqual({ ok: true, status: "registered", apnsEnv: "production" });
+        const status1 = (await (
+          await firstClient.admin({ action: "status" }, owner.token)
+        ).json()) as {
+          lanDirect: { fingerprint: string | null };
+        };
+        expect(status1.lanDirect.fingerprint).toMatch(/^sha256:/u);
+        return { pair: paired, firstFingerprint: status1.lanDirect.fingerprint };
+      });
+      yield* Scope.close(first.scope, Exit.void);
+
+      // Verify metadata persisted on disk contains zero key material or tokens.
+      const devicesMetaBytes = yield* secretStore.get("remote-gateway-devices-meta");
+      expect(Option.isSome(devicesMetaBytes)).toBe(true);
+      if (Option.isSome(devicesMetaBytes)) {
+        const metaText = new TextDecoder().decode(devicesMetaBytes.value);
+        expect(metaText).toContain(pair.session.deviceId);
+        expect(metaText).not.toContain("writeKeyJwk");
+        expect(metaText).not.toContain("readKeyJwk");
+        expect(metaText).not.toContain('"kty"');
+        expect(metaText).not.toContain(deviceToken);
+      }
+
+      // 2. Second server process (simulated upgrade/restart): auto-resumes with zero re-pairing and accepts existing E2EE session.
+      const second = yield* bootInstance();
+      const secondClient = httpClient(second.origin, owner.token);
+      yield* Effect.promise(async () => {
+        const infoWire = await sealRequest(pair.session, "host.info", {});
+        const infoRes = await secondClient.exchange(infoWire);
+        expect(infoRes.status).toBe(200);
+        expect(await openReply(pair.session, infoWire, await infoRes.json())).toMatchObject({
+          access: "full",
+        });
+
+        const status2 = (await (
+          await secondClient.admin({ action: "status" }, owner.token)
+        ).json()) as {
+          enabled: boolean;
+          lanDirect: { fingerprint: string | null };
+          apns: { registeredDeviceCount: number };
+          devices: Array<{
+            deviceId: string;
+            state: string;
+            access: string;
+            pushTokenStatus: string;
+          }>;
+        };
+        expect(status2.enabled).toBe(true);
+        expect(status2.lanDirect.fingerprint).toBe(firstFingerprint);
+        expect(status2.apns.registeredDeviceCount).toBe(1);
+        expect(status2.devices).toEqual([
+          expect.objectContaining({
+            deviceId: pair.session.deviceId,
+            state: "paired",
+            access: "full",
+            pushTokenStatus: "registered",
+          }),
+        ]);
+
+        // Explicit pause acts as the kill switch and clears persisted state.
+        expect(
+          await (await secondClient.admin({ action: "pause" }, owner.token)).json(),
+        ).toMatchObject({
+          enabled: false,
+          devices: [],
+        });
+      });
+      yield* Scope.close(second.scope, Exit.void);
+
+      // 3. Third server process after explicit pause: remains disabled and rejects the old session.
+      const third = yield* bootInstance();
+      const thirdClient = httpClient(third.origin, owner.token);
+      yield* Effect.promise(async () => {
+        expect(
+          await (await thirdClient.admin({ action: "status" }, owner.token)).json(),
+        ).toMatchObject({
+          enabled: false,
+          devices: [],
+        });
+        expect((await thirdClient.exchange(await sealRequest(pair.session, "hb", {}))).status).toBe(
+          403,
+        );
+      });
+      yield* Scope.close(third.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

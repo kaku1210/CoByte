@@ -96,6 +96,17 @@ export interface SerializedRemoteSession {
   readKeyJwk: RemoteJsonWebKey;
   identityJwk: RemoteJsonWebKey;
 }
+export interface SerializedHostRemoteSession {
+  readonly deviceId: string;
+  readonly signingKey: string;
+  readonly writeKeyJwk: RemoteJsonWebKey;
+  readonly readKeyJwk: RemoteJsonWebKey;
+  readonly identitySpki: string;
+}
+export interface SerializedModuleSigningKeys {
+  readonly privateKeyJwk: RemoteJsonWebKey;
+  readonly publicKeySpki: string;
+}
 export interface RelayModelSummary {
   providerInstanceId: string;
   providerLabel: string;
@@ -476,12 +487,15 @@ export async function receivePair(
   invite: RemoteInvite,
   hello: PairHello,
   privateKey: RemoteCryptoKey,
+  options?: { readonly extractable?: boolean },
 ) {
+  const extractable = options?.extractable === true;
   const { toHost, toClient, sas, transcript } = await derivePair(
     invite,
     hello,
     privateKey,
     hello.clientKey,
+    extractable,
   );
   const proof = fromBase64url(hello.proof);
   if (proof.length !== 28) throw new Error("Invalid pairing proof");
@@ -494,7 +508,7 @@ export async function receivePair(
     "spki",
     fromBase64url(hello.deviceKey),
     { name: "ECDSA", ...curve },
-    false,
+    extractable,
     ["verify"],
   );
   return {
@@ -507,6 +521,102 @@ export async function receivePair(
       identity,
     } satisfies RemoteSession,
   };
+}
+
+/** Export a host-side paired device session for OS keyring storage. */
+export async function exportHostRemoteSession(
+  session: RemoteSession,
+): Promise<SerializedHostRemoteSession> {
+  const [writeKeyJwk, readKeyJwk, identitySpki] = await Promise.all([
+    crypto.subtle.exportKey("jwk", session.writeKey),
+    crypto.subtle.exportKey("jwk", session.readKey),
+    publicKey(session.identity),
+  ]);
+  return {
+    deviceId: session.deviceId,
+    signingKey: session.signingKey,
+    writeKeyJwk,
+    readKeyJwk,
+    identitySpki,
+  };
+}
+
+/** Re-import a persisted host-side device session as non-extractable runtime keys by default. */
+export async function importHostRemoteSession(
+  serialized: SerializedHostRemoteSession,
+  options?: { readonly extractable?: boolean },
+): Promise<RemoteSession> {
+  const extractable = options?.extractable === true;
+  const [writeKey, readKey, identity] = await Promise.all([
+    crypto.subtle.importKey(
+      "jwk",
+      serialized.writeKeyJwk,
+      { name: "AES-GCM", length: 256 },
+      extractable,
+      ["encrypt", "decrypt"],
+    ),
+    crypto.subtle.importKey(
+      "jwk",
+      serialized.readKeyJwk,
+      { name: "AES-GCM", length: 256 },
+      extractable,
+      ["encrypt", "decrypt"],
+    ),
+    crypto.subtle.importKey(
+      "spki",
+      fromBase64url(serialized.identitySpki),
+      { name: "ECDSA", ...curve },
+      extractable,
+      ["verify"],
+    ),
+  ]);
+  return {
+    deviceId: serialized.deviceId,
+    signingKey: serialized.signingKey,
+    writeKey,
+    readKey,
+    identity,
+  };
+}
+
+/** Export the host Ed25519 module/LAN-fingerprint keypair for OS keyring storage. */
+export async function exportModuleSigningKeys(pair: {
+  readonly publicKey: RemoteCryptoKey;
+  readonly privateKey: RemoteCryptoKey;
+}): Promise<SerializedModuleSigningKeys> {
+  const [privateKeyJwk, publicKeySpki] = await Promise.all([
+    crypto.subtle.exportKey("jwk", pair.privateKey),
+    publicKey(pair.publicKey),
+  ]);
+  return { privateKeyJwk, publicKeySpki };
+}
+
+/** Re-import a persisted host Ed25519 keypair with a non-extractable private key by default. */
+export async function importModuleSigningKeys(
+  serialized: SerializedModuleSigningKeys,
+  options?: { readonly extractable?: boolean },
+): Promise<{
+  readonly publicKey: RemoteCryptoKey;
+  readonly privateKey: RemoteCryptoKey;
+}> {
+  const extractable = options?.extractable === true;
+  const [privateKey, importedPublicKey] = await Promise.all([
+    crypto.subtle.importKey(
+      "jwk",
+      serialized.privateKeyJwk,
+      moduleSignatureAlgorithm,
+      extractable,
+      ["sign"],
+    ),
+    crypto.subtle.importKey(
+      "spki",
+      fromBase64url(serialized.publicKeySpki),
+      moduleSignatureAlgorithm,
+      true,
+      ["verify"],
+    ),
+  ]);
+  return { publicKey: importedPublicKey, privateKey };
 }
 const header = (wire: Pick<RemoteRequest, "deviceId" | "nonce" | "time">) => [
   "cobyte.req.v1",

@@ -3,6 +3,8 @@ import { validatePushSubscription, type WebPushSubscriptionPayload } from "@coby
 import {
   base64url,
   exchangeKeys,
+  exportHostRemoteSession,
+  importHostRemoteSession,
   moduleSigningKeys,
   openRequest,
   publicKey,
@@ -13,6 +15,7 @@ import {
   type RemoteInvite,
   type RemoteRequest,
   type RemoteSession,
+  type SerializedHostRemoteSession,
 } from "@cobyte/surface-bridge/remote";
 import { readRemoteMedia, type MediaSource, type ThumbnailCache } from "./media.ts";
 import { listRemoteUiModules, loadSignedRemoteUiModule } from "./modules.ts";
@@ -160,12 +163,37 @@ export interface GatewayApnsAdapter {
   readonly defaultBundleId?: string | undefined;
   readonly client?: ApnsDirectClient | undefined;
 }
+export interface PersistedRemoteDeviceRecord {
+  readonly session: SerializedHostRemoteSession;
+  readonly access: RemoteDeviceAccess;
+  readonly lastSeen: number;
+  readonly apnsRegistration?: ApnsDeviceRegistration | undefined;
+  readonly pushTokenStatus?: ApnsTokenStatus | undefined;
+}
+export interface GatewaySessionPersistenceAdapter {
+  readonly saveDevice: (record: PersistedRemoteDeviceRecord) => Promise<void>;
+  readonly updateDeviceMetadata?: (input: {
+    readonly deviceId: string;
+    readonly access: RemoteDeviceAccess;
+    readonly lastSeen: number;
+  }) => Promise<void>;
+  readonly deleteDevice: (deviceId: string) => Promise<void>;
+  readonly clearAllDevices: () => Promise<void>;
+  readonly loadDevices: () => Promise<ReadonlyArray<PersistedRemoteDeviceRecord>>;
+}
 export interface GatewayOptions {
   thumbnails?: ThumbnailCache;
   /** Optional bounded invite lifetime in milliseconds (always capped at 60,000 ms). */
   inviteTtlMs?: number;
   /** Optional bounded extension (<= 300,000 ms) granted after the host confirms SAS so mobile clients can finish pairing. */
   postConfirmTtlMs?: number;
+  /** Optional persisted Ed25519 signing keypair so module signatures and LAN fingerprints survive server restarts. */
+  signingKeys?: Promise<{
+    readonly publicKey: RemoteCryptoKey;
+    readonly privateKey: RemoteCryptoKey;
+  }>;
+  /** Optional host-backed persistence for paired device sessions so server restarts do not break paired clients. */
+  sessions?: GatewaySessionPersistenceAdapter;
   audit: (event: string, deviceId?: string) => Promise<void>;
   dispatch: (op: RemoteOperation, params: unknown, context: RemoteContext) => Promise<unknown>;
   stream?: (params: unknown, context: RemoteContext) => AsyncIterable<unknown>;
@@ -247,8 +275,59 @@ export class RemoteGateway {
   enable() {
     if (!this.lifecycle) {
       this.lifecycle = new AbortController();
-      this.signing = moduleSigningKeys();
+      this.signing = this.options.signingKeys ?? moduleSigningKeys();
     }
+  }
+  /** Restore previously paired devices from secure host persistence after a server restart. */
+  async restorePersistedDevices(): Promise<number> {
+    this.active();
+    if (!this.options.sessions) return 0;
+    const records = await this.options.sessions.loadDevices().catch(() => []);
+    let restored = 0;
+    for (const entry of records) {
+      if (this.devices.size >= 64) break;
+      if (!isDeviceId(entry.session.deviceId) || this.devices.has(entry.session.deviceId)) continue;
+      if (entry.access !== "read" && entry.access !== "chat" && entry.access !== "full") continue;
+      try {
+        const session = await importHostRemoteSession(entry.session, { extractable: false });
+        this.devices.set(session.deviceId, {
+          session,
+          sas: "",
+          hostConfirmed: true,
+          access: entry.access,
+          state: "paired",
+          lastSeen: Number.isFinite(entry.lastSeen) ? entry.lastSeen : Date.now(),
+          expiresAt: Number.POSITIVE_INFINITY,
+          abort: new AbortController(),
+          nonces: new Map(),
+          activeStreams: 0,
+          apnsRegistration: entry.apnsRegistration,
+          pushTokenStatus:
+            entry.pushTokenStatus ?? (entry.apnsRegistration ? "registered" : "none"),
+        });
+        restored += 1;
+      } catch {
+        // Ignore corrupted or unreadable device entries without blocking remaining devices.
+      }
+    }
+    return restored;
+  }
+  /** Graceful server shutdown: close live transports without revoking persisted paired devices or APNs tokens. */
+  async shutdown() {
+    this.lifecycle?.abort();
+    this.lifecycle = undefined;
+    this.signing = undefined;
+    this.offer = undefined;
+    this.lanOffer = undefined;
+    this.actionTokens.clear();
+    this.tunnel?.abort();
+    this.tunnel = undefined;
+    this.relayState = undefined;
+    for (const device of this.devices.values()) {
+      device.abort.abort();
+    }
+    this.devices.clear();
+    await this.options.audit("remote.shutdown").catch(() => undefined);
   }
   async pause() {
     this.lifecycle?.abort();
@@ -272,6 +351,7 @@ export class RemoteGateway {
       }
     }
     this.devices.clear();
+    await this.options.sessions?.clearAllDevices().catch(() => undefined);
     await this.options.audit("remote.paused");
   }
   clearLanOffer() {
@@ -480,6 +560,7 @@ export class RemoteGateway {
     if (device.apnsRegistration) {
       await this.options.apns?.revokeDevice(deviceId).catch(() => undefined);
     }
+    await this.options.sessions?.deleteDevice(deviceId).catch(() => undefined);
     await this.options.audit("remote.device.revoked", deviceId);
   }
   async confirm(deviceId: string, sas: string, access: RemoteDeviceAccess = "chat") {
@@ -514,6 +595,9 @@ export class RemoteGateway {
     if (access === "read") {
       this.actionTokens.revokeForDevice(deviceId);
     }
+    await this.options.sessions
+      ?.updateDeviceMetadata?.({ deviceId, access, lastSeen: device.lastSeen })
+      .catch(() => undefined);
     await this.options.audit("remote.device.access-updated", deviceId);
   }
   private async deny(
@@ -539,7 +623,9 @@ export class RemoteGateway {
     }
     let pair;
     try {
-      pair = await receivePair(offer.invite, hello, offer.privateKey);
+      pair = await receivePair(offer.invite, hello, offer.privateKey, {
+        extractable: Boolean(this.options.sessions),
+      });
     } catch {
       return this.deny(403, "Pairing denied", "remote.pair.denied");
     }
@@ -637,6 +723,22 @@ export class RemoteGateway {
         if (device.expiresAt <= Date.now())
           return this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
         device.state = "paired";
+        device.expiresAt = Number.POSITIVE_INFINITY;
+        if (this.options.sessions) {
+          try {
+            const serialized = await exportHostRemoteSession(device.session);
+            // Drop extractability in runtime memory immediately after exporting for OS keyring storage.
+            device.session = await importHostRemoteSession(serialized, { extractable: false });
+            await this.options.sessions.saveDevice({
+              session: serialized,
+              access: device.access,
+              lastSeen: device.lastSeen,
+              pushTokenStatus: device.pushTokenStatus,
+            });
+          } catch {
+            // Keep pairing functional in memory even if OS credential store persistence is unavailable.
+          }
+        }
       }
       result = { ok: true };
     } else if (op === "host.info") {
