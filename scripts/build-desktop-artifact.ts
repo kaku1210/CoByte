@@ -61,9 +61,11 @@ import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -603,8 +605,11 @@ const desktopBuildInputArtifactNames = {
 const BUNDLE_SELF_CONTAINED_SENTINEL = "effect";
 
 const BUNDLE_SELF_CHECK_TIMEOUT = Duration.seconds(120);
-// On Windows the native process can take over 50 seconds to exit cleanly after FileFinder.destroy().
-const WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT = Duration.seconds(90);
+const WINDOWS_PRIMARY_FFF_PROBE_SENTINEL = "WINDOWS_PRIMARY_FFF_PROBE_OK";
+// Allow Defender cold scans on startup; once the sentinel prints after FileFinder.destroy(),
+// give native DLL teardown a short grace window before killing the probe so temp cleanup never hits EPERM.
+const WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT = Duration.seconds(120);
+const WINDOWS_PRIMARY_NATIVE_PROBE_EXIT_GRACE = Duration.seconds(2);
 
 const WINDOWS_PRIMARY_FFF_PROBE_SOURCE = `
 const { join } = await import("node:path");
@@ -621,6 +626,7 @@ const result = FileFinder.create({
 });
 if (!result.ok) throw new Error(result.error);
 result.value.destroy();
+process.stdout.write("${WINDOWS_PRIMARY_FFF_PROBE_SENTINEL}\\n");
 `;
 
 export class ExternalizedBundleError extends Schema.TaggedError<ExternalizedBundleError>()(
@@ -3436,51 +3442,104 @@ export const verifyWindowsPrimaryFffNativeLoad = Effect.fn(
   delete probeEnv.ELECTRON_NO_ASAR;
   delete probeEnv.NODE_OPTIONS;
 
-  yield* runCommand(
-    ChildProcess.make(
-      executablePath,
-      [
-        "--no-global-search-paths",
-        "--input-type=module",
-        "--eval",
-        WINDOWS_PRIMARY_FFF_PROBE_SOURCE,
-        fffEntryPath,
-        probeRoot,
-      ],
-      {
-        cwd: input.packagedAppDir,
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-          ...probeEnv,
-          ELECTRON_RUN_AS_NODE: "1",
-          NODE_PATH: "",
-        },
-      },
-    ),
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const command = ChildProcess.make(
+    executablePath,
+    [
+      "--no-global-search-paths",
+      "--input-type=module",
+      "--eval",
+      WINDOWS_PRIMARY_FFF_PROBE_SOURCE,
+      fffEntryPath,
+      probeRoot,
+    ],
     {
-      label: "Windows primary fff native-load probe",
-      verbose: input.verbose,
+      cwd: input.packagedAppDir,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...probeEnv,
+        ELECTRON_RUN_AS_NODE: "1",
+        NODE_PATH: "",
+      },
     },
-  ).pipe(
-    Effect.timeout(WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT),
-    Effect.catchTags({
-      TimeoutError: () =>
-        Effect.fail(
-          new WindowsPrimaryNativeProbeError({
-            executablePath,
-            exitCode: -1,
-            output: `The native-load probe did not finish within ${Duration.toSeconds(WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT)}s.`,
+  );
+
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const child = yield* spawner.spawn(command);
+      const sentinelSeen = yield* Deferred.make<void>();
+      let stdoutTail = "";
+      let stderrTail = "";
+      let terminatedAfterSentinel = false;
+
+      const stdoutFiber = yield* child.stdout.pipe(
+        Stream.decodeText(),
+        Stream.runForEach((chunk) =>
+          Effect.gen(function* () {
+            if (input.verbose) {
+              process.stdout.write(chunk);
+            }
+            stdoutTail = appendOutputTail(stdoutTail, chunk);
+            if (stdoutTail.includes(WINDOWS_PRIMARY_FFF_PROBE_SENTINEL)) {
+              yield* Deferred.succeed(sentinelSeen, undefined);
+            }
           }),
         ),
-      BuildCommandFailedError: (error) =>
-        Effect.fail(
-          new WindowsPrimaryNativeProbeError({
-            executablePath,
-            exitCode: error.exitCode,
-            output: `${error.stderrTail ?? ""}${error.stdoutTail ?? ""}`.trim(),
+        Effect.forkScoped,
+      );
+      const stderrFiber = yield* child.stderr.pipe(
+        Stream.decodeText(),
+        Stream.runForEach((chunk) =>
+          Effect.sync(() => {
+            if (input.verbose) {
+              process.stderr.write(chunk);
+            }
+            stderrTail = appendOutputTail(stderrTail, chunk);
           }),
         ),
+        Effect.forkScoped,
+      );
+
+      yield* Deferred.await(sentinelSeen).pipe(
+        Effect.andThen(Effect.sleep(WINDOWS_PRIMARY_NATIVE_PROBE_EXIT_GRACE)),
+        Effect.andThen(
+          Effect.gen(function* () {
+            terminatedAfterSentinel = true;
+            yield* child.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore);
+          }),
+        ),
+        Effect.forkScoped,
+      );
+
+      const exitCode = yield* child.exitCode.pipe(
+        Effect.map(Number),
+        Effect.timeoutOption(WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT),
+      );
+      if (Option.isNone(exitCode)) {
+        yield* child.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore);
+        yield* child.exitCode.pipe(Effect.timeoutOption(Duration.seconds(10)), Effect.ignore);
+        return yield* new WindowsPrimaryNativeProbeError({
+          executablePath,
+          exitCode: -1,
+          output: `The native-load probe did not finish within ${Duration.toSeconds(WINDOWS_PRIMARY_NATIVE_PROBE_TIMEOUT)}s.`,
+        });
+      }
+
+      yield* Effect.all([Fiber.await(stdoutFiber), Fiber.await(stderrFiber)], {
+        concurrency: "unbounded",
+      }).pipe(Effect.timeoutOption(Duration.seconds(5)), Effect.ignore);
+
+      const sawSentinel = stdoutTail.includes(WINDOWS_PRIMARY_FFF_PROBE_SENTINEL);
+      if (exitCode.value === 0 || (terminatedAfterSentinel && sawSentinel)) {
+        return;
+      }
+      return yield* new WindowsPrimaryNativeProbeError({
+        executablePath,
+        exitCode: exitCode.value,
+        output: `${stderrTail}${stdoutTail}`.trim(),
+      });
     }),
   );
 });
