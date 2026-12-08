@@ -1405,7 +1405,7 @@ export class RemoteTerminalManager {
       });
     } catch (error) {
       throw new RemoteError(
-        500,
+        503,
         error instanceof Error && error.message
           ? `Failed to start PTY session: ${error.message}`
           : "Failed to start PTY session.",
@@ -1429,8 +1429,13 @@ export class RemoteTerminalManager {
         exited = true;
         dataDisp.dispose();
         exitDisp.dispose();
+        try {
+          nativePty.kill(undefined);
+        } catch {
+          // Ignore cleanup failure on uninitialized Windows PTY handle.
+        }
         throw new RemoteError(
-          500,
+          503,
           error instanceof Error && error.message
             ? error.message
             : "Failed to initialize Windows PTY session.",

@@ -350,11 +350,7 @@ export function resolveTrustedLoopbackTarget(
   if (address._tag === "InetAddressV6") {
     const port = address.port;
     if (!Number.isInteger(port) || port < 1 || port > 65_535) return undefined;
-    const canonical = NetAddress.toCanonical(address.address);
-    const host = NetAddress.formatIp(canonical).trim().toLowerCase();
-    if (host === "127.0.0.1") {
-      return { hostname: "127.0.0.1", port, origin: `http://127.0.0.1:${port}` };
-    }
+    const host = NetAddress.formatIp(address.address).trim().toLowerCase();
     if (host === "::1") {
       return { hostname: "[::1]", port, origin: `http://[::1]:${port}` };
     }

@@ -1910,6 +1910,9 @@ it.effect(
       });
       expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::", 5733))).toBeUndefined();
       expect(
+        GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::ffff:127.0.0.1", 5733)),
+      ).toBeUndefined();
+      expect(
         GatewayHttp.resolveTrustedLoopbackTarget(mkInet("192.168.1.50", 5733)),
       ).toBeUndefined();
       expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("10.0.0.5", 5733))).toBeUndefined();
@@ -2183,5 +2186,89 @@ it.effect(
           status: 503,
         }),
       );
+
+      // spawn() throwing and Windows PTY readiness failure also fail explicitly with 503 and 0 active sessions.
+      const remoteSpawnFail = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        projects,
+        "unused-attachments",
+        undefined,
+        {
+          loadNodePty: () =>
+            ({
+              spawn: () => {
+                throw new Error("CreatePseudoConsole failed");
+              },
+            }) as unknown as typeof import("node-pty"),
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remoteSpawnFail.dispose()));
+      const gatewaySpawnFail = new RemoteGateway({ ...remoteSpawnFail, audit: async () => {} });
+      gatewaySpawnFail.enable();
+      const spawnFailClient = yield* Effect.promise(() => pairClient(gatewaySpawnFail, "full"));
+      yield* Effect.promise(() =>
+        expect(
+          spawnFailClient.send("terminal.session", {
+            action: "open",
+            projectId,
+          }),
+        ).rejects.toMatchObject({
+          status: 503,
+        }),
+      );
+
+      if ((yield* HostProcess.Platform) === "win32") {
+        let killedBrokenWinPty = 0;
+        const remoteWinReadyFail = makeRemoteOrchestration(
+          orchestrator,
+          yield* ApplicationEvents.OrchestrationEventStore,
+          projects,
+          "unused-attachments",
+          undefined,
+          {
+            loadNodePty: () =>
+              ({
+                spawn: () => ({
+                  pid: 0,
+                  cols: 80,
+                  rows: 24,
+                  process: "pwsh.exe",
+                  handleFlowControl: false,
+                  onData: () => ({ dispose: () => {} }),
+                  onExit: () => ({ dispose: () => {} }),
+                  resize: () => {},
+                  clear: () => {},
+                  write: () => {},
+                  kill: () => {
+                    killedBrokenWinPty += 1;
+                  },
+                  pause: () => {},
+                  resume: () => {},
+                }),
+              }) as unknown as typeof import("node-pty"),
+          },
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => remoteWinReadyFail.dispose()));
+        const gatewayWinReadyFail = new RemoteGateway({
+          ...remoteWinReadyFail,
+          audit: async () => {},
+        });
+        gatewayWinReadyFail.enable();
+        const winReadyFailClient = yield* Effect.promise(() =>
+          pairClient(gatewayWinReadyFail, "full"),
+        );
+        yield* Effect.promise(() =>
+          expect(
+            winReadyFailClient.send("terminal.session", {
+              action: "open",
+              projectId,
+            }),
+          ).rejects.toMatchObject({
+            status: 503,
+          }),
+        );
+        expect(killedBrokenWinPty).toBe(1);
+      }
     }).pipe(Effect.provide(layer)),
 );
