@@ -352,13 +352,14 @@ export function AboutVersionSection() {
       } else if (typeof bridge.checkForUpdate === "function") {
         void bridge.checkForUpdate().catch(() => undefined);
       }
+      setEnrollmentToken("");
+      setIsEnrollingInternal(false);
     } catch (error) {
       setEnrollError(
         error instanceof Error
           ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
           : gt("Could not enroll this device."),
       );
-    } finally {
       setEnrollmentToken("");
       setIsEnrollingInternal(false);
     }
@@ -386,6 +387,7 @@ export function AboutVersionSection() {
       if (typeof bridge.getUpdateState === "function") {
         void bridge.getUpdateState().catch(() => undefined);
       }
+      setIsDisconnectingInternal(false);
     } catch (error) {
       toastManager.add(
         stackedThreadToast({
@@ -397,7 +399,6 @@ export function AboutVersionSection() {
               : gt("Failed to clear Internal device credentials."),
         }),
       );
-    } finally {
       setIsDisconnectingInternal(false);
     }
   };

@@ -12308,5 +12308,22 @@
   "5176acbcb39c9e9f": "Speichern & neu verbinden",
   "d536174be94a122b": "Registrieren & zu Internal wechseln",
   "43d17fad4151b414": "Die Registrierung für interne Geräte ist in diesem Desktop-Build nicht verfügbar.",
-  "103f5e8ad5c17557": "Der Wechsel zum internen Update-Kanal ist in diesem Desktop-Build nicht verfügbar."
+  "103f5e8ad5c17557": "Der Wechsel zum internen Update-Kanal ist in diesem Desktop-Build nicht verfügbar.",
+  "9f5ae188dadd7afc": "Bestanden",
+  "252adef7e519919a": "Befunde",
+  "9a50a1417bd81702": "Auswirkung",
+  "965905c4c2557c88": "Behebung",
+  "41d662de18bd8899": "Prüfen",
+  "069f51e6ca23e215": "Abgedeckte Kriterien",
+  "d87a7a3437a8e831": "Technische Details",
+  "6681fddcddf36ccd": "Geprüft",
+  "9a61a04047f0e3df": "Rohes JSON kopieren",
+  "1757c27f0aa07273": "{count} blockierend",
+  "7c8de2c78859ed40": "{count} schwerwiegend",
+  "7909287deae03089": "{count} geringfügig",
+  "a52681140ee94204": "{count} Hinweis",
+  "cd00f94f5ffc62ab": "blockierend",
+  "1b1eab206c9f42cf": "schwerwiegend",
+  "5a0c6a768f649be4": "geringfügig",
+  "03cfa105bd9bd362": "Hinweis"
 }

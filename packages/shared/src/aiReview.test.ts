@@ -27,6 +27,7 @@ import {
   mapReviewMethodToMode,
   mapReviewStageToKind,
   mapReviewVerdictToStatus,
+  parseStandaloneStructuredReviewVerdict,
   parseStructuredReviewVerdict,
   REVIEW_VERDICT_SUMMARY_MAX_CHARS,
   resolveReviewLocalizedString,
@@ -821,5 +822,205 @@ describe("review packet, verdict parser, ownership routing, and locale fallback"
     expect(supportsDeepReviewSandboxEnforcement("acpRegistry", true)).toBe(true);
     expect(supportsDeepReviewSandboxEnforcement("codex", true)).toBe(false);
     expect(supportsDeepReviewSandboxEnforcement("claudeAgent", true)).toBe(false);
+  });
+});
+
+describe("parseStandaloneStructuredReviewVerdict", () => {
+  it("parses standalone bare JSON with echoed stage/method/artifact metadata", () => {
+    const payload = {
+      review_id: "rev_101",
+      attempt_id: "att_202",
+      stage: "plan",
+      method: "single-pass",
+      artifact: `apps/web/src/components/chat/AiReviewVerdictReportCard.tsx ${"x".repeat(500)}`,
+      content_fingerprint: "sha256:abcd1234",
+      verdict: "pass",
+      summary: "All scoped design criteria are satisfied.",
+      covered_criteria: ["No restyle violations", "Strict parser guards"],
+      findings: [],
+      missing_or_unverified: [],
+      inspected_dependencies: [],
+    };
+    const res = parseStandaloneStructuredReviewVerdict(`  ${JSON.stringify(payload)}  `);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.parsed.verdict).toBe("pass");
+      expect(res.parsed.echoedStage).toBe("design");
+      expect(res.parsed.echoedMethod).toBe("single-pass");
+      expect(res.parsed.echoedArtifact?.length).toBe(400);
+      expect(res.parsed.echoedReviewId).toBe("rev_101");
+      expect(res.parsed.echoedAttemptId).toBe("att_202");
+      expect(res.parsed.echoedContentFingerprint).toBe("sha256:abcd1234");
+      expect(JSON.parse(res.rawJson)).toEqual(payload);
+    }
+  });
+
+  it("parses a standalone fenced json block with zero surrounding prose", () => {
+    const fenced = [
+      "```json",
+      JSON.stringify(
+        {
+          stage: "delivery",
+          method: "deep",
+          artifact: "packages/shared/src/aiReview.ts",
+          verdict: "changes_required",
+          summary: "Found one blocking defect.",
+          findings: [
+            {
+              severity: "blocking",
+              affected_criterion: "Strict parser",
+              evidence: "Prose around JSON was accepted.",
+              effect: "Normal messages render as review cards.",
+              corrective_action: "Anchor fence regex.",
+              verification_criterion: "Prose-wrapped JSON returns ok: false.",
+            },
+          ],
+          missing_or_unverified: [],
+        },
+        null,
+        2,
+      ),
+      "```",
+    ].join("\n");
+
+    const res = parseStandaloneStructuredReviewVerdict(fenced);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.parsed.verdict).toBe("changes_required");
+      expect(res.parsed.echoedStage).toBe("delivery");
+      expect(res.parsed.echoedMethod).toBe("deep");
+      expect(res.parsed.echoedArtifact).toBe("packages/shared/src/aiReview.ts");
+      expect(res.parsed.findings).toHaveLength(1);
+    }
+  });
+
+  it("rejects prose before or after JSON, bare verdict-only JSON, unrelated JSON, and partial streaming JSON", () => {
+    const validJson = JSON.stringify({
+      verdict: "pass",
+      summary: "All good.",
+      findings: [],
+    });
+
+    expect(parseStandaloneStructuredReviewVerdict(`Here is the review:\n${validJson}`).ok).toBe(
+      false,
+    );
+    expect(parseStandaloneStructuredReviewVerdict(`${validJson}\nLet me know!`).ok).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict(`Summary:\n\`\`\`json\n${validJson}\n\`\`\``).ok,
+    ).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${validJson}\n\`\`\`\nDone.`).ok,
+    ).toBe(false);
+    expect(parseStandaloneStructuredReviewVerdict('{"verdict":"pass"}').ok).toBe(false);
+    expect(parseStandaloneStructuredReviewVerdict('{"verdict":"pass","foo":123}').ok).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict('{"summary":"not a verdict","findings":[]}').ok,
+    ).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict('{"verdict":"pass","summary":"partial streaming'),
+    ).toEqual({
+      ok: false,
+      reason: expect.any(String),
+    });
+    expect(
+      parseStandaloneStructuredReviewVerdict('```json\n{"verdict":"pass","summary":"partial'),
+    ).toEqual({
+      ok: false,
+      reason: expect.any(String),
+    });
+
+    // Generic business JSON with verdict + summary (no AI review protocol signal) must be rejected.
+    expect(
+      parseStandaloneStructuredReviewVerdict(
+        JSON.stringify({
+          verdict: "pass",
+          summary: "Backup integrity check passed.",
+          backup_id: "bk1",
+        }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict(
+        JSON.stringify({
+          verdict: "pass",
+          stage: "delivery",
+          summary: "Stage alone without method or artifact is not enough.",
+        }),
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("accepts stage paired with method or artifact as a standalone AI review signal", () => {
+    const withMethod = parseStandaloneStructuredReviewVerdict(
+      JSON.stringify({
+        stage: "delivery",
+        method: "single-pass",
+        verdict: "pass",
+        summary: "Verified cleanly.",
+      }),
+    );
+    expect(withMethod.ok).toBe(true);
+
+    const withArtifactScope = parseStandaloneStructuredReviewVerdict(
+      JSON.stringify({
+        stage: "plan",
+        artifact_scope: "openspec/changes/x/design.md",
+        verdict: "needs_evidence",
+        summary: "Missing rollback details.",
+      }),
+    );
+    expect(withArtifactScope.ok).toBe(true);
+  });
+
+  it("rejects non-string verdict values without throwing TypeError", () => {
+    const cases = [
+      '{"verdict":{"toString":null},"summary":"Invalid verdict field type"}',
+      '{"verdict":{"toString":null},"summary":"Invalid verdict field type","findings":[]}',
+      '{"verdict":["pass"],"summary":"Array verdict","findings":[]}',
+      '{"verdict":123,"summary":"Numeric verdict","findings":[]}',
+      '{"verdict":true,"summary":"Boolean verdict","findings":[]}',
+      '{"verdict":null,"summary":"Null verdict","findings":[]}',
+    ];
+
+    for (const raw of cases) {
+      const strict = parseStructuredReviewVerdict(raw);
+      expect(strict.ok).toBe(false);
+      if (!strict.ok) {
+        expect(strict.reason).toContain("non-string verdict");
+      }
+
+      const standalone = parseStandaloneStructuredReviewVerdict(raw);
+      expect(standalone.ok).toBe(false);
+    }
+  });
+
+  it("requires fenced code blocks to place opening and closing fences on dedicated lines", () => {
+    const payload = JSON.stringify({
+      verdict: "pass",
+      summary: "All checks green.",
+      findings: [],
+    });
+
+    // Dedicated-line fences with LF, CRLF, trailing spaces, and outer blank lines succeed.
+    expect(
+      parseStandaloneStructuredReviewVerdict(`\n\n\`\`\`json   \r\n${payload}\r\n\`\`\`  \n\n`).ok,
+    ).toBe(true);
+
+    // Single-line fence must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json ${payload} \`\`\``).ok).toBe(false);
+
+    // Closing fence on the same line right after `}` must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}\`\`\``).ok).toBe(false);
+
+    // Opening fence on the same line right before `{` must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json ${payload}\n\`\`\``).ok).toBe(false);
+
+    // Missing closing fence must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}`).ok).toBe(false);
+
+    // Prose after closing fence must be rejected.
+    expect(
+      parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}\n\`\`\`\nTrailing prose.`).ok,
+    ).toBe(false);
   });
 });

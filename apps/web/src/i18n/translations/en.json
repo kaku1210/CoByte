@@ -12333,5 +12333,22 @@
   "5176acbcb39c9e9f": "Save & Reconnect",
   "d536174be94a122b": "Enroll & Switch to Internal",
   "43d17fad4151b414": "Internal device registration is unavailable in this desktop build.",
-  "103f5e8ad5c17557": "Switching to the Internal update track is unavailable in this desktop build."
+  "103f5e8ad5c17557": "Switching to the Internal update track is unavailable in this desktop build.",
+  "9f5ae188dadd7afc": "Pass",
+  "252adef7e519919a": "findings",
+  "9a50a1417bd81702": "Effect",
+  "965905c4c2557c88": "Fix",
+  "41d662de18bd8899": "Verify",
+  "069f51e6ca23e215": "Covered criteria",
+  "d87a7a3437a8e831": "Technical details",
+  "6681fddcddf36ccd": "Inspecting",
+  "9a61a04047f0e3df": "Copy raw JSON",
+  "1757c27f0aa07273": "{count} blocking",
+  "7c8de2c78859ed40": "{count} major",
+  "7909287deae03089": "{count} minor",
+  "a52681140ee94204": "{count} info",
+  "cd00f94f5ffc62ab": "blocking",
+  "1b1eab206c9f42cf": "major",
+  "5a0c6a768f649be4": "minor",
+  "03cfa105bd9bd362": "info"
 }

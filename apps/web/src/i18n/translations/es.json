@@ -12303,5 +12303,22 @@
   "5176acbcb39c9e9f": "Guardar y reconectar",
   "d536174be94a122b": "Registrar y cambiar a Internal",
   "43d17fad4151b414": "El registro de dispositivos internos no está disponible en esta compilación de escritorio.",
-  "103f5e8ad5c17557": "El cambio al canal de actualizaciones Internal no está disponible en esta compilación de escritorio."
+  "103f5e8ad5c17557": "El cambio al canal de actualizaciones Internal no está disponible en esta compilación de escritorio.",
+  "9f5ae188dadd7afc": "Aprobado",
+  "252adef7e519919a": "hallazgos",
+  "9a50a1417bd81702": "Efecto",
+  "965905c4c2557c88": "Solución",
+  "41d662de18bd8899": "Verificar",
+  "069f51e6ca23e215": "Criterios cubiertos",
+  "d87a7a3437a8e831": "Detalles técnicos",
+  "6681fddcddf36ccd": "Inspeccionado",
+  "9a61a04047f0e3df": "Copiar JSON sin formato",
+  "1757c27f0aa07273": "{count} bloqueante",
+  "7c8de2c78859ed40": "{count} importante",
+  "7909287deae03089": "{count} menor",
+  "a52681140ee94204": "{count} info",
+  "cd00f94f5ffc62ab": "bloqueante",
+  "1b1eab206c9f42cf": "importante",
+  "5a0c6a768f649be4": "menor",
+  "03cfa105bd9bd362": "info"
 }

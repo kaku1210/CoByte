@@ -12305,5 +12305,22 @@
   "5176acbcb39c9e9f": "Enregistrer et reconnecter",
   "d536174be94a122b": "Enrôler et passer à Internal",
   "43d17fad4151b414": "L'enregistrement des appareils internes n'est pas disponible dans cette version de bureau.",
-  "103f5e8ad5c17557": "Le passage au canal de mise à jour Internal n'est pas disponible dans cette version de bureau."
+  "103f5e8ad5c17557": "Le passage au canal de mise à jour Internal n'est pas disponible dans cette version de bureau.",
+  "9f5ae188dadd7afc": "Validé",
+  "252adef7e519919a": "constats",
+  "9a50a1417bd81702": "Impact",
+  "965905c4c2557c88": "Correctif",
+  "41d662de18bd8899": "Vérifier",
+  "069f51e6ca23e215": "Critères couverts",
+  "d87a7a3437a8e831": "Détails techniques",
+  "6681fddcddf36ccd": "Inspecté",
+  "9a61a04047f0e3df": "Copier le JSON brut",
+  "1757c27f0aa07273": "{count} bloquant",
+  "7c8de2c78859ed40": "{count} majeur",
+  "7909287deae03089": "{count} mineur",
+  "a52681140ee94204": "{count} info",
+  "cd00f94f5ffc62ab": "bloquant",
+  "1b1eab206c9f42cf": "majeur",
+  "5a0c6a768f649be4": "mineur",
+  "03cfa105bd9bd362": "info"
 }

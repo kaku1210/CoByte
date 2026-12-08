@@ -12315,5 +12315,22 @@
   "5176acbcb39c9e9f": "Spara och återanslut",
   "d536174be94a122b": "Registrera och byt till Internal",
   "43d17fad4151b414": "Registrering av interna enheter är inte tillgänglig i den här skrivbordsversionen.",
-  "103f5e8ad5c17557": "Byte till det interna uppdateringsspåret är inte tillgängligt i den här skrivbordsversionen."
+  "103f5e8ad5c17557": "Byte till det interna uppdateringsspåret är inte tillgängligt i den här skrivbordsversionen.",
+  "9f5ae188dadd7afc": "Godkänd",
+  "252adef7e519919a": "fynd",
+  "9a50a1417bd81702": "Effekt",
+  "965905c4c2557c88": "Åtgärd",
+  "41d662de18bd8899": "Verifiera",
+  "069f51e6ca23e215": "Täckta kriterier",
+  "d87a7a3437a8e831": "Tekniska detaljer",
+  "6681fddcddf36ccd": "Granskat",
+  "9a61a04047f0e3df": "Kopiera rå JSON",
+  "1757c27f0aa07273": "{count} blockerande",
+  "7c8de2c78859ed40": "{count} allvarlig",
+  "7909287deae03089": "{count} mindre",
+  "a52681140ee94204": "{count} info",
+  "cd00f94f5ffc62ab": "blockerande",
+  "1b1eab206c9f42cf": "allvarlig",
+  "5a0c6a768f649be4": "mindre",
+  "03cfa105bd9bd362": "info"
 }

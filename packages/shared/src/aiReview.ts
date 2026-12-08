@@ -798,7 +798,13 @@ export interface ParsedStructuredReviewVerdict {
   readonly echoedReviewId?: string | undefined;
   readonly echoedAttemptId?: string | undefined;
   readonly echoedContentFingerprint?: string | undefined;
+  readonly echoedStage?: "design" | "delivery" | undefined;
+  readonly echoedMethod?: string | undefined;
+  readonly echoedArtifact?: string | undefined;
 }
+
+const ECHOED_METHOD_MAX_CHARS = 64;
+const ECHOED_ARTIFACT_MAX_CHARS = 400;
 
 function extractJsonCandidate(rawText: string): string | null {
   const trimmed = rawText.trim();
@@ -819,6 +825,53 @@ function extractJsonCandidate(rawText: string): string | null {
     return trimmed.slice(firstBrace, lastBrace + 1);
   }
   return null;
+}
+
+function extractStandaloneJsonCandidate(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    return trimmed;
+  }
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i.exec(trimmed);
+  if (fenced?.[1]) {
+    const candidate = fenced[1].trim();
+    if (candidate.startsWith("{") && candidate.endsWith("}")) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function hasNonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function hasValidReviewStage(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "design" || normalized === "plan" || normalized === "delivery";
+}
+
+function hasStandaloneReviewVerdictSignal(obj: Record<string, unknown>): boolean {
+  return (
+    hasNonEmptyString(obj.review_id) ||
+    hasNonEmptyString(obj.attempt_id) ||
+    hasNonEmptyString(obj.content_fingerprint) ||
+    Array.isArray(obj.findings) ||
+    Array.isArray(obj.covered_criteria) ||
+    Array.isArray(obj.coveredCriteria) ||
+    Array.isArray(obj.missing_or_unverified) ||
+    Array.isArray(obj.missing_evidence) ||
+    Array.isArray(obj.missingEvidence) ||
+    Array.isArray(obj.inspected_dependencies) ||
+    Array.isArray(obj.inspectedDependencies) ||
+    (hasValidReviewStage(obj.stage) &&
+      (hasNonEmptyString(obj.method) ||
+        hasNonEmptyString(obj.artifact) ||
+        hasNonEmptyString(obj.artifact_scope) ||
+        hasNonEmptyString(obj.artifactScope)))
+  );
 }
 
 function readStringArray(value: unknown): ReadonlyArray<string> {
@@ -845,34 +898,19 @@ function readStringArray(value: unknown): ReadonlyArray<string> {
     .filter((item) => item.length > 0);
 }
 
-/**
- * Parses a structured verdict returned by a single-pass or deep reviewer.
- * Returns `{ ok: false, reason }` on malformed, empty, or non-verdict replies so unconfirmed
- * responses can never silently count as a pass.
- */
-export function parseStructuredReviewVerdict(
-  rawText: string,
+function parseStructuredReviewVerdictObject(
+  obj: Record<string, unknown>,
 ):
   | { readonly ok: true; readonly parsed: ParsedStructuredReviewVerdict }
   | { readonly ok: false; readonly reason: string } {
-  const candidate = extractJsonCandidate(rawText);
-  if (candidate === null) {
+  if (typeof obj.verdict !== "string") {
     return {
       ok: false,
-      reason: "Reviewer reply did not contain a structured JSON verdict object.",
+      reason:
+        "Reviewer reply returned a non-string verdict. Expected pass, changes_required, or needs_evidence.",
     };
   }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(candidate);
-  } catch {
-    return { ok: false, reason: "Reviewer reply contained malformed JSON." };
-  }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ok: false, reason: "Reviewer verdict payload must be a JSON object." };
-  }
-  const obj = raw as Record<string, unknown>;
-  const rawVerdict = typeof obj.verdict === "string" ? obj.verdict.trim().toLowerCase() : "";
+  const rawVerdict = obj.verdict.trim().toLowerCase();
   let verdict: CoordinatorReviewVerdict | null = null;
   if (rawVerdict === "pass" || rawVerdict === "passed") {
     verdict = "pass";
@@ -884,7 +922,7 @@ export function parseStructuredReviewVerdict(
   if (verdict === null) {
     return {
       ok: false,
-      reason: `Reviewer reply returned an invalid verdict "${String(obj.verdict ?? "")}". Expected pass, changes_required, or needs_evidence.`,
+      reason: `Reviewer reply returned an invalid verdict "${obj.verdict}". Expected pass, changes_required, or needs_evidence.`,
     };
   }
 
@@ -1000,6 +1038,27 @@ export function parseStructuredReviewVerdict(
     typeof obj.content_fingerprint === "string" && obj.content_fingerprint.trim().length > 0
       ? obj.content_fingerprint.trim()
       : undefined;
+  const rawStage = typeof obj.stage === "string" ? obj.stage.trim().toLowerCase() : "";
+  const echoedStage: "design" | "delivery" | undefined =
+    rawStage === "design" || rawStage === "plan"
+      ? "design"
+      : rawStage === "delivery"
+        ? "delivery"
+        : undefined;
+  const echoedMethod =
+    typeof obj.method === "string" && obj.method.trim().length > 0
+      ? obj.method.trim().slice(0, ECHOED_METHOD_MAX_CHARS)
+      : undefined;
+  const rawArtifact =
+    typeof obj.artifact === "string"
+      ? obj.artifact.trim()
+      : typeof obj.artifact_scope === "string"
+        ? obj.artifact_scope.trim()
+        : typeof obj.artifactScope === "string"
+          ? obj.artifactScope.trim()
+          : "";
+  const echoedArtifact =
+    rawArtifact.length > 0 ? rawArtifact.slice(0, ECHOED_ARTIFACT_MAX_CHARS) : undefined;
 
   return {
     ok: true,
@@ -1014,7 +1073,83 @@ export function parseStructuredReviewVerdict(
       ...(echoedReviewId ? { echoedReviewId } : {}),
       ...(echoedAttemptId ? { echoedAttemptId } : {}),
       ...(echoedContentFingerprint ? { echoedContentFingerprint } : {}),
+      ...(echoedStage ? { echoedStage } : {}),
+      ...(echoedMethod ? { echoedMethod } : {}),
+      ...(echoedArtifact ? { echoedArtifact } : {}),
     },
+  };
+}
+
+/**
+ * Parses a structured verdict returned by a single-pass or deep reviewer.
+ * Returns `{ ok: false, reason }` on malformed, empty, or non-verdict replies so unconfirmed
+ * responses can never silently count as a pass.
+ */
+export function parseStructuredReviewVerdict(
+  rawText: string,
+):
+  | { readonly ok: true; readonly parsed: ParsedStructuredReviewVerdict }
+  | { readonly ok: false; readonly reason: string } {
+  const candidate = extractJsonCandidate(rawText);
+  if (candidate === null) {
+    return {
+      ok: false,
+      reason: "Reviewer reply did not contain a structured JSON verdict object.",
+    };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(candidate);
+  } catch {
+    return { ok: false, reason: "Reviewer reply contained malformed JSON." };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, reason: "Reviewer verdict payload must be a JSON object." };
+  }
+  return parseStructuredReviewVerdictObject(raw as Record<string, unknown>);
+}
+
+/**
+ * Strict standalone verdict parser for UI surfaces (timeline report cards and subagent subtitles).
+ * Matches only when the entire trimmed text is a bare JSON object or a single fenced JSON block
+ * containing an intentional review verdict payload (not prose with embedded JSON or bare `{ "verdict": ... }`).
+ */
+export function parseStandaloneStructuredReviewVerdict(
+  rawText: string,
+):
+  | { readonly ok: true; readonly parsed: ParsedStructuredReviewVerdict; readonly rawJson: string }
+  | { readonly ok: false; readonly reason: string } {
+  const candidate = extractStandaloneJsonCandidate(rawText);
+  if (candidate === null) {
+    return {
+      ok: false,
+      reason: "Reply is not a standalone structured JSON verdict.",
+    };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(candidate);
+  } catch {
+    return { ok: false, reason: "Reply contained incomplete or malformed JSON." };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, reason: "Reviewer verdict payload must be a JSON object." };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!hasStandaloneReviewVerdictSignal(obj)) {
+    return {
+      ok: false,
+      reason: "JSON object does not contain structured review verdict fields.",
+    };
+  }
+  const result = parseStructuredReviewVerdictObject(obj);
+  if (!result.ok) {
+    return result;
+  }
+  return {
+    ok: true,
+    parsed: result.parsed,
+    rawJson: JSON.stringify(obj, null, 2),
   };
 }
 

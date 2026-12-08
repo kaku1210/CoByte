@@ -12305,5 +12305,22 @@
   "5176acbcb39c9e9f": "Salvar e reconectar",
   "d536174be94a122b": "Registrar e mudar para Internal",
   "43d17fad4151b414": "O registro de dispositivos internos não está disponível nesta compilação para desktop.",
-  "103f5e8ad5c17557": "A troca para o canal de atualização Internal não está disponível nesta compilação para desktop."
+  "103f5e8ad5c17557": "A troca para o canal de atualização Internal não está disponível nesta compilação para desktop.",
+  "9f5ae188dadd7afc": "Aprovado",
+  "252adef7e519919a": "achados",
+  "9a50a1417bd81702": "Efeito",
+  "965905c4c2557c88": "Correção",
+  "41d662de18bd8899": "Verificar",
+  "069f51e6ca23e215": "Critérios cobertos",
+  "d87a7a3437a8e831": "Detalhes técnicos",
+  "6681fddcddf36ccd": "Inspecionado",
+  "9a61a04047f0e3df": "Copiar JSON bruto",
+  "1757c27f0aa07273": "{count} bloqueante",
+  "7c8de2c78859ed40": "{count} grave",
+  "7909287deae03089": "{count} menor",
+  "a52681140ee94204": "{count} info",
+  "cd00f94f5ffc62ab": "bloqueante",
+  "1b1eab206c9f42cf": "grave",
+  "5a0c6a768f649be4": "menor",
+  "03cfa105bd9bd362": "info"
 }
