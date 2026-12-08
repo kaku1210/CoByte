@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off -- Post-quit watchdog must fire via a native timer even if Effect fibers stall during Electron teardown.
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -121,6 +122,23 @@ const LAYER_FINALIZATION_TIMEOUT = Duration.seconds(3);
 // Force process exit if Electron.app.quit() hangs after clean shutdown.
 const POST_QUIT_FORCE_EXIT_TIMEOUT = Duration.seconds(3);
 
+export interface PostQuitWatchdog {
+  readonly schedule: (callback: () => void, delayMs: number) => () => void;
+}
+
+export class PostQuitWatchdogRef extends Context.Reference<PostQuitWatchdog>(
+  "@cobyte/desktop/app/DesktopLifecycle/PostQuitWatchdog",
+  {
+    defaultValue: () => ({
+      schedule: (callback, delayMs) => {
+        const timer = setTimeout(callback, delayMs);
+        timer.unref();
+        return () => clearTimeout(timer);
+      },
+    }),
+  },
+) {}
+
 const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
   quit: QuitState,
 ) {
@@ -152,6 +170,8 @@ function handleBeforeQuit(
   runEffect: <A, E>(
     effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
   ) => Promise<A>,
+  electronApp: ElectronApp.ElectronApp["Service"],
+  postQuitWatchdog: PostQuitWatchdog,
   quit: QuitState,
 ): void {
   if (quit.phase === "allowed") {
@@ -211,17 +231,34 @@ function handleBeforeQuit(
   ).finally(() => {
     quit.phase = "allowed";
     if (forcedExit) return;
+    let forcedPostQuitExit = false;
+    let cancelNativeWatchdog = () => {};
+    const forcePostQuitExit = () => {
+      if (forcedPostQuitExit) return;
+      forcedPostQuitExit = true;
+      cancelNativeWatchdog();
+      try {
+        Effect.runSync(electronApp.exit(0));
+      } catch {
+        void runEffect(electronApp.exit(0));
+      }
+    };
+    const timeoutMs = Duration.toMillis(POST_QUIT_FORCE_EXIT_TIMEOUT);
+    // Native timer bypasses Effect fiber scheduling if Electron stalls mid-quit teardown.
+    cancelNativeWatchdog = postQuitWatchdog.schedule(forcePostQuitExit, timeoutMs);
     void runEffect(
       Effect.gen(function* () {
-        const electronApp = yield* ElectronApp.ElectronApp;
         yield* electronApp.quit;
         yield* Effect.sleep(POST_QUIT_FORCE_EXIT_TIMEOUT).pipe(
           Effect.andThen(
-            logLifecycleError("electron app.quit did not exit in time; forcing exit", {
-              timeoutMs: Duration.toMillis(POST_QUIT_FORCE_EXIT_TIMEOUT),
-            }),
+            Effect.suspend(() =>
+              forcedPostQuitExit
+                ? Effect.void
+                : logLifecycleError("electron app.quit did not exit in time; forcing exit", {
+                    timeoutMs,
+                  }).pipe(Effect.andThen(Effect.sync(forcePostQuitExit))),
+            ),
           ),
-          Effect.andThen(electronApp.exit(0)),
           Effect.forkDetach,
         );
       }).pipe(Effect.withSpan("desktop.lifecycle.quitAfterShutdown")),
@@ -294,6 +331,7 @@ export const make = DesktopLifecycle.of({
     const electronApp = yield* ElectronApp.ElectronApp;
     const electronTheme = yield* ElectronTheme.ElectronTheme;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const postQuitWatchdog = yield* PostQuitWatchdogRef;
     const context = yield* Effect.context<DesktopLifecycleRegistrationServices>();
     const runEffect = Effect.runPromiseWith(context);
     const quit: QuitState = { phase: "running", waitingSinceNanos: 0n };
@@ -322,7 +360,7 @@ export const make = DesktopLifecycle.of({
       );
     });
     yield* electronApp.on("before-quit", (event: Electron.Event) => {
-      handleBeforeQuit(event, runEffect, quit);
+      handleBeforeQuit(event, runEffect, electronApp, postQuitWatchdog, quit);
     });
     yield* electronApp.on("activate", () => {
       void runEffect(

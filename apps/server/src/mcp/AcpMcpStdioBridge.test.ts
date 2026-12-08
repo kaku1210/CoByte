@@ -7,7 +7,12 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { vi } from "vite-plus/test";
 
-import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
+import {
+  isProcessAlive,
+  mcpToolSession,
+  runAcpMcpCliFastPath,
+  runAcpMcpStdioBridge,
+} from "./AcpMcpStdioBridge.ts";
 
 function makeHarness(
   responder: (request: Request) => Promise<Response> | Response,
@@ -517,4 +522,93 @@ describe("AcpMcpStdioBridge", () => {
       expect(signal?.aborted).toBe(true);
     }),
   );
+
+  it.effect("aborts a hung in-flight fetch after stdin closes once the drain timeout elapses", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<AbortSignal | undefined>();
+      const input = new NodeStream.PassThrough();
+      const forceExitCodes: Array<number> = [];
+      const fiber = yield* runAcpMcpStdioBridge({
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorization: "Bearer bridge-test",
+        input,
+        output: { write: () => undefined },
+        fetchImplementation: pendingFetch(started),
+        stdinCloseDrainTimeoutMs: 50,
+        onForceExit: (code) => {
+          forceExitCodes.push(code);
+        },
+      }).pipe(Effect.forkChild);
+
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      const signal = yield* Deferred.await(started);
+      input.end();
+
+      yield* Fiber.join(fiber);
+      expect(signal?.aborted).toBe(true);
+      expect(forceExitCodes).toEqual([0]);
+    }),
+  );
+
+  it.effect("aborts pending fetches and exits when the parent watchdog detects parent exit", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<AbortSignal | undefined>();
+      const input = new NodeStream.PassThrough();
+      const forceExitCodes: Array<number> = [];
+      let parentAlive = true;
+      let polls = 0;
+
+      const fiber = yield* runAcpMcpStdioBridge({
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorization: "Bearer bridge-test",
+        input,
+        output: { write: () => undefined },
+        fetchImplementation: pendingFetch(started),
+        parentPid: 999_999,
+        parentPollIntervalMs: 20,
+        isParentAlive: () => {
+          polls += 1;
+          return parentAlive;
+        },
+        onForceExit: (code) => {
+          forceExitCodes.push(code);
+        },
+      }).pipe(Effect.forkChild);
+
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      const signal = yield* Deferred.await(started);
+      expect(signal?.aborted).toBe(false);
+
+      parentAlive = false;
+      yield* Fiber.join(fiber);
+
+      expect(polls).toBeGreaterThanOrEqual(1);
+      expect(signal?.aborted).toBe(true);
+      expect(forceExitCodes).toEqual([0]);
+    }),
+  );
+
+  it("treats EPERM as alive and ESRCH as dead in isProcessAlive", () => {
+    const killSpy = vi.spyOn(process, "kill");
+    try {
+      killSpy.mockImplementationOnce(() => true);
+      expect(isProcessAlive(4242)).toBe(true);
+
+      killSpy.mockImplementationOnce(() => {
+        const error = new Error("operation not permitted") as NodeJS.ErrnoException;
+        error.code = "EPERM";
+        throw error;
+      });
+      expect(isProcessAlive(4242)).toBe(true);
+
+      killSpy.mockImplementationOnce(() => {
+        const error = new Error("no such process") as NodeJS.ErrnoException;
+        error.code = "ESRCH";
+        throw error;
+      });
+      expect(isProcessAlive(4242)).toBe(false);
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
 });

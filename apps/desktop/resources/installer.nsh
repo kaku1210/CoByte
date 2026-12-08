@@ -1,10 +1,7 @@
-!include "StrFunc.nsh"
-!ifdef BUILD_UNINSTALLER
-  ${UnStrRep}
-  !define CoByteStrRep '${UnStrRep}'
-!else
-  ${StrRep}
-  !define CoByteStrRep '${StrRep}'
+; Capture this file's directory at include time; inside a macro, ${__FILEDIR__}
+; resolves to the caller's directory (app-builder-lib/templates/nsis/include).
+!ifndef COBYTE_INSTALLER_RESOURCES_DIR
+  !define COBYTE_INSTALLER_RESOURCES_DIR "${__FILEDIR__}"
 !endif
 
 ; Declare a compile-time InstallDir without a trailing backslash so NSIS's native
@@ -17,28 +14,39 @@
   !endif
 !macroend
 
-!macro customAppRunningMessages
+; Runs inside both the installer (before uninstallOldVersion) and the uninstaller
+; (un.checkAppRunning when BUILD_UNINSTALLER is defined). Cleans processes locking
+; $INSTDIR and any previously registered install directory, plus external provider
+; daemons (such as agy.exe) currently parenting a target-dir acp-mcp-bridge process.
+!macro customCheckAppRunning
+  !define _COBYTE_CHK_ID ${__LINE__}
   Push $0
-  Push $1
-  ${If} $IsPowerShellAvailable == 0
-    System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_INSTALL_DIR", t "$INSTDIR")'
-    nsExec::ExecToStack `"$PowerShellPath" -NoProfile -NonInteractive -C "Get-CimInstance -ClassName Win32_Process | Where-Object { $$_.ExecutablePath -and [IO.Path]::GetDirectoryName($$_.ExecutablePath) -eq $$env:COBYTE_INSTALL_DIR } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($$_.ExecutablePath) } | Where-Object { $$_ -in 'ByteDock', 'T3 Code (Alpha)', 'T3 Code (Beta)', 'T3 Code (Nightly)' } | Select-Object -First 1 | ForEach-Object { [Console]::Write($$_) }"`
-    Pop $0
-    Pop $1
-    System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_INSTALL_DIR", p 0)'
-    ${If} $0 == 0
-      ${If} $1 == "ByteDock"
-      ${OrIf} $1 == "T3 Code (Alpha)"
-      ${OrIf} $1 == "T3 Code (Beta)"
-      ${OrIf} $1 == "T3 Code (Nightly)"
-        ${CoByteStrRep} $appRunningMessage $appRunningMessage "${PRODUCT_NAME}" $1
-        ${CoByteStrRep} $appClosingMessage $appClosingMessage "${PRODUCT_NAME}" $1
-        ${CoByteStrRep} $appCannotBeClosedMessage $appCannotBeClosedMessage "${PRODUCT_NAME}" $1
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  Pop $1
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\close-running-app.ps1" "${COBYTE_INSTALLER_RESOURCES_DIR}\close-running-app.ps1"
+  cobyte_chk_retry_${_COBYTE_CHK_ID}:
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_INSTDIR", t "$INSTDIR")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_APP_GUID", t "${APP_GUID}")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_APP_ID", t "${APP_ID}")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_UNINSTALL_KEY", t "${UNINSTALL_APP_KEY}")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_UNINSTALL_EXE", t "${UNINSTALL_FILENAME}")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_APP_EXE", t "${APP_EXECUTABLE_FILENAME}")'
+  nsExec::Exec '"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\close-running-app.ps1"'
   Pop $0
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_INSTDIR", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_APP_GUID", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_APP_ID", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_UNINSTALL_KEY", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_UNINSTALL_EXE", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariable(t "COBYTE_NSIS_APP_EXE", p 0)'
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY cobyte_chk_retry_${_COBYTE_CHK_ID}
+    ${EndIf}
+    Pop $0
+    Abort
+  ${EndIf}
+  Pop $0
+  !undef _COBYTE_CHK_ID
 !macroend
 
 !macro customInstall

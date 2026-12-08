@@ -476,4 +476,80 @@ describe("DesktopLifecycle", () => {
       ).pipe(Effect.provide(layer));
     }),
   );
+
+  it.effect(
+    "arms a native post-quit watchdog that forces exit even if Effect fibers never advance",
+    () =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const quitRequested = yield* Deferred.make<void>();
+        const exitCodes: number[] = [];
+        const scheduledWatchdogs: Array<{
+          readonly callback: () => void;
+          readonly delayMs: number;
+          cancelled: boolean;
+        }> = [];
+
+        const quit = Deferred.succeed(quitRequested, undefined).pipe(Effect.asVoid);
+        const exit = (code: number) =>
+          Effect.sync(() => {
+            exitCodes.push(code);
+          });
+
+        const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          platform: "win32",
+          isDevelopment: false,
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+
+        const layer = DesktopLifecycle.layer.pipe(
+          Layer.provideMerge(layerElectronApp(appListeners, quit, exit)),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(layerElectronWindow()),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(layerEnvironment),
+          Layer.provideMerge(DesktopShutdown.layer),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            const shutdown = yield* DesktopShutdown.DesktopShutdown;
+            yield* lifecycle.register;
+
+            appListeners.get("before-quit")?.({
+              preventDefault: () => undefined,
+            } as Electron.Event);
+            yield* shutdown.awaitRequest;
+            yield* shutdown.markComplete;
+            yield* TestClock.adjust("3 seconds");
+            yield* Deferred.await(quitRequested);
+
+            assert.equal(scheduledWatchdogs.length, 1);
+            assert.equal(scheduledWatchdogs[0]!.delayMs, 3_000);
+            assert.deepEqual(exitCodes, []);
+
+            // Firing the native watchdog exits immediately without advancing Effect's TestClock.
+            scheduledWatchdogs[0]!.callback();
+            assert.deepEqual(exitCodes, [0]);
+            assert.isTrue(scheduledWatchdogs[0]!.cancelled);
+
+            // Subsequent Effect fallback timer must not invoke app.exit twice.
+            yield* TestClock.adjust("3 seconds");
+            assert.deepEqual(exitCodes, [0]);
+          }),
+        ).pipe(
+          Effect.provide(layer),
+          Effect.provideService(DesktopLifecycle.PostQuitWatchdogRef, {
+            schedule: (callback, delayMs) => {
+              const entry = { callback, delayMs, cancelled: false };
+              scheduledWatchdogs.push(entry);
+              return () => {
+                entry.cancelled = true;
+              };
+            },
+          }),
+        );
+      }),
+  );
 });

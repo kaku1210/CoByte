@@ -1,5 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Windows backend process-tree teardown invokes taskkill.exe for the exact captured child PID.
+import * as NodeChildProcess from "node:child_process";
+
 import * as Brand from "effect/Brand";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -55,7 +59,38 @@ export const BACKEND_QUIT_STOP_TIMEOUT = Duration.sum(
   Duration.seconds(2),
 );
 const DEFAULT_BACKEND_OUTPUT_DRAIN_TIMEOUT = Duration.seconds(5);
+const WINDOWS_TASKKILL_TIMEOUT_MS = 5_000;
 const BACKEND_READINESS_PATH = "/.well-known/cobyte/environment";
+
+const defaultKillWindowsProcessTree = (pid: number): Effect.Effect<void> => {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return Effect.void;
+  }
+  return Effect.callback<void>((resume) => {
+    const child = NodeChildProcess.execFile(
+      "taskkill.exe",
+      ["/PID", String(pid), "/T", "/F"],
+      { windowsHide: true, timeout: WINDOWS_TASKKILL_TIMEOUT_MS },
+      () => {
+        // Ignore exit code 128 ("not found") and best-effort cleanup errors.
+        resume(Effect.void);
+      },
+    );
+    return Effect.sync(() => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore already-exited taskkill helper.
+      }
+    });
+  });
+};
+
+export class WindowsProcessTreeKiller extends Context.Reference<
+  (pid: number) => Effect.Effect<void>
+>("@cobyte/desktop/backend/DesktopBackendManager/WindowsProcessTreeKiller", {
+  defaultValue: () => defaultKillWindowsProcessTree,
+}) {}
 // Three restarts without readiness is about 2 s of backoff: past a blip, early enough to help.
 const STARTUP_FAILURE_RESTART_ATTEMPTS = 3;
 const STARTUP_FAILURE_OUTPUT_CHARS = 4_000;
@@ -221,6 +256,7 @@ interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly readinessTimeout?: Duration.Duration;
   readonly outputDrainTimeout?: Duration.Duration;
   readonly trackProcess?: TrackBackendProcess;
+  readonly killProcessTreeAfterRelease?: (pid: number) => Effect.Effect<void>;
   readonly onStarted?: (pid: number) => Effect.Effect<void>;
   readonly onExitObserved?: () => Effect.Effect<void>;
   readonly onReady?: (pid: number) => Effect.Effect<void>;
@@ -328,7 +364,10 @@ const calculateRestartDelay = (attempt: number): Duration.Duration =>
 const closeRun = (
   run: ActiveBackendRun,
   parentScope: Scope.Scope,
-  options?: { readonly timeout?: Duration.Duration },
+  options?: {
+    readonly timeout?: Duration.Duration;
+    readonly onTimeout?: Effect.Effect<void>;
+  },
 ) => {
   const waitForFiber = Option.match(run.fiber, {
     onNone: () => Effect.void,
@@ -352,7 +391,7 @@ const closeRun = (
           Option.isNone(completed)
             ? logBackendProcessWarning("backend shutdown exceeded timeout; waiting for exit", {
                 timeoutMs: Duration.toMillis(timeout),
-              })
+              }).pipe(Effect.andThen(options?.onTimeout ?? Effect.void))
             : Effect.void,
         ),
         // Parent-scope interruption still finishes release; do not cancel sibling stops.
@@ -517,6 +556,15 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ...(options.bootstrapDelivery === "fd3" ? { additionalFds } : {}),
   });
 
+  let capturedPid: number | undefined;
+  if (options.killProcessTreeAfterRelease) {
+    const cleanupTree = options.killProcessTreeAfterRelease;
+    // Registered before spawner.spawn so LIFO sequential scope release lets graceful shutdown
+    // flush SQLite WAL before force-reaping any stuck descendant processes of this exact PID.
+    yield* Effect.addFinalizer(() =>
+      capturedPid === undefined ? Effect.void : cleanupTree(capturedPid),
+    );
+  }
   const handle = yield* spawner.spawn(command).pipe(
     Effect.mapError(
       (cause) =>
@@ -529,6 +577,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         }),
     ),
   );
+  capturedPid = Number(handle.pid);
   // The child has a deadline for reading fd 3. Keep recovery bookkeeping off its startup path.
   const tracking = options.trackProcess
     ? yield* options.trackProcess(handle.pid).pipe(Effect.forkScoped)
@@ -741,6 +790,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
   const platform = yield* HostProcess.Platform;
+  const killWindowsProcessTree = yield* WindowsProcessTreeKiller;
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
@@ -1004,6 +1054,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
         const program = runBackendProcess({
           ...config.value,
           ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
+          ...(platform === "win32" ? { killProcessTreeAfterRelease: killWindowsProcessTree } : {}),
           desktopTelemetryStream: desktopTelemetryPublisher.encoded,
           desktopBrowserStream: desktopBrowserHost.events,
           onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
@@ -1248,7 +1299,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
       onNone: () => Effect.void,
       // The enclosing operation owns the span for this inline handler.
       onSome: Effect.fnUntraced(function* (run) {
-        yield* closeRun(run, parentScope, options);
+        yield* closeRun(run, parentScope, {
+          ...options,
+          ...(platform === "win32" && pid !== undefined
+            ? { onTimeout: killWindowsProcessTree(pid) }
+            : {}),
+        });
         if (shutdownMarker !== undefined) {
           yield* fileSystem
             .remove(shutdownMarker)

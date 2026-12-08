@@ -43,7 +43,8 @@ function coordinatorLaunchScript(input: {
     "$ErrorActionPreference = 'Stop'",
     "$powershell = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
     `$command = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ${literal(input.script)} + '" -RequestPath "' + ${literal(input.requestPath)} + '"${unattendedFlag}'`,
-    "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
+    // ABOVE_NORMAL_PRIORITY_CLASS (32768) prevents inheriting WmiPrvSE's Windows 11 EcoQoS throttling.
+    "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; PriorityClass = [uint32]32768 }",
     "$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command; CurrentDirectory = $env:TEMP; ProcessStartupInformation = $startup }",
     "if ($result.ReturnValue -ne 0) { [Console]::Error.Write('Win32_Process.Create ' + $result.ReturnValue); exit 1 }",
   ].join("\n");
