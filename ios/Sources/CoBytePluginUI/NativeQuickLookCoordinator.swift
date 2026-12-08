@@ -228,7 +228,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
         )
     }
 
-    internal static func sanitizeFileName(_ rawName: String, mimeType: String?) -> String {
+    nonisolated internal static func sanitizeFileName(_ rawName: String, mimeType: String?) -> String {
         let baseComponent = (rawName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
         let cleaned = baseComponent
             .components(separatedBy: CharacterSet(charactersIn: "/:\\\0\n\r\t"))
@@ -243,7 +243,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
         return fileName
     }
 
-    private static func inferredExtension(forMimeType mimeType: String?) -> String? {
+    nonisolated private static func inferredExtension(forMimeType mimeType: String?) -> String? {
         guard let lower = mimeType?.lowercased().split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) else {
             return nil
         }

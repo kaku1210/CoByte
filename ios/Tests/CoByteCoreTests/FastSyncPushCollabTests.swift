@@ -46,11 +46,10 @@ private final class FastSyncMockTransport: RelayTransport, @unchecked Sendable {
     }
 
     func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
-        let handler: ExchangeHandler
-        lock.lock()
-        _exchangeRequests.append(request)
-        handler = exchangeHandler
-        lock.unlock()
+        let handler: ExchangeHandler = lock.withLock {
+            _exchangeRequests.append(request)
+            return exchangeHandler
+        }
         return try await handler(request)
     }
 
@@ -58,11 +57,10 @@ private final class FastSyncMockTransport: RelayTransport, @unchecked Sendable {
         _ request: RelayHTTPRequest,
         idleTimeout: TimeInterval
     ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
-        let handler: StreamHandler
-        lock.lock()
-        _streamRequests.append(request)
-        handler = streamHandler
-        lock.unlock()
+        let handler: StreamHandler = lock.withLock {
+            _streamRequests.append(request)
+            return streamHandler
+        }
         return try await handler(request, idleTimeout)
     }
 }
