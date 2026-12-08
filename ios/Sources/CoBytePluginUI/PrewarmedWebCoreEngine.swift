@@ -1,0 +1,346 @@
+import Combine
+import Foundation
+
+#if canImport(WebKit)
+import WebKit
+#endif
+
+#if os(iOS) && canImport(UIKit)
+import UIKit
+#elseif os(macOS) && canImport(AppKit)
+import AppKit
+#endif
+
+/// Pure navigation sandbox helper usable on all platforms (and unit-testable without a live WKWebView).
+public enum WebCoreNavigationPolicy {
+    /// Returns `true` only for `about:blank`, `about:srcdoc`, or `file://` URLs contained within `allowedRoot`.
+    public static func isAllowedLocalURL(_ url: URL?, allowedRoot: URL?) -> Bool {
+        guard let url else { return false }
+        let scheme = url.scheme?.lowercased()
+        if scheme == "about" {
+            let lower = url.absoluteString.lowercased()
+            return lower == "about:blank" || lower == "about:srcdoc"
+        }
+        guard scheme == "file", let allowedRoot else {
+            return false
+        }
+        let targetPath = url.standardizedFileURL.path
+        let rootPath = allowedRoot.standardizedFileURL.path
+        if targetPath == rootPath {
+            return true
+        }
+        let normalizedPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        return targetPath.hasPrefix(normalizedPrefix)
+    }
+
+    /// Returns `true` for external `http://` or `https://` links permitted to open in the system browser on explicit user tap.
+    public static func isExternalBrowserURL(_ url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+}
+
+#if canImport(WebKit)
+
+/// Weak forwarding proxy preventing `WKUserContentController` from retaining `PrewarmedWebCoreEngine`.
+@MainActor
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: (any WKScriptMessageHandler)?
+
+    init(target: any WKScriptMessageHandler) {
+        self.target = target
+        super.init()
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+/// Process-wide pre-warmed sandboxed `WKWebView` engine hosting the bundled CoByte WebCore surfaces
+/// (`Git & Diff`, `Files`, `PRs & Issues`, `Preview`, `Control Center`, `Server Settings`, `Artifact`).
+@MainActor
+public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+    public static let shared = PrewarmedWebCoreEngine()
+
+    @Published public private(set) var isPrewarmed: Bool = false
+    @Published public private(set) var isBridgeReady: Bool = false
+    @Published public private(set) var loadError: String?
+
+    private var cachedWebView: WKWebView?
+    private var allowedReadAccessRoot: URL?
+    private var lastContextPayload: WebCoreContextUpdatePayload?
+    private var activeOwnerId: UUID?
+    private var inboundHandler: ((WebCoreInboundMessage) -> Void)?
+
+    private override init() {
+        super.init()
+    }
+
+    /// Returns the shared pre-warmed `WKWebView`, constructing and loading the local bundle if needed.
+    public var webView: WKWebView {
+        if let existing = cachedWebView {
+            return existing
+        }
+        prewarmIfNeeded()
+        return cachedWebView!
+    }
+
+    /// Resolves `ios-embed.html` from `Bundle.module`, checking both `subdirectory: "WebCore"` and root fallback
+    /// so SwiftPM `.process("Resources")` and XcodeGen bundle layouts both resolve cleanly.
+    public static func resolveBundleEntryURL(
+        in bundle: Bundle = .module
+    ) -> (entryURL: URL, readAccessURL: URL)? {
+        let candidateURL = bundle.url(
+            forResource: "ios-embed",
+            withExtension: "html",
+            subdirectory: "WebCore"
+        ) ?? bundle.url(
+            forResource: "ios-embed",
+            withExtension: "html"
+        )
+
+        guard let entryURL = candidateURL else {
+            return nil
+        }
+
+        let standardizedEntry = entryURL.standardizedFileURL
+        let parentDirectory = standardizedEntry.deletingLastPathComponent()
+        if let resourceRoot = bundle.resourceURL?.standardizedFileURL {
+            let rootPrefix = resourceRoot.path.hasSuffix("/") ? resourceRoot.path : resourceRoot.path + "/"
+            if standardizedEntry.path.hasPrefix(rootPrefix) {
+                return (standardizedEntry, resourceRoot)
+            }
+        }
+        return (standardizedEntry, parentDirectory)
+    }
+
+    /// Pre-warms the sandboxed `WKWebView` and loads the local WebCore bundle once.
+    public func prewarmIfNeeded() {
+        if cachedWebView == nil {
+            let configuration = WKWebViewConfiguration()
+            let contentController = WKUserContentController()
+
+            let envScript = WKUserScript(
+                source: WebCoreBridgeProtocol.envBootstrapScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+            contentController.addUserScript(envScript)
+            contentController.add(
+                WeakScriptMessageHandler(target: self),
+                name: WebCoreBridgeProtocol.messageHandlerName
+            )
+            configuration.userContentController = contentController
+
+            #if os(iOS)
+            configuration.allowsInlineMediaPlayback = true
+            configuration.mediaTypesRequiringUserActionForPlayback = []
+            #endif
+
+            let created = WKWebView(frame: .zero, configuration: configuration)
+            created.navigationDelegate = self
+            created.uiDelegate = self
+
+            #if os(iOS) && canImport(UIKit)
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.scrollView.backgroundColor = .clear
+            created.scrollView.contentInsetAdjustmentBehavior = .never
+            #endif
+
+            cachedWebView = created
+        }
+
+        guard !isPrewarmed else { return }
+        isPrewarmed = true
+        loadLocalEntryBundle()
+    }
+
+    /// Forces a reload of the bundled `ios-embed.html` (e.g. after WebContent process termination or recovery).
+    public func reloadBundle() {
+        isBridgeReady = false
+        loadLocalEntryBundle()
+    }
+
+    /// Binds an active coordinator as the receiver for inbound `cobyteBridge` messages.
+    internal func bindOwner(
+        id: UUID,
+        handler: @escaping (WebCoreInboundMessage) -> Void
+    ) {
+        activeOwnerId = id
+        inboundHandler = handler
+        prewarmIfNeeded()
+    }
+
+    /// Unbinds a coordinator only if it is still the active owner.
+    internal func unbindOwner(id: UUID) {
+        guard activeOwnerId == id else { return }
+        activeOwnerId = nil
+        inboundHandler = nil
+    }
+
+    /// Stores the latest workbench context and pushes `context.update` to WebCore immediately if ready.
+    public func sendContextUpdate(_ payload: WebCoreContextUpdatePayload) {
+        lastContextPayload = payload
+        guard isBridgeReady else { return }
+        if let jsonData = try? WebCoreBridgeProtocol.encodeContextUpdate(payload) {
+            evaluateReceivePayload(jsonData)
+        }
+    }
+
+    /// Evaluates `window.__COBYTE_IOS_RECEIVE__(<json>)` on the pre-warmed `WKWebView`.
+    public func evaluateReceivePayload(_ jsonData: Data) {
+        guard let webView = cachedWebView else { return }
+        guard let script = try? WebCoreBridgeProtocol.makeReceiveScript(jsonData: jsonData) else {
+            return
+        }
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    // MARK: - Private Bundle Loading
+
+    private func loadLocalEntryBundle() {
+        guard let webView = cachedWebView else { return }
+        if let resolved = Self.resolveBundleEntryURL() {
+            allowedReadAccessRoot = resolved.readAccessURL
+            loadError = nil
+            webView.loadFileURL(resolved.entryURL, allowingReadAccessTo: resolved.readAccessURL)
+        } else {
+            allowedReadAccessRoot = nil
+            loadError = "Bundled WebCore asset (ios-embed.html) was not found in CoBytePluginUI resources."
+            let fallbackHTML = """
+            <!doctype html>
+            <html lang="en">
+            <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="margin:0;padding:24px;background:#0d1117;color:#c9d1d9;font-family:-apple-system,sans-serif;">
+            <h3 style="margin-top:0;">CoByte Workbench Unavailable</h3>
+            <p style="opacity:0.75;font-size:14px;">Bundled WebCore assets (ios-embed.html) are missing from this build.</p>
+            </body>
+            </html>
+            """
+            webView.loadHTMLString(fallbackHTML, baseURL: nil)
+        }
+    }
+
+    // MARK: - WKScriptMessageHandler
+
+    public func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == WebCoreBridgeProtocol.messageHandlerName else { return }
+        do {
+            let parsed = try WebCoreBridgeProtocol.parseInboundMessage(from: message.body)
+            if case .bridgeReady = parsed {
+                isBridgeReady = true
+                if let lastContextPayload,
+                   let data = try? WebCoreBridgeProtocol.encodeContextUpdate(lastContextPayload)
+                {
+                    evaluateReceivePayload(data)
+                }
+            }
+            inboundHandler?(parsed)
+        } catch {
+            // If JS sent a malformed gateway.op with a requestId, return a structured bridge.reply error.
+            if let dict = message.body as? [String: Any],
+               let requestId = dict["requestId"] as? String,
+               !requestId.isEmpty,
+               let errorData = try? WebCoreBridgeProtocol.encodeBridgeErrorReply(
+                   requestId: requestId,
+                   error: error.localizedDescription
+               )
+            {
+                evaluateReceivePayload(errorData)
+            }
+        }
+    }
+
+    // MARK: - WKNavigationDelegate (Strict Local Sandbox)
+
+    public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        let url = navigationAction.request.url
+        if WebCoreNavigationPolicy.isAllowedLocalURL(url, allowedRoot: allowedReadAccessRoot) {
+            decisionHandler(.allow)
+            return
+        }
+
+        // Open external http(s) URLs in the system browser only on explicit user link activation.
+        if navigationAction.navigationType == .linkActivated,
+           WebCoreNavigationPolicy.isExternalBrowserURL(url),
+           let externalURL = url
+        {
+            openExternally(externalURL)
+        }
+        decisionHandler(.cancel)
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Swift.Error) {
+        loadError = error.localizedDescription
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Swift.Error) {
+        loadError = error.localizedDescription
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadError = nil
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Recover seamlessly if iOS jetsam terminates the background WebContent process.
+        isBridgeReady = false
+        loadLocalEntryBundle()
+    }
+
+    // MARK: - WKUIDelegate
+
+    public func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.navigationType == .linkActivated,
+           WebCoreNavigationPolicy.isExternalBrowserURL(navigationAction.request.url),
+           let externalURL = navigationAction.request.url
+        {
+            openExternally(externalURL)
+        }
+        return nil
+    }
+
+    private func openExternally(_ url: URL) {
+        #if os(iOS) && canImport(UIKit)
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        #elseif os(macOS) && canImport(AppKit)
+        NSWorkspace.shared.open(url)
+        #endif
+    }
+}
+
+#else
+
+/// Fallback stub when `WebKit` is unavailable on a build target.
+@MainActor
+public final class PrewarmedWebCoreEngine: ObservableObject {
+    public static let shared = PrewarmedWebCoreEngine()
+    @Published public private(set) var isPrewarmed: Bool = false
+    @Published public private(set) var isBridgeReady: Bool = false
+    @Published public private(set) var loadError: String? = "WebKit is unavailable on this platform."
+
+    private init() {}
+    public func prewarmIfNeeded() {}
+    public func reloadBundle() {}
+    public func sendContextUpdate(_ payload: WebCoreContextUpdatePayload) {}
+    public func evaluateReceivePayload(_ jsonData: Data) {}
+}
+
+#endif

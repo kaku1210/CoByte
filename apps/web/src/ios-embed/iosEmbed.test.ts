@@ -1,0 +1,265 @@
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { CobyteIosBridge, DEFAULT_BRIDGE_TIMEOUT_MS, type BridgeTransport } from "./bridge";
+import { extractSnippetFromLines, parseUnifiedDiff, toggleLineSelection } from "./diffParser";
+import {
+  detectQuickLookFile,
+  formatCitationMention,
+  type InboundBridgeMessage,
+  type OutboundBridgeMessage,
+} from "./protocol";
+
+function createMockTransport() {
+  const sent: OutboundBridgeMessage[] = [];
+  const transport: BridgeTransport = {
+    postMessage(payload) {
+      sent.push(payload);
+    },
+  };
+  return { sent, transport };
+}
+
+describe("CobyteIosBridge", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("emits bridge.ready and correlates gateway.op requests with bridge.reply responses", async () => {
+    const { sent, transport } = createMockTransport();
+    const bridge = new CobyteIosBridge({ transport });
+
+    expect(bridge.notifyReady()).toBe(true);
+    expect(sent[0]).toEqual({ type: "bridge.ready" });
+
+    const pending = bridge.gatewayOp<{ readonly branch: string }>("git.ops", {
+      projectId: "proj-1",
+      action: "status",
+    });
+
+    expect(bridge.getPendingCount()).toBe(1);
+    const reqMsg = sent[1];
+    expect(reqMsg?.type).toBe("gateway.op");
+    if (!reqMsg || reqMsg.type !== "gateway.op") {
+      throw new Error("Expected gateway.op message");
+    }
+    expect(reqMsg.op).toBe("git.ops");
+    expect(reqMsg.params).toEqual({ projectId: "proj-1", action: "status" });
+
+    bridge.receive({
+      type: "bridge.reply",
+      requestId: reqMsg.requestId,
+      ok: true,
+      result: { branch: "feat/ios-cockpit" },
+    });
+
+    await expect(pending).resolves.toEqual({ branch: "feat/ios-cockpit" });
+    expect(bridge.getPendingCount()).toBe(0);
+  });
+
+  it("rejects gateway.op when Swift returns an error reply", async () => {
+    const { sent, transport } = createMockTransport();
+    const bridge = new CobyteIosBridge({ transport });
+
+    const pending = bridge.rpcCall("server.getSettings");
+    const reqMsg = sent[0];
+    if (!reqMsg || reqMsg.type !== "gateway.op") {
+      throw new Error("Expected gateway.op");
+    }
+
+    bridge.receive({
+      type: "bridge.reply",
+      requestId: reqMsg.requestId,
+      ok: false,
+      error: "Full control access required.",
+    });
+
+    await expect(pending).rejects.toThrow("Full control access required.");
+    expect(bridge.getPendingCount()).toBe(0);
+  });
+
+  it("cleans up pending gateway.op requests after the 25s timeout", async () => {
+    vi.useFakeTimers();
+    const { transport } = createMockTransport();
+    const bridge = new CobyteIosBridge({ transport });
+
+    const pending = bridge.gatewayOp("fs.ops", { action: "list", projectId: "proj-1" });
+    const caught = pending.catch((err: unknown) => err);
+    expect(bridge.getPendingCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_BRIDGE_TIMEOUT_MS);
+
+    const err = await caught;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("timed out");
+    expect(bridge.getPendingCount()).toBe(0);
+  });
+
+  it("updates workbench context via window.__COBYTE_IOS_RECEIVE__ and emits outbound workbench actions", () => {
+    const { sent, transport } = createMockTransport();
+    const bridge = new CobyteIosBridge({ transport });
+    const fakeWindow: { __COBYTE_IOS_RECEIVE__?: (msg: InboundBridgeMessage) => void } = {};
+    const detach = bridge.attachToWindow(fakeWindow);
+    let changeCount = 0;
+    const unsubscribe = bridge.subscribe(() => {
+      changeCount += 1;
+    });
+
+    fakeWindow.__COBYTE_IOS_RECEIVE__?.({
+      type: "context.update",
+      activeTab: "files",
+      detentLevel: "large",
+      projectId: "proj-42",
+      projectTitle: "CoByte",
+      worktreePath: "/repo/wt",
+      branch: "develop",
+      threadId: "thread-9",
+      initialFilePath: "README.md",
+      connectionLabel: "LAN Direct",
+      isOnline: true,
+    });
+
+    expect(changeCount).toBe(1);
+    expect(bridge.getContext()).toEqual({
+      activeTab: "files",
+      detentLevel: "large",
+      projectId: "proj-42",
+      projectTitle: "CoByte",
+      worktreePath: "/repo/wt",
+      branch: "develop",
+      threadId: "thread-9",
+      initialFilePath: "README.md",
+      initialHtmlPayload: undefined,
+      connectionLabel: "LAN Direct",
+      isOnline: true,
+    });
+
+    fakeWindow.__COBYTE_IOS_RECEIVE__?.({
+      type: "context.update",
+      detentLevel: "peek",
+      isOnline: false,
+    });
+
+    expect(bridge.getContext().activeTab).toBe("files");
+    expect(bridge.getContext().detentLevel).toBe("peek");
+    expect(bridge.getContext().isOnline).toBe(false);
+
+    bridge.cite({ filePath: "src/app.ts", startLine: 10, endLine: 25, snippet: "const x = 1;" });
+    bridge.quickLook({
+      projectId: "proj-42",
+      filePath: "docs/spec.pdf",
+      fileName: "spec.pdf",
+      mimeType: "application/pdf",
+    });
+    bridge.setDetent("half");
+    bridge.close();
+
+    expect(sent).toEqual([
+      {
+        type: "workbench.cite",
+        filePath: "src/app.ts",
+        startLine: 10,
+        endLine: 25,
+        snippet: "const x = 1;",
+      },
+      {
+        type: "workbench.quickLook",
+        projectId: "proj-42",
+        filePath: "docs/spec.pdf",
+        fileName: "spec.pdf",
+        mimeType: "application/pdf",
+      },
+      { type: "workbench.setDetent", detentLevel: "half" },
+      { type: "workbench.close" },
+    ]);
+
+    unsubscribe();
+    detach();
+    expect(fakeWindow.__COBYTE_IOS_RECEIVE__).toBeUndefined();
+  });
+});
+
+describe("parseUnifiedDiff and @cite helpers", () => {
+  it("parses unified diff hunks, tracks line numbers, and formats line-range citations", () => {
+    const sample = [
+      "diff --git a/src/sample.ts b/src/sample.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/sample.ts",
+      "+++ b/src/sample.ts",
+      "@@ -10,3 +10,4 @@ export function run() {",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 3;",
+      "+const c = a + b;",
+      " return c;",
+    ].join("\n");
+
+    const parsed = parseUnifiedDiff(sample);
+    expect(parsed).toHaveLength(1);
+    const file = parsed[0]!;
+    expect(file.path).toBe("src/sample.ts");
+    expect(file.additions).toBe(2);
+    expect(file.deletions).toBe(1);
+    expect(file.hunks).toHaveLength(1);
+
+    const lines = file.hunks[0]!.lines;
+    expect(lines.map((line) => [line.kind, line.oldLine, line.newLine])).toEqual([
+      ["context", 10, 10],
+      ["del", 11, null],
+      ["add", null, 11],
+      ["add", null, 12],
+      ["context", 12, 13],
+    ]);
+
+    let range = toggleLineSelection(null, 11);
+    expect(range).toEqual({ startLine: 11, endLine: 11 });
+    range = toggleLineSelection(range, 13);
+    expect(range).toEqual({ startLine: 11, endLine: 13 });
+
+    expect(formatCitationMention(file.path, range!.startLine, range!.endLine)).toBe(
+      "@src/sample.ts:L11-L13",
+    );
+    expect(formatCitationMention(file.path, 11)).toBe("@src/sample.ts:L11");
+    expect(formatCitationMention(file.path)).toBe("@src/sample.ts");
+
+    const snippet = extractSnippetFromLines(
+      lines.map((line) => ({ lineNumber: line.newLine, content: line.content })),
+      range!,
+    );
+    expect(snippet).toBe("const b = 3;\nconst c = a + b;\nreturn c;");
+  });
+});
+
+describe("detectQuickLookFile", () => {
+  it("routes heavy Office, PDF, archive, and media files to native Quick Look while keeping source code inline", () => {
+    expect(detectQuickLookFile("docs/architecture.pdf")).toMatchObject({
+      shouldUseQuickLook: true,
+      category: "document",
+      mimeType: "application/pdf",
+      fileName: "architecture.pdf",
+    });
+    expect(detectQuickLookFile("reports/Q4.xlsx")).toMatchObject({
+      shouldUseQuickLook: true,
+      category: "spreadsheet",
+    });
+    expect(detectQuickLookFile("slides/demo.pptx")).toMatchObject({
+      shouldUseQuickLook: true,
+      category: "presentation",
+    });
+    expect(detectQuickLookFile("spec/contract.docx")).toMatchObject({
+      shouldUseQuickLook: true,
+      category: "document",
+    });
+    expect(detectQuickLookFile("assets/bundle.zip")).toMatchObject({
+      shouldUseQuickLook: true,
+      category: "archive",
+    });
+    expect(detectQuickLookFile("media/preview.png")).toMatchObject({
+      shouldUseQuickLook: true,
+      category: "media",
+      mimeType: "image/png",
+    });
+    expect(detectQuickLookFile("apps/web/src/ios-embed/App.tsx")).toMatchObject({
+      shouldUseQuickLook: false,
+      fileName: "App.tsx",
+    });
+  });
+});

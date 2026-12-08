@@ -1,0 +1,366 @@
+import CoByteCore
+import Foundation
+import SwiftUI
+
+#if os(iOS) && canImport(QuickLook) && canImport(UIKit)
+import QuickLook
+import UIKit
+#endif
+
+/// Represents a protected temporary file prepared for native Quick Look presentation.
+public struct NativeQuickLookPreviewItem: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let fileURL: URL
+    public let directoryURL: URL
+    public let title: String
+    public let byteCount: Int
+
+    public init(
+        id: UUID = UUID(),
+        fileURL: URL,
+        directoryURL: URL,
+        title: String,
+        byteCount: Int
+    ) {
+        self.id = id
+        self.fileURL = fileURL
+        self.directoryURL = directoryURL
+        self.title = title
+        self.byteCount = byteCount
+    }
+}
+
+public enum NativeQuickLookError: Swift.Error, LocalizedError {
+    case notConnected
+    case missingTarget
+    case missingProjectContext
+    case emptyPayload
+    case remoteReadFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return "Connect to a CoByte host to preview files."
+        case .missingTarget:
+            return "Quick Look request requires a filePath or attachmentId."
+        case .missingProjectContext:
+            return "Project context is required to read a workspace file."
+        case .emptyPayload:
+            return "The requested file has no previewable content."
+        case .remoteReadFailed(let detail):
+            return detail
+        }
+    }
+}
+
+/// Thread-safe tracker ensuring temporary Quick Look directories are deleted even if the coordinator is deallocated mid-preview.
+private final class QuickLookTempCleanupBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var directoryURL: URL?
+
+    func track(_ url: URL?) {
+        lock.lock()
+        let previous = directoryURL
+        directoryURL = url
+        lock.unlock()
+        if let previous, previous != url {
+            try? FileManager.default.removeItem(at: previous)
+        }
+    }
+
+    deinit {
+        track(nil)
+    }
+}
+
+/// Fetches remote workspace files (`fs.ops` `read`) or attachments (`rpc.http`) over E2EE,
+/// writes them to a file-protected temp location (`completeUntilFirstUserAuthentication`),
+/// and cleans up immediately on dismissal.
+@MainActor
+public final class NativeQuickLookCoordinator: ObservableObject {
+    @Published public var activeItem: NativeQuickLookPreviewItem?
+    @Published public var isLoading: Bool = false
+    @Published public var errorMessage: String?
+
+    private let tempCleanupBox = QuickLookTempCleanupBox()
+
+    nonisolated public init() {}
+
+    /// Loads the requested file/attachment over E2EE and prepares a protected temp file for `QLPreviewController`.
+    public func openPreview(
+        request: WebCoreQuickLookRequest,
+        context: CoByteWorkbenchContext,
+        connectionManager: AppConnectionManager
+    ) async {
+        guard let connector = connectionManager.connector else {
+            errorMessage = NativeQuickLookError.notConnected.localizedDescription
+            return
+        }
+
+        isLoading = true
+        errorMessage = nil
+
+        do {
+            let (bytes, resolvedFileName) = try await fetchPreviewBytes(
+                request: request,
+                context: context,
+                connector: connector
+            )
+            let item = try writeProtectedTempFile(
+                bytes: bytes,
+                preferredName: resolvedFileName,
+                mimeType: request.mimeType
+            )
+
+            tempCleanupBox.track(item.directoryURL)
+            activeItem = item
+            isLoading = false
+        } catch is CancellationError {
+            isLoading = false
+        } catch {
+            isLoading = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Dismisses the active Quick Look item and immediately deletes its temporary file directory.
+    public func dismissAndCleanup() {
+        if let item = activeItem {
+            Self.cleanup(item)
+        }
+        tempCleanupBox.track(nil)
+        activeItem = nil
+    }
+
+    /// Removes the temporary Quick Look folder from disk.
+    public static func cleanup(_ item: NativeQuickLookPreviewItem) {
+        try? FileManager.default.removeItem(at: item.directoryURL)
+    }
+
+    // MARK: - Remote Fetch & Protected Temp File Creation
+
+    private func fetchPreviewBytes(
+        request: WebCoreQuickLookRequest,
+        context: CoByteWorkbenchContext,
+        connector: RelayClientConnector
+    ) async throws -> (Data, String) {
+        if let filePath = request.filePath, !filePath.isEmpty {
+            guard let projectId = request.projectId ?? context.projectId, !projectId.isEmpty else {
+                throw NativeQuickLookError.missingProjectContext
+            }
+            let reply = try await connector.fsOps(
+                action: "read",
+                projectId: projectId,
+                worktreePath: request.worktreePath ?? context.worktreePath,
+                path: filePath
+            )
+            let data: Data
+            if reply.encoding?.lowercased() == "base64" {
+                guard let content = reply.content, let decoded = Data(base64Encoded: content) else {
+                    throw NativeQuickLookError.remoteReadFailed("Failed to decode base64 file content.")
+                }
+                data = decoded
+            } else {
+                data = Data((reply.content ?? "").utf8)
+            }
+            let defaultName = (filePath as NSString).lastPathComponent
+            let resolvedName = request.fileName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? request.fileName!
+                : defaultName
+            return (data, resolvedName)
+        }
+
+        if let attachmentId = request.attachmentId, !attachmentId.isEmpty {
+            let safeId = attachmentId
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? attachmentId
+            let reply = try await connector.rpcHttp(
+                method: "GET",
+                path: "/api/attachments/\(safeId)"
+            )
+            guard (200...299).contains(reply.status), let data = reply.decodedBodyData() else {
+                throw NativeQuickLookError.remoteReadFailed(
+                    "Attachment preview failed (HTTP \(reply.status))."
+                )
+            }
+            let resolvedName = request.fileName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? request.fileName!
+                : attachmentId
+            return (data, resolvedName)
+        }
+
+        throw NativeQuickLookError.missingTarget
+    }
+
+    private func writeProtectedTempFile(
+        bytes: Data,
+        preferredName: String,
+        mimeType: String?
+    ) throws -> NativeQuickLookPreviewItem {
+        let id = UUID()
+        let baseTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CoByteQuickLook", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: baseTemp, withIntermediateDirectories: true)
+
+        let sanitizedName = Self.sanitizeFileName(preferredName, mimeType: mimeType)
+        let fileURL = baseTemp.appendingPathComponent(sanitizedName, isDirectory: false)
+
+        #if os(iOS)
+        try bytes.write(
+            to: fileURL,
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: fileURL.path
+        )
+        #else
+        try bytes.write(to: fileURL, options: [.atomic])
+        #endif
+
+        return NativeQuickLookPreviewItem(
+            id: id,
+            fileURL: fileURL,
+            directoryURL: baseTemp,
+            title: sanitizedName,
+            byteCount: bytes.count
+        )
+    }
+
+    internal static func sanitizeFileName(_ rawName: String, mimeType: String?) -> String {
+        let baseComponent = (rawName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+        let cleaned = baseComponent
+            .components(separatedBy: CharacterSet(charactersIn: "/:\\\0\n\r\t"))
+            .joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var fileName = (cleaned.isEmpty || cleaned == "." || cleaned == "..") ? "preview" : cleaned
+        let ext = (fileName as NSString).pathExtension
+        if ext.isEmpty, let inferred = inferredExtension(forMimeType: mimeType) {
+            fileName += ".\(inferred)"
+        }
+        return fileName
+    }
+
+    private static func inferredExtension(forMimeType mimeType: String?) -> String? {
+        guard let lower = mimeType?.lowercased().split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) else {
+            return nil
+        }
+        switch lower {
+        case "application/pdf":
+            return "pdf"
+        case "image/png":
+            return "png"
+        case "image/jpeg", "image/jpg":
+            return "jpg"
+        case "image/webp":
+            return "webp"
+        case "image/gif":
+            return "gif"
+        case "image/svg+xml":
+            return "svg"
+        case "text/markdown":
+            return "md"
+        case "text/html":
+            return "html"
+        case "application/json":
+            return "json"
+        case "text/plain":
+            return "txt"
+        case "text/csv":
+            return "csv"
+        default:
+            return nil
+        }
+    }
+}
+
+/// SwiftUI wrapper presenting native `QLPreviewController` on iOS (and a clean fallback sheet on macOS).
+internal struct NativeQuickLookSheetView: View {
+    let item: NativeQuickLookPreviewItem
+    let onDismiss: () -> Void
+
+    var body: some View {
+        #if os(iOS) && canImport(QuickLook) && canImport(UIKit)
+        NavigationStack {
+            QLPreviewControllerRepresentable(fileURL: item.fileURL)
+                .navigationTitle(item.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done", action: onDismiss)
+                    }
+                }
+        }
+        .onDisappear {
+            NativeQuickLookCoordinator.cleanup(item)
+        }
+        #else
+        VStack(spacing: 12) {
+            HStack {
+                Text(item.title)
+                    .font(.headline)
+                Spacer()
+                Button("Done", action: onDismiss)
+            }
+            Divider()
+            if let text = try? String(contentsOf: item.fileURL, encoding: .utf8) {
+                ScrollView {
+                    Text(text)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Text("Binary file (\(item.byteCount) bytes)")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+        }
+        .padding()
+        .frame(minWidth: 420, minHeight: 320)
+        .onDisappear {
+            NativeQuickLookCoordinator.cleanup(item)
+        }
+        #endif
+    }
+}
+
+#if os(iOS) && canImport(QuickLook) && canImport(UIKit)
+private struct QLPreviewControllerRepresentable: UIViewControllerRepresentable {
+    let fileURL: URL
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(fileURL: fileURL)
+    }
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {
+        if context.coordinator.fileURL != fileURL {
+            context.coordinator.fileURL = fileURL
+            uiViewController.reloadData()
+        }
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        var fileURL: URL
+
+        init(fileURL: URL) {
+            self.fileURL = fileURL
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+            1
+        }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+            fileURL as NSURL
+        }
+    }
+}
+#endif

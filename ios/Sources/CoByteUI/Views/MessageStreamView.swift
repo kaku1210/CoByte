@@ -1,4 +1,6 @@
 import CoByteCore
+import CoBytePluginUI
+import Combine
 import Foundation
 import SwiftUI
 
@@ -12,11 +14,24 @@ public struct StreamMessage: Identifiable, Hashable, Sendable {
     public let id: String
     public let role: Role
     public let text: String
+    public let attachments: [RelayAttachmentItem]
+    public let createdAtMs: UInt64?
+    public let turnId: String?
 
-    public init(id: String = UUID().uuidString, role: Role, text: String) {
+    public init(
+        id: String = UUID().uuidString,
+        role: Role,
+        text: String,
+        attachments: [RelayAttachmentItem] = [],
+        createdAtMs: UInt64? = nil,
+        turnId: String? = nil
+    ) {
         self.id = id
         self.role = role
         self.text = text
+        self.attachments = attachments
+        self.createdAtMs = createdAtMs
+        self.turnId = turnId
     }
 
     public init(from item: RelayThreadMessageItem) {
@@ -29,11 +44,25 @@ public struct StreamMessage: Identifiable, Hashable, Sendable {
         default:
             resolvedRole = .system
         }
-        self.init(id: item.id, role: resolvedRole, text: item.text)
+        self.init(
+            id: item.id,
+            role: resolvedRole,
+            text: item.text,
+            attachments: item.attachments ?? [],
+            createdAtMs: item.createdAtMs,
+            turnId: item.turnId
+        )
     }
 
     public func toRelayItem() -> RelayThreadMessageItem {
-        RelayThreadMessageItem(id: id, role: role.rawValue, text: text)
+        RelayThreadMessageItem(
+            id: id,
+            role: role.rawValue,
+            text: text,
+            attachments: attachments.isEmpty ? nil : attachments,
+            createdAtMs: createdAtMs,
+            turnId: turnId
+        )
     }
 }
 
@@ -59,6 +88,13 @@ public struct ApprovalPrompt: Identifiable, Hashable, Sendable {
     }
 }
 
+private struct BottomSentinelMaxYKey: PreferenceKey {
+    static var defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 public struct MessageStreamView: View {
     public let threadId: String?
     public let threadTitle: String
@@ -73,6 +109,12 @@ public struct MessageStreamView: View {
     public let childThreads: [ThreadSummary]
     public let isChildThread: Bool
     public let connector: RelayClientConnector?
+    public let connectionManager: AppConnectionManager?
+    public let projectId: String?
+    public let projectTitle: String?
+    public let worktreePath: String?
+    public let branch: String?
+    public let draftStore: ComposerDraftStore?
     public let snapshotCache: LocalSnapshotCache
     public let cacheScope: String
     public let pushPreferences: PushNotificationPreferences
@@ -81,43 +123,55 @@ public struct MessageStreamView: View {
     public let onSelectChildThread: ((ThreadSummary) -> Void)?
     public let onThreadsUpdated: (([ThreadSummary]) -> Void)?
     public let onCatalogSynced: (([RelayAvailableModel], [RelayCoordinatorTemplateItem]) -> Void)?
+    public let onOpenWorkbench: ((CoByteWorkbenchTab, String?, String?) -> Void)?
 
     @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isComposerFocused: Bool
 
     @State private var draftText = ""
-    @State private var syncedMessages: [StreamMessage]
-    @State private var cachedCards: [RelayPendingCard]
-    @State private var cachedHostApprovals: [RelayHostApprovalItem]
-    @State private var syncedApprovals: [ApprovalPrompt]
+    @State private var syncedMessages: [StreamMessage] = []
+    @State private var syncedTurnItems: [RelayTurnItem] = []
+    @State private var cachedCards: [RelayPendingCard] = []
+    @State private var cachedHostApprovals: [RelayHostApprovalItem] = []
+    @State private var queuedMessages: [RelayQueuedMessageItem] = []
     @State private var syncedChildThreads: [ThreadSummary]
-    @State private var hasLoadedChildThreads: Bool
-    @State private var hasHydratedThread: Bool
+    @State private var hasLoadedChildThreads = false
+    @State private var hasHydratedThread = false
     @State private var historyCursor: String?
     @State private var isLoadingOlderHistory = false
+
     @State private var currentRuntimeMode: String
     @State private var currentModel: RelayModelSummary?
     @State private var currentCoordinator: RelayCoordinatorSummary?
     @State private var syncedModels: [RelayAvailableModel]
     @State private var syncedTemplates: [RelayCoordinatorTemplateItem]
     @State private var currentDeviceAccess: String?
-    @State private var lastThreadSequence: UInt64
+    @State private var lastThreadSequence: UInt64 = 0
     @State private var lastApprovalVersion: UInt64?
-    @State private var streamFrameCounter: UInt64 = 0
+
     @State private var isLoading = false
-    @State private var isThreadRunning: Bool
+    @State private var isThreadRunning = false
     @State private var isStoppingThread = false
-    @State private var awaitingReplyAfterSend = false
-    @State private var streamSessionNonce = 0
     @State private var isSending = false
     @State private var isUpdatingControl = false
-    @State private var isModelPickerPresented = false
+    @State private var resolvingDecisionIds: Set<String> = []
+    @State private var observedOutboxItems: [PersistentOutboxItem] = []
+    @State private var errorMessage: String?
+
+    // Scroll pinning state (strict < 80pt threshold)
+    @State private var isPinnedToBottom = true
+    @State private var viewportHeight: CGFloat = 600
+
+    // 40ms (~25 FPS) streaming delta coalescer state
+    @State private var pendingDeltaMessages: [RelayThreadMessageItem]?
+    @State private var deltaFlushTask: Task<Void, Never>?
+
+    // Sheets & alerts
+    @State private var isConfigSheetPresented = false
     @State private var isCollaborationSheetPresented = false
     @State private var isSubagentsSheetPresented = false
     @State private var isRefreshingSubagents = false
-    @State private var draftSelectedModelId = ""
-    @State private var draftReasoningEffort = ""
-    @State private var resolvingApprovalIds: Set<String> = []
-    @State private var errorMessage: String?
+    @State private var checkpointPendingRollback: RelayTurnItem?
 
     public init(
         threadId: String? = nil,
@@ -141,7 +195,14 @@ public struct MessageStreamView: View {
         onSelectChildThread: ((ThreadSummary) -> Void)? = nil,
         onThreadsUpdated: (([ThreadSummary]) -> Void)? = nil,
         onCatalogSynced: (([RelayAvailableModel], [RelayCoordinatorTemplateItem]) -> Void)? = nil,
-        onUnpair: (() -> Void)? = nil
+        onUnpair: (() -> Void)? = nil,
+        connectionManager: AppConnectionManager? = nil,
+        projectId: String? = nil,
+        projectTitle: String? = nil,
+        worktreePath: String? = nil,
+        branch: String? = nil,
+        draftStore: ComposerDraftStore? = nil,
+        onOpenWorkbench: ((CoByteWorkbenchTab, String?, String?) -> Void)? = nil
     ) {
         self.threadId = threadId
         self.threadTitle = threadTitle
@@ -156,6 +217,12 @@ public struct MessageStreamView: View {
         self.childThreads = childThreads
         self.isChildThread = isChildThread
         self.connector = connector
+        self.connectionManager = connectionManager
+        self.projectId = projectId
+        self.projectTitle = projectTitle
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.draftStore = draftStore
         self.snapshotCache = snapshotCache
         self.cacheScope = cacheScope
         self.pushPreferences = pushPreferences
@@ -164,53 +231,72 @@ public struct MessageStreamView: View {
         self.onSelectChildThread = onSelectChildThread
         self.onThreadsUpdated = onThreadsUpdated
         self.onCatalogSynced = onCatalogSynced
+        self.onOpenWorkbench = onOpenWorkbench
         _ = onUnpair
 
-        let cached: CachedThreadSnapshot?
-        if connector != nil, let threadId, !threadId.isEmpty {
-            cached = snapshotCache.loadThread(threadId: threadId, scope: cacheScope)
-        } else {
-            cached = nil
-        }
-
-        let initialCards = cached?.cards ?? []
-        let initialHostApprovals = cached?.hostApprovals ?? []
-        let initialApprovals = initialCards.compactMap(ApprovalPrompt.init(from:))
-            + initialHostApprovals.compactMap(ApprovalPrompt.init(from:))
-
-        _syncedMessages = State(initialValue: cached?.messages.map(StreamMessage.init(from:)) ?? [])
-        _cachedCards = State(initialValue: initialCards)
-        _cachedHostApprovals = State(initialValue: initialHostApprovals)
-        _syncedApprovals = State(initialValue: initialApprovals)
-        _syncedChildThreads = State(
-            initialValue: cached?.childThreads.map(ThreadSummary.init(from:)) ?? childThreads
-        )
-        _hasLoadedChildThreads = State(initialValue: cached != nil)
-        _hasHydratedThread = State(initialValue: cached != nil)
-        _historyCursor = State(initialValue: cached?.historyCursor)
-        _lastThreadSequence = State(initialValue: cached?.seq ?? 0)
-        _lastApprovalVersion = State(initialValue: cached?.approvalVersion)
-        _isThreadRunning = State(initialValue: cached?.running ?? false)
-        _currentRuntimeMode = State(
-            initialValue: cached?.runtimeMode ?? initialRuntimeMode ?? "approval-required"
-        )
-        _currentModel = State(initialValue: cached?.model ?? initialModel)
-        _currentCoordinator = State(initialValue: cached?.coordinator ?? initialCoordinator)
+        // Zero synchronous disk I/O in init(); async hydration runs in `.task`.
+        _syncedChildThreads = State(initialValue: childThreads)
+        _currentRuntimeMode = State(initialValue: initialRuntimeMode ?? "approval-required")
+        _currentModel = State(initialValue: initialModel)
+        _currentCoordinator = State(initialValue: initialCoordinator)
         _syncedModels = State(initialValue: availableModels)
         _syncedTemplates = State(initialValue: coordinatorTemplates)
         _currentDeviceAccess = State(initialValue: deviceAccess)
     }
 
-    private var displayedMessages: [StreamMessage] {
-        connector != nil ? syncedMessages : messages
+    private var effectiveConnector: RelayClientConnector? {
+        connectionManager?.connector ?? connector
     }
 
-    private var displayedApprovals: [ApprovalPrompt] {
-        connector != nil ? syncedApprovals : pendingApprovals
+    private var displayedMessages: [StreamMessage] {
+        effectiveConnector != nil ? syncedMessages : messages
+    }
+
+    private var displayedCards: [RelayPendingCard] {
+        if effectiveConnector != nil {
+            return cachedCards
+        }
+        return pendingApprovals
+            .filter { !$0.isHostApproval }
+            .map { RelayPendingCard(id: $0.id, kind: "approval", text: $0.text) }
+    }
+
+    private var displayedHostApprovals: [RelayHostApprovalItem] {
+        if effectiveConnector != nil {
+            return cachedHostApprovals.filter { $0.status == "pending" }
+        }
+        return pendingApprovals
+            .filter(\.isHostApproval)
+            .map {
+                RelayHostApprovalItem(
+                    requestId: $0.id,
+                    kind: "host",
+                    pluginId: "core",
+                    riskLevel: "high",
+                    summary: $0.text,
+                    status: "pending"
+                )
+            }
     }
 
     private var displayedChildThreads: [ThreadSummary] {
         hasLoadedChildThreads ? syncedChildThreads : childThreads
+    }
+
+    private var visibleOutboxItems: [PersistentOutboxItem] {
+        guard let connectionManager, let threadId, !threadId.isEmpty else { return [] }
+        let syncedIds = Set(syncedMessages.map(\.id))
+        let hostId = connectionManager.activeHost?.hostId
+        let source = observedOutboxItems.isEmpty
+            ? connectionManager.outboxItems(forThreadId: threadId)
+            : observedOutboxItems.filter { $0.threadId == threadId && (hostId == nil || $0.hostId == hostId) }
+        return source.filter { item in
+            guard item.op == "message.send" else { return false }
+            if item.status == .sent && syncedIds.contains(item.commandId) {
+                return false
+            }
+            return item.status != .sent
+        }
     }
 
     private var hasRunningChildThread: Bool {
@@ -230,10 +316,6 @@ public struct MessageStreamView: View {
         currentDeviceAccess == "read"
     }
 
-    private var subagentsPillLabel: String {
-        displayedChildThreads.isEmpty ? "Subagents" : "Subagents · \(displayedChildThreads.count)"
-    }
-
     private var activeModels: [RelayAvailableModel] {
         syncedModels.isEmpty ? availableModels : syncedModels
     }
@@ -242,17 +324,7 @@ public struct MessageStreamView: View {
         syncedTemplates.isEmpty ? coordinatorTemplates : syncedTemplates
     }
 
-    private var streamTaskKey: String {
-        let connectorId = connector.map { String(describing: ObjectIdentifier($0)) } ?? "static"
-        return "\(connectorId)::\(threadId ?? "none")::\(streamSessionNonce)"
-    }
-
-    private var scrollBottomSignature: String {
-        let last = displayedMessages.last
-        return "\(displayedMessages.count)::\(last?.id ?? "")::\(last?.text.count ?? 0)::\(isWorkInProgress ? 1 : 0)"
-    }
-
-    private var modelPillLabel: String {
+    private var modelSummaryLabel: String {
         let modelName = currentModel?.model ?? "Model"
         if let effort = currentModel?.reasoningEffort, !effort.isEmpty {
             return "\(modelName) · \(effort)"
@@ -260,8 +332,20 @@ public struct MessageStreamView: View {
         return modelName
     }
 
-    private var coordinatorPillLabel: String {
-        CollaborationPolicy.pillLabel(for: currentCoordinator)
+    private var permissionLabel: String {
+        CollaborationPolicy.RuntimePermissionOption.threadLabel(for: currentRuntimeMode)
+    }
+
+    private var scrollBottomSignature: String {
+        let last = displayedMessages.last
+        return "\(displayedMessages.count)::\(last?.id ?? "")::\(last?.text.count ?? 0)::\(syncedTurnItems.count)::\(visibleOutboxItems.count)::\(isWorkInProgress ? 1 : 0)"
+    }
+
+    private var streamTaskKey: String {
+        let hostKey = connectionManager?.activeHost?.hostId
+            ?? connector.map { String(describing: ObjectIdentifier($0)) }
+            ?? "static"
+        return "\(hostKey)::\(threadId ?? "none")"
     }
 
     public var body: some View {
@@ -272,174 +356,324 @@ public struct MessageStreamView: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if connector != nil {
+                    if effectiveConnector != nil {
                         Button("Retry") {
-                            Task {
-                                await refreshThreadState()
-                            }
+                            Task { _ = await refreshThreadState(forceFull: false) }
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 6)
                 .background(Color.red.opacity(0.08))
             }
 
             if isSupervisedDeviceBlockedByThreadPermission {
-                Text("This thread uses \(CollaborationPolicy.RuntimePermissionOption.threadLabel(for: currentRuntimeMode)) permissions. Pair with Full control on desktop or create a new supervised thread to send messages.")
+                Text("This thread uses \(permissionLabel) permissions. Pair with Full control on desktop or create a supervised thread to send messages.")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 6)
                     .background(Color.orange.opacity(0.1))
             }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if connector != nil, let cursor = historyCursor, !cursor.isEmpty {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    Task {
-                                        await loadOlderHistory(cursor: cursor)
-                                    }
-                                } label: {
-                                    if isLoadingOlderHistory {
-                                        HStack(spacing: 6) {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                            Text("Loading earlier messages...")
+            // Full-Width 120Hz Block-Frozen Message Stream
+            GeometryReader { outerGeo in
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottom) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                // Earlier History Pagination Trigger
+                                if effectiveConnector != nil, let cursor = historyCursor, !cursor.isEmpty {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            Task { await loadOlderHistory(cursor: cursor, proxy: proxy) }
+                                        } label: {
+                                            if isLoadingOlderHistory {
+                                                HStack(spacing: 6) {
+                                                    ProgressView().controlSize(.small)
+                                                    Text("Loading earlier messages...")
+                                                }
+                                                .font(.caption)
+                                            } else {
+                                                Label("Load Earlier Messages", systemImage: "arrow.up.circle")
+                                                    .font(.caption.weight(.medium))
+                                            }
                                         }
-                                        .font(.caption)
-                                    } else {
-                                        Text("Load Earlier Messages")
-                                            .font(.caption)
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(isLoadingOlderHistory)
+                                        Spacer()
+                                    }
+                                    .padding(.bottom, 4)
+                                }
+
+                                if isLoading && !hasHydratedThread && displayedMessages.isEmpty {
+                                    HStack(spacing: 10) {
+                                        ProgressView()
+                                        Text("Syncing conversation...")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 12)
+                                } else if displayedMessages.isEmpty && visibleOutboxItems.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("Ready to collaborate.")
+                                            .font(.headline)
+                                        Text("Type a prompt, use / for commands, or @ to cite project files.")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 16)
+                                } else {
+                                    ForEach(displayedMessages) { message in
+                                        fullWidthMessageRow(message)
+                                            .id(message.id)
+                                    }
+
+                                    if !syncedTurnItems.isEmpty {
+                                        TurnItemsTimelineView(
+                                            items: syncedTurnItems,
+                                            onOpenGitDiff: { filePath in
+                                                onOpenWorkbench?(.gitDiff, filePath, nil)
+                                            },
+                                            onOpenTerminal: {
+                                                onOpenWorkbench?(.terminal, nil, nil)
+                                            },
+                                            onOpenHtmlArtifact: { html in
+                                                onOpenWorkbench?(.htmlArtifact, nil, html)
+                                            },
+                                            onRollbackCheckpoint: { checkpoint in
+                                                checkpointPendingRollback = checkpoint
+                                            },
+                                            onQuoteText: { quoted in
+                                                appendQuoteToDraft(quoted)
+                                            }
+                                        )
+                                        .id("cobyte-turn-items-tail")
+                                    }
+
+                                    ForEach(visibleOutboxItems) { outboxItem in
+                                        OutboxMessageRowView(
+                                            item: outboxItem,
+                                            onRetry: { cmdId in
+                                                Task { await retryOutboxItem(cmdId) }
+                                            },
+                                            onDiscard: { cmdId in
+                                                Task { await discardOutboxItem(cmdId) }
+                                            }
+                                        )
+                                        .id("outbox-\(outboxItem.commandId)")
+                                    }
+
+                                    if isWorkInProgress {
+                                        HStack(spacing: 8) {
+                                            ProgressView().controlSize(.small)
+                                            Text(isThreadRunning ? "Working..." : "Collaborating across subtasks...")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.vertical, 4)
+                                        .id("cobyte-running-indicator")
                                     }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(isLoadingOlderHistory)
-                                Spacer()
-                            }
-                            .padding(.bottom, 4)
-                        }
 
-                        if isLoading && !hasHydratedThread && displayedMessages.isEmpty {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text("Syncing messages...")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 8)
-                        } else if displayedMessages.isEmpty {
-                            Text("No messages yet. Send a message below to start.")
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 8)
-                        } else {
-                            ForEach(displayedMessages) { message in
-                                messageRow(message)
-                                    .id(message.id)
-                            }
-                            if isWorkInProgress {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text(
-                                        isThreadRunning
-                                            ? "Thinking..."
-                                            : "Collaborating across subtasks..."
+                                // Bottom Sentinel tracking scroll pin threshold (< 80pt)
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("cobyte-bottom-sentinel")
+                                    .background(
+                                        GeometryReader { sentinelGeo in
+                                            Color.clear.preference(
+                                                key: BottomSentinelMaxYKey.self,
+                                                value: sentinelGeo.frame(in: .named("cobyte-stream-scroll")).maxY
+                                            )
+                                        }
                                     )
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical, 4)
-                                .id("cobyte-running-indicator")
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                        }
+                        .coordinateSpace(name: "cobyte-stream-scroll")
+                        .scrollDismissesKeyboard(.interactively)
+                        .refreshable {
+                            _ = await refreshThreadState(forceFull: true)
+                        }
+                        .onPreferenceChange(BottomSentinelMaxYKey.self) { sentinelMaxY in
+                            let distanceFromBottom = sentinelMaxY - viewportHeight
+                            let nextPinned = distanceFromBottom <= 80
+                            if isPinnedToBottom != nextPinned {
+                                isPinnedToBottom = nextPinned
                             }
                         }
-                    }
-                    .padding()
-                }
-                .refreshable {
-                    await refreshThreadState(forceFull: true)
-                }
-                .onChange(of: scrollBottomSignature) { _, _ in
-                    guard !isLoadingOlderHistory else { return }
-                    if isWorkInProgress {
-                        proxy.scrollTo("cobyte-running-indicator", anchor: .bottom)
-                    } else if let lastId = displayedMessages.last?.id {
-                        proxy.scrollTo(lastId, anchor: .bottom)
-                    }
-                }
-            }
-
-            if !displayedApprovals.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(displayedApprovals) { approval in
-                        approvalRow(approval)
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .background(Color.orange.opacity(0.08))
-            }
-
-            Divider()
-
-            controlBar
-
-            HStack(spacing: 8) {
-                TextField(
-                    isReadOnlyDevice ? "Read-only pairing" : "Message CoByte...",
-                    text: $draftText,
-                    axis: .vertical
-                )
-                .lineLimit(1...4)
-                .textFieldStyle(.roundedBorder)
-                .disabled(isReadOnlyDevice || isSupervisedDeviceBlockedByThreadPermission)
-                .onSubmit {
-                    submitDraft()
-                }
-
-                if connector != nil && isWorkInProgress {
-                    Button(role: .destructive) {
-                        Task {
-                            await stopActiveRun()
+                        .onChange(of: scrollBottomSignature) { _, _ in
+                            guard !isLoadingOlderHistory, isPinnedToBottom else { return }
+                            proxy.scrollTo("cobyte-bottom-sentinel", anchor: .bottom)
                         }
-                    } label: {
-                        if isStoppingThread {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "stop.fill")
+
+                        // Floating "↓ Jump to Live" Pill when scrolled up
+                        if !isPinnedToBottom && !displayedMessages.isEmpty {
+                            Button {
+                                CoByteHaptics.selection()
+                                isPinnedToBottom = true
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    proxy.scrollTo("cobyte-bottom-sentinel", anchor: .bottom)
+                                }
+                            } label: {
+                                Label(isWorkInProgress ? "Jump to Live" : "Latest", systemImage: "arrow.down")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(Color.accentColor))
+                                    .foregroundStyle(.white)
+                                    .shadow(color: Color.black.opacity(0.18), radius: 6, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.bottom, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isStoppingThread || isReadOnlyDevice || isSupervisedDeviceBlockedByThreadPermission)
-                    .accessibilityLabel("Stop Run")
+                    .onAppear {
+                        viewportHeight = outerGeo.size.height
+                    }
+                    .onChange(of: outerGeo.size.height) { _, nextHeight in
+                        viewportHeight = nextHeight
+                    }
                 }
-
-                Button("Send") {
-                    submitDraft()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(
-                    isSending
-                        || isReadOnlyDevice
-                        || isSupervisedDeviceBlockedByThreadPermission
-                        || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                )
             }
-            .padding(.horizontal)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
+
+            // Mutually Exclusive Pending Decision Tray (36pt bar when keyboard is focused)
+            DecisionTrayView(
+                cards: displayedCards,
+                hostApprovals: displayedHostApprovals,
+                resolvingIds: resolvingDecisionIds,
+                isCollapsedForKeyboard: isComposerFocused,
+                onRequestExpand: {
+                    isComposerFocused = false
+                    CoByteClipboard.dismissKeyboard()
+                },
+                onRespondApproval: { card, allow in
+                    Task { await respondToToolApproval(card, allow: allow) }
+                },
+                onRespondQuestion: { card, answers in
+                    Task { await respondToQuestionCard(card, answers: answers) }
+                },
+                onRespondSecret: { card, values, cancelled in
+                    Task { await respondToSecretCard(card, values: values, cancelled: cancelled) }
+                },
+                onRespondHostApproval: { item, approve in
+                    Task { await respondToHostApprovalCard(item, approve: approve) }
+                }
+            )
+
+            // Super Composer
+            SuperComposerView(
+                draftText: $draftText,
+                isFocused: $isComposerFocused,
+                projectId: projectId,
+                worktreePath: worktreePath,
+                modelSummaryLabel: modelSummaryLabel,
+                permissionLabel: permissionLabel,
+                queuedCount: queuedMessages.count,
+                isWorkInProgress: isWorkInProgress,
+                isSending: isSending,
+                isStopping: isStoppingThread,
+                isDisabled: isReadOnlyDevice || isSupervisedDeviceBlockedByThreadPermission,
+                disabledPlaceholder: isReadOnlyDevice ? "Read-only pairing" : "Permission restricted",
+                connector: effectiveConnector,
+                onSend: { text, attachmentIds in
+                    submitComposerMessage(text: text, attachmentIds: attachmentIds)
+                },
+                onStopRun: {
+                    Task { await stopActiveRun() }
+                },
+                onOpenConfigSheet: {
+                    isConfigSheetPresented = true
+                },
+                onOpenWorkbench: onOpenWorkbench != nil ? { tab in
+                    onOpenWorkbench?(tab, nil, nil)
+                } : nil
+            )
         }
         .navigationTitle(threadTitle)
-        .sheet(isPresented: $isModelPickerPresented) {
-            modelPickerSheet
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !displayedChildThreads.isEmpty, onSelectChildThread != nil {
+                    Button {
+                        CoByteHaptics.selection()
+                        isSubagentsSheetPresented = true
+                        Task { await refreshChildThreads() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if hasRunningChildThread {
+                                Circle().fill(Color.green).frame(width: 6, height: 6)
+                            }
+                            Image(systemName: "square.stack.3d.up")
+                            Text("\(displayedChildThreads.count)")
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+                    .accessibilityLabel("Subagents")
+                }
+
+                if let onOpenWorkbench {
+                    Button {
+                        CoByteHaptics.detentSnap()
+                        isComposerFocused = false
+                        onOpenWorkbench(.gitDiff, nil, nil)
+                    } label: {
+                        Image(systemName: "wrench.and.screwdriver")
+                    }
+                    .accessibilityLabel("Open Workbench")
+                }
+            }
+        }
+        .sheet(isPresented: $isConfigSheetPresented) {
+            ComposerConfigSheetView(
+                threadId: threadId,
+                currentRuntimeMode: currentRuntimeMode,
+                currentModel: currentModel,
+                currentCoordinator: currentCoordinator,
+                availableModels: activeModels,
+                deviceAccess: currentDeviceAccess,
+                childThreadCount: displayedChildThreads.count,
+                hasRunningChildThread: hasRunningChildThread,
+                queuedMessages: queuedMessages,
+                isUpdatingControl: isUpdatingControl,
+                onUpdateRuntimeMode: { nextMode in
+                    Task { await updateRuntimeMode(nextMode) }
+                },
+                onUpdateModel: { chosen, effort in
+                    isConfigSheetPresented = false
+                    Task { await updateModel(chosen, reasoningEffort: effort) }
+                },
+                onOpenCollaboration: {
+                    isConfigSheetPresented = false
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 180_000_000)
+                        isCollaborationSheetPresented = true
+                    }
+                },
+                onOpenSubagents: onSelectChildThread != nil ? {
+                    isConfigSheetPresented = false
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 180_000_000)
+                        isSubagentsSheetPresented = true
+                        await refreshChildThreads()
+                    }
+                } : nil,
+                onManageQueue: { action, item, editedText, beforeRunId in
+                    Task { await handleQueueAction(action: action, item: item, text: editedText, beforeRunId: beforeRunId) }
+                },
+                onClose: { isConfigSheetPresented = false }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isCollaborationSheetPresented) {
             CollaborationSheetView(
@@ -452,9 +686,7 @@ public struct MessageStreamView: View {
                 isSaving: isUpdatingControl,
                 onApply: { update in
                     isCollaborationSheetPresented = false
-                    Task {
-                        await applyCoordinatorUpdate(update)
-                    }
+                    Task { await applyCoordinatorUpdate(update) }
                 },
                 onOpenSubagents: onSelectChildThread != nil ? {
                     isCollaborationSheetPresented = false
@@ -464,275 +696,167 @@ public struct MessageStreamView: View {
                         await refreshChildThreads()
                     }
                 } : nil,
-                onCancel: {
-                    isCollaborationSheetPresented = false
-                }
+                onCancel: { isCollaborationSheetPresented = false }
             )
         }
         .sheet(isPresented: $isSubagentsSheetPresented) {
             subagentsSheet
         }
+        .alert(
+            "Rollback to Checkpoint?",
+            isPresented: Binding(
+                get: { checkpointPendingRollback != nil },
+                set: { if !$0 { checkpointPendingRollback = nil } }
+            ),
+            presenting: checkpointPendingRollback
+        ) { checkpoint in
+            Button("Cancel", role: .cancel) { checkpointPendingRollback = nil }
+            Button("Rollback", role: .destructive) {
+                checkpointPendingRollback = nil
+                Task { await rollbackToCheckpoint(checkpoint) }
+            }
+        } message: { checkpoint in
+            Text("Restore workspace files to checkpoint \"\(checkpoint.title)\"? Uncommitted changes after this checkpoint may be reverted.")
+        }
         .onAppear {
+            if let threadId, let draftStore {
+                draftText = draftStore.draft(for: threadId)
+            }
             updateForegroundPushFocus(isVisible: true)
+            if let connectionManager, let threadId, !threadId.isEmpty {
+                connectionManager.setWatchTarget(.thread(threadId), afterSequence: lastThreadSequence)
+            }
         }
         .onDisappear {
+            deltaFlushTask?.cancel()
+            flushPendingDeltasNow()
             updateForegroundPushFocus(isVisible: false)
+            if let connectionManager {
+                connectionManager.setWatchTarget(.shell)
+            }
+        }
+        .onChange(of: draftText) { _, nextDraft in
+            if let threadId, let draftStore {
+                draftStore.setDraft(nextDraft, for: threadId)
+            }
+        }
+        .onReceive(
+            draftStore?.objectWillChange.eraseToAnyPublisher()
+                ?? Empty<Void, Never>().eraseToAnyPublisher()
+        ) { _ in
+            guard let threadId, let draftStore else { return }
+            let external = draftStore.draft(for: threadId)
+            if external != draftText {
+                draftText = external
+            }
+        }
+        .onReceive(
+            connectionManager?.$outboxItems.eraseToAnyPublisher()
+                ?? Empty<[PersistentOutboxItem], Never>().eraseToAnyPublisher()
+        ) { items in
+            observedOutboxItems = items
         }
         .onChange(of: scenePhase) { _, newPhase in
             updateForegroundPushFocus(isVisible: newPhase == .active)
             if newPhase == .active {
-                streamSessionNonce &+= 1
+                Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
             let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
             if pushedThreadId == nil || pushedThreadId == threadId {
-                Task {
-                    await refreshThreadState()
-                }
+                Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationReceived)) { notification in
             let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
             if pushedThreadId == nil || pushedThreadId == threadId {
-                Task {
-                    await refreshThreadState()
-                }
+                Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
         .task(id: streamTaskKey) {
-            await observeThreadStream()
+            await hydrateAndObserveThread()
         }
     }
+
+    // MARK: - Full-Width Message Row (Reclaims 80pt Width)
 
     @ViewBuilder
-    private var controlBar: some View {
-        let controlsDisabled = connector == nil || isUpdatingControl || isReadOnlyDevice || isSupervisedDeviceBlockedByThreadPermission
-
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                // 1. Permission mode (runtimeMode)
-                Menu {
-                    ForEach(CollaborationPolicy.RuntimePermissionOption.threadOptions) { choice in
-                        let allowed = CollaborationPolicy.isThreadRuntimeModeAllowed(
-                            choice.id,
-                            deviceAccess: currentDeviceAccess
-                        )
-                        Button {
-                            Task {
-                                await updateRuntimeMode(choice.id)
-                            }
-                        } label: {
-                            if currentRuntimeMode == choice.id {
-                                Label(choice.label, systemImage: "checkmark")
-                            } else if !allowed {
-                                Label("\(choice.label) (Full Control Only)", systemImage: "lock")
-                            } else {
-                                Text(choice.label)
-                            }
-                        }
-                        .disabled(!allowed)
-                    }
-                } label: {
-                    pillLabel(
-                        icon: "lock.shield",
-                        text: CollaborationPolicy.RuntimePermissionOption.threadLabel(for: currentRuntimeMode)
-                    )
-                }
-                .disabled(controlsDisabled)
-
-                // 2. Model + Thinking / Reasoning Effort
-                Button {
-                    openModelPicker()
-                } label: {
-                    pillLabel(icon: "cpu", text: modelPillLabel)
-                }
-                .buttonStyle(.plain)
-                .disabled(controlsDisabled)
-
-                // 3. Coordinator / Auto-collaboration mode sheet
-                Button {
-                    isCollaborationSheetPresented = true
-                } label: {
-                    pillLabel(icon: "person.2.wave.2", text: coordinatorPillLabel)
-                }
-                .buttonStyle(.plain)
-                .disabled(connector == nil || isUpdatingControl || isSupervisedDeviceBlockedByThreadPermission)
-
-                // 4. Subagents & Sidechats
-                if onSelectChildThread != nil && (!isChildThread || !displayedChildThreads.isEmpty) {
-                    Button {
-                        isSubagentsSheetPresented = true
-                        Task {
-                            await refreshChildThreads()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if hasRunningChildThread {
-                                Circle()
-                                    .fill(Color.green)
-                                    .frame(width: 6, height: 6)
-                            }
-                            Image(systemName: "square.stack.3d.up")
-                                .font(.caption2)
-                            Text(subagentsPillLabel)
-                                .font(.caption)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule()
-                                .fill(Color.secondary.opacity(0.14))
-                        )
-                        .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if isUpdatingControl {
-                    ProgressView()
-                        .controlSize(.small)
-                }
+    private func fullWidthMessageRow(_ message: StreamMessage) -> some View {
+        ContextualSwipeRow(
+            actionTitle: "Quote",
+            actionIcon: "quote.bubble.fill",
+            actionTint: .accentColor,
+            onAction: {
+                CoByteHaptics.lightImpact()
+                appendQuoteToDraft(message.text)
             }
-            .padding(.horizontal)
-            .padding(.top, 8)
-        }
-    }
-
-    private func pillLabel(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.caption2)
-            Text(text)
-                .font(.caption)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Capsule()
-                .fill(Color.secondary.opacity(0.14))
-        )
-        .foregroundStyle(.primary)
-    }
-
-    @ViewBuilder
-    private var modelPickerSheet: some View {
-        let selectedDescriptor = activeModels.first(where: { $0.id == draftSelectedModelId })
-        let reasoningChoices = selectedDescriptor?.reasoningOptions ?? []
-        let groupedProviders = Dictionary(grouping: activeModels, by: \.providerLabel)
-        let sortedProviders = groupedProviders.keys.sorted()
-
-        NavigationStack {
-            List {
-                if !reasoningChoices.isEmpty {
-                    Section(selectedDescriptor?.reasoningLabel ?? "Thinking Effort") {
-                        ForEach(reasoningChoices) { choice in
-                            Button {
-                                draftReasoningEffort = choice.id
-                            } label: {
-                                HStack {
-                                    Text(choice.label)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if draftReasoningEffort == choice.id {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                            }
+        ) {
+            if message.role == .user {
+                HStack {
+                    Spacer(minLength: 44)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if !message.attachments.isEmpty {
+                            MediaAttachmentStripView(
+                                attachments: message.attachments,
+                                connector: effectiveConnector
+                            )
+                        }
+                        if !message.text.isEmpty {
+                            Text(message.text)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 9)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(Color.accentColor.opacity(0.18))
+                                )
                         }
                     }
                 }
-
-                if activeModels.isEmpty {
-                    Section("Model") {
-                        Text("No models reported by host yet. Pull to refresh the conversation first.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    ForEach(sortedProviders, id: \.self) { provider in
-                        Section(provider) {
-                            ForEach(groupedProviders[provider] ?? []) { item in
-                                Button {
-                                    draftSelectedModelId = item.id
-                                    if let options = item.reasoningOptions, !options.isEmpty {
-                                        if !options.contains(where: { $0.id == draftReasoningEffort }) {
-                                            draftReasoningEffort = item.defaultReasoning ?? options.first?.id ?? ""
-                                        }
-                                    } else {
-                                        draftReasoningEffort = ""
-                                    }
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.name)
-                                                .foregroundStyle(.primary)
-                                            if item.name != item.model {
-                                                Text(item.model)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        Spacer()
-                                        if draftSelectedModelId == item.id {
-                                            Image(systemName: "checkmark")
-                                                .foregroundStyle(Color.accentColor)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Model & Thinking")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        isModelPickerPresented = false
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        isModelPickerPresented = false
-                        if let chosen = activeModels.first(where: { $0.id == draftSelectedModelId }) {
-                            Task {
-                                await updateModel(chosen, reasoningEffort: draftReasoningEffort)
-                            }
-                        }
-                    }
-                    .disabled(activeModels.first(where: { $0.id == draftSelectedModelId }) == nil)
-                }
-            }
-        }
-    }
-
-    private func openModelPicker() {
-        if let providerId = currentModel?.providerInstanceId,
-           let modelSlug = currentModel?.model
-        {
-            let targetId = "\(providerId)::\(modelSlug)"
-            if activeModels.contains(where: { $0.id == targetId }) {
-                draftSelectedModelId = targetId
-            } else if let bySlug = activeModels.first(where: { $0.model == modelSlug }) {
-                draftSelectedModelId = bySlug.id
             } else {
-                draftSelectedModelId = activeModels.first?.id ?? ""
+                // Full-width assistant / system row with zero spacer waste
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(message.role == .assistant ? (currentModel?.model ?? "Assistant") : "System")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if let created = message.createdAtMs, created > 0 {
+                            Text(CoByteDateFormatters.shared.shortTime(fromMs: created))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                    }
+
+                    if !message.attachments.isEmpty {
+                        MediaAttachmentStripView(
+                            attachments: message.attachments,
+                            connector: effectiveConnector
+                        )
+                    }
+
+                    if !message.text.isEmpty {
+                        BlockFrozenMarkdownView(
+                            markdown: message.text,
+                            onCiteCode: { language, code in
+                                let firstLine = code.components(separatedBy: "\n").first ?? ""
+                                let snippet = firstLine.trimmingCharacters(in: .whitespaces).prefix(60)
+                                let tag = language?.isEmpty == false ? language! : "code"
+                                appendTextToDraft("`[\(tag)] \(snippet)` ")
+                            }
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
             }
-        } else {
-            draftSelectedModelId = activeModels.first?.id ?? ""
         }
-        let selected = activeModels.first(where: { $0.id == draftSelectedModelId })
-        if let currentEffort = currentModel?.reasoningEffort, !currentEffort.isEmpty {
-            draftReasoningEffort = currentEffort
-        } else {
-            draftReasoningEffort = selected?.defaultReasoning ?? selected?.reasoningOptions?.first?.id ?? ""
-        }
-        isModelPickerPresented = true
     }
+
+    // MARK: - Subagents Sheet
 
     @ViewBuilder
     private var subagentsSheet: some View {
@@ -741,14 +865,11 @@ public struct MessageStreamView: View {
                 if isRefreshingSubagents && displayedChildThreads.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("Loading subagents...")
-                            .foregroundStyle(.secondary)
+                        Text("Loading subagents...").foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 8)
                 } else if displayedChildThreads.isEmpty {
                     Text("No subagents or sidechats in this conversation yet.")
                         .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
                 } else {
                     ForEach(displayedChildThreads) { child in
                         Button {
@@ -758,16 +879,12 @@ public struct MessageStreamView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
                                     if child.isRunning {
-                                        Circle()
-                                            .fill(Color.green)
-                                            .frame(width: 8, height: 8)
+                                        Circle().fill(Color.green).frame(width: 8, height: 8)
                                     }
-                                    Text(child.title)
-                                        .font(.headline)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
+                                    Text(child.title).font(.headline).lineLimit(1)
+                                    Spacer()
                                     if child.updatedAtMs > 0 {
-                                        Text(Self.formatRelativeTime(ms: child.updatedAtMs))
+                                        Text(CoByteDateFormatters.shared.relativeTime(fromMs: child.updatedAtMs))
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
@@ -777,16 +894,10 @@ public struct MessageStreamView: View {
                                         .font(.caption2)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(
-                                            Capsule()
-                                                .fill(Color.accentColor.opacity(0.14))
-                                        )
+                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                                         .foregroundStyle(Color.accentColor)
                                     if let modelName = child.model?.model, !modelName.isEmpty {
-                                        Text(modelName)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                        Text(modelName).font(.caption2).foregroundStyle(.secondary)
                                     }
                                 }
                                 if !child.preview.isEmpty {
@@ -796,7 +907,6 @@ public struct MessageStreamView: View {
                                         .lineLimit(2)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 4)
                         }
                         .buttonStyle(.plain)
@@ -804,136 +914,388 @@ public struct MessageStreamView: View {
                 }
             }
             .navigationTitle("Subagents")
-            .refreshable {
-                await refreshChildThreads()
-            }
+            .refreshable { await refreshChildThreads() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        isSubagentsSheetPresented = false
-                    }
+                    Button("Done") { isSubagentsSheetPresented = false }
                 }
             }
         }
     }
 
+    // MARK: - Async Hydration & Single-Stream Observation
+
     @MainActor
-    private func updateForegroundPushFocus(isVisible: Bool) {
+    private func hydrateAndObserveThread() async {
         guard let threadId, !threadId.isEmpty else { return }
-        if isVisible && scenePhase == .active {
-            pushPreferences.activeForegroundThreadId = threadId
-        } else if pushPreferences.activeForegroundThreadId == threadId {
-            pushPreferences.activeForegroundThreadId = nil
+
+        // 1. Asynchronous cache hydration (zero main-thread disk stalls)
+        if effectiveConnector != nil,
+           let cached = await snapshotCache.loadThreadAsync(threadId: threadId, scope: cacheScope)
+        {
+            applyCachedThreadSnapshot(cached)
+        }
+
+        guard effectiveConnector != nil else { return }
+
+        // 2. Initial sync snapshot
+        _ = await refreshThreadState(forceFull: false)
+
+        // 3. Consume single active SSE stream from AppConnectionManager (no duplicate stream!)
+        if let connectionManager {
+            connectionManager.setWatchTarget(.thread(threadId), afterSequence: lastThreadSequence)
+            let stream = connectionManager.subscribeEvents()
+            for await event in stream {
+                if Task.isCancelled { return }
+                guard event.threadId == threadId else { continue }
+                await handleIncomingStreamEvent(event, threadId: threadId)
+            }
+        } else if let connector {
+            // Standalone fallback only when MessageStreamView is embedded without AppConnectionManager
+            do {
+                let stream = try await connector.streamThreadEvents(
+                    threadId: threadId,
+                    afterSequence: lastThreadSequence,
+                    watch: true,
+                    deltaMode: "incremental",
+                    reconnectOnCleanEOF: true
+                )
+                for try await event in stream {
+                    if Task.isCancelled || scenePhase != .active { return }
+                    await handleIncomingStreamEvent(event, threadId: threadId)
+                }
+            } catch {
+                // Non-fatal fallback stream end
+            }
         }
     }
 
     @MainActor
-    private func refreshChildThreads() async {
-        guard connector != nil, let threadId, !threadId.isEmpty else { return }
-        isRefreshingSubagents = true
-        defer { isRefreshingSubagents = false }
-        _ = await refreshThreadState(forceFull: true)
-    }
-
-    @ViewBuilder
-    private func messageRow(_ message: StreamMessage) -> some View {
-        HStack {
-            if message.role == .user {
-                Spacer(minLength: 40)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(message.role.rawValue.capitalized)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(message.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-            }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(
-                        message.role == .user
-                            ? Color.accentColor.opacity(0.18)
-                            : Color.secondary.opacity(0.12)
-                    )
-            )
-
-            if message.role != .user {
-                Spacer(minLength: 40)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func approvalRow(_ approval: ApprovalPrompt) -> some View {
-        let isBusy = resolvingApprovalIds.contains(approval.id)
-        VStack(alignment: .leading, spacing: 6) {
-            Text(approval.isHostApproval ? "Host Approval Required" : "Approval Required")
-                .font(.caption)
-                .bold()
-                .foregroundStyle(.orange)
-            Text(approval.text)
-                .font(.footnote)
-            HStack(spacing: 8) {
-                Button("Approve") {
-                    Task {
-                        await respondToApproval(approval, allow: true)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isBusy)
-
-                Button("Deny", role: .destructive) {
-                    Task {
-                        await respondToApproval(approval, allow: false)
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(isBusy)
-
-                if isBusy {
-                    ProgressView()
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func submitDraft() {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending, !isReadOnlyDevice, !isSupervisedDeviceBlockedByThreadPermission else {
+    private func handleIncomingStreamEvent(_ event: RelayStreamEvent, threadId: String) async {
+        lastThreadSequence = max(lastThreadSequence, event.seq)
+        guard let frame = event.decodedFrame() else {
+            _ = await refreshThreadState(forceFull: false)
             return
         }
+
+        switch frame {
+        case .delta(let delta):
+            // 40ms (~25 FPS) coalesced incremental delta application (zero disk write per token!)
+            let base = pendingDeltaMessages ?? syncedMessages.map { $0.toRelayItem() }
+            let result = RelayStreamDeltaApplier.apply(delta, to: base)
+            pendingDeltaMessages = result.messages
+            isThreadRunning = true
+            scheduleCoalescedDeltaFlush()
+            if result.needsResync {
+                flushPendingDeltasNow()
+                _ = await refreshThreadState(forceFull: false)
+            }
+
+        case .snapshot(let payload):
+            flushPendingDeltasNow()
+            if Self.hasDirectStreamFields(payload) {
+                applyStreamPayload(payload, threadId: threadId)
+                await persistThreadCacheAsync()
+            } else {
+                _ = await refreshThreadState(forceFull: false)
+            }
+        }
+    }
+
+    @MainActor
+    private func scheduleCoalescedDeltaFlush() {
+        guard deltaFlushTask == nil else { return }
+        deltaFlushTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 40_000_000) // ~25 FPS coalescing
+            guard !Task.isCancelled else { return }
+            flushPendingDeltasNow()
+        }
+    }
+
+    @MainActor
+    private func flushPendingDeltasNow() {
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        guard let buffered = pendingDeltaMessages else { return }
+        pendingDeltaMessages = nil
+        syncedMessages = buffered.map(StreamMessage.init(from:))
+        hasHydratedThread = true
+    }
+
+    @MainActor
+    private func applyCachedThreadSnapshot(_ cached: CachedThreadSnapshot) {
+        lastThreadSequence = max(lastThreadSequence, cached.seq)
+        lastApprovalVersion = cached.approvalVersion
+        isThreadRunning = cached.running
+        historyCursor = cached.historyCursor
+        syncedMessages = cached.messages.map(StreamMessage.init(from:))
+        syncedTurnItems = cached.turnItems ?? []
+        cachedCards = cached.cards
+        queuedMessages = cached.queuedMessages ?? []
+        cachedHostApprovals = cached.hostApprovals
+        syncedChildThreads = cached.childThreads.map(ThreadSummary.init(from:))
+        hasLoadedChildThreads = true
+        if let model = cached.model { currentModel = model }
+        if let coord = cached.coordinator { currentCoordinator = coord }
+        if let mode = cached.runtimeMode, !mode.isEmpty { currentRuntimeMode = mode }
+        hasHydratedThread = true
+    }
+
+    @MainActor
+    private func applyStreamPayload(_ payload: RelayStreamEventPayload, threadId: String) {
+        lastThreadSequence = max(lastThreadSequence, payload.seq)
+        if let av = payload.approvalVersion { lastApprovalVersion = av }
+        if let running = payload.running { isThreadRunning = running }
+        if let mode = payload.runtimeMode, !mode.isEmpty { currentRuntimeMode = mode }
+        if let model = payload.model { currentModel = model }
+        if let coord = payload.coordinator { currentCoordinator = coord }
+        if let rawMessages = payload.messages {
+            syncedMessages = Self.mergeMessages(
+                existing: syncedMessages,
+                updates: rawMessages.map(StreamMessage.init(from:))
+            )
+        }
+        if let items = payload.turnItems {
+            syncedTurnItems = items
+        }
+        if let cards = payload.cards { cachedCards = cards }
+        if let queued = payload.queuedMessages { queuedMessages = queued }
+        if let approvals = payload.hostApprovals { cachedHostApprovals = approvals }
+        if let rawThreads = payload.threads {
+            let mapped = rawThreads.map(ThreadSummary.init(from:))
+            syncedChildThreads = Self.mergeChildThreads(
+                parentId: threadId,
+                existing: syncedChildThreads,
+                updates: mapped,
+                removedIds: payload.removedThreadIds ?? []
+            )
+            hasLoadedChildThreads = true
+            onThreadsUpdated?(mapped)
+        }
+        hasHydratedThread = true
+        errorMessage = nil
+    }
+
+    @MainActor
+    @discardableResult
+    private func refreshThreadState(forceFull: Bool = false) async -> Bool {
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return false }
+        if !hasHydratedThread && syncedMessages.isEmpty {
+            isLoading = true
+        }
+        defer { isLoading = false }
+
+        do {
+            let afterSeq: UInt64? = (!forceFull && lastThreadSequence > 0) ? lastThreadSequence : nil
+            let omitCatalog = !forceFull && !activeModels.isEmpty && !activeTemplates.isEmpty
+            let snapshot = try await connector.fetchThreadSnapshot(
+                threadId: threadId,
+                afterSequence: afterSeq,
+                afterApprovalVersion: !forceFull ? lastApprovalVersion : nil,
+                includeChildren: true,
+                omitCatalog: omitCatalog
+            )
+            lastThreadSequence = max(lastThreadSequence, snapshot.seq)
+            connectionManager?.recordSequence(snapshot.seq, for: .thread(threadId))
+            if let av = snapshot.approvalVersion { lastApprovalVersion = av }
+            if let running = snapshot.running { isThreadRunning = running }
+            if let access = snapshot.deviceAccess { currentDeviceAccess = access }
+
+            var catalogUpdated = false
+            if let models = snapshot.availableModels, !models.isEmpty {
+                syncedModels = models
+                catalogUpdated = true
+            }
+            if let templates = snapshot.coordinatorTemplates, !templates.isEmpty {
+                syncedTemplates = templates
+                catalogUpdated = true
+            }
+            if catalogUpdated {
+                onCatalogSynced?(activeModels, activeTemplates)
+            }
+            if let mode = snapshot.runtimeMode, !mode.isEmpty { currentRuntimeMode = mode }
+            if let model = snapshot.model { currentModel = model }
+            if let coord = snapshot.coordinator { currentCoordinator = coord }
+
+            if snapshot.unchanged != true {
+                if snapshot.delta != true {
+                    let nextCursor = snapshot.historyCursor?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    historyCursor = (nextCursor?.isEmpty == false) ? nextCursor : nil
+                }
+                if let rawMessages = snapshot.messages {
+                    let mapped = rawMessages.map(StreamMessage.init(from:))
+                    syncedMessages = snapshot.delta == true
+                        ? Self.mergeMessages(existing: syncedMessages, updates: mapped)
+                        : mapped
+                }
+                if let items = snapshot.turnItems {
+                    syncedTurnItems = items
+                }
+                if let cards = snapshot.cards { cachedCards = cards }
+                if let queued = snapshot.queuedMessages { queuedMessages = queued }
+                if let approvals = snapshot.hostApprovals { cachedHostApprovals = approvals }
+                if let rawChildren = snapshot.childThreads {
+                    let mappedChildren = rawChildren.map(ThreadSummary.init(from:))
+                    syncedChildThreads = ThreadSummary.childThreads(of: threadId, in: mappedChildren)
+                    hasLoadedChildThreads = true
+                    onThreadsUpdated?(mappedChildren)
+                }
+            }
+            hasHydratedThread = true
+            errorMessage = nil
+            await persistThreadCacheAsync()
+            return true
+        } catch is CancellationError {
+            return false
+        } catch RelayClientConnectorError.cancelled {
+            return false
+        } catch {
+            if !hasHydratedThread {
+                errorMessage = error.localizedDescription
+            }
+            return false
+        }
+    }
+
+    // MARK: - Outbound Mutations (PersistentOutbox + Direct Fallback)
+
+    private func submitComposerMessage(text: String, attachmentIds: [String]) {
+        guard !isSending, !isReadOnlyDevice, !isSupervisedDeviceBlockedByThreadPermission else { return }
         draftText = ""
-        if let connector, let threadId, !threadId.isEmpty {
+        if let threadId {
+            draftStore?.clearDraft(for: threadId)
+        }
+        isPinnedToBottom = true
+
+        guard let threadId, !threadId.isEmpty else {
+            onSendMessage(text)
+            return
+        }
+
+        if let connectionManager, connectionManager.activeHost != nil {
             Task {
-                await sendMessageViaRelay(connector: connector, threadId: threadId, text: trimmed)
+                await sendViaPersistentOutbox(
+                    connectionManager: connectionManager,
+                    threadId: threadId,
+                    text: text,
+                    attachmentIds: attachmentIds
+                )
+            }
+        } else if let connector = effectiveConnector {
+            Task {
+                await sendDirectlyViaRelay(
+                    connector: connector,
+                    threadId: threadId,
+                    text: text,
+                    attachmentIds: attachmentIds
+                )
             }
         } else {
-            onSendMessage(trimmed)
+            onSendMessage(text)
         }
+    }
+
+    @MainActor
+    private func sendViaPersistentOutbox(
+        connectionManager: AppConnectionManager,
+        threadId: String,
+        text: String,
+        attachmentIds: [String]
+    ) async {
+        isSending = true
+        errorMessage = nil
+        defer { isSending = false }
+
+        var payload: [String: RelayJSONValue] = [
+            "threadId": .string(threadId),
+            "text": .string(text),
+            "source": .string("mobile"),
+        ]
+        if !attachmentIds.isEmpty {
+            payload["attachmentIds"] = .array(attachmentIds.map { .string($0) })
+        }
+
+        do {
+            _ = try await connectionManager.enqueueCommand(
+                threadId: threadId,
+                op: "message.send",
+                payload: payload
+            )
+            onSendMessage(text)
+            if connectionManager.status.isOnline {
+                isThreadRunning = true
+            }
+        } catch {
+            errorMessage = "Failed to queue message: \(error.localizedDescription)"
+            if draftText.isEmpty { draftText = text }
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    @MainActor
+    private func sendDirectlyViaRelay(
+        connector: RelayClientConnector,
+        threadId: String,
+        text: String,
+        attachmentIds: [String]
+    ) async {
+        isSending = true
+        errorMessage = nil
+        let commandId = UUID().uuidString.lowercased()
+        let optimistic = StreamMessage(id: commandId, role: .user, text: text)
+        syncedMessages = Self.mergeMessages(existing: syncedMessages, updates: [optimistic])
+        defer { isSending = false }
+
+        do {
+            _ = try await connector.sendMessage(
+                threadId: threadId,
+                text: text,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
+                commandId: commandId
+            )
+            onSendMessage(text)
+            isThreadRunning = true
+            await persistThreadCacheAsync()
+        } catch {
+            syncedMessages.removeAll { $0.id == commandId }
+            if draftText.isEmpty { draftText = text }
+            errorMessage = "Failed to send message: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    @MainActor
+    private func retryOutboxItem(_ commandId: String) async {
+        guard let connectionManager else { return }
+        _ = try? await connectionManager.outbox.retry(commandId: commandId)
+        _ = await connectionManager.drainOutboxForActiveHost()
+    }
+
+    @MainActor
+    private func discardOutboxItem(_ commandId: String) async {
+        guard let connectionManager else { return }
+        _ = try? await connectionManager.outbox.discard(commandId: commandId)
     }
 
     @MainActor
     private func stopActiveRun() async {
-        guard let connector, let threadId, !threadId.isEmpty, !isStoppingThread else { return }
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty, !isStoppingThread else { return }
         isStoppingThread = true
         errorMessage = nil
         defer { isStoppingThread = false }
         do {
-            try await connector.stopThread(threadId: threadId)
-            awaitingReplyAfterSend = false
-            await refreshThreadState()
+            _ = try await connector.stopThread(threadId: threadId)
+            _ = await refreshThreadState(forceFull: false)
         } catch {
             errorMessage = "Failed to stop run: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
         }
     }
 
     @MainActor
-    private func loadOlderHistory(cursor: String) async {
-        guard let connector, let threadId, !threadId.isEmpty, !isLoadingOlderHistory else { return }
+    private func loadOlderHistory(cursor: String, proxy: ScrollViewProxy) async {
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty, !isLoadingOlderHistory else { return }
+        let anchorId = displayedMessages.first?.id
         isLoadingOlderHistory = true
         errorMessage = nil
         defer { isLoadingOlderHistory = false }
@@ -948,23 +1310,106 @@ public struct MessageStreamView: View {
             }
             let nextCursor = page.historyCursor?.trimmingCharacters(in: .whitespacesAndNewlines)
             historyCursor = (nextCursor?.isEmpty == false) ? nextCursor : nil
-            persistThreadCache()
+            await persistThreadCacheAsync()
+            if let anchorId {
+                proxy.scrollTo(anchorId, anchor: .top)
+            }
         } catch {
             errorMessage = "Failed to load earlier messages: \(error.localizedDescription)"
         }
     }
 
+    // MARK: - Decision Tray Handlers
+
+    @MainActor
+    private func respondToToolApproval(_ card: RelayPendingCard, allow: Bool) async {
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else {
+            onRespondApproval?(ApprovalPrompt(id: card.id, text: card.text, isHostApproval: false), allow)
+            return
+        }
+        resolvingDecisionIds.insert(card.id)
+        defer { resolvingDecisionIds.remove(card.id) }
+        do {
+            _ = try await connector.respondToApproval(threadId: threadId, requestId: card.id, allow: allow)
+            cachedCards.removeAll { $0.id == card.id }
+            await persistThreadCacheAsync()
+            onRespondApproval?(ApprovalPrompt(id: card.id, text: card.text, isHostApproval: false), allow)
+            _ = await refreshThreadState(forceFull: false)
+        } catch {
+            errorMessage = "Approval response failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    @MainActor
+    private func respondToQuestionCard(_ card: RelayPendingCard, answers: [String: String]) async {
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
+        resolvingDecisionIds.insert(card.id)
+        defer { resolvingDecisionIds.remove(card.id) }
+        do {
+            _ = try await connector.respondToQuestion(requestId: card.id, threadId: threadId, answers: answers)
+            cachedCards.removeAll { $0.id == card.id }
+            await persistThreadCacheAsync()
+            _ = await refreshThreadState(forceFull: false)
+        } catch {
+            errorMessage = "Failed to submit answer: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    @MainActor
+    private func respondToSecretCard(_ card: RelayPendingCard, values: [String: String], cancelled: Bool) async {
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
+        resolvingDecisionIds.insert(card.id)
+        defer { resolvingDecisionIds.remove(card.id) }
+        do {
+            _ = try await connector.respondToSecret(
+                requestId: card.id,
+                threadId: threadId,
+                values: values,
+                cancelled: cancelled
+            )
+            cachedCards.removeAll { $0.id == card.id }
+            await persistThreadCacheAsync()
+            _ = await refreshThreadState(forceFull: false)
+        } catch {
+            errorMessage = "Secret submission failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    @MainActor
+    private func respondToHostApprovalCard(_ item: RelayHostApprovalItem, approve: Bool) async {
+        guard let connector = effectiveConnector else {
+            onRespondApproval?(ApprovalPrompt(id: item.requestId, text: item.summary, isHostApproval: true), approve)
+            return
+        }
+        resolvingDecisionIds.insert(item.requestId)
+        defer { resolvingDecisionIds.remove(item.requestId) }
+        do {
+            _ = try await connector.respondToHostApproval(requestId: item.requestId, approve: approve)
+            cachedHostApprovals.removeAll { $0.requestId == item.requestId }
+            await persistThreadCacheAsync()
+            onRespondApproval?(ApprovalPrompt(id: item.requestId, text: item.summary, isHostApproval: true), approve)
+            _ = await refreshThreadState(forceFull: false)
+        } catch {
+            errorMessage = "Host approval failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    // MARK: - Config, Queue & Checkpoint Operations
+
     @MainActor
     private func updateRuntimeMode(_ nextMode: String) async {
-        guard let connector, let threadId, !threadId.isEmpty else { return }
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
         let previous = currentRuntimeMode
         currentRuntimeMode = nextMode
         isUpdatingControl = true
-        errorMessage = nil
         defer { isUpdatingControl = false }
         do {
-            try await connector.setThreadRuntimeMode(threadId: threadId, runtimeMode: nextMode)
-            await refreshThreadState()
+            _ = try await connector.setThreadRuntimeMode(threadId: threadId, runtimeMode: nextMode)
+            _ = await refreshThreadState(forceFull: false)
         } catch {
             currentRuntimeMode = previous
             errorMessage = "Permission update failed: \(error.localizedDescription)"
@@ -973,7 +1418,7 @@ public struct MessageStreamView: View {
 
     @MainActor
     private func updateModel(_ chosen: RelayAvailableModel, reasoningEffort: String) async {
-        guard let connector, let threadId, !threadId.isEmpty else { return }
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
         let previous = currentModel
         let normalizedEffort = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
         currentModel = RelayModelSummary(
@@ -984,17 +1429,16 @@ public struct MessageStreamView: View {
             reasoningEffort: normalizedEffort.isEmpty ? nil : normalizedEffort
         )
         isUpdatingControl = true
-        errorMessage = nil
         defer { isUpdatingControl = false }
         do {
-            try await connector.setThreadModel(
+            _ = try await connector.setThreadModel(
                 threadId: threadId,
                 providerInstanceId: chosen.providerInstanceId,
                 model: chosen.model,
                 reasoningOptionId: chosen.reasoningOptionId,
                 reasoningEffort: chosen.reasoningOptions != nil ? normalizedEffort : nil
             )
-            await refreshThreadState()
+            _ = await refreshThreadState(forceFull: false)
         } catch {
             currentModel = previous
             errorMessage = "Model update failed: \(error.localizedDescription)"
@@ -1003,7 +1447,7 @@ public struct MessageStreamView: View {
 
     @MainActor
     private func applyCoordinatorUpdate(_ update: CoordinatorConfigurationUpdate) async {
-        guard let connector, let threadId, !threadId.isEmpty else { return }
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
         let previous = currentCoordinator
         currentCoordinator = RelayCoordinatorSummary(
             enabled: update.enabled,
@@ -1018,10 +1462,9 @@ public struct MessageStreamView: View {
             tiers: previous?.tiers
         )
         isUpdatingControl = true
-        errorMessage = nil
         defer { isUpdatingControl = false }
         do {
-            try await connector.setThreadCoordinator(
+            _ = try await connector.setThreadCoordinator(
                 threadId: threadId,
                 enabled: update.enabled,
                 strategy: update.strategy,
@@ -1031,7 +1474,7 @@ public struct MessageStreamView: View {
                 deliveryReview: update.deliveryReview,
                 preferredLocale: Locale.preferredLanguages.first
             )
-            await refreshThreadState()
+            _ = await refreshThreadState(forceFull: false)
         } catch {
             currentCoordinator = previous
             errorMessage = "Collaboration update failed: \(error.localizedDescription)"
@@ -1039,321 +1482,94 @@ public struct MessageStreamView: View {
     }
 
     @MainActor
-    private func observeThreadStream() async {
-        guard let connector, let threadId, !threadId.isEmpty else { return }
-
-        // On iOS unlock, the first request can transiently fail while sockets wake; retry once cleanly.
-        var synced = await refreshThreadState()
-        if !synced, !Task.isCancelled, scenePhase == .active {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            if Task.isCancelled { return }
-            synced = await refreshThreadState()
-        }
-        guard (synced || hasHydratedThread), !Task.isCancelled else { return }
-
-        var reconnectBackoffNs: UInt64 = 500_000_000
-
-        while !Task.isCancelled && scenePhase == .active {
-            do {
-                let stream = try await connector.streamThreadEvents(
-                    threadId: threadId,
-                    afterSequence: lastThreadSequence,
-                    watch: true,
-                    reconnectOnCleanEOF: true
-                )
-                for try await event in stream {
-                    if Task.isCancelled || scenePhase != .active { return }
-                    streamFrameCounter &+= 1
-                    reconnectBackoffNs = 500_000_000
-
-                    if let payload = try? JSONDecoder().decode(RelayStreamEventPayload.self, from: event.payload),
-                       Self.hasDirectStreamFields(payload)
-                    {
-                        applyStreamPayload(payload, threadId: threadId)
-                    } else {
-                        _ = await refreshThreadState()
-                    }
-                }
-            } catch is CancellationError {
-                return
-            } catch RelayClientConnectorError.cancelled {
-                return
-            } catch {
-                if scenePhase != .active || Task.isCancelled {
-                    return
-                }
-                if !hasHydratedThread {
-                    errorMessage = error.localizedDescription
-                }
-            }
-
-            if Task.isCancelled || scenePhase != .active { return }
-
-            try? await Task.sleep(nanoseconds: reconnectBackoffNs)
-            reconnectBackoffNs = min(4_000_000_000, reconnectBackoffNs * 2)
-            if Task.isCancelled || scenePhase != .active { return }
-            _ = await refreshThreadState()
-        }
-    }
-
-    @MainActor
-    private func applyStreamPayload(_ payload: RelayStreamEventPayload, threadId: String) {
-        let previousAssistantCount = syncedMessages.filter { $0.role == .assistant }.count
-        let previousLastAssistantText = syncedMessages.last(where: { $0.role == .assistant })?.text
-
-        lastThreadSequence = max(lastThreadSequence, payload.seq)
-        if let av = payload.approvalVersion {
-            lastApprovalVersion = av
-        }
-        if let running = payload.running {
-            isThreadRunning = running
-        }
-        if let mode = payload.runtimeMode, !mode.isEmpty {
-            currentRuntimeMode = mode
-        }
-        if let model = payload.model {
-            currentModel = model
-        }
-        if let coordinator = payload.coordinator {
-            currentCoordinator = coordinator
-        }
-        if let rawMessages = payload.messages {
-            syncedMessages = Self.mergeMessages(
-                existing: syncedMessages,
-                updates: rawMessages.map(StreamMessage.init(from:))
-            )
-        }
-        if let cards = payload.cards {
-            cachedCards = cards
-        }
-        if let hostApprovals = payload.hostApprovals {
-            cachedHostApprovals = hostApprovals
-        }
-        if payload.cards != nil || payload.hostApprovals != nil {
-            syncedApprovals = cachedCards.compactMap(ApprovalPrompt.init(from:))
-                + cachedHostApprovals.compactMap(ApprovalPrompt.init(from:))
-        }
-        if let rawThreads = payload.threads {
-            let mapped = rawThreads.map(ThreadSummary.init(from:))
-            syncedChildThreads = Self.mergeChildThreads(
-                parentId: threadId,
-                existing: syncedChildThreads,
-                updates: mapped,
-                removedIds: payload.removedThreadIds ?? []
-            )
-            hasLoadedChildThreads = true
-            onThreadsUpdated?(mapped)
-        }
-
-        let nextAssistantCount = syncedMessages.filter { $0.role == .assistant }.count
-        let nextLastAssistantText = syncedMessages.last(where: { $0.role == .assistant })?.text
-        if !isWorkInProgress,
-           nextAssistantCount > previousAssistantCount || nextLastAssistantText != previousLastAssistantText
-        {
-            awaitingReplyAfterSend = false
-        }
-
-        hasHydratedThread = true
-        errorMessage = nil
-        persistThreadCache()
-    }
-
-    @MainActor
-    @discardableResult
-    private func refreshThreadState(forceFull: Bool = false) async -> Bool {
-        guard let connector, let threadId, !threadId.isEmpty else { return false }
-        if !hasHydratedThread && syncedMessages.isEmpty {
-            isLoading = true
-        }
-        defer { isLoading = false }
-        do {
-            let previousAssistantCount = syncedMessages.filter { $0.role == .assistant }.count
-            let previousLastAssistantText = syncedMessages.last(where: { $0.role == .assistant })?.text
-            let afterSeq: UInt64? = (!forceFull && lastThreadSequence > 0) ? lastThreadSequence : nil
-            let omitCatalog = !forceFull && !activeModels.isEmpty && !activeTemplates.isEmpty
-            let snapshot = try await connector.fetchThreadSnapshot(
-                threadId: threadId,
-                afterSequence: afterSeq,
-                afterApprovalVersion: !forceFull ? lastApprovalVersion : nil,
-                includeChildren: true,
-                omitCatalog: omitCatalog
-            )
-            lastThreadSequence = max(lastThreadSequence, snapshot.seq)
-            if let av = snapshot.approvalVersion {
-                lastApprovalVersion = av
-            }
-            if let running = snapshot.running {
-                isThreadRunning = running
-            }
-            if let access = snapshot.deviceAccess {
-                currentDeviceAccess = access
-            }
-            var syncedNewCatalog = false
-            if let models = snapshot.availableModels, !models.isEmpty {
-                syncedModels = models
-                syncedNewCatalog = true
-            }
-            if let templates = snapshot.coordinatorTemplates, !templates.isEmpty {
-                syncedTemplates = templates
-                syncedNewCatalog = true
-            }
-            if syncedNewCatalog {
-                onCatalogSynced?(activeModels, activeTemplates)
-            }
-            if let mode = snapshot.runtimeMode, !mode.isEmpty {
-                currentRuntimeMode = mode
-            }
-            if let model = snapshot.model {
-                currentModel = model
-            }
-            if let coordinator = snapshot.coordinator {
-                currentCoordinator = coordinator
-            }
-            if snapshot.unchanged != true {
-                if snapshot.delta != true {
-                    let nextCursor = snapshot.historyCursor?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    historyCursor = (nextCursor?.isEmpty == false) ? nextCursor : nil
-                }
-                if let rawMessages = snapshot.messages {
-                    let mapped = rawMessages.map(StreamMessage.init(from:))
-                    if snapshot.delta == true {
-                        syncedMessages = Self.mergeMessages(existing: syncedMessages, updates: mapped)
-                    } else {
-                        syncedMessages = mapped
-                    }
-                }
-                if let cards = snapshot.cards {
-                    cachedCards = cards
-                }
-                if let rawHostApprovals = snapshot.hostApprovals {
-                    cachedHostApprovals = rawHostApprovals
-                }
-                if snapshot.cards != nil || snapshot.hostApprovals != nil || snapshot.delta != true {
-                    syncedApprovals = cachedCards.compactMap(ApprovalPrompt.init(from:))
-                        + cachedHostApprovals.compactMap(ApprovalPrompt.init(from:))
-                }
-                if let rawChildren = snapshot.childThreads {
-                    let mappedChildren = rawChildren.map(ThreadSummary.init(from:))
-                    syncedChildThreads = ThreadSummary.childThreads(of: threadId, in: mappedChildren)
-                    hasLoadedChildThreads = true
-                    onThreadsUpdated?(mappedChildren)
-                }
-
-                let nextAssistantCount = syncedMessages.filter { $0.role == .assistant }.count
-                let nextLastAssistantText = syncedMessages.last(where: { $0.role == .assistant })?.text
-                if !isWorkInProgress,
-                   nextAssistantCount > previousAssistantCount || nextLastAssistantText != previousLastAssistantText
-                {
-                    awaitingReplyAfterSend = false
-                }
-            }
-            hasHydratedThread = true
-            errorMessage = nil
-            persistThreadCache()
-            return true
-        } catch is CancellationError {
-            return false
-        } catch RelayClientConnectorError.cancelled {
-            return false
-        } catch {
-            if !hasHydratedThread {
-                errorMessage = error.localizedDescription
-            }
-            return false
-        }
-    }
-
-    @MainActor
-    private func sendMessageViaRelay(
-        connector: RelayClientConnector,
-        threadId: String,
-        text: String
+    private func handleQueueAction(
+        action: RelayQueueManageAction,
+        item: RelayQueuedMessageItem,
+        text: String?,
+        beforeRunId: String?
     ) async {
-        isSending = true
-        errorMessage = nil
-        let commandId = UUID().uuidString.lowercased()
-        let optimistic = StreamMessage(id: commandId, role: .user, text: text)
-        syncedMessages = Self.mergeMessages(existing: syncedMessages, updates: [optimistic])
-        persistThreadCache()
-        let framesBeforeSend = streamFrameCounter
-        defer { isSending = false }
-
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
         do {
-            try await connector.sendMessage(
+            let reply = try await connector.manageQueue(
                 threadId: threadId,
+                action: action,
+                queuedRunId: item.runId ?? item.id,
                 text: text,
-                commandId: commandId
+                beforeRunId: beforeRunId
             )
-            onSendMessage(text)
-            awaitingReplyAfterSend = true
-            isThreadRunning = true
-
-            // Keep the persistent watch=true SSE stream open without tearing it down; if no SSE frame
-            // arrives within 1.8s (e.g., network interface handoff stalled the open stream), perform a
-            // non-disruptive catch-up sync and recycle the stream only if still silent.
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                guard !Task.isCancelled, scenePhase == .active, streamFrameCounter == framesBeforeSend else {
-                    return
-                }
-                await refreshThreadState()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled,
-                      scenePhase == .active,
-                      streamFrameCounter == framesBeforeSend,
-                      (isWorkInProgress || awaitingReplyAfterSend)
-                else {
-                    return
-                }
-                streamSessionNonce &+= 1
+            if let updatedQueue = reply.queued {
+                queuedMessages = updatedQueue
+            } else {
+                _ = await refreshThreadState(forceFull: false)
             }
+            CoByteHaptics.success()
         } catch {
-            syncedMessages.removeAll { $0.id == commandId }
-            persistThreadCache()
-            if draftText.isEmpty {
-                draftText = text
-            }
-            errorMessage = "Failed to send message: \(error.localizedDescription)"
+            errorMessage = "Queue action failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
         }
     }
 
     @MainActor
-    private func respondToApproval(_ approval: ApprovalPrompt, allow: Bool) async {
-        guard let connector else {
-            onRespondApproval?(approval, allow)
-            return
-        }
-        resolvingApprovalIds.insert(approval.id)
-        errorMessage = nil
-        defer { resolvingApprovalIds.remove(approval.id) }
-
+    private func rollbackToCheckpoint(_ checkpoint: RelayTurnItem) async {
+        guard let connector = effectiveConnector, let threadId, !threadId.isEmpty else { return }
+        guard let checkpointId = checkpoint.checkpointId, !checkpointId.isEmpty else { return }
         do {
-            if approval.isHostApproval {
-                try await connector.respondToHostApproval(
-                    requestId: approval.id,
-                    approve: allow
-                )
-            } else if let threadId, !threadId.isEmpty {
-                try await connector.respondToApproval(
-                    threadId: threadId,
-                    requestId: approval.id,
-                    allow: allow
-                )
-            }
-            syncedApprovals.removeAll { $0.id == approval.id }
-            cachedCards.removeAll { $0.id == approval.id }
-            cachedHostApprovals.removeAll { $0.requestId == approval.id }
-            persistThreadCache()
-            onRespondApproval?(approval, allow)
-            await refreshThreadState()
+            _ = try await connector.rpcCall(
+                method: "orchestration.v2.checkpoint.revert",
+                paramsJSON: .object([
+                    "threadId": .string(threadId),
+                    "checkpointId": .string(checkpointId),
+                ])
+            )
+            CoByteHaptics.success()
+            _ = await refreshThreadState(forceFull: true)
         } catch {
-            errorMessage = "Approval request failed: \(error.localizedDescription)"
+            errorMessage = "Checkpoint rollback failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
         }
     }
 
     @MainActor
-    private func persistThreadCache() {
-        guard connector != nil, let threadId, !threadId.isEmpty else { return }
+    private func refreshChildThreads() async {
+        guard effectiveConnector != nil, let threadId, !threadId.isEmpty else { return }
+        isRefreshingSubagents = true
+        defer { isRefreshingSubagents = false }
+        _ = await refreshThreadState(forceFull: true)
+    }
+
+    // MARK: - Helpers
+
+    private func appendQuoteToDraft(_ text: String) {
+        let excerpt = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: "\n")
+            .prefix(3)
+            .map { "> \($0)" }
+            .joined(separator: "\n")
+        guard !excerpt.isEmpty else { return }
+        let prefix = draftText.isEmpty ? "" : "\(draftText)\n\n"
+        draftText = prefix + excerpt + "\n\n"
+        isComposerFocused = true
+    }
+
+    private func appendTextToDraft(_ snippet: String) {
+        let sep = (draftText.isEmpty || draftText.hasSuffix(" ") || draftText.hasSuffix("\n")) ? "" : " "
+        draftText += sep + snippet
+    }
+
+    @MainActor
+    private func updateForegroundPushFocus(isVisible: Bool) {
+        guard let threadId, !threadId.isEmpty else { return }
+        if isVisible && scenePhase == .active {
+            pushPreferences.activeForegroundThreadId = threadId
+        } else if pushPreferences.activeForegroundThreadId == threadId {
+            pushPreferences.activeForegroundThreadId = nil
+        }
+    }
+
+    @MainActor
+    private func persistThreadCacheAsync() async {
+        guard effectiveConnector != nil, let threadId, !threadId.isEmpty else { return }
         let snapshot = CachedThreadSnapshot(
             threadId: threadId,
             seq: lastThreadSequence,
@@ -1361,19 +1577,23 @@ public struct MessageStreamView: View {
             running: isThreadRunning,
             historyCursor: historyCursor,
             messages: syncedMessages.map { $0.toRelayItem() },
+            turnItems: syncedTurnItems.isEmpty ? nil : syncedTurnItems,
             cards: cachedCards,
+            queuedMessages: queuedMessages.isEmpty ? nil : queuedMessages,
             hostApprovals: cachedHostApprovals,
             childThreads: syncedChildThreads.map { $0.toRelayItem() },
             model: currentModel,
             coordinator: currentCoordinator,
             runtimeMode: currentRuntimeMode
         )
-        snapshotCache.saveThread(snapshot, scope: cacheScope)
+        await snapshotCache.saveThreadAsync(snapshot, scope: cacheScope)
     }
 
     private static func hasDirectStreamFields(_ payload: RelayStreamEventPayload) -> Bool {
         payload.messages != nil
+            || payload.turnItems != nil
             || payload.cards != nil
+            || payload.queuedMessages != nil
             || payload.hostApprovals != nil
             || payload.threads != nil
             || payload.running != nil
@@ -1432,12 +1652,5 @@ public struct MessageStreamView: View {
             byId[message.id] = message
         }
         return order.compactMap { byId[$0] }
-    }
-
-    private static func formatRelativeTime(ms: UInt64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }

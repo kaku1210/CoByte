@@ -24,9 +24,12 @@ public enum PairingInviteError: Error, Equatable, Sendable, LocalizedError {
 
 public struct PairingView: View {
     public let sessionKeychain: SessionKeychain
+    public let connectionManager: AppConnectionManager?
+    public let isAddingAdditionalHost: Bool
     public let makeConnector: @Sendable (RelayClientConfiguration) throws -> RelayClientConnector
     public let onCompletePairing: (RemoteSession, RemoteInvite) -> Void
     public let onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)?
+    public let onDismiss: (() -> Void)?
 
     @State private var inviteLinkInput = ""
     @State private var manualSASInput = ""
@@ -35,147 +38,307 @@ public struct PairingView: View {
     @State private var pendingPair: KeyDerivation.PairResult?
     @State private var isPairing = false
     @State private var isConfirming = false
+    @State private var isScannerPresented = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
     public init(
         sessionKeychain: SessionKeychain = SessionKeychain(),
+        connectionManager: AppConnectionManager? = nil,
+        isAddingAdditionalHost: Bool = false,
         makeConnector: @escaping @Sendable (RelayClientConfiguration) throws -> RelayClientConnector = { config in
             try RelayClientConnector(configuration: config)
         },
         onCompletePairing: @escaping (RemoteSession, RemoteInvite) -> Void = { _, _ in },
-        onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)? = nil
+        onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.sessionKeychain = sessionKeychain
+        self.connectionManager = connectionManager
+        self.isAddingAdditionalHost = isAddingAdditionalHost
         self.makeConnector = makeConnector
         self.onCompletePairing = onCompletePairing
         self.onRelaySessionEstablished = onRelaySessionEstablished
+        self.onDismiss = onDismiss
     }
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                GroupBox("1. Pairing Invite Link") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        TextField(
-                            "Paste cobyte-relay://pair?endpoint=...&token=... or https://... invite URL",
-                            text: $inviteLinkInput
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
+            VStack(alignment: .leading, spacing: 18) {
+                headerHero
 
-                        HStack(spacing: 12) {
-                            Button("Connect & Send PairHello") {
-                                Task {
-                                    await startPairing()
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(
-                                isPairing
-                                    || isConfirming
-                                    || inviteLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            )
+                inviteStepCard
 
-                            if isPairing {
-                                ProgressView()
-                            }
-                        }
-
-                        if let parsedLink {
-                            Text("Endpoint: \(parsedLink.endpointURL.absoluteString)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
-
-                GroupBox("2. SAS Confirmation") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Verify this pairing fingerprint matches the host:")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-
-                        if let pendingPair {
-                            VStack(spacing: 6) {
-                                Text(pendingPair.sas)
-                                    .font(.system(.largeTitle, design: .monospaced))
-                                    .bold()
-                                    .textSelection(.enabled)
-
-                                Text("Base32: \(pendingPair.sasBase32)")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-
-                                Text("Base64: \(pendingPair.sasBase64)")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 8)
-                        } else {
-                            Text("Awaiting PairHello handshake...")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 12)
-                        }
-
-                        TextField("Enter 6-digit SAS, Base32, or Base64", text: $manualSASInput)
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-
-                        HStack(spacing: 12) {
-                            Button("Codes Match — Confirm Pairing") {
-                                if let pendingPair,
-                                   manualSASInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                {
-                                    manualSASInput = pendingPair.sas
-                                }
-                                Task {
-                                    await confirmSAS()
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(
-                                pendingPair == nil
-                                    || activeConnector == nil
-                                    || isPairing
-                                    || isConfirming
-                            )
-
-                            if isConfirming {
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
-                }
+                sasConfirmationCard
 
                 if let statusMessage {
-                    Text(statusMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.blue)
+                        Text(statusMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            .padding()
+            .padding(16)
         }
-        .navigationTitle("Pair Device")
+        .navigationTitle(isAddingAdditionalHost ? "Add Host" : "Pair Device")
+        .toolbar {
+            if let onDismiss {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        onDismiss()
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $isScannerPresented) {
+            QRScannerSheetView(
+                onScannedLink: { scanned in
+                    isScannerPresented = false
+                    inviteLinkInput = scanned
+                    Task {
+                        await startPairing()
+                    }
+                },
+                onCancel: {
+                    isScannerPresented = false
+                }
+            )
+        }
+    }
+
+    private var headerHero: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isAddingAdditionalHost ? "Pair Another CoByte PC" : "Connect to CoByte Desktop")
+                        .font(.headline)
+                    Text("End-to-end encrypted relay & private LAN direct pairing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var inviteStepCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("1. Scan QR or Paste Invite Link")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let parsedLink {
+                    inviteCountdownBadge(expiresAtMs: parsedLink.invite.expiresAt)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    CoByteHaptics.selection()
+                    isScannerPresented = true
+                } label: {
+                    Label("Scan QR Code", systemImage: "camera.viewfinder")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isPairing || isConfirming)
+
+                Button {
+                    pasteFromClipboard()
+                } label: {
+                    Label("Paste", systemImage: "doc.on.clipboard")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isPairing || isConfirming)
+            }
+
+            TextField(
+                "cobyte-relay://pair?endpoint=... or https://...#code=...",
+                text: $inviteLinkInput
+            )
+            .textFieldStyle(.roundedBorder)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+
+            HStack(spacing: 12) {
+                Button("Connect & Send PairHello") {
+                    Task {
+                        await startPairing()
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(
+                    isPairing
+                        || isConfirming
+                        || inviteLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+
+                if isPairing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            if let parsedLink {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let label = parsedLink.hostLabel, !label.isEmpty {
+                        Text("Host: \(label)")
+                            .font(.caption.weight(.medium))
+                    }
+                    Text("Endpoint: \(parsedLink.endpointURL.absoluteString)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(14)
+        .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var sasConfirmationCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("2. Verify 6-Digit SAS Code")
+                .font(.subheadline.weight(.semibold))
+
+            Text("Confirm this fingerprint matches the prompt on your CoByte desktop host:")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let pendingPair {
+                VStack(spacing: 6) {
+                    Text(pendingPair.sas)
+                        .font(.system(size: 34, weight: .bold, design: .monospaced))
+                        .tracking(4)
+                        .textSelection(.enabled)
+
+                    Text("Base32: \(pendingPair.sasBase32)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+
+                    Text("Base64: \(pendingPair.sasBase64)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(CoByteTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                Text("Awaiting PairHello handshake...")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 14)
+            }
+
+            TextField("Optional: type 6-digit SAS, Base32, or Base64", text: $manualSASInput)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+
+            HStack(spacing: 12) {
+                Button {
+                    if let pendingPair,
+                       manualSASInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        manualSASInput = pendingPair.sas
+                    }
+                    Task {
+                        await confirmSAS()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isConfirming {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text("Codes Match — Confirm Pairing")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    pendingPair == nil
+                        || activeConnector == nil
+                        || isPairing
+                        || isConfirming
+                )
+            }
+        }
+        .padding(14)
+        .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func inviteCountdownBadge(expiresAtMs: UInt64) -> some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let nowMs = UInt64(max(0, context.date.timeIntervalSince1970 * 1000.0))
+            let remaining = CoByteDateFormatters.shared.countdownString(untilMs: expiresAtMs, nowMs: nowMs)
+            let isUrgent = expiresAtMs <= nowMs || (expiresAtMs - nowMs) < 60_000
+            HStack(spacing: 4) {
+                Image(systemName: "timer")
+                Text(remaining)
+                    .monospacedDigit()
+            }
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill((isUrgent ? Color.orange : Color.accentColor).opacity(0.16))
+            )
+            .foregroundStyle(isUrgent ? .orange : Color.accentColor)
+        }
+    }
+
+    private func pasteFromClipboard() {
+        guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            errorMessage = "Clipboard does not contain a pairing link."
+            CoByteHaptics.warning()
+            return
+        }
+        inviteLinkInput = raw
+        errorMessage = nil
+        CoByteHaptics.selection()
+        if QRScannerSheetView.looksLikePairingLink(raw) {
+            Task {
+                await startPairing()
+            }
+        }
     }
 
     /// Parses a full CoByte Relay pairing link (`cobyte-relay://pair?endpoint=...&token=...` or `https://...#...`).
@@ -216,6 +379,7 @@ public struct PairingView: View {
             pendingPair = result
             manualSASInput = ""
             errorMessage = nil
+            CoByteHaptics.lightImpact()
             let hostTarget = link.hostLabel ?? link.endpointURL.host ?? link.endpointURL.absoluteString
             statusMessage = "PairHello accepted by \(hostTarget). Approve the matching SAS on the host, then confirm below."
         } catch {
@@ -224,6 +388,7 @@ public struct PairingView: View {
             pendingPair = nil
             statusMessage = nil
             errorMessage = Self.describeError(error, context: "Pairing failed")
+            CoByteHaptics.rigidError()
         }
     }
 
@@ -239,6 +404,7 @@ public struct PairingView: View {
             resolvedSAS = pendingPair.sas
         } else {
             errorMessage = PairingInviteError.sasMismatch.localizedDescription
+            CoByteHaptics.rigidError()
             return
         }
 
@@ -248,24 +414,47 @@ public struct PairingView: View {
 
         do {
             try await connector.confirmPairing(sas: resolvedSAS)
-            try sessionKeychain.save(pendingPair.session, inviteId: parsedLink.invite.code)
-            try sessionKeychain.saveConnectionMetadata(
-                RelayConnectionMetadata(
-                    baseURL: parsedLink.endpointURL,
-                    routeToken: parsedLink.routeToken,
-                    deviceToken: parsedLink.deviceToken,
-                    hostLabel: parsedLink.hostLabel,
-                    environmentId: parsedLink.environmentId
-                )
+
+            let hostId: String
+            if let envId = parsedLink.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !envId.isEmpty
+            {
+                hostId = envId
+            } else {
+                hostId = "host-\(pendingPair.session.deviceId)"
+            }
+            let hostLabel = parsedLink.hostLabel
+                ?? parsedLink.endpointURL.host
+                ?? "CoByte Host"
+
+            let record = VaultHostRecord(
+                hostId: hostId,
+                label: hostLabel,
+                environmentId: parsedLink.environmentId,
+                relayURL: parsedLink.endpointURL,
+                routeToken: parsedLink.routeToken,
+                deviceToken: parsedLink.deviceToken,
+                session: pendingPair.session
             )
+
+            if let connectionManager {
+                try await connectionManager.saveAndActivateHost(record, makeActive: true)
+            } else {
+                try sessionKeychain.saveHost(record, makeActive: true)
+            }
+
             errorMessage = nil
-            statusMessage = "Pairing confirmed and session saved to Keychain."
+            statusMessage = "Pairing confirmed and saved to encrypted Keychain vault."
+            CoByteHaptics.success()
             onRelaySessionEstablished?(connector, pendingPair.session, parsedLink)
             onCompletePairing(pendingPair.session, parsedLink.invite)
+            onDismiss?()
         } catch RelayClientConnectorError.conflict(_) {
             errorMessage = "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again."
+            CoByteHaptics.warning()
         } catch {
             errorMessage = Self.describeError(error, context: "Confirmation failed")
+            CoByteHaptics.rigidError()
         }
     }
 
