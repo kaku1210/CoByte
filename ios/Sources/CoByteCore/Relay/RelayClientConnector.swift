@@ -782,17 +782,28 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
 
 /// An unacknowledged server-code exchange can only be recovered with its original private keys.
 struct PendingServerPair: Sendable {
-    let url: URL
-    let code: String
+    struct Key: Hashable, Sendable {
+        let url: URL
+        let code: String
+    }
+
+    let key: Key
     let exchangeKey: P256.KeyAgreement.PrivateKey
     let identityKey: P256.Signing.PrivateKey
     let id = UUID()
+}
 
-    static func prepare(
-        _ pending: inout Self?, url: URL, code: String,
+struct PendingServerPairs: Sendable {
+    private var entries: [PendingServerPair.Key: PendingServerPair] = [:]
+    private var recency: [PendingServerPair.Key] = []
+    // A late reply must not replace the active connector selected by a newer request.
+    private(set) var latestID: UUID?
+
+    mutating func prepare(
+        url: URL, code: String,
         exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
         identityKey: P256.Signing.PrivateKey? = nil
-    ) throws -> Self {
+    ) throws -> PendingServerPair {
         let normalized = try ServerURLAndCodeParser.normalizeServerURL(url.absoluteString)
         var parts = URLComponents(url: normalized, resolvingAgainstBaseURL: false)
         parts?.host = normalized.host?.lowercased()
@@ -802,12 +813,27 @@ struct PendingServerPair: Sendable {
         }
         let endpoint = parts?.url ?? normalized
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let current = pending, current.url == endpoint, current.code == trimmed {
-            return current
+        let key = PendingServerPair.Key(url: endpoint, code: trimmed)
+        let attempt = entries[key] ?? PendingServerPair(
+            key: key, exchangeKey: exchangeKey ?? .init(), identityKey: identityKey ?? .init()
+        )
+        entries[key] = attempt
+        recency.removeAll { $0 == key }
+        recency.append(key)
+        if recency.count > 32 {
+            entries.removeValue(forKey: recency.removeFirst())
         }
-        let next = Self(url: endpoint, code: trimmed, exchangeKey: exchangeKey ?? .init(), identityKey: identityKey ?? .init())
-        pending = next
-        return next
+        latestID = attempt.id
+        return attempt
+    }
+
+    @discardableResult
+    mutating func finish(_ attempt: PendingServerPair) -> Bool {
+        guard entries[attempt.key]?.id == attempt.id else { return false }
+        entries.removeValue(forKey: attempt.key)
+        recency.removeAll { $0 == attempt.key }
+        if latestID == attempt.id { latestID = nil }
+        return true
     }
 }
 
@@ -886,20 +912,19 @@ public actor RelayClientConnector {
     }
 
     private actor FactoryPairKeys {
-        var pending: PendingServerPair?
+        private var pending = PendingServerPairs()
 
         func prepare(url: URL, code: String) throws -> PendingServerPair {
-            try PendingServerPair.prepare(&pending, url: url, code: code)
+            try pending.prepare(url: url, code: code)
         }
 
         func finish(_ attempt: PendingServerPair) throws {
-            guard pending?.id == attempt.id else { throw RelayClientConnectorError.cancelled }
-            pending = nil
+            guard pending.finish(attempt) else { throw RelayClientConnectorError.cancelled }
         }
     }
 
     private static let factoryKeys = FactoryPairKeys()
-    private var pendingServerPair: PendingServerPair?
+    private var pendingServerPairs = PendingServerPairs()
 
     private struct ClientProof: Encodable {
         let timestamp: UInt64
@@ -1183,7 +1208,7 @@ public actor RelayClientConnector {
         let trimmedLabel = clientLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
 
-        let attempt = try PendingServerPair.prepare(&pendingServerPair, url: configuration.baseURL, code: trimmedCode, exchangeKey: exchangeKey, identityKey: identityKey)
+        let attempt = try pendingServerPairs.prepare(url: configuration.baseURL, code: trimmedCode, exchangeKey: exchangeKey, identityKey: identityKey)
         let exchangeKey = attempt.exchangeKey
         let identityKey = attempt.identityKey
         let clientPublicKey = KeyDerivation.spkiBase64URL(for: exchangeKey.publicKey)
@@ -1275,8 +1300,8 @@ public actor RelayClientConnector {
             identity: identityKey
         )
 
-        guard pendingServerPair?.id == attempt.id else { throw RelayClientConnectorError.cancelled }
-        pendingServerPair = nil
+        guard pendingServerPairs.latestID == attempt.id else { throw RelayClientConnectorError.cancelled }
+        pendingServerPairs.finish(attempt)
         self.session = newSession
         self.pairingConfirmed = true
         self.pendingSAS = nil
@@ -1318,7 +1343,7 @@ public actor RelayClientConnector {
             attempt = nil
         }
         let config = RelayClientConfiguration(
-            baseURL: attempt?.url ?? serverURL,
+            baseURL: attempt?.key.url ?? serverURL,
             routeToken: "",
             allowVerifiedPrivateLanHTTP: false
         )

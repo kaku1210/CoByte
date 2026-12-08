@@ -389,12 +389,12 @@ describe("consented remote sessions", () => {
     expect(firstAudit).toHaveBeenCalledWith("remote.shutdown");
 
     // Restored gateway accepts existing E2EE session, preserves "full" access, and signs with the same Ed25519 key.
-    const { gateway: restored } = host({
+    const { gateway: restored, audit: restoredAudit } = host({
       signingKeys: importModuleSigningKeys(serializedSigning, { extractable: false }),
       sessions,
       apns: { registerDevice: async () => {}, revokeDevice },
     });
-    // Records written before SAS persistence still require a nonempty SAS from the authenticated session.
+    // Legacy records retain session access but cannot verify another SAS confirmation.
     const legacy = { ...persisted.get(session.deviceId)!, sas: undefined };
     persisted.set(session.deviceId, legacy);
     restored.enable();
@@ -403,7 +403,13 @@ describe("consented remote sessions", () => {
       restored.handle(await sealRequest(session, "pair.confirm", { sas: "" })),
     ).rejects.toMatchObject({ status: 403 });
     const retry = await sealRequest(session, "pair.confirm", { sas: "123456" });
-    expect(await openReply(session, retry, await restored.handle(retry))).toEqual({ ok: true });
+    await expect(restored.handle(retry)).rejects.toMatchObject({ status: 403 });
+    expect(restoredAudit).toHaveBeenCalledWith("remote.pair.denied", session.deviceId);
+    expect(restoredAudit).not.toHaveBeenCalledWith("remote.device.paired", session.deviceId);
+    const heartbeat = await sealRequest(session, "hb", {});
+    expect(await openReply(session, heartbeat, await restored.handle(heartbeat))).toEqual({
+      op: "hb",
+    });
     expect(persisted.get(session.deviceId)).toBe(legacy);
     const infoWire = await sealRequest(session, "host.info", {});
     expect(await openReply(session, infoWire, await restored.handle(infoWire))).toMatchObject({

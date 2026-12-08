@@ -4567,6 +4567,7 @@ it.effect(
       let observedStagedMetaIds = new Set<string>();
       let observedCommittedMetaIds = new Set<string>();
 
+      let failLanRead = false;
       let gateNextLanRead = false;
       let resolveLanReadEntered: (() => void) | undefined;
       let lanReadEnteredPromise: Promise<void> | undefined;
@@ -4608,6 +4609,14 @@ it.effect(
                   new SecretStore.SecretStoreReadError({
                     resource: name,
                     cause: new Error("injected transient DEVICES_META read failure"),
+                  }),
+                );
+              }
+              if (name === "remote-gateway-lan-direct-enabled" && failLanRead) {
+                return Effect.fail(
+                  new SecretStore.SecretStoreReadError({
+                    resource: name,
+                    cause: new Error("LAN preference unavailable"),
                   }),
                 );
               }
@@ -5043,8 +5052,13 @@ it.effect(
       // Finding 1 Unconfirmable Outcome: all 6 read-backs fail (3 in commitDevice + 3 in rollbackStagedDevice) -> error propagated, session secret kept intact.
       postRenameErrorOnNextCommit = true;
       failMetaReadsAfterNextPostRenameCommit = 6;
+      const lanPreference = "remote-gateway-lan-direct-enabled";
+      yield* secretStore.remove(lanPreference);
+      lanWriteHistory.length = 0;
       const unconfirmableRes = yield* pairBootstrap(afterF1Restart.origin, "F1 All Reads Fail");
       expect(unconfirmableRes.ok).toBe(false);
+      expect(lanWriteHistory).toEqual([]);
+      expect(Option.isNone(yield* secretStore.get(lanPreference))).toBe(true);
       expect(failMetaReadsRemaining).toBe(0);
       const metaAfterUnconfirmable = yield* readMetaJson();
       const unconfirmableDeviceId = Object.keys(metaAfterUnconfirmable).find(
@@ -5084,6 +5098,7 @@ it.effect(
         expect(body.deviceId).toBe(unconfirmableDeviceId);
         return { proof, body };
       });
+      expect(lanWriteHistory).toEqual(["true"]);
       // Verify the session secret was NOT corrupted/deleted: a fresh restart recovers it cleanly!
       yield* Scope.close(afterF1Restart.scope, Exit.void);
       const afterUnconfirmableRestart = yield* bootInstance();
@@ -5096,12 +5111,24 @@ it.effect(
       expect(statusAfterUnconfirmableRestart.devices.map((d) => d.deviceId)).toContain(
         unconfirmableDeviceId!,
       );
+      yield* secretStore.remove(lanPreference);
+      lanWriteHistory.length = 0;
+      failLanRead = true;
+      const readErrorReclaim = yield* Effect.promise(async () =>
+        post(afterUnconfirmableRestart.origin, await sign()),
+      );
+      failLanRead = false;
+      expect(readErrorReclaim.status).toBe(200);
+      expect(lanWriteHistory).toEqual([]);
+      expect(Option.isNone(yield* secretStore.get(lanPreference))).toBe(true);
+      yield* secretStore.set(lanPreference, encoder.encode("false"));
       yield* Effect.promise(async () => {
         const { origin } = afterUnconfirmableRestart;
         expect((await post(origin, receipt.proof)).status).toBe(401);
         const recovered = await post(origin, await sign());
         expect(recovered.status).toBe(200);
         expect(await recovered.json()).toEqual(receipt.body);
+        expect(lanWriteHistory).toEqual(["false"]);
         const session = await deriveClientSessionFromServerPair({
           ...receipt.body,
           clientPublicKey: keys.clientPublicKey,

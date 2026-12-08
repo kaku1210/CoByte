@@ -762,13 +762,31 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(headers["Content-Type"], "application/json")
     }
 
-    func testConnectorRecoversDroppedBootstrapReplyAndRotatesKeysAfterInputChange() async throws {
+    func testPendingPairsEvictLeastRecentlyUsedKeysAndIgnoreStaleCompletions() throws {
+        var pending = PendingServerPairs()
+        let url = URL(string: "https://pair.example")!
+        let otherURL = URL(string: "https://other.example")!
+        let original = try pending.prepare(url: url, code: "code")
+        let other = try pending.prepare(url: otherURL, code: "code")
+        XCTAssertNotEqual(original.id, other.id)
+        for i in 0..<30 { _ = try pending.prepare(url: url, code: "extra-\(i)") }
+        XCTAssertEqual(try pending.prepare(url: url, code: "code").id, original.id)
+        _ = try pending.prepare(url: url, code: "overflow")
+        let replacement = try pending.prepare(url: otherURL, code: "code")
+        XCTAssertNotEqual(replacement.id, other.id)
+        XCTAssertFalse(pending.finish(other))
+        XCTAssertEqual(try pending.prepare(url: otherURL, code: "code").id, replacement.id)
+        XCTAssertTrue(pending.finish(original))
+        XCTAssertNotEqual(try pending.prepare(url: url, code: "code").id, original.id)
+    }
+
+    func testConnectorRecoversDroppedReplyAfterTryingAnotherCode() async throws {
         let transport = MockCloudServerTransport(validCode: "code", loseFirstPairReply: true)
         let connector = try RelayClientConnector(
             configuration: RelayClientConfiguration(baseURL: URL(string: "https://pair.example")!),
             transport: transport
         )
-        for code in ["wrong", "code"] {
+        for code in ["code", "wrong"] {
             do {
                 _ = try await connector.pairWithServerCode(pairingCode: code)
                 XCTFail("Expected the attempt to fail")
@@ -783,7 +801,7 @@ final class ServerCodePairingTests: XCTestCase {
         }
         for field in ["clientPublicKey", "clientSigningKey"] {
             XCTAssertNotEqual(requests[0][field] as? String, requests[1][field] as? String)
-            XCTAssertEqual(requests[1][field] as? String, requests[2][field] as? String)
+            XCTAssertEqual(requests[0][field] as? String, requests[2][field] as? String)
         }
     }
 
@@ -797,6 +815,10 @@ final class ServerCodePairingTests: XCTestCase {
         } catch let error as URLError {
             XCTAssertEqual(error.code, .networkConnectionLost)
         }
+        _ = try await RelayClientConnector.pairWithServerCode(
+            serverURL: serverURL, pairingCode: "SECOND-CODE",
+            transport: MockCloudServerTransport(validCode: "SECOND-CODE")
+        )
         let (connector, result) = try await RelayClientConnector.pairWithServerCode(
             serverURL: serverURL,
             pairingCode: "ONE-TIME-CODE",
@@ -880,6 +902,10 @@ final class ServerCodePairingTests: XCTestCase {
         } catch let error as URLError {
             XCTAssertEqual(error.code, .networkConnectionLost)
         }
+        do {
+            _ = try await manager1.pairWithServerCode(serverURL: URL(string: "https://t3.didyou.eat")!, pairingCode: "OTHER-CODE")
+            XCTFail("Expected the other code to be rejected")
+        } catch RelayClientConnectorError.pairingRejected { }
         let outcome1 = try await manager1.pairWithServerCode(
             serverURL: URL(string: "https://t3.didyou.eat")!,
             pairingCode: "CLOUD-FALLBACK-CODE"

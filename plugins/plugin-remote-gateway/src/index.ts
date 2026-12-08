@@ -1133,7 +1133,7 @@ export class RemoteGateway {
         !record(params) ||
         typeof params.sas !== "string" ||
         !params.sas.trim() ||
-        (device.sas && params.sas !== device.sas)
+        params.sas !== device.sas
       ) {
         if (device.state !== "paired") await this.kick(wire.deviceId);
         return this.deny(403, "Pairing denied", "remote.pair.denied", wire.deviceId);

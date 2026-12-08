@@ -3101,6 +3101,7 @@ const routes = Effect.gen(function* () {
       if (recovery._tag === "Failure") return recovery.failure;
       if (recovery.success) {
         const paired = recovery.success;
+        yield* Effect.promise(initializeLanDirectOnPairIfUnset);
         return json(yield* Effect.promise(() => pairResponse(paired)));
       }
       let grantedScopes: ReadonlyArray<string>;
