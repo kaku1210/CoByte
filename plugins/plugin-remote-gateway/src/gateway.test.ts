@@ -473,7 +473,7 @@ describe("consented remote sessions", () => {
       };
     };
 
-    // 1. saveDevice failure propagates and leaves 0 devices in memory and storage.
+    // 1. saveDevice failure triggers rollback cleanup and leaves 0 devices in memory and storage.
     failSave = true;
     await expect(
       gateway.bootstrapAuthenticatedPair({
@@ -483,6 +483,8 @@ describe("consented remote sessions", () => {
     ).rejects.toThrow("vault write failed");
     expect(gateway.status().devices).toHaveLength(0);
     expect(persisted.size).toBe(0);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    deleteSpy.mockClear();
     failSave = false;
 
     // 2. Establish one committed device first so we verify it remains recoverable across later failures.
@@ -595,14 +597,15 @@ describe("consented remote sessions", () => {
       rollbackStagedDevice: async (deviceId, transactionId) => {
         rollbackCalls += 1;
         const existing = persisted.get(deviceId);
-        if (!existing) return;
-        if (
-          existing.commitState !== "staged" ||
-          (existing.transactionId !== undefined && existing.transactionId !== transactionId)
-        ) {
-          return;
+        if (!existing) return "rolled_back";
+        if (existing.commitState === "committed" && existing.transactionId === transactionId) {
+          return "already_committed";
+        }
+        if (existing.commitState !== "staged" || existing.transactionId !== transactionId) {
+          return "rolled_back";
         }
         persisted.delete(deviceId);
+        return "rolled_back";
       },
       deleteDevice: async (deviceId) => {
         persisted.delete(deviceId);
@@ -750,7 +753,9 @@ describe("consented remote sessions", () => {
     expect(commitCalls).toBe(1);
 
     // Stale rollbackStagedDevice cannot delete an already-committed device.
-    await sessions.rollbackStagedDevice!(pendingPair.session.deviceId, "stale-tx-id");
+    expect(await sessions.rollbackStagedDevice!(pendingPair.session.deviceId, "stale-tx-id")).toBe(
+      "rolled_back",
+    );
     expect(persisted.get(pendingPair.session.deviceId)?.commitState).toBe("committed");
 
     // Device works immediately and survives restart.
@@ -772,5 +777,187 @@ describe("consented remote sessions", () => {
       ),
     ).toEqual({ op: "hb" });
     await confirmRestarted.shutdown();
+  });
+
+  it("reconciles already_committed rollback outcomes and rolls back partial staged saveDevice errors on both bootstrap pair and pair.confirm", async () => {
+    const persisted = new Map<string, PersistedRemoteDeviceRecord>();
+    let failStagedSaveAfterWrite = false;
+    let commitMode: "normal" | "pre_rename_fail" | "post_rename_throw" = "normal";
+    let rollbackCalls = 0;
+
+    const sessions: GatewaySessionPersistenceAdapter = {
+      saveDevice: async (record) => {
+        persisted.set(record.session.deviceId, record);
+        if (failStagedSaveAfterWrite && record.commitState === "staged") {
+          failStagedSaveAfterWrite = false;
+          throw new Error("EPERM: simulated post-rename staged saveDevice failure");
+        }
+      },
+      commitDevice: async (deviceId, transactionId) => {
+        const existing = persisted.get(deviceId);
+        if (!existing) throw new Error(`Missing staged device ${deviceId}`);
+        if (commitMode === "pre_rename_fail") {
+          commitMode = "normal";
+          throw new Error("ENOSPC: simulated pre-rename commit failure");
+        }
+        persisted.set(deviceId, { ...existing, commitState: "committed" });
+        if (commitMode === "post_rename_throw") {
+          commitMode = "normal";
+          throw new Error("EPERM: simulated post-rename commit error after rename");
+        }
+        if (transactionId && existing.transactionId && existing.transactionId !== transactionId) {
+          throw new Error("Transaction mismatch");
+        }
+      },
+      rollbackStagedDevice: async (deviceId, transactionId) => {
+        rollbackCalls += 1;
+        const existing = persisted.get(deviceId);
+        if (!existing) return "rolled_back";
+        if (existing.commitState === "committed" && existing.transactionId === transactionId) {
+          return "already_committed";
+        }
+        if (existing.commitState !== "staged" || existing.transactionId !== transactionId) {
+          return "rolled_back";
+        }
+        persisted.delete(deviceId);
+        return "rolled_back";
+      },
+      deleteDevice: async (deviceId) => {
+        persisted.delete(deviceId);
+      },
+      clearAllDevices: async () => {
+        persisted.clear();
+      },
+      loadDevices: async () => [...persisted.values()],
+    };
+
+    const pairKeys = async () => {
+      const [ex, id] = await Promise.all([exchangeKeys(), identityKeys()]);
+      return {
+        clientPublicKey: await publicKey(ex.publicKey),
+        clientSigningKey: await publicKey(id.publicKey),
+      };
+    };
+
+    const { gateway } = host({ sessions });
+    gateway.enable();
+
+    // Seed one pre-existing committed device and one unrelated staged record from another transaction.
+    const baseline = await gateway.bootstrapAuthenticatedPair({
+      ...(await pairKeys()),
+      access: "chat",
+    });
+    const otherStagedRecord: PersistedRemoteDeviceRecord = {
+      ...persisted.get(baseline.deviceId)!,
+      session: {
+        ...persisted.get(baseline.deviceId)!.session,
+        deviceId: "other-staged-device",
+      },
+      commitState: "staged",
+      transactionId: "other-tx-id",
+    };
+    persisted.set("other-staged-device", otherStagedRecord);
+
+    // 1. Finding 2 (bootstrapAuthenticatedPair): post-rename staged saveDevice throws -> rollback cleans it up, preserves baseline & other-staged-device.
+    rollbackCalls = 0;
+    failStagedSaveAfterWrite = true;
+    await expect(
+      gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+      }),
+    ).rejects.toThrow("post-rename staged saveDevice failure");
+    expect(rollbackCalls).toBe(1);
+    expect([...persisted.keys()].sort()).toEqual([baseline.deviceId, "other-staged-device"].sort());
+    expect(gateway.status().devices.map((d) => d.deviceId)).toEqual([baseline.deviceId]);
+
+    // 2. Finding 2 (pair.confirm): post-rename staged saveDevice throws -> rollback cleans it up, preserves baseline & other-staged-device.
+    const pendingStagedFail = await pending(gateway);
+    await gateway.confirm(pendingStagedFail.session.deviceId, pendingStagedFail.sas, "full");
+    rollbackCalls = 0;
+    failStagedSaveAfterWrite = true;
+    await expect(
+      gateway.handle(
+        await sealRequest(pendingStagedFail.session, "pair.confirm", {
+          sas: pendingStagedFail.sas,
+        }),
+      ),
+    ).rejects.toThrow("post-rename staged saveDevice failure");
+    expect(rollbackCalls).toBe(1);
+    expect(persisted.has(pendingStagedFail.session.deviceId)).toBe(false);
+    expect([...persisted.keys()].sort()).toEqual([baseline.deviceId, "other-staged-device"].sort());
+    expect(
+      gateway.status().devices.find((d) => d.deviceId === pendingStagedFail.session.deviceId)
+        ?.state,
+    ).toBe("pending");
+
+    // 3. Finding 1 Case 1 (pre-rename commit failure): pairing fails, live devices and restart both omit device.
+    rollbackCalls = 0;
+    commitMode = "pre_rename_fail";
+    await expect(
+      gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+      }),
+    ).rejects.toThrow("pre-rename commit failure");
+    expect(rollbackCalls).toBe(1);
+    expect([...persisted.keys()].sort()).toEqual([baseline.deviceId, "other-staged-device"].sort());
+    expect(
+      gateway
+        .status()
+        .devices.filter((d) => d.state === "paired")
+        .map((d) => d.deviceId),
+    ).toEqual([baseline.deviceId]);
+
+    // 4. Finding 1 Case 3 (bootstrapAuthenticatedPair): commitDevice throws after rename, rollbackStagedDevice returns "already_committed" -> succeeds & publishes!
+    rollbackCalls = 0;
+    commitMode = "post_rename_throw";
+    const recoveredBootstrap = await gateway.bootstrapAuthenticatedPair({
+      ...(await pairKeys()),
+      access: "full",
+    });
+    expect(rollbackCalls).toBe(1);
+    expect(
+      gateway
+        .status()
+        .devices.filter((d) => d.state === "paired")
+        .map((d) => d.deviceId)
+        .sort(),
+    ).toEqual([baseline.deviceId, recoveredBootstrap.deviceId].sort());
+
+    // 5. Finding 1 Case 3 (pair.confirm): commitDevice throws after rename, rollbackStagedDevice returns "already_committed" -> succeeds & transitions to paired!
+    rollbackCalls = 0;
+    commitMode = "post_rename_throw";
+    const confirmWire = await sealRequest(pendingStagedFail.session, "pair.confirm", {
+      sas: pendingStagedFail.sas,
+    });
+    expect(
+      await openReply(pendingStagedFail.session, confirmWire, await gateway.handle(confirmWire)),
+    ).toEqual({ ok: true });
+    expect(rollbackCalls).toBe(1);
+    expect(
+      gateway
+        .status()
+        .devices.filter((d) => d.state === "paired")
+        .map((d) => d.deviceId)
+        .sort(),
+    ).toEqual(
+      [baseline.deviceId, recoveredBootstrap.deviceId, pendingStagedFail.session.deviceId].sort(),
+    );
+
+    // Restart agrees 100% with live status().devices (exact 3 committed devices, 0 uncommitted).
+    await gateway.shutdown();
+    const { gateway: restarted } = host({ sessions });
+    restarted.enable();
+    expect(await restarted.restorePersistedDevices()).toBe(3);
+    expect(
+      restarted
+        .status()
+        .devices.map((d) => d.deviceId)
+        .sort(),
+    ).toEqual(
+      [baseline.deviceId, recoveredBootstrap.deviceId, pendingStagedFail.session.deviceId].sort(),
+    );
+    await restarted.shutdown();
   });
 });

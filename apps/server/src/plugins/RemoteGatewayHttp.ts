@@ -26,6 +26,7 @@ import type {
   PersistedRemoteDeviceRecord,
   RemoteDeviceAccess,
   RemoteDeviceCommitState,
+  RemoteDeviceRollbackResult,
   RemoteDiagnosticTransportKind,
   RemoteGateway,
   TailscaleDiagnosticSnapshot,
@@ -722,7 +723,17 @@ const routes = Effect.gen(function* () {
 
   type LanDirectConfigState = "true" | "false" | "unset" | "error";
 
-  const readLanDirectState = async (): Promise<LanDirectConfigState> => {
+  let lanDirectConfigLockChain: Promise<void> = Promise.resolve();
+  const withLanDirectConfigLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = lanDirectConfigLockChain.then(fn, fn);
+    lanDirectConfigLockChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const readLanDirectStateUnlocked = async (): Promise<LanDirectConfigState> => {
     if (Option.isNone(secretStore)) return "error";
     try {
       const raw = await readSecretStringStrict(LAN_DIRECT_ENABLED_SECRET_NAME);
@@ -735,8 +746,21 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const readLanDirectState = async (): Promise<LanDirectConfigState> => {
+    await lanDirectConfigLockChain;
+    return readLanDirectStateUnlocked();
+  };
+
   const readLanDirectEnabled = async (): Promise<boolean> =>
     (await readLanDirectState()) === "true";
+
+  const initializeLanDirectOnPairIfUnset = (): Promise<void> =>
+    withLanDirectConfigLock(async () => {
+      const lanState = await readLanDirectStateUnlocked();
+      if (lanState === "unset") {
+        await writeSecretString(LAN_DIRECT_ENABLED_SECRET_NAME, "true").catch(() => undefined);
+      }
+    });
 
   const readApnsConfigMeta = async (): Promise<StoredApnsConfigMeta> => {
     const raw = await readSecretString(APNS_CONFIG_SECRET_NAME);
@@ -953,6 +977,55 @@ const routes = Effect.gen(function* () {
       return next;
     };
 
+    const verifyDevicesMetaStrict = async (
+      maxAttempts = 3,
+    ): Promise<Record<string, StoredRemoteDeviceMeta> | undefined> => {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          return await readDevicesMetaStrict();
+        } catch {
+          // Retry transient read-back failures inside the storage lock.
+        }
+      }
+      return undefined;
+    };
+
+    const cleanupStagedDeviceUnlocked = async (
+      deviceId: string,
+      transactionId: string,
+    ): Promise<void> => {
+      const cleanupErrors: unknown[] = [];
+      try {
+        await updateDevicesMeta((currentMeta) => {
+          const currentEntry = currentMeta[deviceId];
+          if (
+            currentEntry?.commitState !== "staged" ||
+            currentEntry.transactionId !== transactionId
+          ) {
+            return false;
+          }
+          delete currentMeta[deviceId];
+          return true;
+        });
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      try {
+        await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      if (cleanupErrors.length === 1) {
+        throw cleanupErrors[0];
+      }
+      if (cleanupErrors.length > 1) {
+        throw new AggregateError(
+          cleanupErrors,
+          `Failed to roll back staged metadata and session secret for remote device ${deviceId}`,
+        );
+      }
+    };
+
     return {
       saveDevice: (record) =>
         withStorageLock(async () => {
@@ -961,6 +1034,7 @@ const routes = Effect.gen(function* () {
           const transactionId = record.transactionId;
           const commitToken = commitState === "committed" ? NodeCrypto.randomUUID() : undefined;
           let wroteSessionSecret = false;
+          let attemptedMetaWrite = false;
           try {
             const existingMeta = await readDevicesMetaStrict();
             const existing = existingMeta[record.session.deviceId];
@@ -971,6 +1045,7 @@ const routes = Effect.gen(function* () {
             }
             await writeRuntimeSecret(account, JSON.stringify(record.session));
             wroteSessionSecret = true;
+            attemptedMetaWrite = true;
             await updateDevicesMeta((devicesMeta) => {
               devicesMeta[record.session.deviceId] = {
                 access: record.access,
@@ -982,26 +1057,45 @@ const routes = Effect.gen(function* () {
               return true;
             });
           } catch (error) {
-            if (commitToken) {
-              try {
-                const verified = await readDevicesMetaStrict();
-                const persisted = verified[record.session.deviceId];
-                if (
-                  persisted?.commitState === "committed" &&
-                  persisted.commitToken === commitToken
-                ) {
-                  return;
-                }
-              } catch {
-                // Verification read failed; proceed to cleanup and rethrow original error.
+            if (commitToken && attemptedMetaWrite) {
+              const verified = await verifyDevicesMetaStrict();
+              const persisted = verified?.[record.session.deviceId];
+              if (persisted?.commitState === "committed" && persisted.commitToken === commitToken) {
+                return;
+              }
+              if (verified === undefined) {
+                await run(
+                  Effect.logError("Failed to persist paired remote device session.", {
+                    deviceId: record.session.deviceId,
+                    error: error instanceof Error ? error.message : String(error),
+                  }),
+                ).catch(() => undefined);
+                throw error;
               }
             }
-            let cleanupError: unknown;
+            const cleanupErrors: unknown[] = [];
+            if (commitState === "staged" && attemptedMetaWrite && transactionId !== undefined) {
+              try {
+                await updateDevicesMeta((currentMeta) => {
+                  const currentEntry = currentMeta[record.session.deviceId];
+                  if (
+                    currentEntry?.commitState !== "staged" ||
+                    currentEntry.transactionId !== transactionId
+                  ) {
+                    return false;
+                  }
+                  delete currentMeta[record.session.deviceId];
+                  return true;
+                });
+              } catch (rollbackError) {
+                cleanupErrors.push(rollbackError);
+              }
+            }
             if (wroteSessionSecret) {
               try {
                 await writeRuntimeSecret(account, null);
               } catch (rollbackError) {
-                cleanupError = rollbackError;
+                cleanupErrors.push(rollbackError);
               }
             }
             await run(
@@ -1010,10 +1104,10 @@ const routes = Effect.gen(function* () {
                 error: error instanceof Error ? error.message : String(error),
               }),
             ).catch(() => undefined);
-            if (cleanupError !== undefined) {
+            if (cleanupErrors.length > 0) {
               throw new AggregateError(
-                [error, cleanupError],
-                `Failed to persist remote device ${record.session.deviceId} and failed to clean up its session secret`,
+                [error, ...cleanupErrors],
+                `Failed to persist remote device ${record.session.deviceId} and failed to clean up staged persistence`,
               );
             }
             throw error;
@@ -1059,64 +1153,45 @@ const routes = Effect.gen(function* () {
               return true;
             });
           } catch (error) {
-            // If ServerSecretStore.setAt threw after atomic rename (e.g. post-rename chmod),
-            // verify commitToken on disk so memory, HTTP response, and post-restart recovery agree.
-            try {
-              const verified = await readDevicesMetaStrict();
+            // Re-read inside the storage lock to confirm whether atomic rename already persisted commitToken.
+            const verified = await verifyDevicesMetaStrict(3);
+            if (verified !== undefined) {
               const persisted = verified[deviceId];
               if (persisted?.commitState === "committed" && persisted.commitToken === commitToken) {
                 return;
               }
-            } catch {
-              // Read-back failed; rethrow original error so caller performs staged rollback.
+              if (
+                transactionId !== undefined &&
+                persisted?.commitState === "staged" &&
+                persisted.transactionId === transactionId
+              ) {
+                try {
+                  await cleanupStagedDeviceUnlocked(deviceId, transactionId);
+                } catch (cleanupError) {
+                  throw new AggregateError(
+                    [error, cleanupError],
+                    `Failed to commit remote device ${deviceId} and failed to clean up staged state`,
+                  );
+                }
+              }
             }
             throw error;
           }
         }),
-      rollbackStagedDevice: (deviceId, transactionId) =>
+      rollbackStagedDevice: (deviceId, transactionId): Promise<RemoteDeviceRollbackResult> =>
         withStorageLock(async () => {
           const devicesMeta = await readDevicesMetaStrict();
           const existing = devicesMeta[deviceId];
-          if (!existing) return;
-          if (
-            existing.commitState !== "staged" ||
-            (existing.transactionId !== undefined && existing.transactionId !== transactionId)
-          ) {
+          if (!existing) return "rolled_back";
+          if (existing.commitState === "committed" && existing.transactionId === transactionId) {
+            return "already_committed";
+          }
+          if (existing.commitState !== "staged" || existing.transactionId !== transactionId) {
             // Never delete a committed device or a record owned by a different staging transaction.
-            return;
+            return "rolled_back";
           }
-          const cleanupErrors: unknown[] = [];
-          try {
-            await updateDevicesMeta((currentMeta) => {
-              const currentEntry = currentMeta[deviceId];
-              if (!currentEntry) return false;
-              if (
-                currentEntry.commitState !== "staged" ||
-                (currentEntry.transactionId !== undefined &&
-                  currentEntry.transactionId !== transactionId)
-              ) {
-                return false;
-              }
-              delete currentMeta[deviceId];
-              return true;
-            });
-          } catch (error) {
-            cleanupErrors.push(error);
-          }
-          try {
-            await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
-          } catch (error) {
-            cleanupErrors.push(error);
-          }
-          if (cleanupErrors.length === 1) {
-            throw cleanupErrors[0];
-          }
-          if (cleanupErrors.length > 1) {
-            throw new AggregateError(
-              cleanupErrors,
-              `Failed to roll back staged metadata and session secret for remote device ${deviceId}`,
-            );
-          }
+          await cleanupStagedDeviceUnlocked(deviceId, transactionId);
+          return "rolled_back";
         }),
       updateDeviceMetadata: ({ deviceId, access, lastSeen }) =>
         withStorageLock(async () => {
@@ -2245,13 +2320,13 @@ const routes = Effect.gen(function* () {
       if (typeof recordBody.enabled !== "boolean") {
         throw new Error("LAN direct enabled flag must be a boolean.");
       }
-      await writeSecretString(
-        LAN_DIRECT_ENABLED_SECRET_NAME,
-        recordBody.enabled ? "true" : "false",
-      );
-      if (!recordBody.enabled) {
-        current?.clearLanOffer();
-      }
+      const enabled = recordBody.enabled;
+      await withLanDirectConfigLock(async () => {
+        await writeSecretString(LAN_DIRECT_ENABLED_SECRET_NAME, enabled ? "true" : "false");
+        if (!enabled) {
+          current?.clearLanOffer();
+        }
+      });
       await audit("remote.lan_direct.configured");
       return buildStatus(base);
     }
@@ -2861,12 +2936,7 @@ const routes = Effect.gen(function* () {
               clientSigningKey,
               access,
             });
-            const lanState = await readLanDirectState();
-            if (lanState === "unset") {
-              await writeSecretString(LAN_DIRECT_ENABLED_SECRET_NAME, "true").catch(
-                () => undefined,
-              );
-            }
+            await initializeLanDirectOnPairIfUnset();
             const host = await resolveHostInfo().catch(() => ({
               environmentId: "local",
               label: "CoByte Host",

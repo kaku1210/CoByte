@@ -170,6 +170,7 @@ const FULL_ONLY_OPERATIONS: ReadonlySet<string> = new Set([
 export type RemoteOperation = (typeof operations)[number];
 export type RemoteDeviceAccess = "read" | "chat" | "full";
 export type RemoteDeviceCommitState = "staged" | "committed";
+export type RemoteDeviceRollbackResult = "rolled_back" | "already_committed";
 export interface RemoteContext {
   deviceId: string;
   access?: RemoteDeviceAccess;
@@ -212,7 +213,10 @@ export interface PersistedRemoteDeviceRecord {
 export interface GatewaySessionPersistenceAdapter {
   readonly saveDevice: (record: PersistedRemoteDeviceRecord) => Promise<void>;
   readonly commitDevice?: (deviceId: string, transactionId?: string) => Promise<void>;
-  readonly rollbackStagedDevice?: (deviceId: string, transactionId: string) => Promise<void>;
+  readonly rollbackStagedDevice?: (
+    deviceId: string,
+    transactionId: string,
+  ) => Promise<RemoteDeviceRollbackResult>;
   readonly updateDeviceMetadata?: (input: {
     readonly deviceId: string;
     readonly access: RemoteDeviceAccess;
@@ -655,6 +659,7 @@ export class RemoteGateway {
       };
       const transactionId = generateDeviceUuidV4();
       let staged = false;
+      let commitAttempted = false;
       let stagedRecord: PersistedRemoteDeviceRecord | undefined;
       let nonExtractableSession: RemoteSession | undefined;
       if (this.options.sessions) {
@@ -669,16 +674,19 @@ export class RemoteGateway {
           transactionId,
           pushTokenStatus: device.pushTokenStatus,
         };
-        // Two-phase persistence: stage as uncommitted until audit succeeds, then commit.
-        await this.options.sessions.saveDevice(stagedRecord);
-        staged = true;
       }
       try {
+        if (this.options.sessions && stagedRecord) {
+          staged = true;
+          // Two-phase persistence: stage inside rollback scope so post-rename staging errors are cleaned up.
+          await this.options.sessions.saveDevice(stagedRecord);
+        }
         signal.throwIfAborted();
         await this.options.audit("remote.device.paired", deviceId);
         // Final abort cutoff strictly before commitDevice (point of no return).
         signal.throwIfAborted();
         if (staged && this.options.sessions && stagedRecord) {
+          commitAttempted = true;
           if (this.options.sessions.commitDevice) {
             await this.options.sessions.commitDevice(deviceId, transactionId);
           } else {
@@ -690,9 +698,13 @@ export class RemoteGateway {
         }
       } catch (error) {
         if (staged && this.options.sessions) {
+          let rollbackResult: RemoteDeviceRollbackResult | undefined;
           try {
             if (this.options.sessions.rollbackStagedDevice) {
-              await this.options.sessions.rollbackStagedDevice(deviceId, transactionId);
+              rollbackResult = await this.options.sessions.rollbackStagedDevice(
+                deviceId,
+                transactionId,
+              );
             } else {
               await this.options.sessions.deleteDevice(deviceId);
             }
@@ -702,8 +714,12 @@ export class RemoteGateway {
               `Remote pairing failed and rollback cleanup for device ${deviceId} also failed`,
             );
           }
+          if (!(commitAttempted && rollbackResult === "already_committed")) {
+            throw error;
+          }
+        } else {
+          throw error;
         }
-        throw error;
       }
       if (nonExtractableSession) {
         device.session = nonExtractableSession;
@@ -943,6 +959,7 @@ export class RemoteGateway {
           const confirmTx = (async () => {
             const transactionId = generateDeviceUuidV4();
             let staged = false;
+            let commitAttempted = false;
             let stagedRecord: PersistedRemoteDeviceRecord | undefined;
             let nonExtractableSession: RemoteSession | undefined;
             if (this.options.sessions) {
@@ -968,10 +985,12 @@ export class RemoteGateway {
                 transactionId,
                 pushTokenStatus: device.pushTokenStatus,
               };
-              await this.options.sessions.saveDevice(stagedRecord);
-              staged = true;
             }
             try {
+              if (this.options.sessions && stagedRecord) {
+                staged = true;
+                await this.options.sessions.saveDevice(stagedRecord);
+              }
               context.signal.throwIfAborted();
               if (device.expiresAt <= Date.now()) {
                 return await this.deny(
@@ -993,6 +1012,7 @@ export class RemoteGateway {
                 );
               }
               if (staged && this.options.sessions && stagedRecord) {
+                commitAttempted = true;
                 if (this.options.sessions.commitDevice) {
                   await this.options.sessions.commitDevice(wire.deviceId, transactionId);
                 } else {
@@ -1004,9 +1024,13 @@ export class RemoteGateway {
               }
             } catch (error) {
               if (staged && this.options.sessions) {
+                let rollbackResult: RemoteDeviceRollbackResult | undefined;
                 try {
                   if (this.options.sessions.rollbackStagedDevice) {
-                    await this.options.sessions.rollbackStagedDevice(wire.deviceId, transactionId);
+                    rollbackResult = await this.options.sessions.rollbackStagedDevice(
+                      wire.deviceId,
+                      transactionId,
+                    );
                   } else {
                     await this.options.sessions.deleteDevice(wire.deviceId);
                   }
@@ -1016,8 +1040,12 @@ export class RemoteGateway {
                     `Remote pairing confirmation failed and rollback cleanup for device ${wire.deviceId} also failed`,
                   );
                 }
+                if (!(commitAttempted && rollbackResult === "already_committed")) {
+                  throw error;
+                }
+              } else {
+                throw error;
               }
-              throw error;
             }
             if (nonExtractableSession) {
               device.session = nonExtractableSession;

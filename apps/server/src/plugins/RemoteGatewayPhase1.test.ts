@@ -4547,3 +4547,731 @@ it.effect(
       yield* Scope.close(second.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
+
+it.effect(
+  "retries commit read-back and reconciles rollback already_committed, cleans up post-rename staged saveDevice errors, and serializes LAN Direct config against pairing init",
+  () =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const FIXED_EPOCH_MS = 1_765_200_000_000;
+
+      let postRenameErrorOnNextCommit = false;
+      let preRenameErrorOnNextCommit = false;
+      let postRenameErrorOnNextStage = false;
+      let lastNewStagedDeviceId: string | undefined;
+      let failMetaReadsAfterNextPostRenameCommit = 0;
+      let failMetaReadsRemaining = 0;
+      let observedStagedMetaIds = new Set<string>();
+      let observedCommittedMetaIds = new Set<string>();
+
+      let gateNextLanRead = false;
+      let resolveLanReadEntered: (() => void) | undefined;
+      let lanReadEnteredPromise: Promise<void> | undefined;
+      let releaseLanRead: (() => void) | undefined;
+      let lanReadReleasePromise: Promise<void> | undefined;
+      let notifyNextControlAuth = false;
+      let resolveControlAuthEntered: (() => void) | undefined;
+      let controlAuthEnteredPromise: Promise<void> | undefined;
+      const lanWriteHistory: string[] = [];
+
+      let gateNextPairAudit = false;
+      let resolvePairAuditEntered: (() => void) | undefined;
+      let pairAuditEnteredPromise: Promise<void> | undefined;
+      let releasePairAudit: (() => void) | undefined;
+      let pairAuditReleasePromise: Promise<void> | undefined;
+
+      const serverConfigLayer = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig("remote-r3-final-fixes");
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+
+      const injectableSecretStoreLayer = Layer.effect(
+        SecretStore.ServerSecretStore,
+        Effect.gen(function* () {
+          const inner = yield* SecretStore.ServerSecretStore;
+          return SecretStore.ServerSecretStore.of({
+            ...(inner.directory ? { directory: inner.directory } : {}),
+            get: (name) => {
+              if (name === "remote-gateway-devices-meta" && failMetaReadsRemaining > 0) {
+                failMetaReadsRemaining -= 1;
+                return Effect.fail(
+                  new SecretStore.SecretStoreReadError({
+                    resource: name,
+                    cause: new Error("injected transient DEVICES_META read failure"),
+                  }),
+                );
+              }
+              if (name === "remote-gateway-lan-direct-enabled" && gateNextLanRead) {
+                gateNextLanRead = false;
+                return Effect.gen(function* () {
+                  resolveLanReadEntered?.();
+                  yield* Effect.promise(() => lanReadReleasePromise ?? Promise.resolve());
+                  return yield* inner.get(name);
+                });
+              }
+              return inner.get(name);
+            },
+            set: (name, value) => {
+              if (name === "remote-gateway-lan-direct-enabled") {
+                lanWriteHistory.push(decoder.decode(value));
+              }
+              if (name === "remote-gateway-devices-meta") {
+                let isNewStageWrite = false;
+                let isNewCommitWrite = false;
+                let nextStagedIds = new Set(observedStagedMetaIds);
+                let nextCommittedIds = new Set(observedCommittedMetaIds);
+                try {
+                  const parsed = JSON.parse(decoder.decode(value)) as Record<
+                    string,
+                    { commitState?: string; commitToken?: string }
+                  >;
+                  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                    const stagedNow = new Set<string>();
+                    const committedNow = new Set<string>();
+                    for (const [id, entry] of Object.entries(parsed)) {
+                      if (entry?.commitState === "staged") stagedNow.add(id);
+                      if (
+                        entry?.commitState === "committed" &&
+                        typeof entry?.commitToken === "string"
+                      ) {
+                        committedNow.add(id);
+                      }
+                    }
+                    for (const id of stagedNow) {
+                      if (!observedStagedMetaIds.has(id)) {
+                        isNewStageWrite = true;
+                        lastNewStagedDeviceId = id;
+                      }
+                    }
+                    for (const id of committedNow) {
+                      if (!observedCommittedMetaIds.has(id)) isNewCommitWrite = true;
+                    }
+                    nextStagedIds = stagedNow;
+                    nextCommittedIds = committedNow;
+                  }
+                } catch {
+                  // Ignore non-JSON writes.
+                }
+                if (postRenameErrorOnNextStage && isNewStageWrite) {
+                  postRenameErrorOnNextStage = false;
+                  observedStagedMetaIds = nextStagedIds;
+                  observedCommittedMetaIds = nextCommittedIds;
+                  return inner.set(name, value).pipe(
+                    Effect.flatMap(() =>
+                      Effect.fail(
+                        new SecretStore.SecretStorePersistError({
+                          resource: name,
+                          cause: new Error("EPERM: simulated post-rename staged chmod failure"),
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (postRenameErrorOnNextCommit && isNewCommitWrite) {
+                  postRenameErrorOnNextCommit = false;
+                  if (failMetaReadsAfterNextPostRenameCommit > 0) {
+                    failMetaReadsRemaining = failMetaReadsAfterNextPostRenameCommit;
+                    failMetaReadsAfterNextPostRenameCommit = 0;
+                  }
+                  observedStagedMetaIds = nextStagedIds;
+                  observedCommittedMetaIds = nextCommittedIds;
+                  return inner.set(name, value).pipe(
+                    Effect.flatMap(() =>
+                      Effect.fail(
+                        new SecretStore.SecretStorePersistError({
+                          resource: name,
+                          cause: new Error("EPERM: simulated post-rename commit chmod failure"),
+                        }),
+                      ),
+                    ),
+                  );
+                }
+                if (preRenameErrorOnNextCommit && isNewCommitWrite) {
+                  preRenameErrorOnNextCommit = false;
+                  return Effect.fail(
+                    new SecretStore.SecretStorePersistError({
+                      resource: name,
+                      cause: new Error("ENOSPC: simulated pre-rename commit write failure"),
+                    }),
+                  );
+                }
+                observedStagedMetaIds = nextStagedIds;
+                observedCommittedMetaIds = nextCommittedIds;
+              }
+              return inner.set(name, value);
+            },
+            create: inner.create,
+            getOrCreateRandom: inner.getOrCreateRandom,
+            remove: (name) => {
+              if (name === "remote-gateway-devices-meta") {
+                observedStagedMetaIds = new Set();
+                observedCommittedMetaIds = new Set();
+              }
+              return inner.remove(name);
+            },
+          });
+        }),
+      ).pipe(Layer.provide(SecretStore.layer));
+
+      const makePlaneLayer = () =>
+        Layer.effect(
+          PluginControlPlane,
+          Effect.gen(function* () {
+            const env = yield* ServerConfig;
+            const realPlane = yield* makePluginControlPlane({
+              kernel: yield* makePluginKernel(),
+              stateDir: env.stateDir,
+              logsDir: env.logsDir,
+              pluginConfigPath: env.pluginConfigPath,
+              pluginsDir: env.pluginsDir,
+              autoStartChannels: false,
+              watchFiles: false,
+            });
+            const originalRecordAudit = realPlane.approvals.recordAudit.bind(realPlane.approvals);
+            return {
+              ...realPlane,
+              approvals: {
+                ...realPlane.approvals,
+                recordAudit: (entry) =>
+                  entry.event === "remote.device.paired" && gateNextPairAudit
+                    ? Effect.gen(function* () {
+                        gateNextPairAudit = false;
+                        resolvePairAuditEntered?.();
+                        yield* Effect.promise(() => pairAuditReleasePromise ?? Promise.resolve());
+                        return yield* originalRecordAudit(entry);
+                      })
+                    : originalRecordAudit(entry),
+              },
+            };
+          }),
+        );
+
+      const wrappedAuthLayer = Layer.effect(
+        Auth.EnvironmentAuth,
+        Effect.gen(function* () {
+          const inner = yield* Auth.EnvironmentAuth;
+          return {
+            ...inner,
+            authenticateHttpRequest: (request) =>
+              inner.authenticateHttpRequest(request).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    if (notifyNextControlAuth && request.url.includes("/api/remote/control")) {
+                      notifyNextControlAuth = false;
+                      resolveControlAuthEntered?.();
+                    }
+                  }),
+                ),
+              ),
+          };
+        }),
+      ).pipe(Layer.provideMerge(Auth.layer), Layer.provide(ServerEnvironment.layerIdentity));
+
+      const sharedServices = Layer.mergeAll(wrappedAuthLayer, layer).pipe(
+        Layer.provideMerge(injectableSecretStoreLayer),
+        Layer.provideMerge(serverConfigLayer),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const sharedCtx = yield* Layer.build(sharedServices);
+      const sharedLayer = Layer.succeedContext(sharedCtx);
+      const environmentAuth = Context.get(sharedCtx, Auth.EnvironmentAuth);
+      const sessionStore = Context.get(sharedCtx, SessionStore);
+      const secretStore = Context.get(sharedCtx, SecretStore.ServerSecretStore);
+
+      const owner = yield* sessionStore.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [...AuthStandardClientScopes],
+      });
+
+      const bootInstance = () =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(
+            Layer.provideMerge(makePlaneLayer()),
+            Layer.provideMerge(sharedLayer),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
+          );
+          const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
+          const address = Context.get(ctx, HttpServer.HttpServer).address;
+          if (!("port" in address)) throw new Error("Expected TCP address");
+          return { scope, origin: `http://127.0.0.1:${address.port}` };
+        });
+
+      const postControl = (origin: string, body: unknown) =>
+        fetch(`${origin}/api/remote/control`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${owner.token}`,
+          },
+          body: JSON.stringify(body),
+        });
+      const makeKeys = async () => {
+        const exchange = await exchangeKeys();
+        const identity = await identityKeys();
+        return {
+          exchange,
+          identity,
+          clientPublicKey: await publicKey(exchange.publicKey),
+          clientSigningKey: await publicKey(identity.publicKey),
+        };
+      };
+      const pairBootstrap = (origin: string, label: string) =>
+        Effect.gen(function* () {
+          const cred = yield* environmentAuth.issuePairingCredential({ label });
+          return yield* Effect.promise(async () => {
+            const keys = await makeKeys();
+            const res = await fetch(`${origin}/v1/remote/pair`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                pairingCode: cred.credential,
+                clientPublicKey: keys.clientPublicKey,
+                clientSigningKey: keys.clientSigningKey,
+              }),
+            });
+            if (!res.ok) return { ok: false as const, status: res.status };
+            const body = (await res.json()) as {
+              deviceId: string;
+              hostKey: string;
+              signingKey: string;
+              code: string;
+              access: string;
+            };
+            const session = await deriveClientSessionFromServerPair({
+              code: body.code,
+              hostKey: body.hostKey,
+              signingKey: body.signingKey,
+              clientPublicKey: keys.clientPublicKey,
+              clientSigningKey: keys.clientSigningKey,
+              deviceId: body.deviceId,
+              clientExchangePrivateKey: keys.exchange.privateKey,
+              clientIdentityPrivateKey: keys.identity.privateKey,
+            });
+            return { ok: true as const, status: res.status, body, session };
+          });
+        });
+
+      const readMetaJson = () =>
+        Effect.gen(function* () {
+          const raw = yield* secretStore.get("remote-gateway-devices-meta");
+          if (Option.isNone(raw))
+            return {} as Record<
+              string,
+              { commitState?: string; transactionId?: string; access?: string }
+            >;
+          return JSON.parse(decoder.decode(raw.value)) as Record<
+            string,
+            { commitState?: string; transactionId?: string; access?: string }
+          >;
+        });
+
+      const first = yield* bootInstance();
+
+      // Finding 1 Case 1: Pre-rename commit failure cleans up staged metadata & secret inside lock.
+      preRenameErrorOnNextCommit = true;
+      const preRenameRes = yield* pairBootstrap(first.origin, "F1 Pre-Rename Fail");
+      expect(preRenameRes.ok).toBe(false);
+      expect(preRenameErrorOnNextCommit).toBe(false);
+      const statusAfterPreRename = yield* Effect.promise(
+        async () =>
+          (await (await postControl(first.origin, { action: "status" })).json()) as {
+            devices: Array<{ deviceId: string }>;
+          },
+      );
+      expect(statusAfterPreRename.devices).toEqual([]);
+      expect(yield* readMetaJson()).toEqual({});
+
+      // Finding 1 Case 2: Post-rename commit error + immediate read-back succeeds.
+      postRenameErrorOnNextCommit = true;
+      const postRenameImmediate = yield* pairBootstrap(first.origin, "F1 Post-Rename Immediate");
+      expect(postRenameImmediate.ok).toBe(true);
+      if (!postRenameImmediate.ok) throw new Error("Expected postRenameImmediate to succeed");
+
+      // Finding 1 Case 3a: Post-rename commit error + first read-back throws transient error.
+      postRenameErrorOnNextCommit = true;
+      failMetaReadsAfterNextPostRenameCommit = 1;
+      const postRenameRetry = yield* pairBootstrap(first.origin, "F1 Post-Rename First Read Fail");
+      expect(postRenameRetry.ok).toBe(true);
+      expect(failMetaReadsRemaining).toBe(0);
+      if (!postRenameRetry.ok) throw new Error("Expected postRenameRetry to succeed");
+
+      // Finding 1 Case 3b: All 3 read-backs inside commitDevice fail; rollbackStagedDevice reconciles.
+      postRenameErrorOnNextCommit = true;
+      failMetaReadsAfterNextPostRenameCommit = 3;
+      const postRenameRollbackReconciled = yield* pairBootstrap(
+        first.origin,
+        "F1 Post-Rename Rollback Reconciled",
+      );
+      expect(postRenameRollbackReconciled.ok).toBe(true);
+      expect(failMetaReadsRemaining).toBe(0);
+      if (!postRenameRollbackReconciled.ok) {
+        throw new Error("Expected postRenameRollbackReconciled to succeed");
+      }
+
+      // Finding 1 Case 3c: Same rollback "already_committed" reconciliation on pair.confirm.
+      const interactiveReconciled = yield* Effect.promise(async () => {
+        const inv = (await (await postControl(first.origin, { action: "invite" })).json()) as {
+          fragment: string;
+        };
+        const parts = new URLSearchParams(inv.fragment);
+        const invite: RemoteInvite = {
+          code: parts.get("code")!,
+          hostKey: parts.get("hostKey")!,
+          signingKey: parts.get("signingKey")!,
+          expiresAt: Number(parts.get("expiresAt")),
+        };
+        const pair = await beginPair(invite);
+        expect(
+          (
+            await fetch(`${first.origin}/v1/remote/exchange`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(pair.hello),
+            })
+          ).status,
+        ).toBe(200);
+        expect(
+          (
+            await postControl(first.origin, {
+              action: "confirm",
+              deviceId: pair.session.deviceId,
+              sas: pair.sas,
+              access: "full",
+            })
+          ).status,
+        ).toBe(200);
+
+        postRenameErrorOnNextCommit = true;
+        failMetaReadsAfterNextPostRenameCommit = 3;
+        const confirmWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        const confirmRes = await fetch(`${first.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(confirmWire),
+        });
+        expect(confirmRes.status).toBe(200);
+        expect(await openReply(pair.session, confirmWire, await confirmRes.json())).toEqual({
+          ok: true,
+        });
+        expect(failMetaReadsRemaining).toBe(0);
+        return pair;
+      });
+
+      const expectedCommittedIds = [
+        postRenameImmediate.body.deviceId,
+        postRenameRetry.body.deviceId,
+        postRenameRollbackReconciled.body.deviceId,
+        interactiveReconciled.session.deviceId,
+      ].sort();
+      const liveStatusF1 = yield* Effect.promise(
+        async () =>
+          (await (await postControl(first.origin, { action: "status" })).json()) as {
+            devices: Array<{ deviceId: string; state: string }>;
+          },
+      );
+      expect(liveStatusF1.devices.map((d) => d.deviceId).sort()).toEqual(expectedCommittedIds);
+      expect(liveStatusF1.devices.every((d) => d.state === "paired")).toBe(true);
+
+      // Restart agrees 100% with live status().devices for all 4 committed devices (0 uncommitted).
+      yield* Scope.close(first.scope, Exit.void);
+      const afterF1Restart = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const status = (await (
+          await postControl(afterF1Restart.origin, { action: "status" })
+        ).json()) as { devices: Array<{ deviceId: string }> };
+        expect(status.devices.map((d) => d.deviceId).sort()).toEqual(expectedCommittedIds);
+        for (const sess of [
+          postRenameImmediate.session,
+          postRenameRetry.session,
+          postRenameRollbackReconciled.session,
+          interactiveReconciled.session,
+        ]) {
+          const wire = await sealRequest(sess, "host.info", {});
+          const res = await fetch(`${afterF1Restart.origin}/v1/remote/exchange`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(wire),
+          });
+          expect(res.status).toBe(200);
+        }
+      });
+
+      // Finding 1 Unconfirmable Outcome: all 4 read-backs fail -> error propagated, session secret kept intact.
+      postRenameErrorOnNextCommit = true;
+      failMetaReadsAfterNextPostRenameCommit = 4;
+      const unconfirmableRes = yield* pairBootstrap(afterF1Restart.origin, "F1 All Reads Fail");
+      expect(unconfirmableRes.ok).toBe(false);
+      expect(failMetaReadsRemaining).toBe(0);
+      const metaAfterUnconfirmable = yield* readMetaJson();
+      const unconfirmableDeviceId = Object.keys(metaAfterUnconfirmable).find(
+        (id) => !expectedCommittedIds.includes(id),
+      );
+      expect(unconfirmableDeviceId).toBeTruthy();
+      expect(metaAfterUnconfirmable[unconfirmableDeviceId!]?.commitState).toBe("committed");
+      // Verify the session secret was NOT corrupted/deleted: a fresh restart recovers it cleanly!
+      yield* Scope.close(afterF1Restart.scope, Exit.void);
+      const afterUnconfirmableRestart = yield* bootInstance();
+      const statusAfterUnconfirmableRestart = yield* Effect.promise(
+        async () =>
+          (await (
+            await postControl(afterUnconfirmableRestart.origin, { action: "status" })
+          ).json()) as { devices: Array<{ deviceId: string }> },
+      );
+      expect(statusAfterUnconfirmableRestart.devices.map((d) => d.deviceId)).toContain(
+        unconfirmableDeviceId!,
+      );
+      // Cleanly revoke the extra unconfirmable device so baseline stays tidy.
+      yield* Effect.promise(async () => {
+        expect(
+          (
+            await postControl(afterUnconfirmableRestart.origin, {
+              action: "kick",
+              deviceId: unconfirmableDeviceId!,
+            })
+          ).status,
+        ).toBe(200);
+      });
+
+      // Finding 2: Post-rename staged saveDevice failure on both POST /v1/remote/pair and pair.confirm.
+      // Seed an unrelated transaction's staged entry alongside the existing committed devices.
+      const metaWithUnrelated = yield* readMetaJson();
+      metaWithUnrelated["unrelated-staged-device"] = {
+        access: "read",
+        lastSeen: FIXED_EPOCH_MS,
+        commitState: "staged",
+        transactionId: "unrelated-tx-id",
+      } as unknown as { commitState?: string; transactionId?: string; access?: string };
+      yield* secretStore.set(
+        "remote-gateway-devices-meta",
+        encoder.encode(JSON.stringify(metaWithUnrelated)),
+      );
+      const expectedKeysBeforeF2 = [...expectedCommittedIds, "unrelated-staged-device"].sort();
+
+      // 2a. POST /v1/remote/pair post-rename staged saveDevice failure.
+      lastNewStagedDeviceId = undefined;
+      postRenameErrorOnNextStage = true;
+      const stagedFailBootstrap = yield* pairBootstrap(
+        afterUnconfirmableRestart.origin,
+        "F2 Bootstrap Staged Post-Rename Fail",
+      );
+      expect(stagedFailBootstrap.ok).toBe(false);
+      expect(postRenameErrorOnNextStage).toBe(false);
+      const f2BootstrapDeviceId = lastNewStagedDeviceId;
+      expect(f2BootstrapDeviceId).toBeTruthy();
+      const metaAfterF2Bootstrap = yield* readMetaJson();
+      expect(Object.keys(metaAfterF2Bootstrap).sort()).toEqual(expectedKeysBeforeF2);
+      expect(metaAfterF2Bootstrap["unrelated-staged-device"]).toMatchObject({
+        commitState: "staged",
+        transactionId: "unrelated-tx-id",
+      });
+
+      // 2b. pair.confirm post-rename staged saveDevice failure.
+      const f2ConfirmPair = yield* Effect.promise(async () => {
+        const inv = (await (
+          await postControl(afterUnconfirmableRestart.origin, { action: "invite" })
+        ).json()) as { fragment: string };
+        const parts = new URLSearchParams(inv.fragment);
+        const invite: RemoteInvite = {
+          code: parts.get("code")!,
+          hostKey: parts.get("hostKey")!,
+          signingKey: parts.get("signingKey")!,
+          expiresAt: Number(parts.get("expiresAt")),
+        };
+        const pair = await beginPair(invite);
+        expect(
+          (
+            await fetch(`${afterUnconfirmableRestart.origin}/v1/remote/exchange`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(pair.hello),
+            })
+          ).status,
+        ).toBe(200);
+        expect(
+          (
+            await postControl(afterUnconfirmableRestart.origin, {
+              action: "confirm",
+              deviceId: pair.session.deviceId,
+              sas: pair.sas,
+              access: "full",
+            })
+          ).status,
+        ).toBe(200);
+
+        postRenameErrorOnNextStage = true;
+        const confirmWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        const confirmRes = await fetch(`${afterUnconfirmableRestart.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(confirmWire),
+        });
+        expect(confirmRes.ok).toBe(false);
+        expect(postRenameErrorOnNextStage).toBe(false);
+        return pair;
+      });
+      const metaAfterF2Confirm = yield* readMetaJson();
+      expect(Object.keys(metaAfterF2Confirm).sort()).toEqual(expectedKeysBeforeF2);
+      expect(metaAfterF2Confirm["unrelated-staged-device"]).toMatchObject({
+        commitState: "staged",
+        transactionId: "unrelated-tx-id",
+      });
+
+      // Prove the session secrets for BOTH failed staged pairings were ALSO deleted from the vault:
+      // even if synthetic committed meta entries are placed for them, restart skips both because no session secrets exist!
+      const metaWithSyntheticProbe = {
+        ...metaAfterF2Confirm,
+        [f2BootstrapDeviceId!]: {
+          access: "full",
+          lastSeen: FIXED_EPOCH_MS,
+          commitState: "committed",
+        },
+        [f2ConfirmPair.session.deviceId]: {
+          access: "full",
+          lastSeen: FIXED_EPOCH_MS,
+          commitState: "committed",
+        },
+      };
+      yield* secretStore.set(
+        "remote-gateway-devices-meta",
+        encoder.encode(JSON.stringify(metaWithSyntheticProbe)),
+      );
+      yield* Scope.close(afterUnconfirmableRestart.scope, Exit.void);
+      const afterF2Restart = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const status = (await (
+          await postControl(afterF2Restart.origin, { action: "status" })
+        ).json()) as { devices: Array<{ deviceId: string }> };
+        expect(status.devices.map((d) => d.deviceId).sort()).toEqual(expectedCommittedIds);
+        // Existing committed device still authenticates cleanly!
+        const infoWire = await sealRequest(postRenameImmediate.session, "host.info", {});
+        const infoRes = await fetch(`${afterF2Restart.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(infoWire),
+        });
+        expect(infoRes.status).toBe(200);
+      });
+      // Restore clean meta without synthetic probe.
+      yield* secretStore.set(
+        "remote-gateway-devices-meta",
+        encoder.encode(JSON.stringify(metaAfterF2Confirm)),
+      );
+
+      // Finding 3: Atomic serialization between configure-lan-direct(false) and pairing unset-only init.
+      // Ordering A: Desktop configure-lan-direct(false) lands just before pairing's conditional init.
+      yield* secretStore.remove("remote-gateway-lan-direct-enabled");
+      lanWriteHistory.length = 0;
+      gateNextPairAudit = true;
+      pairAuditEnteredPromise = new Promise<void>((resolve) => {
+        resolvePairAuditEntered = resolve;
+      });
+      pairAuditReleasePromise = new Promise<void>((resolve) => {
+        releasePairAudit = resolve;
+      });
+      const orderACred = yield* environmentAuth.issuePairingCredential({
+        label: "F3 LAN Ordering A",
+      });
+      yield* Effect.promise(async () => {
+        const keys = await makeKeys();
+        const pairPromise = fetch(`${afterF2Restart.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: orderACred.credential,
+            clientPublicKey: keys.clientPublicKey,
+            clientSigningKey: keys.clientSigningKey,
+          }),
+        });
+        await pairAuditEnteredPromise;
+        // Desktop explicitly disables LAN Direct BEFORE pairing reaches initializeLanDirectOnPairIfUnset().
+        const cfgRes = await postControl(afterF2Restart.origin, {
+          action: "configure-lan-direct",
+          enabled: false,
+        });
+        expect(cfgRes.status).toBe(200);
+        releasePairAudit?.();
+        const pairRes = await pairPromise;
+        expect(pairRes.status).toBe(200);
+        const status = (await (
+          await postControl(afterF2Restart.origin, { action: "status" })
+        ).json()) as { lanDirect: { enabled: boolean } };
+        expect(status.lanDirect.enabled).toBe(false);
+      });
+      expect(lanWriteHistory).toEqual(["false"]);
+      const lanAfterOrderA = yield* secretStore.get("remote-gateway-lan-direct-enabled");
+      expect(Option.isSome(lanAfterOrderA) ? decoder.decode(lanAfterOrderA.value) : "").toBe(
+        "false",
+      );
+
+      // Ordering B: Pairing acquires withLanDirectConfigLock first and pauses inside readLanDirectStateUnlocked
+      // while desktop fires configure-lan-direct(false) concurrently.
+      yield* secretStore.remove("remote-gateway-lan-direct-enabled");
+      lanWriteHistory.length = 0;
+      gateNextLanRead = true;
+      lanReadEnteredPromise = new Promise<void>((resolve) => {
+        resolveLanReadEntered = resolve;
+      });
+      lanReadReleasePromise = new Promise<void>((resolve) => {
+        releaseLanRead = resolve;
+      });
+      const orderBCred = yield* environmentAuth.issuePairingCredential({
+        label: "F3 LAN Ordering B",
+      });
+      yield* Effect.promise(async () => {
+        const keys = await makeKeys();
+        const pairPromise = fetch(`${afterF2Restart.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: orderBCred.credential,
+            clientPublicKey: keys.clientPublicKey,
+            clientSigningKey: keys.clientSigningKey,
+          }),
+        });
+        await lanReadEnteredPromise;
+        // Pairing holds withLanDirectConfigLock while reading "unset"; desktop must queue behind the lock.
+        notifyNextControlAuth = true;
+        controlAuthEnteredPromise = new Promise<void>((resolve) => {
+          resolveControlAuthEntered = resolve;
+        });
+        const cfgPromise = postControl(afterF2Restart.origin, {
+          action: "configure-lan-direct",
+          enabled: false,
+        });
+        await controlAuthEnteredPromise;
+        await Promise.resolve();
+        expect(lanWriteHistory).toEqual([]);
+        releaseLanRead?.();
+        const [pairRes, cfgRes] = await Promise.all([pairPromise, cfgPromise]);
+        expect(pairRes.status).toBe(200);
+        expect(cfgRes.status).toBe(200);
+        const cfgBody = (await cfgRes.json()) as { lanDirect: { enabled: boolean } };
+        expect(cfgBody.lanDirect.enabled).toBe(false);
+        const status = (await (
+          await postControl(afterF2Restart.origin, { action: "status" })
+        ).json()) as { lanDirect: { enabled: boolean } };
+        expect(status.lanDirect.enabled).toBe(false);
+      });
+      expect(lanWriteHistory).toEqual(["true", "false"]);
+      const lanAfterOrderB = yield* secretStore.get("remote-gateway-lan-direct-enabled");
+      expect(Option.isSome(lanAfterOrderB) ? decoder.decode(lanAfterOrderB.value) : "").toBe(
+        "false",
+      );
+
+      yield* Scope.close(afterF2Restart.scope, Exit.void);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
