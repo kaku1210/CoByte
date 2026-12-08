@@ -93,9 +93,13 @@ const REMOTE_VAULT_KEY_SECRET_NAME = "remote-gateway-vault-key";
 const REMOTE_VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
 const REMOTE_VAULT_IV_BYTES = 12;
 const REMOTE_VAULT_TAG_BYTES = 16;
-const RUNTIME_VAULT_KEY_PREFIXES = [
+const DEVICE_VAULT_KEY_PREFIXES = [
   "device-session:",
   "apns-device-token:",
+  "apns-device:",
+] as const;
+const RUNTIME_VAULT_KEY_PREFIXES = [
+  ...DEVICE_VAULT_KEY_PREFIXES,
   "signing-key:",
   "route-token:",
 ] as const;
@@ -942,12 +946,15 @@ const routes = Effect.gen(function* () {
     return readDevicesMetaStrictUnlocked();
   };
 
-  const readDevicesMetaBestEffort = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
-    try {
-      return await readDevicesMetaStrict();
-    } catch {
-      return {};
+  const readDeviceIdsForRevocation = async (name: string): Promise<string[]> => {
+    await persistenceChain;
+    const raw = await readSecretStringStrict(name);
+    if (raw === undefined) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Invalid remote device registry.");
     }
+    return Object.keys(parsed);
   };
 
   const updateDevicesMeta = (
@@ -1444,7 +1451,7 @@ const routes = Effect.gen(function* () {
         }),
       clearAllDevices: () =>
         withStorageLock(async () => {
-          const devicesMeta = await readDevicesMetaBestEffort();
+          const deviceIds = await readDeviceIdsForRevocation(REMOTE_DEVICES_META_SECRET_NAME);
           if (Option.isSome(secretStore)) {
             await mutateVaultMap((entries) => {
               let changed = false;
@@ -1457,7 +1464,7 @@ const routes = Effect.gen(function* () {
               return changed;
             });
           }
-          for (const deviceId of Object.keys(devicesMeta)) {
+          for (const deviceId of deviceIds) {
             await writeKeyringToken(
               deviceSessionKeyringAccount(environmentId, deviceId),
               null,
@@ -1568,12 +1575,27 @@ const routes = Effect.gen(function* () {
     };
   };
 
-  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
-    const [devicesMeta, apnsMeta] = await Promise.all([
-      readDevicesMetaBestEffort(),
-      readApnsDevicesMeta(),
+  const hasPersistedDeviceStateUnlocked = async () => {
+    const [devices, apnsDevices, vault] = await Promise.all([
+      readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME),
+      readSecretStringStrict(APNS_DEVICES_META_SECRET_NAME),
+      readVaultMapStrictUnlocked(),
     ]);
-    const allDeviceIds = new Set([...Object.keys(devicesMeta), ...Object.keys(apnsMeta)]);
+    return (
+      devices !== undefined ||
+      apnsDevices !== undefined ||
+      Object.keys(vault).some((key) =>
+        DEVICE_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)),
+      )
+    );
+  };
+
+  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
+    const [deviceIds, apnsDeviceIds] = await Promise.all([
+      readDeviceIdsForRevocation(REMOTE_DEVICES_META_SECRET_NAME),
+      readDeviceIdsForRevocation(APNS_DEVICES_META_SECRET_NAME),
+    ]);
+    const allDeviceIds = new Set([...deviceIds, ...apnsDeviceIds]);
     if (Option.isSome(secretStore)) {
       // Wipe only runtime session/key/token entries while preserving operator credentials (host-token, apns-p8).
       await mutateVaultMap((entries) => {
@@ -1597,18 +1619,10 @@ const routes = Effect.gen(function* () {
     }
     await serializePersistence(async () => {
       await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
-      const meta = await readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME);
-      const vault = await readVaultMapStrictUnlocked();
-      if (
-        meta !== undefined ||
-        Object.keys(vault).some((key) => key.startsWith("device-session:"))
-      ) {
+      await writeSecretString(APNS_DEVICES_META_SECRET_NAME, null);
+      if (await hasPersistedDeviceStateUnlocked()) {
         throw new Error("Remote device revocation could not be verified.");
       }
-    });
-    await updateApnsDevicesMeta((currentMeta) => {
-      for (const key of Object.keys(currentMeta)) delete currentMeta[key];
-      return true;
     });
     await writeKeyringToken(hostSigningKeyKeyringAccount(environmentId), null).catch(
       () => undefined,
@@ -2271,6 +2285,7 @@ const routes = Effect.gen(function* () {
   };
 
   // Accessed only with the lifecycle permit held. A failed wipe must precede any restore.
+  let pendingAutoResume = false;
   let pendingRevocation: { relayUrl: string | null } | undefined;
   const persistRevocation = async () => {
     await writeSecretString(REMOTE_PENDING_REVOCATION_SECRET_NAME, "pending");
@@ -2281,10 +2296,18 @@ const routes = Effect.gen(function* () {
   const finishRevocationCleanup = async () => {
     try {
       const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
-      if (marker === undefined && !pendingRevocation) return;
+      const enabled = await run(plane.isPluginEnabled(id));
+      if (!enabled) pendingAutoResume = false;
+      if (marker === undefined && !pendingRevocation) {
+        if (enabled || !(await serializePersistence(hasPersistedDeviceStateUnlocked))) return;
+      }
+      pendingAutoResume = false;
       pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
       if (current) await shutdown();
       if (marker === undefined) await persistRevocation();
+      if (enabled && (await setPlugin(false)).status !== "applied") {
+        throw new Error("Remote gateway could not be disabled.");
+      }
       const host = await resolveHostInfo();
       const relayUrl =
         pendingRevocation.relayUrl ?? (await resolveRelayConfig({ allowMigration: false })).url;
@@ -2314,9 +2337,16 @@ const routes = Effect.gen(function* () {
       routeToken = "";
       activeRelay = null;
       adapter.dispose();
+      pendingAutoResume = false;
       pendingRevocation ??= { relayUrl: previousRelayUrl };
       try {
-        await persistRevocation();
+        try {
+          if (disablePlugin && (await setPlugin(false)).status !== "applied") {
+            throw new Error("Remote gateway could not be disabled.");
+          }
+        } finally {
+          await persistRevocation();
+        }
         if (gateway) await gateway.pause();
         await finishRevocationCleanup();
       } catch (error) {
@@ -2324,7 +2354,6 @@ const routes = Effect.gen(function* () {
         throw storageUnavailable(error);
       } finally {
         epoch++;
-        if (disablePlugin) await setPlugin(false);
       }
     });
   const id = "builtin.remote-gateway";
@@ -2507,8 +2536,30 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const resumeGatewayIfPending = async (onLocalReady?: () => void) => {
+    await finishRevocationCleanup();
+    if (pendingAutoResume) {
+      await activateGateway({
+        base: "",
+        isAutoResume: true,
+        onLocalReady: () => {
+          pendingAutoResume = false;
+          onLocalReady?.();
+        },
+      });
+    }
+  };
+
+  const restoreGatewayForRequest = async () => {
+    await resumeGatewayIfPending();
+    await current?.ensurePersistedDevicesRestored().catch((error: unknown) => {
+      throw storageUnavailable(error);
+    });
+    return current;
+  };
+
   const unsubscribe = plane.onPluginsSynced((state) => {
-    if (current && !state.enabledByPlugin[id])
+    if ((current || pendingAutoResume) && !state.enabledByPlugin[id])
       void pause().catch(() => run(Effect.logError("Remote gateway audit write failed.")));
   });
   yield* Effect.addFinalizer(() =>
@@ -2520,18 +2571,12 @@ const routes = Effect.gen(function* () {
 
   const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
   if (shouldAutoResume) {
+    pendingAutoResume = true;
     let resolveLocalReady!: () => void;
     startupRestoreReady = new Promise<void>((resolve) => {
       resolveLocalReady = resolve;
     });
-    void withLifecycle(async () => {
-      await finishRevocationCleanup();
-      await activateGateway({
-        base: "",
-        isAutoResume: true,
-        onLocalReady: () => resolveLocalReady(),
-      });
-    })
+    void withLifecycle(() => resumeGatewayIfPending(resolveLocalReady))
       .catch((error: unknown) =>
         run(
           Effect.logError("Failed to auto-resume remote gateway on startup.", {
@@ -2800,6 +2845,7 @@ const routes = Effect.gen(function* () {
       await withLifecycle(async () => {
         await finishRevocationCleanup();
         await activateGateway({ base, isAutoResume: false });
+        pendingAutoResume = false;
       });
       return buildStatus(base);
     }
@@ -3005,11 +3051,7 @@ const routes = Effect.gen(function* () {
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
     yield* Effect.promise(() => waitForStartupRestore());
     const ready = yield* Effect.tryPromise({
-      try: () =>
-        withLifecycle(async () => {
-          await finishRevocationCleanup();
-          return current;
-        }),
+      try: () => withLifecycle(restoreGatewayForRequest),
       catch: responseError,
     }).pipe(Effect.result);
     if (ready._tag === "Failure") return ready.failure;
@@ -3200,11 +3242,7 @@ const routes = Effect.gen(function* () {
             return json({ error: "Invalid bootstrap proof" }, 401);
           const restore = yield* Effect.tryPromise({
             try: async () => {
-              await finishRevocationCleanup();
-              if (current) {
-                await current.ensurePersistedDevicesRestored();
-                return;
-              }
+              if (await restoreGatewayForRequest()) return;
               // Pause has finished clearing storage. Hold its permit through exchange and activation
               // so this read stays current and a restore outage leaves the credential unspent.
               const host = await resolveHostInfo();

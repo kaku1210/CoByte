@@ -5591,8 +5591,81 @@ it.effect(
         ignorePauseMetaDelete = false;
         expect((await reclaim()).status).toBe(401);
       });
+
+      const previous = yield* pairBootstrap(restarted.origin, "Before interrupted pause");
+      if (!previous.ok) throw new Error("Expected a persisted device before pause.");
+      const nextCode = yield* environmentAuth.issuePairingCredential({
+        label: "After interrupted pause",
+      });
+      const nextKeys = yield* Effect.promise(makeKeys);
+      const freshPair = (origin: string) =>
+        fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: nextCode.credential,
+            clientPublicKey: nextKeys.clientPublicKey,
+            clientSigningKey: nextKeys.clientSigningKey,
+          }),
+        });
+      const heartbeat = async (origin: string, session: typeof previous.session) =>
+        fetch(`${origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(await sealRequest(session, "hb", {})),
+        });
+      ignoreMarkerWrite = true;
+      const interruptedPause = yield* Effect.promise(() =>
+        postControl(restarted.origin, { action: "pause" }),
+      );
+      expect(interruptedPause.status).toBe(503);
       expect(Option.isNone(yield* secretStore.get(marker))).toBe(true);
+      expect(Object.keys(yield* readMetaJson())).toContain(previous.session.deviceId);
       yield* Scope.close(restarted.scope, Exit.void);
+
+      ignoreMarkerWrite = false;
+      pauseVaultWrite = "throw";
+      const interrupted = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const { origin } = interrupted;
+        const exchanges = credentialExchangeCount;
+        const reclaim = async () => previous.post(origin, await previous.sign());
+        expect((await heartbeat(origin, previous.session)).status).toBe(503);
+        expect((await reclaim()).status).toBe(503);
+        expect((await postControl(origin, { action: "enable" })).status).toBe(503);
+        expect((await freshPair(origin)).status).toBe(503);
+        expect(credentialExchangeCount).toBe(exchanges);
+        expect(await (await postControl(origin, { action: "status" })).json()).toMatchObject({
+          enabled: false,
+          devices: [],
+        });
+        pauseVaultWrite = undefined;
+        expect((await freshPair(origin)).status).toBe(200);
+        expect((await reclaim()).status).toBe(401);
+        expect((await heartbeat(origin, previous.session)).status).toBe(401);
+      });
+
+      const heartbeatDevice = yield* pairBootstrap(interrupted.origin, "Auto-resume heartbeat");
+      const reclaimDevice = yield* pairBootstrap(interrupted.origin, "Auto-resume bootstrap claim");
+      if (!heartbeatDevice.ok || !reclaimDevice.ok)
+        throw new Error("Expected paired devices before restart.");
+      yield* Scope.close(interrupted.scope, Exit.void);
+      for (const firstRequest of ["exchange", "reclaim"] as const) {
+        failMarkerRead = true;
+        const retry = yield* bootInstance();
+        yield* Effect.promise(async () => {
+          const reclaim = async () => reclaimDevice.post(retry.origin, await reclaimDevice.sign());
+          const exchange = () => heartbeat(retry.origin, heartbeatDevice.session);
+          const request = firstRequest === "exchange" ? exchange : reclaim;
+          expect((await exchange()).status).toBe(503);
+          expect((await reclaim()).status).toBe(503);
+          const exchanges = credentialExchangeCount;
+          failMarkerRead = false;
+          expect((await request()).status).toBe(200);
+          expect(credentialExchangeCount).toBe(exchanges);
+        });
+        yield* Scope.close(retry.scope, Exit.void);
+      }
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
 
