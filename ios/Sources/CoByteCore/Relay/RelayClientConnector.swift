@@ -918,8 +918,11 @@ public actor RelayClientConnector {
             try pending.prepare(url: url, code: code)
         }
 
-        func finish(_ attempt: PendingServerPair) throws {
-            guard pending.finish(attempt) else { throw RelayClientConnectorError.cancelled }
+        func finish(_ attempt: PendingServerPair, saving: @Sendable () throws -> Void) throws {
+            var completed = pending
+            guard completed.finish(attempt) else { throw RelayClientConnectorError.cancelled }
+            try saving()
+            pending = completed
         }
     }
 
@@ -1325,7 +1328,9 @@ public actor RelayClientConnector {
         transport: (any RelayTransport)? = nil,
         lanController: LanDirectController? = nil,
         exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
-        identityKey: P256.Signing.PrivateKey? = nil
+        identityKey: P256.Signing.PrivateKey? = nil,
+        makeConnector: (@Sendable (RelayClientConfiguration) throws -> RelayClientConnector)? = nil,
+        save: @Sendable (ServerCodePairResult) throws -> Void = { _ in }
     ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
         let scheme = serverURL.scheme?.lowercased()
         let host = serverURL.host ?? ""
@@ -1347,7 +1352,7 @@ public actor RelayClientConnector {
             routeToken: "",
             allowVerifiedPrivateLanHTTP: false
         )
-        let connector = try RelayClientConnector(
+        let connector = try makeConnector?(config) ?? RelayClientConnector(
             configuration: config,
             transport: transport,
             lanController: lanController
@@ -1358,7 +1363,11 @@ public actor RelayClientConnector {
             exchangeKey: exchangeKey ?? attempt?.exchangeKey,
             identityKey: identityKey ?? attempt?.identityKey
         )
-        if let attempt { try await factoryKeys.finish(attempt) }
+        if let attempt {
+            try await factoryKeys.finish(attempt) { try save(result) }
+        } else {
+            try save(result)
+        }
         return (connector, result)
     }
 

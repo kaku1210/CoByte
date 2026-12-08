@@ -398,7 +398,15 @@ describe("consented remote sessions", () => {
     const legacy = { ...persisted.get(session.deviceId)!, sas: undefined };
     persisted.set(session.deviceId, legacy);
     restored.enable();
-    expect(await restored.restorePersistedDevices()).toBe(1);
+    const load = vi
+      .spyOn(sessions, "loadDevices")
+      .mockRejectedValueOnce(new Error("storage offline"));
+    const firstRestore = restored.ensurePersistedDevicesRestored();
+    expect(restored.ensurePersistedDevicesRestored()).toBe(firstRestore);
+    await expect(firstRestore).rejects.toThrow("storage offline");
+    expect(await restored.ensurePersistedDevicesRestored()).toBe(1);
+    expect(await restored.ensurePersistedDevicesRestored()).toBe(0);
+    expect(load).toHaveBeenCalledTimes(2);
     await expect(
       restored.handle(await sealRequest(session, "pair.confirm", { sas: "" })),
     ).rejects.toMatchObject({ status: 403 });

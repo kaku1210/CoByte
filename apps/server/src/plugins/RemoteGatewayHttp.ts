@@ -306,18 +306,19 @@ function openVaultMap(key: Uint8Array, bytes: Uint8Array): Record<string, string
 // A single-executable server resolves native packages on disk only through `require`.
 const requireExternal = NodeModule.createRequire(import.meta.url);
 
-async function readKeyringToken(account: string): Promise<string | undefined> {
+async function readKeyringTokenStrict(account: string): Promise<string | undefined> {
   if (process.env.VITEST !== undefined) {
-    if (process.env.COBYTE_TEST_FAIL_KEYRING === "1") return undefined;
+    if (process.env.COBYTE_TEST_FAIL_KEYRING === "1")
+      throw new Error("OS credential store unavailable.");
     return testRelayKeyring.get(account);
   }
-  try {
-    const { AsyncEntry } = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
-    const value = await new AsyncEntry(RELAY_KEYRING_SERVICE, account).getPassword();
-    return value && value.trim().length > 0 ? value.trim() : undefined;
-  } catch {
-    return undefined;
-  }
+  const { AsyncEntry } = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+  const value = await new AsyncEntry(RELAY_KEYRING_SERVICE, account).getPassword();
+  return value && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function readKeyringToken(account: string): Promise<string | undefined> {
+  return readKeyringTokenStrict(account).catch(() => undefined);
 }
 
 async function writeKeyringToken(account: string, token: string | null): Promise<void> {
@@ -911,7 +912,7 @@ const routes = Effect.gen(function* () {
         ...(meta.sas ? { sas: meta.sas } : {}),
         lastSeen: meta.lastSeen,
         ...(meta.commitState ? { commitState: meta.commitState } : {}),
-        ...(meta.transactionId ? { transactionId: meta.transactionId } : {}),
+        ...(meta.transactionId !== undefined ? { transactionId: meta.transactionId } : {}),
         ...(meta.commitToken ? { commitToken: meta.commitToken } : {}),
       };
     }
@@ -1012,19 +1013,20 @@ const routes = Effect.gen(function* () {
     return generated;
   };
 
+  let storageLockChain: Promise<void> = Promise.resolve();
+  const withStorageLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = storageLockChain.then(fn, fn);
+    storageLockChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
   const makeSessionPersistenceAdapter = (
     environmentId: string,
+    deferredStagedCleanup?: Array<() => Promise<void>>,
   ): GatewaySessionPersistenceAdapter => {
-    let storageLockChain: Promise<void> = Promise.resolve();
-    const withStorageLock = <T>(fn: () => Promise<T>): Promise<T> => {
-      const next = storageLockChain.then(fn, fn);
-      storageLockChain = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    };
-
     const readDevicesMetaStrictWithRetry = async (
       maxAttempts = 3,
     ): Promise<Record<string, StoredRemoteDeviceMeta>> => {
@@ -1037,6 +1039,27 @@ const routes = Effect.gen(function* () {
         }
       }
       throw lastError ?? new Error("Failed to read remote device metadata.");
+    };
+
+    const readSessionStrict = async (deviceId: string) => {
+      const account = deviceSessionKeyringAccount(environmentId, deviceId);
+      if (Option.isNone(secretStore)) return readKeyringTokenStrict(account);
+      await persistenceChain;
+      return (await readVaultMapStrictUnlocked())[account];
+    };
+
+    const matchingSession = async (deviceId: string, transactionId: string | undefined) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const raw = await readSessionStrict(deviceId);
+          const parsed = raw ? (JSON.parse(raw) as Partial<VaultDeviceSession>) : undefined;
+          return (
+            parsed?.deviceId === deviceId && (parsed.transactionId ?? undefined) === transactionId
+          );
+        } catch (error) {
+          if (attempt === 3) throw error;
+        }
+      }
     };
 
     const verifyDevicesMetaStrict = async (
@@ -1177,6 +1200,9 @@ const routes = Effect.gen(function* () {
                 ...(transactionId ? { transactionId } : {}),
               }),
             );
+            if (!(await matchingSession(record.session.deviceId, transactionId))) {
+              throw new Error("Remote device session write could not be verified.");
+            }
             attemptedMetaWrite = true;
             await updateDevicesMeta((devicesMeta) => {
               devicesMeta[record.session.deviceId] = {
@@ -1255,6 +1281,9 @@ const routes = Effect.gen(function* () {
         }),
       commitDevice: (deviceId, transactionId) =>
         withStorageLock(async () => {
+          if (!(await matchingSession(deviceId, transactionId))) {
+            throw new Error("Cannot commit without a matching remote device session.");
+          }
           const commitToken = NodeCrypto.randomUUID();
           try {
             await updateDevicesMeta((devicesMeta) => {
@@ -1262,27 +1291,10 @@ const routes = Effect.gen(function* () {
               if (!existing) {
                 throw new Error(`Cannot commit unknown remote device metadata for ${deviceId}.`);
               }
-              if (existing.commitState !== "staged") {
-                if (
-                  transactionId &&
-                  existing.transactionId &&
-                  existing.transactionId !== transactionId
-                ) {
-                  throw new Error(
-                    `Remote device ${deviceId} was already committed by a different transaction.`,
-                  );
-                }
-                return false;
+              if (existing.transactionId !== transactionId) {
+                throw new Error(`Cannot commit remote device ${deviceId}: transaction mismatch.`);
               }
-              if (
-                transactionId &&
-                existing.transactionId &&
-                existing.transactionId !== transactionId
-              ) {
-                throw new Error(
-                  `Cannot commit remote device ${deviceId}: staged transaction mismatch.`,
-                );
-              }
+              if (existing.commitState !== "staged") return false;
               devicesMeta[deviceId] = {
                 ...existing,
                 commitState: "committed",
@@ -1295,7 +1307,12 @@ const routes = Effect.gen(function* () {
             const verified = await verifyDevicesMetaStrict(3);
             if (verified !== undefined) {
               const persisted = verified[deviceId];
-              if (persisted?.commitState === "committed" && persisted.commitToken === commitToken) {
+              if (
+                persisted?.commitState === "committed" &&
+                persisted.commitToken === commitToken &&
+                persisted.transactionId === transactionId &&
+                (await matchingSession(deviceId, transactionId))
+              ) {
                 return;
               }
               if (
@@ -1325,7 +1342,9 @@ const routes = Effect.gen(function* () {
             return "rolled_back";
           }
           if (existing.commitState === "committed" && existing.transactionId === transactionId) {
-            return "already_committed";
+            return (await matchingSession(deviceId, transactionId))
+              ? "already_committed"
+              : "rolled_back";
           }
           if (existing.commitState !== "staged" || existing.transactionId !== transactionId) {
             // Never delete a committed device or a record owned by a different staging transaction.
@@ -1337,15 +1356,10 @@ const routes = Effect.gen(function* () {
       useBootstrapClaim: (deviceId, transactionId, proof) =>
         withStorageLock(async () => {
           const account = deviceSessionKeyringAccount(environmentId, deviceId);
-          const readSession = async () => {
-            if (Option.isNone(secretStore)) return readKeyringToken(account);
-            await persistenceChain;
-            return (await readVaultMapStrictUnlocked())[account];
-          };
-          const raw = await readSession();
+          const raw = await readSessionStrict(deviceId);
           if (!raw) throw new Error("Missing committed device session");
           const session = JSON.parse(raw) as VaultDeviceSession;
-          if (session.transactionId !== transactionId)
+          if (session.deviceId !== deviceId || session.transactionId !== transactionId)
             throw new Error("Device session transaction mismatch");
           const claim = session.bootstrapClaim;
           if (!claim) return false;
@@ -1365,7 +1379,7 @@ const routes = Effect.gen(function* () {
             bootstrapClaim: proof ? { ...claim, receipts: [...receipts, proof] } : undefined,
           });
           await writeRuntimeSecret(account, updated);
-          if ((await readSession()) !== updated)
+          if ((await readSessionStrict(deviceId)) !== updated)
             throw new Error("Bootstrap claim update was not persisted");
           return true;
         }),
@@ -1443,6 +1457,12 @@ const routes = Effect.gen(function* () {
           const records: PersistedRemoteDeviceRecord[] = [];
           for (const [deviceId, meta] of Object.entries(devicesMeta)) {
             if (meta.commitState === "staged") {
+              if (deferredStagedCleanup) {
+                deferredStagedCleanup.push(() =>
+                  withStorageLock(() => cleanupStagedDeviceUnlocked(deviceId, meta.transactionId)),
+                );
+                continue;
+              }
               try {
                 await cleanupStagedDeviceUnlocked(deviceId, meta.transactionId, meta);
               } catch (error) {
@@ -1455,9 +1475,11 @@ const routes = Effect.gen(function* () {
               }
               continue;
             }
-            const rawSession = await readRuntimeSecret(
-              deviceSessionKeyringAccount(environmentId, deviceId),
-            );
+            const rawSession =
+              (await readSessionStrict(deviceId)) ??
+              (meta.transactionId === undefined && Option.isSome(secretStore)
+                ? await readKeyringTokenStrict(deviceSessionKeyringAccount(environmentId, deviceId))
+                : undefined);
             if (!rawSession) continue;
             let session: SerializedHostRemoteSession;
             let bootstrapClaim: VaultDeviceSession["bootstrapClaim"];
@@ -1467,6 +1489,7 @@ const routes = Effect.gen(function* () {
                 !parsed ||
                 typeof parsed !== "object" ||
                 parsed.deviceId !== deviceId ||
+                (parsed.transactionId ?? undefined) !== (meta.transactionId ?? undefined) ||
                 typeof parsed.signingKey !== "string" ||
                 typeof parsed.identitySpki !== "string" ||
                 !parsed.writeKeyJwk ||
@@ -1474,10 +1497,7 @@ const routes = Effect.gen(function* () {
               ) {
                 continue;
               }
-              if (
-                parsed.transactionId === meta.transactionId &&
-                parsed.bootstrapClaim?.transactionId === meta.transactionId
-              )
+              if (parsed.bootstrapClaim?.transactionId === meta.transactionId)
                 bootstrapClaim = parsed.bootstrapClaim;
               session = {
                 deviceId: parsed.deviceId,
@@ -2255,15 +2275,23 @@ const routes = Effect.gen(function* () {
       }),
     );
 
+  type InactiveDeviceSnapshot = {
+    readonly records: ReadonlyArray<PersistedRemoteDeviceRecord>;
+    readonly cleanup: ReadonlyArray<() => Promise<void>>;
+    readonly generation: number;
+  };
   const activateGateway = async (options: {
     readonly base: string;
     readonly isAutoResume?: boolean;
     readonly onLocalReady?: () => void;
+    readonly deviceSnapshot?: InactiveDeviceSnapshot;
   }) => {
     if (current) {
       options.onLocalReady?.();
       return;
     }
+    if (options.deviceSnapshot && options.deviceSnapshot.generation !== epoch)
+      throw new Error("Superseded.");
     const generation = ++epoch;
     const { ApnsDirectClient, RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
     if (generation !== epoch) throw new Error("Superseded.");
@@ -2361,7 +2389,22 @@ const routes = Effect.gen(function* () {
     });
     gateway.enable();
     await signingKeysPromise;
-    await gateway.restorePersistedDevices();
+    for (const cleanup of options.deviceSnapshot?.cleanup ?? []) {
+      await cleanup().catch((error: unknown) =>
+        run(
+          Effect.logWarning("Failed to clean up staged remote device.", { error: String(error) }),
+        ),
+      );
+    }
+    await gateway
+      .ensurePersistedDevicesRestored(options.deviceSnapshot?.records)
+      .catch((error: unknown) =>
+        run(
+          Effect.logWarning("Remote device restore will be retried on request.", {
+            error: String(error),
+          }),
+        ),
+      );
     if (generation !== epoch) {
       await gateway.shutdown();
       throw new Error("Superseded.");
@@ -2435,11 +2478,18 @@ const routes = Effect.gen(function* () {
   };
 
   let pendingPairActivation: Promise<void> | null = null;
-  const ensureGatewayEnabled = async (base: string): Promise<RemoteGateway> => {
+  const ensureGatewayEnabled = async (
+    base: string,
+    deviceSnapshot?: InactiveDeviceSnapshot,
+  ): Promise<RemoteGateway> => {
     await waitForStartupRestore();
     if (current) return current;
     if (!pendingPairActivation) {
-      pendingPairActivation = activateGateway({ base, isAutoResume: false }).finally(() => {
+      pendingPairActivation = activateGateway({
+        base,
+        isAutoResume: false,
+        ...(deviceSnapshot ? { deviceSnapshot } : {}),
+      }).finally(() => {
         pendingPairActivation = null;
       });
     }
@@ -2902,6 +2952,9 @@ const routes = Effect.gen(function* () {
     }),
   );
 
+  const retryableRestoreError = () =>
+    json({ error: "Remote device storage unavailable. Retry pairing or reconnect." }, 503);
+
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
     yield* Effect.promise(() => waitForStartupRestore());
     const gateway = current;
@@ -3086,10 +3139,30 @@ const routes = Effect.gen(function* () {
       );
       if (payload.clientProof !== undefined && !proof)
         return json({ error: "Invalid bootstrap proof" }, 401);
+      yield* Effect.promise(waitForStartupRestore);
+      const gateway = current;
+      const restore = yield* Effect.tryPromise({
+        try: async () => {
+          if (gateway) {
+            await gateway.ensurePersistedDevicesRestored();
+            return;
+          }
+          // A valid credential may enable a paused gateway. Read its snapshot before spending the code.
+          const generation = epoch;
+          const host = await resolveHostInfo();
+          const cleanup: Array<() => Promise<void>> = [];
+          const records = await makeSessionPersistenceAdapter(
+            host.environmentId,
+            cleanup,
+          ).loadDevices();
+          return { generation, records, cleanup };
+        },
+        catch: retryableRestoreError,
+      }).pipe(Effect.result);
+      if (restore._tag === "Failure") return restore.failure;
       const recovery = yield* Effect.tryPromise({
         try: async () => {
-          await waitForStartupRestore();
-          return current?.reclaimBootstrapPair(
+          return gateway?.reclaimBootstrapPair(
             clientPublicKey,
             clientSigningKey,
             proof,
@@ -3169,7 +3242,8 @@ const routes = Effect.gen(function* () {
       return yield* Effect.tryPromise({
         try: async () => {
           try {
-            const gateway = await ensureGatewayEnabled(baseOrigin);
+            const gateway = await ensureGatewayEnabled(baseOrigin, restore.success);
+            await gateway.ensurePersistedDevicesRestored();
             const paired = await gateway.bootstrapAuthenticatedPair({
               clientPublicKey,
               clientSigningKey,

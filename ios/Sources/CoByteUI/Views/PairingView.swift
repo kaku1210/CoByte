@@ -41,7 +41,6 @@ public struct PairingView: View {
     @State private var inviteLinkInput = ""
     @State private var manualSASInput = ""
     @State private var parsedLink: RelayPairingLink?
-    @State private var pendingCloudConnector: (url: URL, connector: RelayClientConnector)?
     @State private var activeConnector: RelayClientConnector?
     @State private var pendingPair: KeyDerivation.PairResult?
     @State private var isPairing = false
@@ -547,37 +546,27 @@ public struct PairingView: View {
                 establishedConnector = outcome.connector
                 pairResult = outcome.result
             } else {
-                let config = RelayClientConfiguration(
-                    baseURL: serverURL,
-                    routeToken: "",
-                    allowVerifiedPrivateLanHTTP: false
-                )
-                let connector: RelayClientConnector
-                if let pending = pendingCloudConnector, pending.url == serverURL {
-                    connector = pending.connector
-                } else {
-                    connector = try makeConnector(config)
-                    pendingCloudConnector = (serverURL, connector)
+                let outcome = try await RelayClientConnector.pairWithServerCode(
+                    serverURL: serverURL, pairingCode: pairingCode, makeConnector: makeConnector
+                ) { [sessionKeychain] result in
+                    let hostId = result.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedHostId = (hostId?.isEmpty == false) ? hostId! : "host-\(result.deviceId)"
+                    let resolvedLabel = (result.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                        ? result.hostLabel!
+                        : (serverURL.host ?? "CoByte Host")
+                    let record = VaultHostRecord(
+                        hostId: resolvedHostId,
+                        label: resolvedLabel,
+                        environmentId: result.environmentId,
+                        relayURL: serverURL,
+                        routeToken: "",
+                        deviceAccess: result.access,
+                        session: result.session
+                    )
+                    try sessionKeychain.saveHost(record, makeActive: true)
                 }
-                let result = try await connector.pairWithServerCode(pairingCode: pairingCode)
-                let hostId = result.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedHostId = (hostId?.isEmpty == false) ? hostId! : "host-\(result.deviceId)"
-                let resolvedLabel = (result.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                    ? result.hostLabel!
-                    : (serverURL.host ?? "CoByte Host")
-                let record = VaultHostRecord(
-                    hostId: resolvedHostId,
-                    label: resolvedLabel,
-                    environmentId: result.environmentId,
-                    relayURL: serverURL,
-                    routeToken: "",
-                    deviceAccess: result.access,
-                    session: result.session
-                )
-                try sessionKeychain.saveHost(record, makeActive: true)
-                pendingCloudConnector = nil
-                establishedConnector = connector
-                pairResult = result
+                establishedConnector = outcome.connector
+                pairResult = outcome.result
             }
 
             let syntheticLink = RelayPairingLink(

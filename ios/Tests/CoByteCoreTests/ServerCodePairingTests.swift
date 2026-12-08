@@ -305,8 +305,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         let loseReply = pairingCode == validCode && !alreadyConsumed && loseFirstPairReply
         if pairingCode == validCode {
             codeConsumed = true
-            if loseReply { lostReplyKeys = (clientPublicKey, clientSigningKey, nonce) }
-            if reclaim { lostReplyKeys = nil }
+            if loseReply || reclaim { lostReplyKeys = (clientPublicKey, clientSigningKey, nonce) }
         }
         lock.unlock()
 
@@ -816,9 +815,18 @@ final class ServerCodePairingTests: XCTestCase {
             XCTAssertEqual(error.code, .networkConnectionLost)
         }
         _ = try await RelayClientConnector.pairWithServerCode(
-            serverURL: serverURL, pairingCode: "SECOND-CODE",
-            transport: MockCloudServerTransport(validCode: "SECOND-CODE")
+            serverURL: URL(string: "https://other.example")!, pairingCode: "ONE-TIME-CODE",
+            transport: MockCloudServerTransport(validCode: "ONE-TIME-CODE")
         )
+        enum LocalSaveError: Error { case failed }
+        do {
+            _ = try await RelayClientConnector.pairWithServerCode(
+                serverURL: serverURL, pairingCode: "ONE-TIME-CODE",
+                makeConnector: { try RelayClientConnector(configuration: $0, transport: transport) }
+            ) { _ in throw LocalSaveError.failed }
+            XCTFail("Expected local persistence to fail")
+        } catch LocalSaveError.failed {}
+
         let (connector, result) = try await RelayClientConnector.pairWithServerCode(
             serverURL: serverURL,
             pairingCode: "ONE-TIME-CODE",

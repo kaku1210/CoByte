@@ -4578,6 +4578,8 @@ it.effect(
       let controlAuthEnteredPromise: Promise<void> | undefined;
       const lanWriteHistory: string[] = [];
 
+      let pairedAuditCount = 0;
+      let credentialExchangeCount = 0;
       let gateNextPairAudit = false;
       let resolvePairAuditEntered: (() => void) | undefined;
       let pairAuditEnteredPromise: Promise<void> | undefined;
@@ -4751,15 +4753,17 @@ it.effect(
               ...realPlane,
               approvals: {
                 ...realPlane.approvals,
-                recordAudit: (entry) =>
-                  entry.event === "remote.device.paired" && gateNextPairAudit
+                recordAudit: (entry) => {
+                  if (entry.event === "remote.device.paired") pairedAuditCount++;
+                  return entry.event === "remote.device.paired" && gateNextPairAudit
                     ? Effect.gen(function* () {
                         gateNextPairAudit = false;
                         resolvePairAuditEntered?.();
                         yield* Effect.promise(() => pairAuditReleasePromise ?? Promise.resolve());
                         return yield* originalRecordAudit(entry);
                       })
-                    : originalRecordAudit(entry),
+                    : originalRecordAudit(entry);
+                },
               },
             };
           }),
@@ -4771,6 +4775,12 @@ it.effect(
           const inner = yield* Auth.EnvironmentAuth;
           return {
             ...inner,
+            exchangeBootstrapCredentialForAccessToken: (
+              ...args: Parameters<typeof inner.exchangeBootstrapCredentialForAccessToken>
+            ) => {
+              credentialExchangeCount++;
+              return inner.exchangeBootstrapCredentialForAccessToken(...args);
+            },
             authenticateHttpRequest: (request) =>
               inner.authenticateHttpRequest(request).pipe(
                 Effect.tap(() =>
@@ -4850,12 +4860,13 @@ it.effect(
               base: string,
               clientProof: unknown,
               exchange = keys.clientPublicKey,
+              pairingCode = cred.credential,
             ) =>
               fetch(`${base}/v1/remote/pair`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                  pairingCode: cred.credential,
+                  pairingCode,
                   clientPublicKey: exchange,
                   clientSigningKey: keys.clientSigningKey,
                   clientProof,
@@ -5101,15 +5112,36 @@ it.effect(
       expect(lanWriteHistory).toEqual(["true"]);
       // Verify the session secret was NOT corrupted/deleted: a fresh restart recovers it cleanly!
       yield* Scope.close(afterF1Restart.scope, Exit.void);
+      failMetaReadsRemaining = 3;
       const afterUnconfirmableRestart = yield* bootInstance();
+      const spareCode = yield* environmentAuth.issuePairingCredential({ label: "Restore outage" });
+      const exchangesBeforeRestore = credentialExchangeCount;
+      const auditsBeforeRestore = pairedAuditCount;
+      yield* Effect.promise(async () => {
+        const { origin } = afterUnconfirmableRestart;
+        const attempt = () =>
+          sign().then((proof) => post(origin, proof, keys.clientPublicKey, spareCode.credential));
+        expect((await attempt()).status).toBe(503);
+        const ingress = await fetch(`${origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(await sealRequest(postRenameImmediate.session, "hb", {})),
+        });
+        expect(ingress.status).toBe(503);
+        const recovered = await attempt();
+        expect(recovered.status).toBe(200);
+        expect(await recovered.json()).toEqual(receipt.body);
+        expect(credentialExchangeCount).toBe(exchangesBeforeRestore);
+        expect(pairedAuditCount).toBe(auditsBeforeRestore);
+      });
       const statusAfterUnconfirmableRestart = yield* Effect.promise(
         async () =>
           (await (
             await postControl(afterUnconfirmableRestart.origin, { action: "status" })
           ).json()) as { devices: Array<{ deviceId: string }> },
       );
-      expect(statusAfterUnconfirmableRestart.devices.map((d) => d.deviceId)).toContain(
-        unconfirmableDeviceId!,
+      expect(statusAfterUnconfirmableRestart.devices.map((d) => d.deviceId).sort()).toEqual(
+        [...expectedCommittedIds, unconfirmableDeviceId!].sort(),
       );
       yield* secretStore.remove(lanPreference);
       lanWriteHistory.length = 0;
@@ -5957,7 +5989,10 @@ it.effect(
       const VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
       const VAULT_AAD = encoder.encode("cobyte.remote-vault.v1");
 
-      let ignoreVaultDelete = false;
+      let ignoreVaultWrite = false;
+      let restoreOldVaultOnMetaWrite:
+        | { state: "staged" | "committed"; oldVault: Uint8Array; existingId: string }
+        | undefined;
       let failReadAfterVaultDelete = false;
       let failNextVaultRead = false;
       let failNextPairAudit = false;
@@ -6006,8 +6041,32 @@ it.effect(
               return inner.get(name);
             },
             set: (name, value) => {
+              const fault = restoreOldVaultOnMetaWrite;
+              if (fault && name === "remote-gateway-devices-meta") {
+                const meta = JSON.parse(decoder.decode(value)) as Record<
+                  string,
+                  { commitState: string }
+                >;
+                if (
+                  Object.entries(meta).some(
+                    ([id, entry]) => id !== fault.existingId && entry.commitState === fault.state,
+                  )
+                ) {
+                  restoreOldVaultOnMetaWrite = undefined;
+                  return Effect.gen(function* () {
+                    yield* inner.set(name, value);
+                    yield* inner.set("remote-gateway-vault", fault.oldVault);
+                    if (fault.state === "committed") {
+                      return yield* new SecretStore.SecretStorePersistError({
+                        resource: name,
+                        cause: new Error("Ambiguous metadata commit with stale vault"),
+                      });
+                    }
+                  });
+                }
+              }
               if (name === "remote-gateway-vault") {
-                if (ignoreVaultDelete) return Effect.void;
+                if (ignoreVaultWrite) return Effect.void;
                 if (failReadAfterVaultDelete) {
                   failReadAfterVaultDelete = false;
                   failNextVaultRead = true;
@@ -6285,6 +6344,31 @@ it.effect(
       if (!deviceA.ok) throw new Error("Expected Device A pairing to succeed");
       const deviceAId = deviceA.body.deviceId;
 
+      ignoreVaultWrite = true;
+      expect((yield* pairBootstrap(first.origin, "Acknowledged but missing session")).ok).toBe(
+        false,
+      );
+      ignoreVaultWrite = false;
+      expect(Object.keys(yield* readMetaJson())).toEqual([deviceAId]);
+
+      const oldVault = Option.getOrThrow(yield* secretStore.get("remote-gateway-vault"));
+      const baselineMeta = Option.getOrThrow(yield* secretStore.get("remote-gateway-devices-meta"));
+      for (const state of ["staged", "committed"] as const) {
+        restoreOldVaultOnMetaWrite = { state, oldVault, existingId: deviceAId };
+        expect(
+          (yield* pairBootstrap(first.origin, `Missing session after ${state} write`)).ok,
+        ).toBe(false);
+        expect(restoreOldVaultOnMetaWrite).toBeUndefined();
+        const status = yield* Effect.promise(
+          async () =>
+            (await postControl(first.origin, { action: "status" })).json() as Promise<{
+              devices: Array<{ deviceId: string }>;
+            }>,
+        );
+        expect(status.devices.map((device) => device.deviceId)).toEqual([deviceAId]);
+      }
+      yield* secretStore.set("remote-gateway-devices-meta", baselineMeta);
+
       const unrelatedStagedId = "unrelated-staged-device";
       const seededMeta = yield* readMetaJson();
       seededMeta[unrelatedStagedId] = {
@@ -6484,12 +6568,12 @@ it.effect(
       // Restart verifies ONLY the 4 committed devices restore and authenticate cleanly (never staged orphans).
       yield* Scope.close(first.scope, Exit.void);
       // A successful write acknowledgement can still leave the old vault on disk.
-      ignoreVaultDelete = true;
+      ignoreVaultWrite = true;
       const failedCleanup = yield* bootInstance();
       yield* Effect.promise(() => postControl(failedCleanup.origin, { action: "status" }));
       yield* assertPersistedDevicesAndUsable(failedCleanup.origin, committedSessions);
       yield* Scope.close(failedCleanup.scope, Exit.void);
-      ignoreVaultDelete = false;
+      ignoreVaultWrite = false;
 
       failReadAfterVaultDelete = true;
       const failedVerification = yield* bootInstance();
@@ -6514,5 +6598,35 @@ it.effect(
       yield* assertPersistedDevicesAndUsable(restarted.origin, committedSessions, { purged: true });
 
       yield* Scope.close(restarted.scope, Exit.void);
+      // Exercise both one-sided legacy cases, two different owners, and a true legacy pair.
+      const metadata = yield* readMetaJson();
+      const { entries } = yield* readVaultEntries();
+      const expectedLegacy = committedSessions[3]!.deviceId;
+      for (const [index, device] of committedSessions.entries()) {
+        const account = Object.keys(entries).find(
+          (key) =>
+            key.startsWith("device-session:") &&
+            JSON.parse(entries[key]!).deviceId === device.deviceId,
+        )!;
+        const session = JSON.parse(entries[account]!);
+        if (index === 0 || index === 3) delete metadata[device.deviceId]!.transactionId;
+        if (index === 1 || index === 3) delete session.transactionId;
+        if (index === 2) session.transactionId = "another-owner";
+        entries[account] = JSON.stringify(session);
+      }
+      yield* writeVaultEntries(entries);
+      yield* secretStore.set(
+        "remote-gateway-devices-meta",
+        encoder.encode(JSON.stringify(metadata)),
+      );
+      const mixed = yield* bootInstance();
+      const mixedStatus = yield* Effect.promise(
+        async () =>
+          (await postControl(mixed.origin, { action: "status" })).json() as Promise<{
+            devices: Array<{ deviceId: string }>;
+          }>,
+      );
+      expect(mixedStatus.devices.map((d) => d.deviceId)).toEqual([expectedLegacy]);
+      yield* Scope.close(mixed.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

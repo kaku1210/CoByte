@@ -340,6 +340,8 @@ export class RemoteGateway {
   private lifecycle: AbortController | undefined;
   private signing: ReturnType<typeof moduleSigningKeys> | undefined;
   private offer: { invite: RemoteInvite; privateKey: RemoteCryptoKey } | undefined;
+  private persistedDevicesRestored = false;
+  private deviceRestore: Promise<number> | undefined;
   private readonly devices = new Map<string, Device>();
   private readonly pendingCommitReservations = new Set<string>();
   private readonly inFlightConfirmations = new Map<string, Promise<void>>();
@@ -366,15 +368,39 @@ export class RemoteGateway {
   }
   enable() {
     if (!this.lifecycle) {
+      this.persistedDevicesRestored = false;
+      this.deviceRestore = undefined;
       this.lifecycle = new AbortController();
       this.signing = this.options.signingKeys ?? moduleSigningKeys();
     }
   }
   /** Restore previously paired devices from secure host persistence after a server restart. */
-  async restorePersistedDevices(): Promise<number> {
-    this.active();
+  ensurePersistedDevicesRestored(
+    records?: ReadonlyArray<PersistedRemoteDeviceRecord>,
+  ): Promise<number> {
+    const { signal } = this.active();
+    if (this.persistedDevicesRestored) return Promise.resolve(0);
+    return (this.deviceRestore ??= this.restoreDeviceSnapshot(records)
+      .then((count) => {
+        signal.throwIfAborted();
+        this.persistedDevicesRestored = true;
+        return count;
+      })
+      .finally(() => {
+        if (!signal.aborted) this.deviceRestore = undefined;
+      }));
+  }
+
+  restorePersistedDevices(): Promise<number> {
+    return this.ensurePersistedDevicesRestored();
+  }
+
+  private async restoreDeviceSnapshot(
+    snapshot?: ReadonlyArray<PersistedRemoteDeviceRecord>,
+  ): Promise<number> {
+    const { signal } = this.active();
     if (!this.options.sessions) return 0;
-    const records = await this.options.sessions.loadDevices().catch(() => []);
+    const records = snapshot ?? (await this.options.sessions.loadDevices());
     let restored = 0;
     for (const entry of records) {
       if (!this.hasPairingCapacity()) break;
@@ -389,6 +415,7 @@ export class RemoteGateway {
       if (entry.access !== "read" && entry.access !== "chat" && entry.access !== "full") continue;
       try {
         const session = await importHostRemoteSession(entry.session, { extractable: false });
+        if (signal.aborted) break;
         this.devices.set(session.deviceId, {
           session,
           sas: entry.sas ?? "",
@@ -1119,7 +1146,17 @@ export class RemoteGateway {
     }
     return { device, wire, op: req.op as RemoteOperation | "pair.confirm", params: req.params };
   }
+  private async restoreForIngress() {
+    try {
+      await this.ensurePersistedDevicesRestored();
+    } catch (error) {
+      if (error instanceof RemoteError) throw error;
+      throw new RemoteError(503, "Remote device storage is unavailable.");
+    }
+  }
+
   async handle(input: unknown): Promise<unknown> {
+    await this.restoreForIngress();
     if (isHello(input)) return this.pair(input);
     const { device, wire, op, params } = await this.authenticate(input);
     const context: RemoteContext = {
@@ -1472,6 +1509,7 @@ export class RemoteGateway {
     input: unknown,
     disconnected?: AbortSignal,
   ): Promise<AsyncGenerator<unknown, void>> {
+    await this.restoreForIngress();
     const { device, wire, op, params } = await this.authenticate(input);
     if (op !== "stream.thread" || !this.options.stream)
       return this.deny(403, "Stream unavailable", "remote.operation.denied", wire.deviceId);
