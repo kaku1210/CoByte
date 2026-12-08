@@ -247,3 +247,36 @@
 1. **Phase 1 · 底座、材质引擎与 V2 主壳就地重塑**：扩展 `@cobyte/client-runtime/state/workspace-layout` V2 全节点平权分屏树 + `floats[]` + `directoryMode`；落地纯客户端持久化的昼夜自适应与 `1 浅 + 3 深` 材质引擎（默认浅 `daylight-ice` / 默认深 `obsidian-aurora` + 可选 `titanium-obsidian`、`nebula-translucent`，100% 兼容 V1 Server Wire Schema）；就地重塑 `apps/web/src/` 主工作区外壳（剔除 V1 外置侧栏/右栏/底栏套娃框架）、智能呼吸缝、零卸载 Portal 宿主、Electron `mica` / `under-window` 原生底座及 `seam-ledger.json` `ui-slots-v01` 新宿主映射，跑通 `COBYTE_SINGLE_ORIGIN_DEV=1 COBYTE_PORT=3773` 双客户端共连单 V1 Server 联调链路。
 2. **Phase 2 · 多会话并行核心表面与旧组件清零**：落地去灰槽水墨微眉/智能聚散胶囊头、右上角隐身操作胶囊（`Park ≠ Destroy`）、极简零徽章会话目录（停靠节点 + `⌘B` Arc 抽屉 + 三级字重焦点双向联动）、杂志风无卡片多会话流 + 永不折叠 Slim Composer、5 级 Container Queries（`180px` 硬下限 + 竖向胶囊侧轨）、`28px` 琥珀色就地审批缎带与 10 语种 i18n 同步，彻底清除被替代的 V1 聊天外框残留文件（`knip:check` 零死代码）。
 3. **Phase 3 · 单画布设置、生态驯化与跨端打磨**：用单画布 5 分组设置页（`⌘,` 实时搜索 + 零遥测锁定徽章）100% 替换剔除 V1 旧版 20 页分散设置页；完成插件 UI 槽位材质继承、3 项灵魂微交互（墨晕 / 卡片低语 / 极光跟随）及移动端 `Stage-Strip` 水滴会话胶卷投影，全量通过高刷帧率、`knip:check`、接缝与零遥测门禁验收。
+
+---
+
+## 6. 分支与运行绝对隔离铁律、`Gemini-Fable-GPT` 协同分工与开发前就绪清单
+
+> 源码级接缝迁移映射与开发前执行手册详见：[openspec/changes/cobyte-web-ui-v2/handoff.md](../../openspec/changes/cobyte-web-ui-v2/handoff.md)。
+
+### 6.1 绝对分支与运行隔离四条铁律（最高优先级）
+
+在维护者继续日常使用 `develop` 桌面包期间，V2 全部重构开发必须 100% 封闭在 `feat/web-ui-v2` 独立工作树内推进，直至维护者确认可直接替换后再合入 `develop`：
+
+1. **严锁当前分支工作树**：全程严格只在 `feat/web-ui-v2` 独立工作树内修改文件并执行本地 `git commit`。
+2. **严禁擅自合入或推送**：在未获维护者明确指令前，**严禁**将 `feat/web-ui-v2` merge 进 `develop`（或 `main`），严禁擅自远端推送或打 Tag。
+3. **严禁触碰主仓库与正式数据库**：**严禁**改动主工作区 `E:\CoByte`，**严禁**任何开发/测试进程直接读写或打开 `~/.cobyte/userdata`（`statev2.sqlite`）正式运行库。
+4. **严禁触发快捷本地更新覆盖**：**严禁**调用 `node scripts/notify-local-update.ts` 或改写 `release/local-package.json`，确保维护者日常正在使用的 `develop` 桌面安装包零受扰。
+
+### 6.2 连运行中 `develop` Server（`127.0.0.1:3773`）双端并行实测协议
+
+- 代码库不保留任何 `V1 ⇄ V2` 切换开关或双套并存路由：在 `feat/web-ui-v2` 上一步到位就地重构 `apps/web/src/`，彻底移除 V1 旧侧栏、旧右栏、旧底栏与 20 页旧设置，并同步迁移更新 [seam-ledger.json](../../seam-ledger.json) 的 `ui-slots-v01` 接缝宿主。
+- 实测时仅启动纯血 V2 Web 客户端，通过单源代理无损接入维护者正在运行的 `develop` 版 Server（`127.0.0.1:3773`）（或通过远程环境配对接入）：
+  ```powershell
+  $env:COBYTE_SINGLE_ORIGIN_DEV = "1"
+  $env:COBYTE_PORT = "3773"
+  vp --filter @cobyte/web dev
+  ```
+- 多会话递归分屏树拓扑（`cobyte:workspace-dock-layout:v2`）与昼夜材质偏好（`cobyte:v2-appearance:v1`）持久化在客户端本地存储中，100% 兼容运行中 `develop` Server 的既有 Wire Schema。
+
+### 6.3 `Gemini-Fable-GPT` 多模型分工与分阶段干净提交纪律
+
+- **Gemini（L0 主协调与跨端集成）**：统筹 `feat/web-ui-v2` 分阶段推进、跨包组装、Electron `mica` / `under-window` 原生底座配置、`seam-ledger.json` 接缝与 10 语种 i18n 同步，以及每阶段收口门禁与本地提交。
+- **FableAI（`claude-fable-5-2` · 视觉材质与微交互精雕）**：负责 `1 浅 + 3 深` 光学 CSS Token 体系、智能呼吸缝与无框撕出浮窗玻璃动效、去灰槽水墨微眉/智能聚散晶丸、去套娃杂志纸面对话流及 `$ai-review` 视觉品质把关。
+- **GPT / Codex（`gpt-6.2-sol` · 状态机引擎与测试完备性）**：负责 `@cobyte/client-runtime/state/workspace-layout` V2 全节点平权递归分屏树与 `floats[]` 纯函数状态机、五区几何命中与 `180px` 钳制算法、防御性持久化编解码、`knip` 死代码清零审计与 Vitest 单测/浏览器测试套件。
+- **每阶段独立干净提交**：每完成一个阶段（Phase 1 / Phase 2 / Phase 3），必须跑通对应门禁（`vp fmt`、`vp lint --quiet`、`vp run knip:check`、`node scripts/check-seams.ts --base develop`、`node scripts/check-zero-telemetry.ts`、`node scripts/i18n-check.ts`、类型检查与测试）并做一次干净的英文 Conventional Commit。

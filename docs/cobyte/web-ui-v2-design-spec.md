@@ -299,3 +299,36 @@ Every `.panel-group` declares `container-type: inline-size` and adapts determini
   - Deliver mobile/remote `Stage-Strip` horizontal droplet session projection in `apps/remote`.
 - **Acceptance Gates**:
   - 144Hz frame-pacing check confirming zero real-time `backdrop-filter` resampling on moving drag rails, `T0/T1/T2` degradation verification, zero dead V1 components verified by `vp run knip:check`, mobile `Stage-Strip` 1:1 session switching test, and full repository gates (`vp fmt`, `vp lint --quiet`, `typecheck`, `check-seams.ts`, `check-zero-telemetry.ts`, `i18n-check.ts`).
+
+---
+
+## 6. Execution Isolation Charter, Multi-Model Orchestration & Pre-Dev Readiness
+
+> Detailed source-level seam migration map & pre-development runbook: [openspec/changes/cobyte-web-ui-v2/handoff.md](../../openspec/changes/cobyte-web-ui-v2/handoff.md).
+
+### 6.1 Absolute Branch & Runtime Isolation Iron Laws (Highest Priority)
+
+While the maintainer continues using the daily `develop` desktop package, all V2 engineering MUST remain 100% isolated inside the `feat/web-ui-v2` worktree until explicit sign-off to replace V1 and merge into `develop`:
+
+1. **Branch & Worktree Lock**: Modify files and create local commits **exclusively** inside the `feat/web-ui-v2` worktree.
+2. **No Premature Merge**: **NEVER** merge `feat/web-ui-v2` into `develop` (or `main`) and **NEVER** push/tag without explicit maintainer instruction.
+3. **Primary Checkout & Live Database Non-Interference**: **NEVER** modify the primary `develop` checkout (`E:\CoByte`) and **NEVER** open, read-write, or migrate the live production database under `~/.cobyte/userdata` (`statev2.sqlite`).
+4. **No Quick Local Update Overwrite**: **NEVER** run `node scripts/notify-local-update.ts` or overwrite `release/local-package.json`, preserving the maintainer's running `develop` desktop installation undisturbed.
+
+### 6.2 Live `develop` Server (`127.0.0.1:3773`) Dual-Client Parallel Testing
+
+- No `V1 ⇄ V2` runtime switch or dual-route shadow tree exists in code: `apps/web/src/` is reshaped directly in-place with 100% V1 UI removal and synchronized `ui-slots-v01` host migration in [seam-ledger.json](../../seam-ledger.json).
+- To test V2 live against real projects and running agents without touching `statev2.sqlite`, start only the pure V2 Vite client proxied to the maintainer's running `develop` Server (`127.0.0.1:3773`):
+  ```powershell
+  $env:COBYTE_SINGLE_ORIGIN_DEV = "1"
+  $env:COBYTE_PORT = "3773"
+  vp --filter @cobyte/web dev
+  ```
+- Multi-session dock topology (`cobyte:workspace-dock-layout:v2`) and material preferences (`cobyte:v2-appearance:v1`) persist in client-local storage (`uiStateStore` / `localStorage`) so V2 remains 100% Wire-Schema compatible with the running `develop` Server.
+
+### 6.3 `Gemini-Fable-GPT` Multi-Model Division & Per-Phase Commit Discipline
+
+- **Gemini (L0 Coordinator & Cross-Surface Integrator)**: Orchestrates `feat/web-ui-v2` worktree execution, cross-package wiring, Electron `mica` / `under-window` host config, `seam-ledger.json` & 10-locale i18n synchronization, and per-phase Conventional Commits.
+- **FableAI (`claude-fable-5-2`)**: Crafts optical CSS token sheets (`1 Light + 3 Dark`), Smart Breathing Seam & tear-off glass choreography, trough-free micromarks/droplet capsules, editorial card-free conversation streams, and independent `$ai-review` UX sign-off.
+- **GPT / Codex (`gpt-6.2-sol`)**: Implements and stress-tests the pure deterministic `@cobyte/client-runtime/state/workspace-layout` V2 recursive split/float engine, hit-testing geometry, defensive persistence codecs, `knip` dead-code audits, and Vitest unit/browser suites.
+- **Per-Phase Commit Rule**: Each completed phase (Phase 1, Phase 2, Phase 3) MUST pass its verification gates (`vp fmt`, `vp lint --quiet`, `vp run knip:check`, `node scripts/check-seams.ts --base develop`, `node scripts/check-zero-telemetry.ts`, `node scripts/i18n-check.ts`, `typecheck`, and targeted tests) and land as a clean, self-contained English Conventional Commit on `feat/web-ui-v2`.

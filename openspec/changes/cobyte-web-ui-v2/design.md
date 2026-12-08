@@ -1,6 +1,6 @@
 # CoByte V2 Client UI Architecture & Spatial Topology Design
 
-> Normative visual tokens and CSS matrices: [docs/cobyte/web-ui-v2-design-spec.md](../../../docs/cobyte/web-ui-v2-design-spec.md) ([中文版](../../../docs/cobyte/web-ui-v2-design-spec.zh-CN.md)).
+> Normative visual tokens and CSS matrices: [docs/cobyte/web-ui-v2-design-spec.md](../../../docs/cobyte/web-ui-v2-design-spec.md) ([中文版](../../../docs/cobyte/web-ui-v2-design-spec.zh-CN.md)) · Pre-development isolation & seam migration runbook: [handoff.md](./handoff.md).
 
 ## 1. Architecture Overview & State Ownership
 

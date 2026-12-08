@@ -1,8 +1,9 @@
-## 1. Specification & Design Lock (Step 0 — Current Commit)
+## 1. Specification, Isolation Charter & Pre-Development Readiness (Completed Before Coding)
 
-- [x] 1.1 Archive finalized English primary specification [docs/cobyte/web-ui-v2-design-spec.md](../../../docs/cobyte/web-ui-v2-design-spec.md) and Simplified Chinese companion [docs/cobyte/web-ui-v2-design-spec.zh-CN.md](../../../docs/cobyte/web-ui-v2-design-spec.zh-CN.md) with complete `1 Light + 3 Dark` CSS token tables, Day/Night auto-follow rules, equal-citizen dock tree math, and 100% V1 eradication + dual-client single-V1-server workflow.
+- [x] 1.1 Archive finalized English primary specification [docs/cobyte/web-ui-v2-design-spec.md](../../../docs/cobyte/web-ui-v2-design-spec.md) and Simplified Chinese companion [docs/cobyte/web-ui-v2-design-spec.zh-CN.md](../../../docs/cobyte/web-ui-v2-design-spec.zh-CN.md) with complete `1 Light + 3 Dark` CSS token tables, Day/Night auto-follow rules, equal-citizen dock tree math, and 100% V1 eradication + dual-client single-`develop`-server workflow.
 - [x] 1.2 Index bilingual V2 design specifications and `cobyte-web-ui-v2` OpenSpec package in [docs/cobyte/README.md](../../../docs/cobyte/README.md).
-- [x] 1.3 Author OpenSpec package (`proposal.md`, `design.md`, `tasks.md`, `specs/web-ui-v2/spec.md`) and pass `vp fmt`, `node scripts/check-seams.ts --base develop`, and `node scripts/check-zero-telemetry.ts`.
+- [x] 1.3 Author OpenSpec package (`proposal.md`, `design.md`, `tasks.md`, `specs/web-ui-v2/spec.md`, and pre-development execution runbook [handoff.md](./handoff.md)) codifying the 4 strict branch/runtime isolation prohibitions, `ui-slots-v01` seam migration map, `Gemini-Fable-GPT` division of labor, and per-phase Conventional Commit gates.
+- [x] 1.4 Verify pre-development worktree readiness on `feat/web-ui-v2` (`vp install --prefer-offline`, `@cobyte/client-runtime` `effect-tsgo` typecheck, `vp fmt`, `node scripts/check-seams.ts --base develop`, and `node scripts/check-zero-telemetry.ts` all PASS with zero premature business-code edits).
 
 ## 2. Phase 1 — Foundation: Material Engine, Unified Equal-Citizen Dock Tree & In-Place V2 Shell
 
