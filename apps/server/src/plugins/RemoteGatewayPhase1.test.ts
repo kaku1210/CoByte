@@ -1896,27 +1896,19 @@ it.effect(
       const mkInet = (ip: string, port: number) =>
         Result.getOrThrow(NetAddress.inetAddressFromIpString(ip, port));
 
-      // Pure listener address classification checks (IPv4 loopback/wildcard, IPv6 loopback/wildcard, non-loopback, unix).
+      // Pure listener address classification checks (strict IPv4/IPv6 loopback only; wildcard, non-loopback, and unix rejected).
       expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("127.0.0.1", 5733))).toEqual({
         hostname: "127.0.0.1",
         port: 5733,
         origin: "http://127.0.0.1:5733",
       });
-      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("0.0.0.0", 5733))).toEqual({
-        hostname: "127.0.0.1",
-        port: 5733,
-        origin: "http://127.0.0.1:5733",
-      });
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("0.0.0.0", 5733))).toBeUndefined();
       expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::1", 5733))).toEqual({
         hostname: "[::1]",
         port: 5733,
         origin: "http://[::1]:5733",
       });
-      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::", 5733))).toEqual({
-        hostname: "[::1]",
-        port: 5733,
-        origin: "http://[::1]:5733",
-      });
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::", 5733))).toBeUndefined();
       expect(
         GatewayHttp.resolveTrustedLoopbackTarget(mkInet("192.168.1.50", 5733)),
       ).toBeUndefined();

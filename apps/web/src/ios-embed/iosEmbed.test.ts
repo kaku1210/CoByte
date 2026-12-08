@@ -343,9 +343,10 @@ describe("buildSandboxedHtml", () => {
 
     for (const testCase of cases) {
       const srcDoc = buildSandboxedHtml(testCase.input, "adv-nonce");
-      expect(srcDoc.startsWith('<!doctype html><html class="dark"><head>'), testCase.name).toBe(
-        true,
-      );
+      expect(
+        srcDoc.startsWith('<!doctype html><html data-cobyte-theme="dark"><head>'),
+        testCase.name,
+      ).toBe(true);
 
       const hostHeadEnd = srcDoc.indexOf("</head>");
       expect(hostHeadEnd, testCase.name).toBeGreaterThan(0);
@@ -364,5 +365,15 @@ describe("buildSandboxedHtml", () => {
       expect(srcDoc.indexOf(expectedCsp), testCase.name).toBeLessThan(untrustedStart);
       expect(srcDoc.indexOf(webkitFreeze), testCase.name).toBeLessThan(untrustedStart);
     }
+
+    // Author `<html class="report" lang="zh">` attributes must not be shadowed by a host `class` attribute on `<html>`.
+    const authorDoc = buildSandboxedHtml(
+      `<!doctype html><html class="report" lang="zh"><head><style>html.report{color:cyan}</style></head><body>Summary</body></html>`,
+      "class-nonce",
+    );
+    const openingHtmlTag = /^<!doctype html>(<html\b[^>]*>)/iu.exec(authorDoc)?.[1] ?? "";
+    expect(openingHtmlTag).not.toMatch(/\bclass\s*=/iu);
+    expect(authorDoc).toContain('<html class="report" lang="zh">');
+    expect(authorDoc).toContain('classList.add("dark")');
   });
 });

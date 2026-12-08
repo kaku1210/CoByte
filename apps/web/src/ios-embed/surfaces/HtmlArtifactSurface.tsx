@@ -25,8 +25,10 @@ function stripLeadingDoctype(rawHtml: string): string {
 
 export function buildSandboxedHtml(rawHtml: string, nonce: string): string {
   const safeNonce = serializeInlineJson(nonce);
+  // Omit `class` on the host `<html>` opening tag so HTML5 tree construction merges any author
+  // `<html class="...">` attribute onto the root element intact, then append `dark` via classList.
   const hostPreamble =
-    `<!doctype html><html class="dark"><head><meta charset="utf-8" />` +
+    `<!doctype html><html data-cobyte-theme="dark"><head><meta charset="utf-8" />` +
     `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_SANDBOX_CSP}" />` +
     `<meta name="viewport" content="width=device-width,initial-scale=1" />` +
     `<script>(function(){` +
@@ -34,7 +36,9 @@ export function buildSandboxedHtml(rawHtml: string, nonce: string): string {
     `try{Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false});}catch(_){` +
     `try{if(window.webkit&&window.webkit.messageHandlers){Object.defineProperty(window.webkit,"messageHandlers",{value:undefined,writable:false,configurable:false});}}catch(__){}}` +
     `var nonce=${safeNonce};` +
+    `function syncRootTheme(){if(document.documentElement&&!document.documentElement.classList.contains("dark")){document.documentElement.classList.add("dark");}}` +
     `function report(){` +
+    `syncRootTheme();` +
     `var root=document.documentElement;var body=document.body;` +
     `var h=Math.max(root?root.scrollHeight:0,body?body.scrollHeight:0);` +
     `if(h>0&&window.parent){window.parent.postMessage({type:"cobyte-ios-artifact-height",nonce:nonce,height:h},"*");}` +
@@ -47,7 +51,7 @@ export function buildSandboxedHtml(rawHtml: string, nonce: string): string {
     `}` +
     `setTimeout(report,60);setTimeout(report,300);` +
     `})();</script>` +
-    `<style>:where(html,body){margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style>` +
+    `<style>:where(html,body){color-scheme:dark;margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style>` +
     `</head>`;
   return `${hostPreamble}${stripLeadingDoctype(rawHtml)}`;
 }
