@@ -163,12 +163,14 @@ final class PersistentOutboxTests: XCTestCase {
         XCTAssertEqual(afterTerminal.first?.status.badgeSymbol, "⚠")
 
         // Manual retry resets failed item back to `.queued`, then succeeds.
-        XCTAssertTrue(try await outbox.retry(commandId: retryCmd))
+        let retried = try await outbox.retry(commandId: retryCmd)
+        XCTAssertTrue(retried)
         let retryDrain = await outbox.drain(hostId: "host-1") { _ in }
         XCTAssertEqual(retryDrain.sentCount, 1)
 
         // Discard removes item cleanly.
-        XCTAssertTrue(try await outbox.discard(commandId: blockedCmd))
+        let discarded = try await outbox.discard(commandId: blockedCmd)
+        XCTAssertTrue(discarded)
         let remaining = await outbox.items(forThreadId: "thr-1", hostId: "host-1")
         XCTAssertEqual(remaining.map(\.commandId), [retryCmd])
     }
