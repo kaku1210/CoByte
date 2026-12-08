@@ -13,6 +13,7 @@ import { it } from "@effect/vitest";
 import { expect, vi } from "vite-plus/test";
 import {
   AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
@@ -39,11 +40,17 @@ import {
   type RemoteOperation,
 } from "@cobyte/plugin-remote-gateway";
 import {
+  base64url,
   beginPair,
+  exchangeKeys,
   fromBase64url,
+  identityKeys,
   openReply,
+  publicKey,
   sealRequest,
+  type RemoteCryptoKey,
   type RemoteInvite,
+  type RemoteSession,
 } from "@cobyte/surface-bridge/remote";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -2708,5 +2715,286 @@ it.effect(
       }
       expect(untrustedTokenMints).toBe(0);
       expect(fetchSpy).not.toHaveBeenCalled();
+    }),
+);
+
+async function deriveClientSessionFromServerPair(input: {
+  readonly code: string;
+  readonly hostKey: string;
+  readonly signingKey: string;
+  readonly clientPublicKey: string;
+  readonly clientSigningKey: string;
+  readonly deviceId: string;
+  readonly clientExchangePrivateKey: RemoteCryptoKey;
+  readonly clientIdentityPrivateKey: RemoteCryptoKey;
+}): Promise<RemoteSession> {
+  const encoder = new TextEncoder();
+  const hostPub = await crypto.subtle.importKey(
+    "spki",
+    fromBase64url(input.hostKey),
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const sharedBits = await crypto.subtle.deriveBits(
+    { name: "ECDH", public: hostPub },
+    input.clientExchangePrivateKey,
+    256,
+  );
+  const material = await crypto.subtle.importKey("raw", sharedBits, "HKDF", false, ["deriveKey"]);
+  const transcript = encoder.encode(
+    JSON.stringify([
+      "cobyte.pair.v1",
+      input.hostKey,
+      input.signingKey,
+      input.clientPublicKey,
+      input.clientSigningKey,
+      input.deviceId,
+    ]),
+  );
+  const transcriptDigest = base64url(await crypto.subtle.digest("SHA-256", transcript));
+  const salt = await crypto.subtle.digest(
+    "SHA-256",
+    encoder.encode(JSON.stringify([input.code, transcriptDigest])),
+  );
+  const [writeKey, readKey] = await Promise.all([
+    crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt, info: encoder.encode("request") },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    ),
+    crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt, info: encoder.encode("reply") },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    ),
+  ]);
+  return {
+    deviceId: input.deviceId,
+    signingKey: input.signingKey,
+    writeKey,
+    readKey,
+    identity: input.clientIdentityPrivateKey,
+  };
+}
+
+it.effect(
+  "completes 1-step POST /v1/remote/pair with EnvironmentAuth pairing codes, zero routeToken/SAS, replay rejection, and read-only scope enforcement",
+  () =>
+    Effect.gen(function* () {
+      const serverConfigLayer = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig("remote-one-step-pair");
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+      const planeLayer = Layer.effect(
+        PluginControlPlane,
+        Effect.gen(function* () {
+          const env = yield* ServerConfig;
+          return yield* makePluginControlPlane({
+            kernel: yield* makePluginKernel(),
+            stateDir: env.stateDir,
+            logsDir: env.logsDir,
+            pluginConfigPath: env.pluginConfigPath,
+            pluginsDir: env.pluginsDir,
+            autoStartChannels: false,
+            watchFiles: false,
+          });
+        }),
+      );
+      const authLayer = Auth.layer.pipe(
+        Layer.provideMerge(SecretStore.layer),
+        Layer.provide(ServerEnvironment.layerIdentity),
+      );
+      const servicesLayer = Layer.mergeAll(planeLayer, authLayer, layer).pipe(
+        Layer.provideMerge(serverConfigLayer),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const liveServerLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(
+        Layer.provideMerge(servicesLayer),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
+      );
+
+      const ctx = yield* Layer.build(liveServerLayer);
+      const server = Context.get(ctx, HttpServer.HttpServer);
+      if (server.address._tag !== "InetAddressV4" && server.address._tag !== "InetAddressV6") {
+        throw new Error("Expected TCP address");
+      }
+      const origin = `http://127.0.0.1:${server.address.port}`;
+      const environmentAuth = Context.get(ctx, Auth.EnvironmentAuth);
+
+      const fullPairing = yield* environmentAuth.issuePairingCredential({ label: "iPhone Full" });
+      const readOnlyPairing = yield* environmentAuth.issuePairingCredential({
+        label: "iPhone ReadOnly",
+        scopes: [AuthOrchestrationReadScope],
+      });
+      const bearerSession = yield* environmentAuth.issueSession({
+        subject: "cloud-bearer-test",
+        scopes: [AuthAccessWriteScope],
+      });
+
+      yield* Effect.promise(async () => {
+        // 1. Pair with full-access one-time pairing code (no routeToken, no SAS, gateway auto-enables).
+        const fullExchange = await exchangeKeys();
+        const fullIdentity = await identityKeys();
+        const fullClientPublicKey = await publicKey(fullExchange.publicKey);
+        const fullClientSigningKey = await publicKey(fullIdentity.publicKey);
+
+        const pairRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: fullPairing.credential,
+            clientPublicKey: fullClientPublicKey,
+            clientSigningKey: fullClientSigningKey,
+            clientLabel: "iPhone 16 Pro",
+          }),
+        });
+        expect(pairRes.status).toBe(200);
+        const pairBody = (await pairRes.json()) as {
+          ok: boolean;
+          deviceId: string;
+          hostKey: string;
+          signingKey: string;
+          code: string;
+          access: string;
+          environmentId: string;
+          hostLabel: string;
+        };
+        expect(pairBody.ok).toBe(true);
+        expect(pairBody.access).toBe("full");
+        expect(pairBody.deviceId).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        );
+        expect(pairBody.code.length).toBeGreaterThan(16);
+        expect(pairBody.environmentId.length).toBeGreaterThan(0);
+        expect(pairBody.hostLabel.length).toBeGreaterThan(0);
+
+        const fullSession = await deriveClientSessionFromServerPair({
+          code: pairBody.code,
+          hostKey: pairBody.hostKey,
+          signingKey: pairBody.signingKey,
+          clientPublicKey: fullClientPublicKey,
+          clientSigningKey: fullClientSigningKey,
+          deviceId: pairBody.deviceId,
+          clientExchangePrivateKey: fullExchange.privateKey,
+          clientIdentityPrivateKey: fullIdentity.privateKey,
+        });
+
+        const sendEncrypted = async (
+          session: RemoteSession,
+          op: string,
+          params: Record<string, unknown> = {},
+        ) => {
+          const wire = await sealRequest(session, op, params);
+          const res = await fetch(`${origin}/v1/remote/exchange`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(wire),
+          });
+          if (!res.ok) {
+            return { status: res.status, reply: await res.json() };
+          }
+          const reply = await openReply(session, wire, await res.json());
+          return { status: res.status, reply };
+        };
+
+        // 2. Immediately call sync.shell + lan.candidates with ZERO routeToken and ZERO SAS step.
+        const shellRes = await sendEncrypted(fullSession, "sync.shell", {});
+        expect(shellRes.status).toBe(200);
+        expect(shellRes.reply).toMatchObject({
+          projects: expect.any(Array),
+          threads: expect.any(Array),
+        });
+
+        const lanRes = await sendEncrypted(fullSession, "lan.candidates", {});
+        expect(lanRes.status).toBe(200);
+        expect(lanRes.reply).toMatchObject({
+          enabled: true,
+          windowSeconds: 60,
+          fingerprint: expect.stringMatching(/^sha256:/u),
+          candidates: expect.any(Array),
+        });
+
+        // 3. Replaying the consumed one-time pairing code returns 401.
+        const replayRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: fullPairing.credential,
+            clientPublicKey: fullClientPublicKey,
+            clientSigningKey: fullClientSigningKey,
+          }),
+        });
+        expect(replayRes.status).toBe(401);
+        expect(await replayRes.json()).toEqual({ error: "Invalid or expired pairing code." });
+
+        // 4. Read-only pairing credential receives access="read" and gets 403 on privileged operations.
+        const roExchange = await exchangeKeys();
+        const roIdentity = await identityKeys();
+        const roClientPublicKey = await publicKey(roExchange.publicKey);
+        const roClientSigningKey = await publicKey(roIdentity.publicKey);
+
+        const roPairRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: readOnlyPairing.credential,
+            clientPublicKey: roClientPublicKey,
+            clientSigningKey: roClientSigningKey,
+          }),
+        });
+        expect(roPairRes.status).toBe(200);
+        const roBody = (await roPairRes.json()) as typeof pairBody;
+        expect(roBody.access).toBe("read");
+
+        const roSession = await deriveClientSessionFromServerPair({
+          code: roBody.code,
+          hostKey: roBody.hostKey,
+          signingKey: roBody.signingKey,
+          clientPublicKey: roClientPublicKey,
+          clientSigningKey: roClientSigningKey,
+          deviceId: roBody.deviceId,
+          clientExchangePrivateKey: roExchange.privateKey,
+          clientIdentityPrivateKey: roIdentity.privateKey,
+        });
+        expect((await sendEncrypted(roSession, "sync.shell", {})).status).toBe(200);
+        expect(
+          (await sendEncrypted(roSession, "message.send", { threadId: "t-1", text: "nope" }))
+            .status,
+        ).toBe(403);
+        expect((await sendEncrypted(roSession, "git.ops", { action: "status" })).status).toBe(403);
+
+        // 5. Bearer access token authentication also works on POST /v1/remote/pair.
+        const bearerExchange = await exchangeKeys();
+        const bearerIdentity = await identityKeys();
+        const bearerPairRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${bearerSession.token}`,
+          },
+          body: JSON.stringify({
+            clientPublicKey: await publicKey(bearerExchange.publicKey),
+            clientSigningKey: await publicKey(bearerIdentity.publicKey),
+          }),
+        });
+        expect(bearerPairRes.status).toBe(200);
+        expect(await bearerPairRes.json()).toMatchObject({ ok: true, access: "full" });
+      });
     }),
 );

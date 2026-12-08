@@ -179,7 +179,7 @@ public actor LanDirectController {
         return "sha256:\(digest.base64URLEncodedString())"
     }
 
-    /// Accepts strictly RFC1918 IPv4, IPv4 loopback, IPv6 ULA (`fc00::/7`), `::1`, or `localhost`.
+    /// Accepts RFC1918 IPv4, Tailscale CGNAT (`100.64.0.0/10`), IPv4 loopback, IPv6 ULA (`fc00::/7`), `::1`, or `localhost`.
     /// Blocks public internet IPs and link-local / cloud metadata addresses (`169.254.169.254`, `fe80::/10`).
     public static func isPrivateLanAddress(_ raw: String) -> Bool {
         var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -196,6 +196,7 @@ public actor LanDirectController {
             let a = parsed[0]
             let b = parsed[1]
             if a == 127 || a == 10 { return true }
+            if a == 100 && b >= 64 && b <= 127 { return true }
             if a == 172 && b >= 16 && b <= 31 { return true }
             if a == 192 && b == 168 { return true }
             return false

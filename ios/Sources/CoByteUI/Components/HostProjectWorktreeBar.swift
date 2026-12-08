@@ -55,7 +55,7 @@ public struct HostProjectWorktreeBar: View {
                     .fill(CoByteTheme.connectionDotColor(for: connectionManager.status))
                     .frame(width: 7, height: 7)
 
-                Text(connectionManager.status.shortLabel)
+                Text(connectionManager.transportStatusLabel)
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(CoByteTheme.connectionDotColor(for: connectionManager.status))
 
@@ -163,7 +163,7 @@ private struct ContextQuickSwitcherSheet: View {
                                         Text(host.label)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(.primary)
-                                        Text(isActive ? connectionManager.status.shortLabel : (host.relayURL.host ?? ""))
+                                        Text(isActive ? connectionManager.transportStatusLabel : (host.relayURL.host ?? ""))
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }

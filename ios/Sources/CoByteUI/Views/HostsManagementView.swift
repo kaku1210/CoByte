@@ -49,7 +49,7 @@ public struct HostsManagementView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(connectionManager.activeHost?.label ?? "No Active Host")
                             .font(.headline)
-                        Text(connectionManager.status.shortLabel)
+                        Text(connectionManager.transportStatusLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -182,7 +182,7 @@ public struct HostsManagementView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if isActive {
-                            Text(connectionManager.status.shortLabel)
+                            Text(connectionManager.transportStatusLabel)
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)

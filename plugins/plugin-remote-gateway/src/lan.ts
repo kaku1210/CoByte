@@ -52,7 +52,10 @@ export function deriveHostKeyFingerprint(spkiBase64Url: string): string {
   return `sha256:${digest}`;
 }
 
-/** Accepts strictly RFC1918 IPv4, IPv6 ULA (`fc00::/7`), or loopback addresses; blocks public/cloud metadata IPs. */
+/**
+ * Accepts RFC1918 IPv4, Tailscale CGNAT (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`), or loopback
+ * addresses; blocks link-local/cloud metadata (`169.254.0.0/16`, `fe80::/10`) and public internet IPs.
+ */
 export function isPrivateLanAddress(raw: string): boolean {
   const host = raw
     .trim()
@@ -67,6 +70,7 @@ export function isPrivateLanAddress(raw: string): boolean {
     const [a = -1, b = -1] = parts;
     if (a === 127) return true;
     if (a === 10) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     return false;

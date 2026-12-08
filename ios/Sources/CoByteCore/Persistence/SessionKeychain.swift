@@ -105,10 +105,14 @@ public struct RelayConnectionMetadata: Codable, Equatable, Sendable {
     }
 
     public func makeConfiguration() -> RelayClientConfiguration {
-        RelayClientConfiguration(
+        let isPrivateLanHTTP =
+            baseURL.scheme?.lowercased() == "http"
+            && LanDirectController.isPrivateLanAddress(baseURL.host ?? "")
+        return RelayClientConfiguration(
             baseURL: baseURL,
             routeToken: routeToken,
-            deviceToken: deviceToken
+            deviceToken: deviceToken,
+            allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
         )
     }
 }
@@ -283,10 +287,14 @@ public struct VaultHostRecord: Equatable, Sendable {
     }
 
     public func makeConfiguration() -> RelayClientConfiguration {
-        RelayClientConfiguration(
+        let isPrivateLanHTTP =
+            relayURL.scheme?.lowercased() == "http"
+            && LanDirectController.isPrivateLanAddress(relayURL.host ?? "")
+        return RelayClientConfiguration(
             baseURL: relayURL,
             routeToken: routeToken,
-            deviceToken: deviceToken
+            deviceToken: deviceToken,
+            allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
         )
     }
 

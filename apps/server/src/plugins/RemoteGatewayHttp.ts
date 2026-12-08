@@ -7,11 +7,13 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import {
   AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthStandardClientScopes,
   isListedThreadLineage,
   type ServerSettingsPatch,
 } from "@cobyte/contracts";
+import { parseOAuthScope } from "@cobyte/shared/oauthScope";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
   ApnsDeviceRegistration,
@@ -52,6 +54,7 @@ import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { SessionStore } from "../auth/SessionStore.ts";
+import { deriveAuthClientMetadata } from "../auth/utils.ts";
 import { ServerConfig } from "../config.ts";
 import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
 import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
@@ -680,7 +683,7 @@ const routes = Effect.gen(function* () {
 
   const readLanDirectEnabled = async (): Promise<boolean> => {
     const raw = await readSecretString(LAN_DIRECT_ENABLED_SECRET_NAME);
-    return raw === "true";
+    return raw !== "false";
   };
 
   const readApnsConfigMeta = async (): Promise<StoredApnsConfigMeta> => {
@@ -1034,17 +1037,21 @@ const routes = Effect.gen(function* () {
   const resolveLanDirectEndpoints = async (
     base: string,
   ): Promise<ReadonlyArray<LanDirectRawEndpoint>> => {
-    const rawUrls: string[] = [];
+    const lanUrls: string[] = [];
+    const tailnetUrls: string[] = [];
     if (Option.isSome(directEndpoints)) {
       const discovered = await run(
         directEndpoints.value.resolveAvailable().pipe(Effect.orElseSucceed(() => [])),
       );
       for (const endpoint of discovered) {
         if (endpoint.kind === "lan") {
-          rawUrls.push(endpoint.httpBaseUrl);
+          lanUrls.push(endpoint.httpBaseUrl);
+        } else if (endpoint.kind === "tailnet") {
+          tailnetUrls.push(endpoint.httpBaseUrl);
         }
       }
     }
+    const rawUrls = [...lanUrls, ...tailnetUrls];
     if (rawUrls.length === 0 && base) {
       rawUrls.push(base);
     }
@@ -1888,6 +1895,35 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  let pendingPairActivation: Promise<void> | null = null;
+  const ensureGatewayEnabled = async (base: string): Promise<RemoteGateway> => {
+    await waitForStartupRestore();
+    if (current) return current;
+    if (!pendingPairActivation) {
+      pendingPairActivation = activateGateway({ base, isAutoResume: false }).finally(() => {
+        pendingPairActivation = null;
+      });
+    }
+    await pendingPairActivation;
+    if (!current) {
+      throw new Error("Remote gateway unavailable.");
+    }
+    return current;
+  };
+
+  const mapScopesToRemoteAccess = (scopes: ReadonlyArray<string>): RemoteDeviceAccess => {
+    if (
+      scopes.includes(AuthAccessWriteScope) ||
+      AuthStandardClientScopes.every((scope) => scopes.includes(scope))
+    ) {
+      return "full";
+    }
+    if (scopes.includes(AuthOrchestrationOperateScope)) {
+      return "chat";
+    }
+    return "read";
+  };
+
   async function control(body: unknown, base: string) {
     activeBaseOrigin = base;
     await waitForStartupRestore();
@@ -2395,10 +2431,124 @@ const routes = Effect.gen(function* () {
       });
     }),
   );
+  const pairRoute = HttpRouter.add(
+    "POST",
+    "/v1/remote/pair",
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (
+        request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json"
+      ) {
+        return json({ error: "Content-Type must be application/json." }, 415);
+      }
+      const rawBody = yield* request.json.pipe(
+        Effect.option,
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(16 * 1024)),
+      );
+      if (
+        Option.isNone(rawBody) ||
+        !rawBody.value ||
+        typeof rawBody.value !== "object" ||
+        Array.isArray(rawBody.value)
+      ) {
+        return json({ error: "Invalid pairing request payload." }, 400);
+      }
+      const payload = rawBody.value as Record<string, unknown>;
+      const clientPublicKey =
+        typeof payload.clientPublicKey === "string"
+          ? payload.clientPublicKey.trim()
+          : typeof payload.clientPublicKeyP256 === "string"
+            ? payload.clientPublicKeyP256.trim()
+            : "";
+      const clientSigningKey =
+        typeof payload.clientSigningKey === "string"
+          ? payload.clientSigningKey.trim()
+          : typeof payload.clientSigningPublicKeyP256 === "string"
+            ? payload.clientSigningPublicKeyP256.trim()
+            : "";
+      if (
+        !clientPublicKey ||
+        clientPublicKey.length > 160 ||
+        !clientSigningKey ||
+        clientSigningKey.length > 160
+      ) {
+        return json({ error: "Valid clientPublicKey and clientSigningKey are required." }, 400);
+      }
+      const clientLabel =
+        typeof payload.clientLabel === "string" && payload.clientLabel.trim().length > 0
+          ? payload.clientLabel.trim().slice(0, 120)
+          : undefined;
+      const pairingCode = typeof payload.pairingCode === "string" ? payload.pairingCode.trim() : "";
+
+      let grantedScopes: ReadonlyArray<string>;
+      if (pairingCode.length > 0) {
+        const metadata = deriveAuthClientMetadata({
+          request,
+          presented: {
+            ...(clientLabel ? { label: clientLabel } : {}),
+            deviceType: "mobile",
+          },
+        });
+        const exchanged = yield* auth
+          .exchangeBootstrapCredentialForAccessToken(pairingCode, undefined, metadata)
+          .pipe(Effect.option);
+        if (Option.isNone(exchanged)) {
+          return json({ error: "Invalid or expired pairing code." }, 401);
+        }
+        grantedScopes = parseOAuthScope(exchanged.value.scope) ?? [];
+      } else if (/^Bearer /iu.test(request.headers.authorization ?? "")) {
+        const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) {
+          return json({ error: "Invalid or expired pairing code." }, 401);
+        }
+        grantedScopes = session.value.scopes;
+      } else {
+        return json({ error: "Invalid or expired pairing code." }, 401);
+      }
+
+      const access = mapScopesToRemoteAccess(grantedScopes);
+      const reqUrl = requestUrl(request);
+      const baseOrigin = Option.isSome(reqUrl) ? reqUrl.value.origin : activeBaseOrigin;
+      if (baseOrigin && !activeBaseOrigin) {
+        activeBaseOrigin = baseOrigin;
+      }
+
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const gateway = await ensureGatewayEnabled(baseOrigin);
+          const paired = await gateway.bootstrapAuthenticatedPair({
+            clientPublicKey,
+            clientSigningKey,
+            access,
+          });
+          const host = await resolveHostInfo().catch(() => ({
+            environmentId: "local",
+            label: "CoByte Host",
+          }));
+          return {
+            ok: true,
+            deviceId: paired.deviceId,
+            hostKey: paired.hostKey,
+            signingKey: paired.signingKey,
+            code: paired.code,
+            access: paired.access,
+            environmentId: host.environmentId,
+            hostLabel: host.label,
+          };
+        },
+        catch: responseError,
+      }).pipe(
+        Effect.map((v) => json(v)),
+        Effect.catch((e) => Effect.succeed(e)),
+      );
+    }),
+  );
+
   return Layer.mergeAll(
     admin,
     diagnosticsRoute,
     files,
+    pairRoute,
     HttpRouter.add("POST", "/v1/remote/exchange", ingress(false)),
     HttpRouter.add("POST", "/v1/remote/events", ingress(true)),
   );

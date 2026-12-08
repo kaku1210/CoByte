@@ -532,6 +532,52 @@ export async function receivePair(
   };
 }
 
+/**
+ * Derive an already-authenticated host-side remote session from a 1-step `/v1/remote/pair`
+ * handshake using the exact same `cobyte.pair.v1` transcript & HKDF-SHA256 derivation as `receivePair`.
+ */
+export async function receiveBootstrapPair(
+  invite: RemoteInvite,
+  client: {
+    readonly deviceId: string;
+    readonly clientKey: string;
+    readonly deviceKey: string;
+  },
+  privateKey: RemoteCryptoKey,
+  options?: { readonly extractable?: boolean },
+) {
+  const extractable = options?.extractable === true;
+  const { toHost, toClient, sas } = await derivePair(
+    invite,
+    {
+      kind: "hello",
+      deviceId: client.deviceId,
+      clientKey: client.clientKey,
+      deviceKey: client.deviceKey,
+    },
+    privateKey,
+    client.clientKey,
+    extractable,
+  );
+  const identity = await crypto.subtle.importKey(
+    "spki",
+    fromBase64url(client.deviceKey),
+    { name: "ECDSA", ...curve },
+    extractable,
+    ["verify"],
+  );
+  return {
+    sas,
+    session: {
+      deviceId: client.deviceId,
+      signingKey: invite.signingKey,
+      readKey: toHost,
+      writeKey: toClient,
+      identity,
+    } satisfies RemoteSession,
+  };
+}
+
 /** Export a host-side paired device session for OS keyring storage. */
 export async function exportHostRemoteSession(
   session: RemoteSession,

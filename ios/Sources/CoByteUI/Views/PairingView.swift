@@ -22,6 +22,11 @@ public enum PairingInviteError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+public enum PairingMode: Int, CaseIterable, Hashable, Sendable {
+    case cloudURLAndCode = 0
+    case qrOrRelayInvite = 1
+}
+
 public struct PairingView: View {
     public let sessionKeychain: SessionKeychain
     public let connectionManager: AppConnectionManager?
@@ -31,6 +36,9 @@ public struct PairingView: View {
     public let onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)?
     public let onDismiss: (() -> Void)?
 
+    @State private var selectedMode: PairingMode = .cloudURLAndCode
+    @State private var serverURLInput = ""
+    @State private var pairingCodeInput = ""
     @State private var inviteLinkInput = ""
     @State private var manualSASInput = ""
     @State private var parsedLink: RelayPairingLink?
@@ -67,9 +75,19 @@ public struct PairingView: View {
             VStack(alignment: .leading, spacing: 18) {
                 headerHero
 
-                inviteStepCard
+                Picker("Pairing Method", selection: $selectedMode) {
+                    Text("Cloud URL + Code").tag(PairingMode.cloudURLAndCode)
+                    Text("QR / Relay Invite").tag(PairingMode.qrOrRelayInvite)
+                }
+                .pickerStyle(.segmented)
+                .disabled(isPairing || isConfirming)
 
-                sasConfirmationCard
+                if selectedMode == .cloudURLAndCode {
+                    cloudURLAndCodeCard
+                } else {
+                    inviteStepCard
+                    sasConfirmationCard
+                }
 
                 if let statusMessage {
                     HStack(alignment: .top, spacing: 8) {
@@ -113,6 +131,7 @@ public struct PairingView: View {
             QRScannerSheetView(
                 onScannedLink: { scanned in
                     isScannerPresented = false
+                    selectedMode = .qrOrRelayInvite
                     inviteLinkInput = scanned
                     Task {
                         await startPairing()
@@ -128,18 +147,116 @@ public struct PairingView: View {
     private var headerHero: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Image(systemName: "qrcode.viewfinder")
+                Image(systemName: selectedMode == .cloudURLAndCode ? "link.badge.plus" : "qrcode.viewfinder")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isAddingAdditionalHost ? "Pair Another CoByte PC" : "Connect to CoByte Desktop")
                         .font(.headline)
-                    Text("End-to-end encrypted relay & private LAN direct pairing.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        selectedMode == .cloudURLAndCode
+                            ? "1-step E2EE pairing with your Cloud Server URL & Pairing Code."
+                            : "End-to-end encrypted relay & private LAN direct pairing."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private var cloudURLAndCodeCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Cloud Server URL & Pairing Code")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    pasteCloudPairingLink()
+                } label: {
+                    Label("Paste Pairing Link", systemImage: "doc.on.clipboard")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isPairing || isConfirming)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Server URL")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField("https://your-server.example.com", text: $serverURLInput)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .onChange(of: serverURLInput) { _, next in
+                        autoSplitIfFullLinkPasted(next)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Pairing Code")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField(
+                    "Paste pairing code or full /pair#token=... link",
+                    text: $pairingCodeInput
+                )
+                .font(.system(.body, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .onChange(of: pairingCodeInput) { _, next in
+                    autoSplitIfFullLinkPasted(next)
+                }
+            }
+
+            Button {
+                Task {
+                    await connectWithServerURLAndCode()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if isPairing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "bolt.shield.fill")
+                    }
+                    Text("Connect with URL & Code")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(
+                isPairing
+                    || isConfirming
+                    || (
+                        serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+            )
+
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "wifi")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 1)
+                Text("Uses LAN Direct automatically on the same network and falls back to your Cloud URL remotely.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var inviteStepCard: some View {
@@ -320,6 +437,145 @@ public struct PairingView: View {
                     .fill((isUrgent ? Color.orange : Color.accentColor).opacity(0.16))
             )
             .foregroundStyle(isUrgent ? .orange : Color.accentColor)
+        }
+    }
+
+    private func pasteCloudPairingLink() {
+        guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            errorMessage = "Clipboard is empty."
+            CoByteHaptics.warning()
+            return
+        }
+        errorMessage = nil
+        statusMessage = nil
+        CoByteHaptics.selection()
+
+        if let detected = ServerURLAndCodeParser.inspectPastedText(raw) {
+            switch detected {
+            case .relayInvite:
+                selectedMode = .qrOrRelayInvite
+                inviteLinkInput = raw
+                Task {
+                    await startPairing()
+                }
+                return
+            case .serverURLAndCode(let serverURL, let pairingCode):
+                serverURLInput = serverURL.absoluteString
+                pairingCodeInput = pairingCode
+                statusMessage = "Filled Server URL and Pairing Code from clipboard."
+                return
+            }
+        }
+
+        if let normalizedURL = try? ServerURLAndCodeParser.normalizeServerURL(raw),
+           raw.contains(".") || raw.lowercased().hasPrefix("http") || raw.lowercased().hasPrefix("localhost")
+        {
+            serverURLInput = normalizedURL.absoluteString
+        } else {
+            pairingCodeInput = raw
+        }
+    }
+
+    private func autoSplitIfFullLinkPasted(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("://") || trimmed.contains("hostKey=") else { return }
+        guard let detected = ServerURLAndCodeParser.inspectPastedText(trimmed) else { return }
+        switch detected {
+        case .relayInvite:
+            selectedMode = .qrOrRelayInvite
+            inviteLinkInput = trimmed
+        case .serverURLAndCode(let serverURL, let pairingCode):
+            let urlText = serverURL.absoluteString
+            if serverURLInput != urlText {
+                serverURLInput = urlText
+            }
+            if pairingCodeInput != pairingCode {
+                pairingCodeInput = pairingCode
+            }
+        }
+    }
+
+    @MainActor
+    private func connectWithServerURLAndCode() async {
+        isPairing = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isPairing = false }
+
+        do {
+            let parsed = try ServerURLAndCodeParser.parse(
+                serverURLInput: serverURLInput,
+                pairingCodeInput: pairingCodeInput
+            )
+            switch parsed {
+            case .relayInvite:
+                selectedMode = .qrOrRelayInvite
+                inviteLinkInput = serverURLInput.contains("://") ? serverURLInput : pairingCodeInput
+                isPairing = false
+                await startPairing()
+                return
+
+            case .serverURLAndCode(let serverURL, let pairingCode):
+                let establishedConnector: RelayClientConnector
+                let pairResult: ServerCodePairResult
+
+                if let connectionManager {
+                    let outcome = try await connectionManager.pairWithServerCode(
+                        serverURL: serverURL,
+                        pairingCode: pairingCode
+                    )
+                    establishedConnector = outcome.connector
+                    pairResult = outcome.result
+                } else {
+                    let isPrivateLanHTTP =
+                        serverURL.scheme?.lowercased() == "http"
+                        && LanDirectController.isPrivateLanAddress(serverURL.host ?? "")
+                    let config = RelayClientConfiguration(
+                        baseURL: serverURL,
+                        routeToken: "",
+                        allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
+                    )
+                    let connector = try makeConnector(config)
+                    let result = try await connector.pairWithServerCode(pairingCode: pairingCode)
+                    let hostId = result.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedHostId = (hostId?.isEmpty == false) ? hostId! : "host-\(result.deviceId)"
+                    let resolvedLabel = (result.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                        ? result.hostLabel!
+                        : (serverURL.host ?? "CoByte Host")
+                    let record = VaultHostRecord(
+                        hostId: resolvedHostId,
+                        label: resolvedLabel,
+                        environmentId: result.environmentId,
+                        relayURL: serverURL,
+                        routeToken: "",
+                        deviceAccess: result.access,
+                        session: result.session
+                    )
+                    try sessionKeychain.saveHost(record, makeActive: true)
+                    establishedConnector = connector
+                    pairResult = result
+                }
+
+                let syntheticLink = RelayPairingLink(
+                    endpointURL: pairResult.serverURL,
+                    routeToken: "",
+                    invite: pairResult.invite,
+                    hostLabel: pairResult.hostLabel,
+                    environmentId: pairResult.environmentId
+                )
+                errorMessage = nil
+                statusMessage = "Connected and saved encrypted E2EE session."
+                CoByteHaptics.success()
+                onRelaySessionEstablished?(establishedConnector, pairResult.session, syntheticLink)
+                onCompletePairing(pairResult.session, pairResult.invite)
+                onDismiss?()
+            }
+        } catch {
+            statusMessage = nil
+            errorMessage = Self.describeError(error, context: "Connection failed")
+            CoByteHaptics.rigidError()
         }
     }
 

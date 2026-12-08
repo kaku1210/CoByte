@@ -1057,8 +1057,21 @@ final class RelayClientConnectorTests: XCTestCase {
         XCTAssertThrowsError(
             try RelayPairingLink.parse("cobyte-relay://pair?endpoint=https://relay.cobyte.test")
         ) { error in
-            XCTAssertEqual(error as? RelayPairingLinkError, .missingRouteToken)
+            XCTAssertEqual(error as? RelayPairingLinkError, .incompleteInvite)
         }
+
+        // Direct/Cloud URL pairing links without a routeToken are valid.
+        let directCloudLink =
+            "https://t3.didyou.eat/#code=\(GoldenVector.invite.code)"
+            + "&hostKey=\(GoldenVector.invite.hostKey)"
+            + "&signingKey=\(GoldenVector.invite.signingKey)"
+            + "&expiresAt=\(GoldenVector.invite.expiresAt)"
+        let parsedDirectCloud = try RelayPairingLink.parse(directCloudLink)
+        XCTAssertEqual(parsedDirectCloud.endpointURL.absoluteString, "https://t3.didyou.eat")
+        XCTAssertEqual(parsedDirectCloud.routeToken, "")
+        let directHeaders = parsedDirectCloud.makeConfiguration().authorizationHeaders(contentType: "application/json")
+        XCTAssertNil(directHeaders["Authorization"])
+        XCTAssertNil(directHeaders["X-CoByte-Route"])
 
         // Verify RFC 4648 unpadded Base32 test vector and PairResult SAS helpers.
         XCTAssertEqual(KeyDerivation.formatSASBase32(from: Data("foob".utf8)), "MZXW6YQ")

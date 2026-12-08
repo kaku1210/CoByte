@@ -8,6 +8,7 @@ import {
   moduleSigningKeys,
   openRequest,
   publicKey,
+  receiveBootstrapPair,
   receivePair,
   sealReply,
   type RemoteCryptoKey,
@@ -266,6 +267,13 @@ const record = (v: unknown): v is Record<string, unknown> =>
 const isDeviceId = (v: unknown): v is string =>
   typeof v === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(v);
+function generateDeviceUuidV4(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 function isRequest(v: unknown): v is RemoteRequest {
   return (
     record(v) &&
@@ -536,6 +544,107 @@ export class RemoteGateway {
     signal.throwIfAborted();
     this.offer = { invite, privateKey: host.privateKey };
     return invite;
+  }
+  /**
+   * Complete an already-authenticated 1-step pairing (`POST /v1/remote/pair`) using the exact same
+   * `cobyte.pair.v1` ECDH/ECDSA key validation, HKDF-SHA256 derivation, persistence, and audit trail.
+   */
+  async bootstrapAuthenticatedPair(input: {
+    readonly clientPublicKey: string;
+    readonly clientSigningKey: string;
+    readonly access: RemoteDeviceAccess;
+    readonly deviceId?: string;
+  }): Promise<{
+    readonly deviceId: string;
+    readonly hostKey: string;
+    readonly signingKey: string;
+    readonly code: string;
+    readonly access: RemoteDeviceAccess;
+  }> {
+    const { signal, signing } = this.active();
+    this.expire();
+    if (input.access !== "read" && input.access !== "chat" && input.access !== "full") {
+      throw new RemoteError(400, "Invalid device permission");
+    }
+    const clientPublicKey = input.clientPublicKey.trim();
+    const clientSigningKey = input.clientSigningKey.trim();
+    if (
+      !clientPublicKey ||
+      clientPublicKey.length > 160 ||
+      !clientSigningKey ||
+      clientSigningKey.length > 160
+    ) {
+      throw new RemoteError(400, "Invalid client public keys");
+    }
+    const deviceId = input.deviceId ? input.deviceId.trim() : generateDeviceUuidV4();
+    if (!isDeviceId(deviceId)) {
+      throw new RemoteError(400, "Invalid device identifier");
+    }
+    if (this.devices.has(deviceId) || this.devices.size >= 64) {
+      return this.deny(403, "Pairing unavailable", "remote.pair.denied");
+    }
+    const [host, identity] = await Promise.all([exchangeKeys(), signing]);
+    const invite: RemoteInvite = {
+      code: base64url(crypto.getRandomValues(new Uint8Array(32))),
+      hostKey: await publicKey(host.publicKey),
+      signingKey: await publicKey(identity.publicKey),
+      expiresAt: Date.now() + 60_000,
+    };
+    let paired: Awaited<ReturnType<typeof receiveBootstrapPair>>;
+    try {
+      paired = await receiveBootstrapPair(
+        invite,
+        {
+          deviceId,
+          clientKey: clientPublicKey,
+          deviceKey: clientSigningKey,
+        },
+        host.privateKey,
+        { extractable: Boolean(this.options.sessions) },
+      );
+    } catch {
+      return this.deny(400, "Invalid client public keys", "remote.pair.denied");
+    }
+    signal.throwIfAborted();
+    if (this.devices.has(deviceId) || this.devices.size >= 64) {
+      return this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
+    }
+    const device: Device = {
+      session: paired.session,
+      sas: paired.sas,
+      hostConfirmed: true,
+      access: input.access,
+      state: "paired",
+      lastSeen: Date.now(),
+      expiresAt: Number.POSITIVE_INFINITY,
+      abort: new AbortController(),
+      nonces: new Map(),
+      activeStreams: 0,
+      pushTokenStatus: "none",
+    };
+    this.devices.set(deviceId, device);
+    await this.options.audit("remote.device.paired", deviceId);
+    if (this.options.sessions) {
+      try {
+        const serialized = await exportHostRemoteSession(device.session);
+        device.session = await importHostRemoteSession(serialized, { extractable: false });
+        await this.options.sessions.saveDevice({
+          session: serialized,
+          access: device.access,
+          lastSeen: device.lastSeen,
+          pushTokenStatus: device.pushTokenStatus,
+        });
+      } catch {
+        await this.options.audit("remote.persistence.failed", deviceId).catch(() => undefined);
+      }
+    }
+    return {
+      deviceId,
+      hostKey: invite.hostKey,
+      signingKey: invite.signingKey,
+      code: invite.code,
+      access: input.access,
+    };
   }
   private expire() {
     for (const [id, d] of this.devices) {

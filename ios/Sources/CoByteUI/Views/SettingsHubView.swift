@@ -154,10 +154,13 @@ public struct SettingsHubView: View {
             }
 
             Section("Active Session") {
-                LabeledContent("Status", value: connectionManager.status.shortLabel)
+                LabeledContent("Status", value: connectionManager.transportStatusLabel)
                 if let host = connectionManager.activeHost {
                     LabeledContent("Host", value: host.label)
-                    LabeledContent("Relay", value: host.relayURL.host ?? host.relayURL.absoluteString)
+                    LabeledContent(
+                        connectionManager.isCloudDirectHost ? "Server" : "Relay",
+                        value: host.relayURL.host ?? host.relayURL.absoluteString
+                    )
                 }
                 if let access = shellStore.deviceAccess, !access.isEmpty {
                     LabeledContent("Scope", value: Self.accessLabel(access))

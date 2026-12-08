@@ -782,6 +782,67 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
 
 // MARK: - RelayClientConnector
 
+/// JSON response returned by `POST /v1/remote/pair` for 1-step Cloud Server URL + Pairing Code pairing.
+public struct ServerCodePairResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let deviceId: String
+    public let hostKey: String
+    public let signingKey: String
+    public let code: String
+    public let access: String
+    public let environmentId: String?
+    public let hostLabel: String?
+
+    public init(
+        ok: Bool,
+        deviceId: String,
+        hostKey: String,
+        signingKey: String,
+        code: String,
+        access: String,
+        environmentId: String? = nil,
+        hostLabel: String? = nil
+    ) {
+        self.ok = ok
+        self.deviceId = deviceId
+        self.hostKey = hostKey
+        self.signingKey = signingKey
+        self.code = code
+        self.access = access
+        self.environmentId = environmentId
+        self.hostLabel = hostLabel
+    }
+}
+
+/// Completed 1-step pairing result containing the derived E2EE `RemoteSession` and host metadata.
+public struct ServerCodePairResult: Sendable {
+    public let session: RemoteSession
+    public let serverURL: URL
+    public let deviceId: String
+    public let access: String
+    public let environmentId: String?
+    public let hostLabel: String?
+    public let invite: RemoteInvite
+
+    public init(
+        session: RemoteSession,
+        serverURL: URL,
+        deviceId: String,
+        access: String,
+        environmentId: String?,
+        hostLabel: String?,
+        invite: RemoteInvite
+    ) {
+        self.session = session
+        self.serverURL = serverURL
+        self.deviceId = deviceId
+        self.access = access
+        self.environmentId = environmentId
+        self.hostLabel = hostLabel
+        self.invite = invite
+    }
+}
+
 /// Authenticated E2EE client connector for CoByte Relay (`/v1/remote/exchange` and `/v1/remote/events`).
 public actor RelayClientConnector {
     private enum OutboxEntry {
@@ -792,6 +853,21 @@ public actor RelayClientConnector {
     private struct PairAckResponse: Decodable {
         let ok: Bool
     }
+
+    private struct ServerCodePairRequestBody: Encodable {
+        let pairingCode: String
+        let clientPublicKey: String
+        let clientSigningKey: String
+        let clientLabel: String?
+    }
+
+    private struct PairErrorEnvelope: Decodable {
+        let error: String?
+    }
+
+    private static let ed25519SPKIPrefix = Data([
+        0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ])
 
     private struct WireOperationPayload: Encodable {
         let op: String
@@ -1026,6 +1102,172 @@ public actor RelayClientConnector {
         }
         self.pairingConfirmed = true
         self.pendingSAS = nil
+    }
+
+    /// Performs 1-step authenticated pairing via `POST /v1/remote/pair` using a Cloud Server URL
+    /// and a one-time pairing code from `Settings -> Sharing & access`, deriving directional E2EE
+    /// session keys identically to `cobyte.pair.v1` with zero manual SAS confirmation.
+    public func pairWithServerCode(
+        pairingCode: String,
+        clientLabel: String? = nil,
+        exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
+        identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
+    ) async throws -> ServerCodePairResult {
+        let trimmedCode = pairingCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCode.isEmpty else {
+            throw RelayClientConnectorError.pairingRejected("Pairing code is required.")
+        }
+        let trimmedLabel = clientLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+
+        let clientPublicKey = KeyDerivation.spkiBase64URL(for: exchangeKey.publicKey)
+        let clientSigningKey = KeyDerivation.spkiBase64URL(for: identityKey.publicKey)
+
+        let payload = ServerCodePairRequestBody(
+            pairingCode: trimmedCode,
+            clientPublicKey: clientPublicKey,
+            clientSigningKey: clientSigningKey,
+            clientLabel: normalizedLabel
+        )
+        let body = try JSONEncoder().encode(payload)
+        let request = RelayHTTPRequest(
+            url: configuration.pairURL,
+            headers: [
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+            ],
+            body: body,
+            timeout: configuration.requestTimeout
+        )
+        let response = try await transport.send(request)
+        guard (200...299).contains(response.statusCode) else {
+            if let envelope = try? JSONDecoder().decode(PairErrorEnvelope.self, from: response.body),
+               let message = envelope.error?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !message.isEmpty
+            {
+                if response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 {
+                    throw RelayClientConnectorError.pairingRejected(message)
+                }
+            }
+            if response.statusCode == 401 {
+                throw RelayClientConnectorError.pairingRejected("Invalid or expired pairing code.")
+            }
+            throw Self.mapHTTPStatusError(
+                statusCode: response.statusCode,
+                headers: response.headers,
+                body: response.body
+            )
+        }
+
+        let reply: ServerCodePairResponse
+        do {
+            reply = try JSONDecoder().decode(ServerCodePairResponse.self, from: response.body)
+        } catch {
+            throw RelayClientConnectorError.pairingRejected(
+                "Host did not return a valid /v1/remote/pair response."
+            )
+        }
+        guard reply.ok else {
+            throw RelayClientConnectorError.pairingRejected("Host returned ok=false for /v1/remote/pair.")
+        }
+        guard Self.isValidUUIDv4(reply.deviceId) else {
+            throw RelayClientConnectorError.pairingRejected("Host returned an invalid deviceId.")
+        }
+        let inviteCode = reply.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inviteCode.isEmpty else {
+            throw RelayClientConnectorError.pairingRejected("Host response is missing pairing salt code.")
+        }
+
+        // Validate host ECDH P-256 key and host signing key (Ed25519 SPKI or P-256 SPKI).
+        _ = try KeyDerivation.keyAgreementPublicKey(spkiBase64URL: reply.hostKey)
+        try Self.validateHostSigningKey(reply.signingKey)
+
+        let invite = RemoteInvite(
+            code: inviteCode,
+            hostKey: reply.hostKey,
+            signingKey: reply.signingKey,
+            expiresAt: nowMs() &+ 60_000
+        )
+        let derived = try KeyDerivation.derivePairKeys(
+            invite: invite,
+            clientKey: clientPublicKey,
+            deviceKey: clientSigningKey,
+            deviceId: reply.deviceId,
+            localPrivateKey: exchangeKey,
+            remotePublicKeySPKI: reply.hostKey
+        )
+        let newSession = RemoteSession(
+            deviceId: reply.deviceId,
+            signingKey: reply.signingKey,
+            writeKey: derived.requestKey,
+            readKey: derived.replyKey,
+            identity: identityKey
+        )
+
+        self.session = newSession
+        self.pairingConfirmed = true
+        self.pendingSAS = nil
+
+        return ServerCodePairResult(
+            session: newSession,
+            serverURL: configuration.baseURL,
+            deviceId: reply.deviceId,
+            access: reply.access,
+            environmentId: reply.environmentId,
+            hostLabel: reply.hostLabel,
+            invite: invite
+        )
+    }
+
+    /// Convenience static factory for 1-step Cloud Server URL + Pairing Code pairing.
+    public static func pairWithServerCode(
+        serverURL: URL,
+        pairingCode: String,
+        clientLabel: String? = nil,
+        transport: (any RelayTransport)? = nil,
+        lanController: LanDirectController? = nil,
+        exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
+        identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
+    ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
+        let isPrivateLanHTTP =
+            serverURL.scheme?.lowercased() == "http"
+            && LanDirectController.isPrivateLanAddress(serverURL.host ?? "")
+        let config = RelayClientConfiguration(
+            baseURL: serverURL,
+            routeToken: "",
+            allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
+        )
+        let connector = try RelayClientConnector(
+            configuration: config,
+            transport: transport,
+            lanController: lanController
+        )
+        let result = try await connector.pairWithServerCode(
+            pairingCode: pairingCode,
+            clientLabel: clientLabel,
+            exchangeKey: exchangeKey,
+            identityKey: identityKey
+        )
+        return (connector, result)
+    }
+
+    private static func validateHostSigningKey(_ spkiBase64URL: String) throws {
+        guard let der = Data(base64URLEncoded: spkiBase64URL) else {
+            throw RelayClientConnectorError.pairingRejected("Host signingKey is not valid base64url.")
+        }
+        if der.count == ed25519SPKIPrefix.count + 32, der.starts(with: ed25519SPKIPrefix) {
+            do {
+                _ = try Curve25519.Signing.PublicKey(rawRepresentation: der.suffix(32))
+                return
+            } catch {
+                throw RelayClientConnectorError.pairingRejected("Host Ed25519 signingKey is invalid.")
+            }
+        }
+        do {
+            _ = try P256.Signing.PublicKey(derRepresentation: der)
+        } catch {
+            throw RelayClientConnectorError.pairingRejected("Host signingKey is not a valid Ed25519 or P-256 SPKI key.")
+        }
     }
 
     // MARK: - Authenticated Requests & Outbox Deduplication

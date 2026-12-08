@@ -53,6 +53,8 @@ final class LanDirectControllerTests: XCTestCase {
     func testPrivateLanAddressFilterBlocksPublicAndMetadataIPs() {
         XCTAssertTrue(LanDirectController.isPrivateLanAddress("192.168.1.25"))
         XCTAssertTrue(LanDirectController.isPrivateLanAddress("10.0.0.5"))
+        XCTAssertTrue(LanDirectController.isPrivateLanAddress("100.64.10.20"))
+        XCTAssertTrue(LanDirectController.isPrivateLanAddress("100.127.255.254"))
         XCTAssertTrue(LanDirectController.isPrivateLanAddress("172.16.0.1"))
         XCTAssertTrue(LanDirectController.isPrivateLanAddress("172.31.255.254"))
         XCTAssertTrue(LanDirectController.isPrivateLanAddress("127.0.0.1"))
@@ -62,6 +64,8 @@ final class LanDirectControllerTests: XCTestCase {
 
         XCTAssertFalse(LanDirectController.isPrivateLanAddress("8.8.8.8"))
         XCTAssertFalse(LanDirectController.isPrivateLanAddress("1.1.1.1"))
+        XCTAssertFalse(LanDirectController.isPrivateLanAddress("100.63.255.255"))
+        XCTAssertFalse(LanDirectController.isPrivateLanAddress("100.128.0.1"))
         XCTAssertFalse(LanDirectController.isPrivateLanAddress("169.254.169.254"))
         XCTAssertFalse(LanDirectController.isPrivateLanAddress("fe80::1"))
         XCTAssertFalse(LanDirectController.isPrivateLanAddress("172.32.0.1"))

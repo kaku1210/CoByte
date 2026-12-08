@@ -112,9 +112,6 @@ public struct RelayPairingLink: Equatable, Sendable {
 
         let routeToken = (params["token"] ?? params["routeToken"] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !routeToken.isEmpty else {
-            throw RelayPairingLinkError.missingRouteToken
-        }
         guard routeToken.utf8.count <= RelayClientConfiguration.maxRouteTokenByteCount,
               !routeToken.contains("\r"),
               !routeToken.contains("\n")
@@ -257,5 +254,250 @@ public struct RelayPairingLink: Equatable, Sendable {
             return nil
         }
         return trimmed
+    }
+}
+
+/// Errors raised while parsing Cloud Server URL + Pairing Code inputs.
+public enum ServerURLAndCodeError: Swift.Error, Equatable, Sendable, LocalizedError {
+    case emptyServerURL
+    case invalidServerURL(String)
+    case emptyPairingCode
+    case invalidPairingCode
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyServerURL:
+            return "Enter your CoByte server URL or paste a pairing link."
+        case .invalidServerURL(let detail):
+            return "Invalid server URL: \(detail)"
+        case .emptyPairingCode:
+            return "Enter your one-time pairing code from Settings → Sharing & access."
+        case .invalidPairingCode:
+            return "Pairing code contains invalid characters."
+        }
+    }
+}
+
+/// Parsed result produced by `ServerURLAndCodeParser`, supporting both 1-step Cloud URL + Code
+/// pairing and seamless detection of 4-parameter `cobyte-relay://` E2EE invites.
+public enum ServerPairingInputKind: Equatable, Sendable {
+    case serverURLAndCode(serverURL: URL, pairingCode: String)
+    case relayInvite(RelayPairingLink)
+}
+
+/// Flexible parser for Cloud Server URL + Pairing Code links, bare hosts/IPs, and pasted invites.
+public enum ServerURLAndCodeParser {
+    /// Parses separate Server URL and Pairing Code inputs (either of which may contain a full link).
+    public static func parse(
+        serverURLInput: String,
+        pairingCodeInput: String
+    ) throws -> ServerPairingInputKind {
+        let trimmedURL = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let invite = tryDetectRelayInvite(trimmedURL) ?? tryDetectRelayInvite(trimmedCode) {
+            return .relayInvite(invite)
+        }
+
+        var resolvedURL: URL?
+        var resolvedCode: String?
+
+        if !trimmedCode.isEmpty, let extractedFromCode = try? extractFromPairingLink(trimmedCode) {
+            resolvedURL = extractedFromCode.serverURL
+            resolvedCode = extractedFromCode.pairingCode
+        }
+
+        if !trimmedURL.isEmpty {
+            if let extractedFromURL = try? extractFromPairingLink(trimmedURL) {
+                resolvedURL = extractedFromURL.serverURL
+                if resolvedCode == nil || resolvedCode?.isEmpty == true {
+                    resolvedCode = extractedFromURL.pairingCode
+                }
+            } else {
+                resolvedURL = try normalizeServerURL(trimmedURL)
+            }
+        }
+
+        if resolvedCode == nil, !trimmedCode.isEmpty {
+            resolvedCode = trimmedCode
+        }
+
+        guard let finalURL = resolvedURL else {
+            throw ServerURLAndCodeError.emptyServerURL
+        }
+        guard let finalCode = resolvedCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !finalCode.isEmpty
+        else {
+            throw ServerURLAndCodeError.emptyPairingCode
+        }
+        guard !finalCode.contains("\r"), !finalCode.contains("\n") else {
+            throw ServerURLAndCodeError.invalidPairingCode
+        }
+        return .serverURLAndCode(serverURL: finalURL, pairingCode: finalCode)
+    }
+
+    /// Inspects a single pasted clipboard string to detect a 4-param E2EE relay invite,
+    /// a full Cloud URL + Pairing Code link, or a bare server URL.
+    public static func inspectPastedText(_ rawInput: String) -> ServerPairingInputKind? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let invite = tryDetectRelayInvite(trimmed) {
+            return .relayInvite(invite)
+        }
+        if let extracted = try? extractFromPairingLink(trimmed) {
+            return .serverURLAndCode(
+                serverURL: extracted.serverURL,
+                pairingCode: extracted.pairingCode
+            )
+        }
+        return nil
+    }
+
+    /// Extracts `(serverURL, pairingCode)` from a full PC pairing URL such as:
+    /// - `https://t3.didyou.eat/pair#token=ABC123`
+    /// - `https://t3.didyou.eat/?token=ABC123`
+    /// - `https://t3.didyou.eat#code=ABC123`
+    /// - `cobyte://pair?url=https%3A%2F%2Ft3.didyou.eat&token=ABC123`
+    public static func extractFromPairingLink(
+        _ rawInput: String
+    ) throws -> (serverURL: URL, pairingCode: String) {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("://") else {
+            throw ServerURLAndCodeError.invalidServerURL("Input is not a pairing URL.")
+        }
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased()
+        else {
+            throw ServerURLAndCodeError.invalidServerURL("Malformed pairing URL.")
+        }
+
+        let params = extractParameters(from: components)
+        let pairingCode = (params["token"] ?? params["code"] ?? params["pairingCode"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pairingCode.isEmpty,
+              !pairingCode.contains("\r"),
+              !pairingCode.contains("\n")
+        else {
+            throw ServerURLAndCodeError.emptyPairingCode
+        }
+
+        if scheme == "cobyte" {
+            guard let targetRaw = params["url"] ?? params["server"] ?? params["endpoint"],
+                  !targetRaw.isEmpty
+            else {
+                throw ServerURLAndCodeError.emptyServerURL
+            }
+            let normalized = try normalizeServerURL(targetRaw)
+            return (normalized, pairingCode)
+        }
+
+        guard scheme == "https" || scheme == "http" else {
+            throw ServerURLAndCodeError.invalidServerURL("Unsupported URL scheme '\(scheme)'.")
+        }
+        let normalized = try normalizeServerURL(trimmed)
+        return (normalized, pairingCode)
+    }
+
+    /// Normalizes a server URL or bare host/domain (`t3.didyou.eat`, `t3.didyou.eat:8443`,
+    /// `192.168.1.50:3773`, `100.64.10.20:3773`, `https://t3.didyou.eat/pair`) into a clean base URL.
+    public static func normalizeServerURL(_ rawInput: String) throws -> URL {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ServerURLAndCodeError.emptyServerURL
+        }
+        guard !trimmed.contains("\r"), !trimmed.contains("\n"), !trimmed.contains(" ") else {
+            throw ServerURLAndCodeError.invalidServerURL("Server URL must not contain whitespace.")
+        }
+
+        let candidateString: String
+        if trimmed.contains("://") {
+            candidateString = trimmed
+        } else {
+            let inferredHost = extractBareHost(from: trimmed)
+            let defaultScheme = LanDirectController.isPrivateLanAddress(inferredHost) ? "http" : "https"
+            candidateString = "\(defaultScheme)://\(trimmed)"
+        }
+
+        guard var components = URLComponents(string: candidateString),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty
+        else {
+            throw ServerURLAndCodeError.invalidServerURL("Enter a valid host or URL.")
+        }
+        guard components.user == nil, components.password == nil else {
+            throw ServerURLAndCodeError.invalidServerURL("Server URL must not embed credentials.")
+        }
+        let isPrivateLocal = LanDirectController.isPrivateLanAddress(host)
+        guard scheme == "https" || (scheme == "http" && isPrivateLocal) else {
+            throw ServerURLAndCodeError.invalidServerURL(
+                "Use https:// (http:// is only allowed for localhost or private LAN/Tailscale IPs)."
+            )
+        }
+
+        // Strip trailing `/pair` or `/remote` UI path segments while preserving reverse-proxy subpaths.
+        var pathSegments = components.path
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        while let last = pathSegments.last?.lowercased(), last == "pair" || last == "remote" {
+            pathSegments.removeLast()
+        }
+        components.path = pathSegments.isEmpty ? "" : "/" + pathSegments.joined(separator: "/")
+        components.query = nil
+        components.fragment = nil
+
+        guard let normalized = components.url else {
+            throw ServerURLAndCodeError.invalidServerURL("Failed to construct normalized server URL.")
+        }
+        return normalized
+    }
+
+    /// Returns a parsed `RelayPairingLink` only when the input looks like a 4-param E2EE relay invite.
+    public static func tryDetectRelayInvite(_ rawInput: String) -> RelayPairingLink? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        let looksLikeFourParamInvite =
+            lower.hasPrefix("cobyte-relay://")
+            || (trimmed.contains("hostKey=") && trimmed.contains("signingKey=") && trimmed.contains("code="))
+        guard looksLikeFourParamInvite else { return nil }
+        return try? RelayPairingLink.parse(trimmed)
+    }
+
+    private static func extractBareHost(from bareInput: String) -> String {
+        // Strip any path/query/fragment before inspecting host[:port] or [ipv6]:port.
+        let authorityEnd = bareInput.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? bareInput.endIndex
+        let authority = String(bareInput[..<authorityEnd])
+        if authority.hasPrefix("["), let closeBracket = authority.firstIndex(of: "]") {
+            return String(authority[authority.index(after: authority.startIndex)..<closeBracket])
+        }
+        if let colon = authority.lastIndex(of: ":"),
+           authority.firstIndex(of: ":") == colon
+        {
+            return String(authority[..<colon])
+        }
+        return authority
+    }
+
+    private static func extractParameters(from components: URLComponents) -> [String: String] {
+        var params: [String: String] = [:]
+        if let queryItems = components.queryItems {
+            for item in queryItems {
+                if let value = item.value {
+                    params[item.name] = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        if let encodedFragment = components.percentEncodedFragment, !encodedFragment.isEmpty {
+            for pair in encodedFragment.split(separator: "&") {
+                guard let eqIndex = pair.firstIndex(of: "=") else { continue }
+                let rawKey = String(pair[..<eqIndex])
+                let rawValue = String(pair[pair.index(after: eqIndex)...])
+                let key = rawKey.removingPercentEncoding ?? rawKey
+                let value = rawValue.removingPercentEncoding ?? rawValue
+                params[key] = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return params
     }
 }

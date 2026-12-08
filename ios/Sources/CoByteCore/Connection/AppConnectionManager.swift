@@ -115,6 +115,7 @@ public final class AppConnectionManager: ObservableObject {
     private var activeTransport: (any RelayTransport)?
 
     private var isBackgrounded: Bool = false
+    private var isPathMonitorStarted: Bool = false
     private var activeStreamTask: Task<Void, Never>?
     private var streamGeneration: UInt64 = 0
     private var lanProbeTask: Task<Void, Never>?
@@ -168,6 +169,27 @@ public final class AppConnectionManager: ObservableObject {
     /// Returns cached `RelayConnectionMetadata` from memory without touching the Keychain.
     public var cachedConnectionMetadata: RelayConnectionMetadata? {
         activeRecord?.makeConnectionMetadata()
+    }
+
+    /// True when the active host uses a direct Cloud Server URL (`routeToken` is empty).
+    public var isCloudDirectHost: Bool {
+        activeRecord?.routeToken.isEmpty == true
+    }
+
+    /// Human-readable transport status badge distinguishing `LAN Direct`, `Cloud`, and `Relay`.
+    public var transportStatusLabel: String {
+        switch status {
+        case .onlineLan(let ms):
+            return "LAN Direct \(ms)ms"
+        case .onlineRelay(let ms):
+            return isCloudDirectHost ? "Cloud \(ms)ms" : "Relay \(ms)ms"
+        case .reconnecting(let attempt):
+            return attempt > 0 ? "Reconnecting (\(attempt))" : "Connecting..."
+        case .offlineCached:
+            return "Offline"
+        case .backgroundPaused:
+            return "Paused"
+        }
     }
 
     /// Returns the snapshot cache scope string for the active host without touching the Keychain.
@@ -278,6 +300,66 @@ public final class AppConnectionManager: ObservableObject {
             }
         }
         return summary
+    }
+
+    /// Completes 1-step Cloud Server URL + Pairing Code pairing via `POST /v1/remote/pair`,
+    /// saves the E2EE session to Keychain (`routeToken: ""`), enables `LanDirectController` by default,
+    /// triggers automatic LAN Direct probing with Cloud fallback, opens the live SSE watch, and fetches initial `sync.shell`.
+    @discardableResult
+    public func pairWithServerCode(
+        serverURL: URL,
+        pairingCode: String,
+        clientLabel: String? = nil
+    ) async throws -> (
+        connector: RelayClientConnector,
+        result: ServerCodePairResult,
+        summary: VaultHostSummary,
+        initialShell: RelayShellSnapshotReply?
+    ) {
+        let transport = transportFactory()
+        let (pairedConnector, pairResult) = try await RelayClientConnector.pairWithServerCode(
+            serverURL: serverURL,
+            pairingCode: pairingCode,
+            clientLabel: clientLabel,
+            transport: transport
+        )
+
+        let trimmedEnvId = pairResult.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostId: String
+        if let trimmedEnvId, !trimmedEnvId.isEmpty {
+            hostId = trimmedEnvId
+        } else {
+            hostId = "host-\(pairResult.deviceId)"
+        }
+        let trimmedLabel = pairResult.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostLabel = (trimmedLabel?.isEmpty == false)
+            ? trimmedLabel!
+            : (serverURL.host ?? "CoByte Host")
+
+        let record = VaultHostRecord(
+            hostId: hostId,
+            label: hostLabel,
+            environmentId: pairResult.environmentId,
+            relayURL: serverURL,
+            routeToken: "",
+            deviceAccess: pairResult.access,
+            session: pairResult.session
+        )
+
+        lanDirectEnabled = true
+        startNetworkPathMonitoring()
+        let summary = try await saveAndActivateHost(record, makeActive: true)
+
+        if activeWatchTarget == .none {
+            setWatchTarget(.shell)
+        }
+
+        let liveConnector = activeConnector ?? pairedConnector
+        let initialShell = try? await liveConnector.fetchShellSnapshot()
+        if let seq = initialShell?.seq {
+            recordSequence(seq, for: .shell)
+        }
+        return (liveConnector, pairResult, summary, initialShell)
     }
 
     /// Switches the active connection to another paired host in the Keychain vault.
@@ -495,6 +577,7 @@ public final class AppConnectionManager: ObservableObject {
 
     /// Shuts down path monitoring and active stream tasks (for deterministic cleanup in tests).
     public func shutdown() {
+        isPathMonitorStarted = false
         pathMonitor.stop()
         cancelActiveStream()
         lanProbeTask?.cancel()
@@ -551,6 +634,8 @@ public final class AppConnectionManager: ObservableObject {
     }
 
     private func startNetworkPathMonitoring() {
+        guard !isPathMonitorStarted else { return }
+        isPathMonitorStarted = true
         pathMonitor.start { [weak self] nextSnapshot in
             Task { @MainActor [weak self] in
                 await self?.handleNetworkPathChange(nextSnapshot)
