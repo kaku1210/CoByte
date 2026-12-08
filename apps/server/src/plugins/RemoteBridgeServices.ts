@@ -1237,7 +1237,23 @@ function buildTerminalEnv(cols: number, rows: number): Record<string, string> {
   return env;
 }
 
+function readWindowsPtyAgentExitCode(nativePty: import("node-pty").IPty): number | undefined {
+  if (
+    "_agent" in nativePty &&
+    typeof nativePty._agent === "object" &&
+    nativePty._agent !== null &&
+    "exitCode" in nativePty._agent &&
+    typeof nativePty._agent.exitCode === "number"
+  ) {
+    return nativePty._agent.exitCode;
+  }
+  return undefined;
+}
+
 function killStartingWindowsPty(nativePty: import("node-pty").IPty): void {
+  if (readWindowsPtyAgentExitCode(nativePty) !== undefined) {
+    return;
+  }
   try {
     if (
       "_agent" in nativePty &&
@@ -1261,13 +1277,23 @@ function waitForWindowsPtyPid(
 ): Promise<void> {
   const hasPid = () => Number.isInteger(nativePty.pid) && nativePty.pid > 0;
   if (hasPid()) return Promise.resolve();
+  const initialExitCode = readWindowsPtyAgentExitCode(nativePty);
+  if (initialExitCode !== undefined) {
+    return Promise.reject(
+      new Error(`Windows PTY exited before its PID was available (exit code ${initialExitCode}).`),
+    );
+  }
   if (!("_socket" in nativePty) || !(nativePty._socket instanceof NodeNet.Socket)) {
     return Promise.reject(new Error("Windows PTY readiness socket is unavailable."));
   }
   const socket = nativePty._socket;
+  if (socket.destroyed) {
+    return Promise.reject(new Error("Windows PTY closed before its PID was available."));
+  }
   return new Promise<void>((resolve, reject) => {
     let settled = false;
     let exitDisp: import("node-pty").IDisposable | undefined;
+    let exitDisposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       if (timer !== undefined) {
@@ -1277,8 +1303,10 @@ function waitForWindowsPtyPid(
       socket.off("ready_datapipe", onReady);
       socket.off("error", onError);
       socket.off("close", onClose);
-      exitDisp?.dispose();
-      exitDisp = undefined;
+      if (exitDisp && !exitDisposed) {
+        exitDisposed = true;
+        exitDisp.dispose();
+      }
     };
     const fail = (err: Error) => {
       if (settled) return;
@@ -1426,30 +1454,36 @@ export class RemoteTerminalManager {
     }
 
     let exited = false;
+    let subscriptionsDisposed = false;
     let exitDisp: import("node-pty").IDisposable | undefined;
     const dataDisp = nativePty.onData((chunk) => input.onData(chunk));
+    const disposeSubscriptionsOnce = () => {
+      if (subscriptionsDisposed || !exitDisp) return;
+      subscriptionsDisposed = true;
+      dataDisp.dispose();
+      exitDisp.dispose();
+    };
     exitDisp = nativePty.onExit((event) => {
       if (exited) return;
       exited = true;
-      dataDisp.dispose();
-      exitDisp?.dispose();
+      disposeSubscriptionsOnce();
       input.onExit(event.exitCode ?? 0);
     });
     if (exited) {
-      exitDisp.dispose();
+      disposeSubscriptionsOnce();
     }
 
     if (isWin32) {
       try {
         await waitForWindowsPtyPid(nativePty);
       } catch (error) {
-        const wasExited = exited;
+        const alreadyTerminatedByPty =
+          exited || readWindowsPtyAgentExitCode(nativePty) !== undefined;
         exited = true;
-        if (!wasExited) {
-          dataDisp.dispose();
-          exitDisp.dispose();
+        disposeSubscriptionsOnce();
+        if (!alreadyTerminatedByPty) {
+          killStartingWindowsPty(nativePty);
         }
-        killStartingWindowsPty(nativePty);
         throw new RemoteError(
           503,
           error instanceof Error && error.message
@@ -1494,8 +1528,7 @@ export class RemoteTerminalManager {
       dispose: () => {
         const wasExited = exited;
         exited = true;
-        dataDisp.dispose();
-        exitDisp.dispose();
+        disposeSubscriptionsOnce();
         if (!wasExited) {
           try {
             nativePty.kill(isWin32 ? undefined : "SIGTERM");

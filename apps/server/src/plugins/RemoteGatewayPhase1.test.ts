@@ -2488,6 +2488,115 @@ it.effect(
         expect(manager.activeSessionCount).toBe(0);
         socket.destroy();
       }
+
+      // 3. node-pty self-terminates during startup (_failPtyConnection -> _ptyNative.kill -> onError -> exit): CoByte must not kill the same native PTY handle a second time.
+      for (const timing of ["async_exit", "sync_in_spawn"] as const) {
+        const nativeKillIds: number[] = [];
+        let deferredPublicKills = 0;
+        const dataSubscriptionDisposals: number[] = [];
+        const exitSubscriptionDisposals: number[] = [];
+        const exitListeners = new Set<(event: { exitCode: number; signal?: number }) => void>();
+        const socket = new NodeNet.Socket();
+        const manager = new RemoteTerminalManager({
+          loadNodePty: () =>
+            ({
+              spawn: () => {
+                const ptyHandleId = 42;
+                const deferreds: Array<{ run: () => void }> = [];
+                let agentExitCode: number | undefined;
+                const failPtyConnection = () => {
+                  agentExitCode = -1;
+                  nativeKillIds.push(ptyHandleId);
+                  socket.destroy();
+                  const snapshot = Array.from(exitListeners);
+                  for (const listener of snapshot) {
+                    listener({ exitCode: -1 });
+                  }
+                };
+                if (timing === "sync_in_spawn") {
+                  failPtyConnection();
+                } else {
+                  queueMicrotask(failPtyConnection);
+                }
+                return {
+                  pid: 0,
+                  cols: 80,
+                  rows: 24,
+                  process: "cmd.exe",
+                  handleFlowControl: false,
+                  _isReady: false,
+                  _deferreds: deferreds,
+                  _socket: socket,
+                  _agent: {
+                    get exitCode() {
+                      return agentExitCode;
+                    },
+                    kill: () => {
+                      nativeKillIds.push(ptyHandleId);
+                    },
+                  },
+                  onData: () => {
+                    const idx = dataSubscriptionDisposals.length;
+                    dataSubscriptionDisposals.push(0);
+                    return {
+                      dispose: () => {
+                        dataSubscriptionDisposals[idx] = (dataSubscriptionDisposals[idx] ?? 0) + 1;
+                      },
+                    };
+                  },
+                  onExit: (listener: (event: { exitCode: number; signal?: number }) => void) => {
+                    exitListeners.add(listener);
+                    const idx = exitSubscriptionDisposals.length;
+                    exitSubscriptionDisposals.push(0);
+                    return {
+                      dispose: () => {
+                        exitListeners.delete(listener);
+                        exitSubscriptionDisposals[idx] = (exitSubscriptionDisposals[idx] ?? 0) + 1;
+                      },
+                    };
+                  },
+                  resize: () => {},
+                  clear: () => {},
+                  write: () => {},
+                  kill: () => {
+                    deferredPublicKills += 1;
+                    deferreds.push({
+                      run: () => {
+                        nativeKillIds.push(ptyHandleId);
+                      },
+                    });
+                  },
+                  pause: () => {},
+                  resume: () => {},
+                };
+              },
+            }) as unknown as typeof import("node-pty"),
+        });
+
+        const res = yield* manager
+          .handleEffect({
+            params: { action: "open", projectId: testProjectId },
+            projects: projectsStub,
+            orchestrator: orchestratorStub,
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(res)).toBe(true);
+        if (Result.isFailure(res)) {
+          expect(res.failure).toMatchObject({
+            status: 503,
+            message: "Windows PTY exited before its PID was available (exit code -1).",
+          });
+        }
+        expect(nativeKillIds).toEqual([42]);
+        expect(deferredPublicKills).toBe(0);
+        expect(dataSubscriptionDisposals).toEqual([1]);
+        expect(exitSubscriptionDisposals).toEqual(timing === "async_exit" ? [1, 1] : [1]);
+        expect(socket.listenerCount("ready_datapipe")).toBe(0);
+        expect(socket.listenerCount("error")).toBe(0);
+        expect(socket.listenerCount("close")).toBe(0);
+        expect(manager.activeSessionCount).toBe(0);
+        socket.destroy();
+      }
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
