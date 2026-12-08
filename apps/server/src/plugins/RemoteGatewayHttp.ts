@@ -93,16 +93,15 @@ const REMOTE_VAULT_KEY_SECRET_NAME = "remote-gateway-vault-key";
 const REMOTE_VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
 const REMOTE_VAULT_IV_BYTES = 12;
 const REMOTE_VAULT_TAG_BYTES = 16;
-const DEVICE_VAULT_KEY_PREFIXES = [
+const RUNTIME_VAULT_KEY_PREFIXES = [
   "device-session:",
   "apns-device-token:",
   "apns-device:",
-] as const;
-const RUNTIME_VAULT_KEY_PREFIXES = [
-  ...DEVICE_VAULT_KEY_PREFIXES,
   "signing-key:",
   "route-token:",
 ] as const;
+const isRuntimeVaultKey = (key: string) =>
+  RUNTIME_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
 const RELAY_KEYRING_SERVICE = "cobyte-remote-relay";
 const ROUTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/u;
 const textEncoder = new TextEncoder();
@@ -468,14 +467,17 @@ const routes = Effect.gen(function* () {
     }
   };
 
-  // Propagates storage read/decode failures and preserves empty/whitespace values so only Option.none means missing.
-  const readSecretStringStrict = async (name: string): Promise<string | undefined> => {
+  const readSecretBytesStrict = async (name: string) => {
     if (Option.isNone(secretStore)) {
       throw new Error("Server secret store unavailable.");
     }
     const raw = await run(secretStore.value.get(name));
-    if (Option.isNone(raw)) return undefined;
-    return textDecoder.decode(raw.value);
+    return Option.getOrUndefined(raw);
+  };
+
+  const readSecretStringStrict = async (name: string) => {
+    const raw = await readSecretBytesStrict(name);
+    return raw === undefined ? undefined : textDecoder.decode(raw);
   };
 
   const writeSecretString = async (name: string, value: string | null) => {
@@ -948,13 +950,17 @@ const routes = Effect.gen(function* () {
 
   const readDeviceIdsForRevocation = async (name: string): Promise<string[]> => {
     await persistenceChain;
-    const raw = await readSecretStringStrict(name);
+    const raw = await readSecretBytesStrict(name);
     if (raw === undefined) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("Invalid remote device registry.");
+    // IDs are used for best-effort legacy keyring cleanup. The vault is enumerable independently.
+    try {
+      const parsed: unknown = JSON.parse(textDecoder.decode(raw));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? Object.keys(parsed)
+        : [];
+    } catch {
+      return [];
     }
-    return Object.keys(parsed);
   };
 
   const updateDevicesMeta = (
@@ -1449,31 +1455,7 @@ const routes = Effect.gen(function* () {
             );
           }
         }),
-      clearAllDevices: () =>
-        withStorageLock(async () => {
-          const deviceIds = await readDeviceIdsForRevocation(REMOTE_DEVICES_META_SECRET_NAME);
-          if (Option.isSome(secretStore)) {
-            await mutateVaultMap((entries) => {
-              let changed = false;
-              for (const key of Object.keys(entries)) {
-                if (key.startsWith("device-session:")) {
-                  delete entries[key];
-                  changed = true;
-                }
-              }
-              return changed;
-            });
-          }
-          for (const deviceId of deviceIds) {
-            await writeKeyringToken(
-              deviceSessionKeyringAccount(environmentId, deviceId),
-              null,
-            ).catch(() => undefined);
-          }
-          await serializePersistence(async () => {
-            await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
-          });
-        }),
+      clearAllDevices: () => withStorageLock(() => clearPersistedDevices(environmentId)),
       loadDevices: () =>
         withStorageLock(async () => {
           const [devicesMeta, apnsMeta] = await Promise.all([
@@ -1577,20 +1559,18 @@ const routes = Effect.gen(function* () {
 
   const hasPersistedDeviceStateUnlocked = async () => {
     const [devices, apnsDevices, vault] = await Promise.all([
-      readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME),
-      readSecretStringStrict(APNS_DEVICES_META_SECRET_NAME),
+      readSecretBytesStrict(REMOTE_DEVICES_META_SECRET_NAME),
+      readSecretBytesStrict(APNS_DEVICES_META_SECRET_NAME),
       readVaultMapStrictUnlocked(),
     ]);
     return (
       devices !== undefined ||
       apnsDevices !== undefined ||
-      Object.keys(vault).some((key) =>
-        DEVICE_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)),
-      )
+      Object.keys(vault).some(isRuntimeVaultKey)
     );
   };
 
-  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
+  const clearPersistedDevices = async (environmentId: string) => {
     const [deviceIds, apnsDeviceIds] = await Promise.all([
       readDeviceIdsForRevocation(REMOTE_DEVICES_META_SECRET_NAME),
       readDeviceIdsForRevocation(APNS_DEVICES_META_SECRET_NAME),
@@ -1601,7 +1581,7 @@ const routes = Effect.gen(function* () {
       await mutateVaultMap((entries) => {
         let changed = false;
         for (const key of Object.keys(entries)) {
-          if (RUNTIME_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+          if (isRuntimeVaultKey(key)) {
             delete entries[key];
             changed = true;
           }
@@ -1624,6 +1604,10 @@ const routes = Effect.gen(function* () {
         throw new Error("Remote device revocation could not be verified.");
       }
     });
+  };
+
+  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
+    await clearPersistedDevices(environmentId);
     await writeKeyringToken(hostSigningKeyKeyringAccount(environmentId), null).catch(
       () => undefined,
     );
@@ -2293,7 +2277,8 @@ const routes = Effect.gen(function* () {
       throw new Error("Remote revocation marker could not be verified.");
     }
   };
-  const finishRevocationCleanup = async () => {
+  let recoveredRevocation = false;
+  const finishRevocationCleanup = async (duringPause = false) => {
     try {
       const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
       const enabled = await run(plane.isPluginEnabled(id));
@@ -2319,6 +2304,7 @@ const routes = Effect.gen(function* () {
         }
       });
       pendingRevocation = undefined;
+      recoveredRevocation = !duringPause;
     } catch (error) {
       throw storageUnavailable(error);
     }
@@ -2348,7 +2334,7 @@ const routes = Effect.gen(function* () {
           await persistRevocation();
         }
         if (gateway) await gateway.pause();
-        await finishRevocationCleanup();
+        await finishRevocationCleanup(true);
       } catch (error) {
         await gateway?.shutdown();
         throw storageUnavailable(error);
@@ -3051,12 +3037,16 @@ const routes = Effect.gen(function* () {
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
     yield* Effect.promise(() => waitForStartupRestore());
     const ready = yield* Effect.tryPromise({
-      try: () => withLifecycle(restoreGatewayForRequest),
+      try: () =>
+        withLifecycle(async () => ({
+          gateway: await restoreGatewayForRequest(),
+          disabledStatus: recoveredRevocation ? 401 : 403,
+        })),
       catch: responseError,
     }).pipe(Effect.result);
     if (ready._tag === "Failure") return ready.failure;
-    const gateway = ready.success;
-    if (!gateway) return json({}, 403);
+    const { gateway, disabledStatus } = ready.success;
+    if (!gateway) return json({}, disabledStatus);
     const request = yield* HttpServerRequest.HttpServerRequest;
     if (
       !["application/octet-stream", "application/json"].includes(

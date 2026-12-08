@@ -87,6 +87,26 @@ import * as GatewayHttp from "./RemoteGatewayHttp.ts";
 import { makeRemoteOrchestration, type RemoteOrchestrationExtras } from "./RemoteOrchestration.ts";
 import { createThread, instanceId, layer } from "./testkit/remoteSync.ts";
 
+function writeVaultEntries(
+  store: SecretStore.ServerSecretStore["Service"],
+  entries: Record<string, string>,
+) {
+  return Effect.gen(function* () {
+    const key = Option.getOrThrow(yield* store.get("remote-gateway-vault-key"));
+    const iv = NodeCrypto.randomBytes(12);
+    const cipher = NodeCrypto.createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(Buffer.from("cobyte.remote-vault.v1"));
+    const ciphertext = Buffer.concat([
+      cipher.update(JSON.stringify(entries), "utf8"),
+      cipher.final(),
+    ]);
+    yield* store.set(
+      "remote-gateway-vault",
+      Buffer.concat([Buffer.from("CBRV1"), iv, cipher.getAuthTag(), ciphertext]),
+    );
+  });
+}
+
 function execGitSync(cwd: string, args: ReadonlyArray<string>) {
   NodeChildProcess.execFileSync("git", [...args], {
     cwd,
@@ -5640,25 +5660,117 @@ it.effect(
           devices: [],
         });
         pauseVaultWrite = undefined;
-        expect((await freshPair(origin)).status).toBe(200);
         expect((await reclaim()).status).toBe(401);
         expect((await heartbeat(origin, previous.session)).status).toBe(401);
+        expect((await freshPair(origin)).status).toBe(200);
       });
 
-      const heartbeatDevice = yield* pairBootstrap(interrupted.origin, "Auto-resume heartbeat");
-      const reclaimDevice = yield* pairBootstrap(interrupted.origin, "Auto-resume bootstrap claim");
+      const devicesMeta = "remote-gateway-devices-meta";
+      const apnsMeta = "remote-gateway-apns-devices-meta";
+      yield* secretStore.set(devicesMeta, encoder.encode("{broken"));
+      yield* secretStore.set(apnsMeta, Uint8Array.of(0xff));
+      ignorePauseMetaDelete = true;
+      expect(
+        (yield* Effect.promise(() => postControl(interrupted.origin, { action: "pause" }))).status,
+      ).toBe(503);
+      yield* Scope.close(interrupted.scope, Exit.void);
+      const corrupt = yield* bootInstance();
+      const corruptCode = yield* environmentAuth.issuePairingCredential({
+        label: "After corrupt registry",
+      });
+      const pairAfterCorruption = () =>
+        post(corrupt.origin, undefined, keys.clientPublicKey, corruptCode.credential);
+      const beforeCorruptRetry = credentialExchangeCount;
+      expect((yield* Effect.promise(pairAfterCorruption)).status).toBe(503);
+      expect(credentialExchangeCount).toBe(beforeCorruptRetry);
+      ignorePauseMetaDelete = false;
+      expect(
+        (yield* Effect.promise(() => heartbeat(corrupt.origin, previous.session))).status,
+      ).toBe(401);
+      for (const name of [devicesMeta, apnsMeta, marker, "remote-gateway-vault"]) {
+        expect(Option.isNone(yield* secretStore.get(name))).toBe(true);
+      }
+      expect((yield* Effect.promise(pairAfterCorruption)).status).toBe(200);
+
+      ignoreMarkerWrite = true;
+      expect(
+        (yield* Effect.promise(() => postControl(corrupt.origin, { action: "pause" }))).status,
+      ).toBe(503);
+      yield* Scope.close(corrupt.scope, Exit.void);
+      yield* secretStore.remove(devicesMeta);
+      yield* writeVaultEntries(secretStore, {
+        "signing-key:host": "signing",
+        "route-token:relay": "route",
+      });
+      const vaultOnly = yield* bootInstance();
+      const vaultCode = yield* environmentAuth.issuePairingCredential({
+        label: "After runtime key cleanup",
+      });
+      const pairAfterVault = () =>
+        post(vaultOnly.origin, undefined, keys.clientPublicKey, vaultCode.credential);
+      const beforeVaultRetry = credentialExchangeCount;
+      expect((yield* Effect.promise(pairAfterVault)).status).toBe(503);
+      expect(Option.isNone(yield* secretStore.get(marker))).toBe(true);
+      ignoreMarkerWrite = false;
+      pauseVaultWrite = "ignore";
+      expect((yield* Effect.promise(pairAfterVault)).status).toBe(503);
+      expect(credentialExchangeCount).toBe(beforeVaultRetry);
+      expect(Option.isSome(yield* secretStore.get(marker))).toBe(true);
+      pauseVaultWrite = undefined;
+      expect(
+        (yield* Effect.promise(() => heartbeat(vaultOnly.origin, previous.session))).status,
+      ).toBe(401);
+      expect(Option.isNone(yield* secretStore.get("remote-gateway-vault"))).toBe(true);
+      expect((yield* Effect.promise(pairAfterVault)).status).toBe(200);
+
+      const heartbeatDevice = yield* pairBootstrap(vaultOnly.origin, "Auto-resume heartbeat");
+      const reclaimDevice = yield* pairBootstrap(vaultOnly.origin, "Auto-resume bootstrap claim");
       if (!heartbeatDevice.ok || !reclaimDevice.ok)
         throw new Error("Expected paired devices before restart.");
-      yield* Scope.close(interrupted.scope, Exit.void);
-      for (const firstRequest of ["exchange", "reclaim"] as const) {
+      yield* Scope.close(vaultOnly.scope, Exit.void);
+      const { threadId } = yield* createThread("thread:gateway-stream-recovery").pipe(
+        Effect.provide(sharedLayer),
+      );
+      for (const firstRequest of ["exchange", "reclaim", "events"] as const) {
         failMarkerRead = true;
         const retry = yield* bootInstance();
         yield* Effect.promise(async () => {
           const reclaim = async () => reclaimDevice.post(retry.origin, await reclaimDevice.sign());
           const exchange = () => heartbeat(retry.origin, heartbeatDevice.session);
-          const request = firstRequest === "exchange" ? exchange : reclaim;
+          const events = async () => {
+            const session = heartbeatDevice.session;
+            const wire = await sealRequest(session, "stream.thread", { threadId: "shell" });
+            const response = await fetch(`${retry.origin}/v1/remote/events`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(wire),
+              signal: AbortSignal.timeout(5000),
+            });
+            if (response.ok) {
+              expect(response.headers.get("content-type")).toContain("text/event-stream");
+              const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+              try {
+                let frame = "";
+                while (!frame.includes("\n\n")) {
+                  const next = await reader.read();
+                  if (next.done) throw new Error("Event stream ended before the first frame.");
+                  frame += next.value;
+                }
+                expect(frame.startsWith("data: ")).toBe(true);
+                const reply = JSON.parse(frame.split("\n\n")[0]!.slice(6));
+                expect(await openReply(session, wire, reply)).toMatchObject({
+                  threads: expect.arrayContaining([expect.objectContaining({ id: threadId })]),
+                });
+              } finally {
+                await reader.cancel();
+              }
+            }
+            return response;
+          };
+          const request = { exchange, reclaim, events }[firstRequest];
           expect((await exchange()).status).toBe(503);
           expect((await reclaim()).status).toBe(503);
+          expect((await events()).status).toBe(503);
           const exchanges = credentialExchangeCount;
           failMarkerRead = false;
           expect((await request()).status).toBe(200);
@@ -6544,34 +6656,6 @@ it.effect(
           };
         });
 
-      const writeVaultEntries = (entries: Record<string, string>) =>
-        Effect.gen(function* () {
-          const rawKey = yield* secretStore.get("remote-gateway-vault-key");
-          if (Option.isNone(rawKey) || rawKey.value.byteLength !== 32) {
-            throw new Error("Expected 32-byte remote-gateway-vault-key");
-          }
-          const iv = NodeCrypto.randomBytes(12);
-          const cipher = NodeCrypto.createCipheriv("aes-256-gcm", rawKey.value, iv);
-          cipher.setAAD(VAULT_AAD);
-          const encrypted = Buffer.concat([
-            cipher.update(encoder.encode(JSON.stringify(entries))),
-            cipher.final(),
-          ]);
-          const tag = cipher.getAuthTag();
-          const out = new Uint8Array(
-            VAULT_MAGIC.byteLength + iv.byteLength + tag.byteLength + encrypted.byteLength,
-          );
-          let offset = 0;
-          out.set(VAULT_MAGIC, offset);
-          offset += VAULT_MAGIC.byteLength;
-          out.set(iv, offset);
-          offset += iv.byteLength;
-          out.set(tag, offset);
-          offset += tag.byteLength;
-          out.set(encrypted, offset);
-          yield* secretStore.set("remote-gateway-vault", out);
-        });
-
       const readVaultDeviceSessionIds = () =>
         Effect.gen(function* () {
           const { vaultExists, entries } = yield* readVaultEntries();
@@ -6638,7 +6722,7 @@ it.effect(
         deviceId: unrelatedStagedId,
         transactionId: "unrelated-tx-id",
       });
-      yield* writeVaultEntries(seededVault.entries);
+      yield* writeVaultEntries(secretStore, seededVault.entries);
 
       const assertPersistedDevicesAndUsable = (
         origin: string,
@@ -6864,7 +6948,7 @@ it.effect(
         if (index === 2) session.transactionId = "another-owner";
         entries[account] = JSON.stringify(session);
       }
-      yield* writeVaultEntries(entries);
+      yield* writeVaultEntries(secretStore, entries);
       yield* secretStore.set(
         "remote-gateway-devices-meta",
         encoder.encode(JSON.stringify(metadata)),
@@ -6888,7 +6972,7 @@ it.effect(
         ...JSON.parse(entries[legacyAccount]!),
         transactionId: null,
       });
-      yield* writeVaultEntries(entries);
+      yield* writeVaultEntries(secretStore, entries);
       const invalidOwner = yield* bootInstance();
       const rejected = yield* Effect.promise(
         async () =>
