@@ -3476,9 +3476,7 @@
   "5c542d4e8b426cd7": "Preferir delegación",
   "612176f5b27a784e": "Ejecución flexible",
   "1add93223b791717": "Subcoordinador",
-  "34d1d678c0bf6c5a": "Colaboración",
   "f50d8f177d9de971": "Subcoordinador activado ({template})",
-  "a4b281d7fa3e4319": "Colaboración: {strategy} ({route})",
   "12dc3e1f9ed307a4": "Colaboración: {strategy}",
   "792cff0dfdcc346f": "Subcoordinador (L1)",
   "fa6a328aee7dbf5f": "Colaboración: Chat normal",
@@ -12284,5 +12282,10 @@
   "d1f254b648967d2e": "Cambia automáticamente subtareas y revisiones ante cuota o interrupción; L0 se pausa y te consulta.",
   "ae2c82d28c48e935": "Los nuevos hilos usan el chat normal por defecto. Cambia a Auto para resolver pasos rápidos directamente o delegar trabajo multiarchivo y especializado mediante división en segundo plano.",
   "e54d3db37043c8cc": "Cambiar L0 a {model}",
-  "c0ce42c2e4ae62ca": "Gestionado por el modo de colaboración. Ajusta los modelos en el panel de colaboración."
+  "c0ce42c2e4ae62ca": "Gestionado por el modo de colaboración. Ajusta los modelos en el panel de colaboración.",
+  "0afa1e41812af153": "Auto/Princ.",
+  "8e346932a6f7f872": "Auto/Div.",
+  "44f9280ae9a6075c": "Auto/Relevo",
+  "d0eaa36b92b01d20": "División",
+  "cb4ef19f8bc901df": "Normal"
 }

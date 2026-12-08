@@ -3476,9 +3476,7 @@
   "5c542d4e8b426cd7": "Föredra delegering",
   "612176f5b27a784e": "Flexibel exekvering",
   "1add93223b791717": "Underkoordinator",
-  "34d1d678c0bf6c5a": "Samarbete",
   "f50d8f177d9de971": "Underkoordinator aktiverad ({template})",
-  "a4b281d7fa3e4319": "Samarbete: {strategy} ({route})",
   "12dc3e1f9ed307a4": "Samarbete: {strategy}",
   "792cff0dfdcc346f": "Underkoordinator (L1)",
   "fa6a328aee7dbf5f": "Samarbete: Normal chatt",
@@ -12296,5 +12294,10 @@
   "d1f254b648967d2e": "Växlar deluppgifter och granskningar automatiskt vid kvot eller avbrott; L0 pausar och frågar dig.",
   "ae2c82d28c48e935": "Nya trådar använder vanlig chatt som standard. Byt till Auto för att hantera snabba steg direkt eller delegera flerfils- och specialistarbete via bakgrundsuppdelning.",
   "e54d3db37043c8cc": "Byt L0 till {model}",
-  "c0ce42c2e4ae62ca": "Hanteras av samarbetsläget. Justera modeller i samarbetspanelen."
+  "c0ce42c2e4ae62ca": "Hanteras av samarbetsläget. Justera modeller i samarbetspanelen.",
+  "0afa1e41812af153": "Auto/Huvud",
+  "8e346932a6f7f872": "Auto/Del",
+  "44f9280ae9a6075c": "Auto/Stafett",
+  "d0eaa36b92b01d20": "Delning",
+  "cb4ef19f8bc901df": "Normal"
 }

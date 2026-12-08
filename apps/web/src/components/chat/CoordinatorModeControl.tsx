@@ -1494,23 +1494,43 @@ export function CoordinatorModeControl({
     activeRouteLabel !== null &&
     (state.strategy === "auto" || state.isLegacy);
 
+  const compactTemplateName =
+    state.resolved.template.builtIn &&
+    state.resolved.template.id === DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID
+      ? gt("Default")
+      : activeTemplateName;
+
+  let compactModePrefix = strategyLabel;
+  if (!state.isLegacy) {
+    if (state.strategy === "auto") {
+      if (state.activeRoute === "direct") {
+        compactModePrefix = gt("Auto/Main");
+      } else if (
+        state.activeRoute === "background_split" ||
+        state.activeRoute === "split_and_relay"
+      ) {
+        compactModePrefix = gt("Auto/Split");
+      } else if (state.activeRoute === "model_relay") {
+        compactModePrefix = gt("Auto/Relay");
+      }
+    } else if (state.strategy === "background_split") {
+      compactModePrefix = gt("Split");
+    }
+  }
+
   const compactTriggerLabel = isL1
     ? gt("Sub-Coordinator")
     : state.enabled
-      ? showDistinctActiveRoute
-        ? `${strategyLabel} · ${activeRouteLabel}`
-        : strategyLabel
-      : gt("Collaborate");
+      ? `${compactModePrefix} · ${compactTemplateName}`
+      : gt("Normal");
 
+  const baseEnabledAriaLabel = gt("Collaboration: {strategy}", { strategy: strategyLabel });
   const triggerAriaLabel = state.enabled
     ? isL1
       ? gt("Sub-Coordinator enabled ({template})", { template: activeTemplateName })
       : showDistinctActiveRoute
-        ? gt("Collaboration: {strategy} ({route})", {
-            strategy: strategyLabel,
-            route: activeRouteLabel,
-          })
-        : gt("Collaboration: {strategy}", { strategy: strategyLabel })
+        ? `${baseEnabledAriaLabel} · ${activeRouteLabel} · ${activeTemplateName}`
+        : `${baseEnabledAriaLabel} · ${activeTemplateName}`
     : isL1
       ? gt("Sub-Coordinator (L1)")
       : gt("Collaboration: Normal chat");
@@ -1537,6 +1557,7 @@ export function CoordinatorModeControl({
                   data-testid="coordinator-mode-trigger"
                   data-coordinator-enabled={state.enabled ? "true" : "false"}
                   data-coordinator-strategy={state.strategy}
+                  data-coordinator-template={state.resolved.template.id}
                   data-coordinator-route={state.activeRoute ?? ""}
                   data-coordinator-tier={state.callerTier}
                   className={cn(
@@ -1553,9 +1574,19 @@ export function CoordinatorModeControl({
                   {!compact ? (
                     <span
                       data-composer-control-label
-                      className="max-w-36 truncate text-xs font-medium"
+                      className="max-w-44 truncate text-xs font-medium sm:max-w-52"
                     >
-                      {compactTriggerLabel}
+                      {state.enabled && !isL1 ? (
+                        <>
+                          <span>{compactModePrefix}</span>
+                          <span className="font-normal opacity-80">
+                            {" · "}
+                            {compactTemplateName}
+                          </span>
+                        </>
+                      ) : (
+                        compactTriggerLabel
+                      )}
                     </span>
                   ) : null}
                   {state.enabled && (state.hasAnyFallback || state.hasUnavailableTier) ? (

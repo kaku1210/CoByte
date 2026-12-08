@@ -3476,9 +3476,7 @@
   "5c542d4e8b426cd7": "Preferir delegação",
   "612176f5b27a784e": "Execução flexível",
   "1add93223b791717": "Subcoordenador",
-  "34d1d678c0bf6c5a": "Colaboração",
   "f50d8f177d9de971": "Subcoordenador ativado ({template})",
-  "a4b281d7fa3e4319": "Colaboração: {strategy} ({route})",
   "12dc3e1f9ed307a4": "Colaboração: {strategy}",
   "792cff0dfdcc346f": "Subcoordenador (L1)",
   "fa6a328aee7dbf5f": "Colaboração: Chat normal",
@@ -12286,5 +12284,10 @@
   "d1f254b648967d2e": "Alterna automaticamente subtarefas e revisões em caso de cota ou falha; o L0 pausa e pergunta a você.",
   "ae2c82d28c48e935": "Novas conversas usam o chat normal por padrão. Mude para Auto para concluir etapas rápidas diretamente ou delegar trabalhos em vários arquivos e especializados via divisão em segundo plano.",
   "e54d3db37043c8cc": "Alternar L0 para {model}",
-  "c0ce42c2e4ae62ca": "Gerenciado pelo modo Colaboração. Ajuste os modelos no painel de Colaboração."
+  "c0ce42c2e4ae62ca": "Gerenciado pelo modo Colaboração. Ajuste os modelos no painel de Colaboração.",
+  "0afa1e41812af153": "Auto/Princ.",
+  "8e346932a6f7f872": "Auto/Div.",
+  "44f9280ae9a6075c": "Auto/Revez.",
+  "d0eaa36b92b01d20": "Divisão",
+  "cb4ef19f8bc901df": "Normal"
 }
