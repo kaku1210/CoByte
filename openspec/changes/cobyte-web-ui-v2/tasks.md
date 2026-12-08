@@ -4,6 +4,7 @@
 - [x] 1.2 Index bilingual V2 design specifications and `cobyte-web-ui-v2` OpenSpec package in [docs/cobyte/README.md](../../../docs/cobyte/README.md).
 - [x] 1.3 Author OpenSpec package (`proposal.md`, `design.md`, `tasks.md`, `specs/web-ui-v2/spec.md`, and pre-development execution runbook [handoff.md](./handoff.md)) codifying the 4 strict branch/runtime isolation prohibitions, `ui-slots-v01` seam migration map, `Gemini-Fable-GPT` division of labor, and per-phase Conventional Commit gates.
 - [x] 1.4 Verify pre-development worktree readiness on `feat/web-ui-v2` (`vp install --prefer-offline`, `@cobyte/client-runtime` `effect-tsgo` typecheck, `vp fmt`, `node scripts/check-seams.ts --base develop`, and `node scripts/check-zero-telemetry.ts` all PASS with zero premature business-code edits).
+- [x] 1.5 Audit 100% of V1 interactive controls (Composer, Model/Traits Picker, Collaboration/AI Review, Header/Git/PR Details, Context Menus, Command Palette, 25 Settings routes, and 5 Control Center tabs), archive V2 v1.0 full page anatomy, 3 open UX micro-decisions, and 2 self-contained interactive HTML reference prototypes ([prototypes/](./prototypes/)), and push `feat/web-ui-v2` to `origin` for cross-device continuation.
 
 ## 2. Phase 1 — Foundation: Material Engine, Unified Equal-Citizen Dock Tree & In-Place V2 Shell
 

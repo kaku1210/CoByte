@@ -76,3 +76,50 @@ To test V2 against live threads and providers without touching `~/.cobyte/userda
 - [x] Baseline TypeScript compiler verified (`vp run --filter @cobyte/client-runtime typecheck` — `effect-tsgo` exit 0).
 - [x] Baseline repository gates verified (`vp fmt` PASS, `node scripts/check-seams.ts --base develop` PASS, `node scripts/check-zero-telemetry.ts` PASS).
 - [x] Zero business source files modified yet — ready to execute Phase 1 immediately upon maintainer command.
+
+---
+
+## 6. Cross-Device Continuation Handoff: V1 → V2 Reuse Map, Prototypes & Open Decisions
+
+### 6.1 Bundled Self-Contained Interactive Prototypes (In-Repo)
+
+Open or preview either file directly on any machine after checking out `feat/web-ui-v2`:
+
+1. [prototypes/v2-spatial-material-showroom.html](./prototypes/v2-spatial-material-showroom.html) — Equal-citizen recursive split tree (`Session Directory` + bottom-left `Terminal` + multi-column/merged sessions + tear-off floats + `⌘B` Arc drawer), Smart Breathing Seam (`0px` → `7px`), zero-badge directory, and `1 Light + 3 Dark` day/night auto-follow materials.
+2. [prototypes/v2-page-controls-anatomy-showroom.html](./prototypes/v2-page-controls-anatomy-showroom.html) — Complete V2 v1.0 page & micro-control anatomy across 3 interactive scenes:
+   - **Scene ①**: Session pane + Slim Composer single-row capsules (`+`, `@`, `/`, `Model · Effort ▾` 3-column frosted picker, `Collab · Auto ▾` with `Gemini-Fable-GPT` & dual-row AI Review, `Permission ▾` 4-tier selector, `Queued · N` hover-steer chip), `.sess-head` `branch · PR #42 ✓ ▾` Git/Editor/Scripts/Accounting workbench popover, `+ New Session ▾` machine/worktree/base-branch draft popover, and column-local `28px` amber approval ribbon.
+   - **Scene ②**: Topbar `Layout ▾` preset & panel launcher menu, Zero-Badge directory session right-click lifecycle menu (`Rename / Pin / Snooze / Settle / Move / Archive / Delete` vs canvas `× Park`), project context menu, and centered `⌘K` Liquid-Glass Command Palette.
+   - **Scene ③**: Consolidated `1-Canvas + 5-Group` Settings absorbing all 25 V1 `_chat.settings.*.tsx` routes + all 5 `CoByteControlCenterModal.tsx` tabs behind sticky `4-Axis Scope (Global / Machine / Project / Worktree)` + `⌘,` instant fuzzy search + locked Zero-Telemetry badge.
+
+### 6.2 Underlying V1 Logic Modules to Reuse Under V2 Surfaces (Zero Reinvention of RPC/State)
+
+| V2 Surface                                     | Existing Logic / State Modules in `apps/web/src/` to Reuse                                                                                                                                                                                                                                                                         |
+| :--------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **3-Column Model & Traits Popover**            | `components/chat/ProviderModelPicker.tsx`, `ModelPickerSidebar.tsx`, `ModelPickerContent.tsx`, `ComposerModelEffort.tsx`, `TraitsPicker.tsx`                                                                                                                                                                                       |
+| **Collab, AI Review & Runtime Permissions**    | `components/chat/CoordinatorModeControl.tsx`, `runtimeModeConfig.ts`, `ComposerFooterControls.tsx`                                                                                                                                                                                                                                 |
+| **Rich Input, `@ / $ #` Triggers & Queue**     | `components/chat/ChatComposer.tsx`, `ComposerPromptEditorTiptap`, `useComposerMenuItems.ts`, `QueuedRunsControl.tsx`, `ComposerPrimaryActions.tsx`                                                                                                                                                                                 |
+| **New-Session Machine / Worktree / Branch**    | `components/BranchToolbar.tsx`, `BranchToolbarEnvironmentSelector.tsx`, `BranchToolbarEnvModeSelector.tsx`                                                                                                                                                                                                                         |
+| **Header `Branch · PR` Workbench Popover**     | `components/chat/OpenInPicker.tsx`, `ProjectScriptsControl.tsx`, `GitActionsControl.logic.ts`, `ThreadDetailsPrRow.tsx`, `ThreadRelationshipsControl.tsx`, `ThreadUsageSummary.tsx`, `ThreadTaskList.tsx`                                                                                                                          |
+| **Directory Context Menus & `⌘K` Palette**     | `hooks/useThreadActionMenu.ts`, `components/threadActionMenu.logic.ts`, `components/CommandPalette.tsx`, `components/sidebar/SidebarDeviceFilter.tsx`                                                                                                                                                                              |
+| **1-Canvas 5-Group Settings & Control Center** | `hooks/useSettings.ts`, `components/settings/settingsSearch.ts`, `SettingsPanels.tsx`, `ProviderSettingsPanel.tsx`, `KeybindingsSettings.tsx`, `ConnectionsSettings.tsx`, `DiagnosticsSettings.tsx`, `components/plugin/CoByteControlCenterModal.tsx`, `PluginUiSlots.tsx`                                                         |
+| **Retained Standalone System Guards**          | `routes/welcome.tsx` (`FirstRunGate.tsx`), `routes/pair.tsx`, `routes/connect-agent.tsx`, `components/settings/ThemeEditorHost.tsx`, `components/plugin/LegacyMigrationStartupPrompt.tsx`, `AddProjectToMachineDialog.tsx`, `WorktreeLayoutApprovalDialogHost.tsx`, `desktop/SshPasswordPromptDialog.tsx`, `ConfirmDialogHost.tsx` |
+
+### 6.3 Three Open UX Micro-Decisions for Final Confirmation Before Coding
+
+See Section 7.3 of [docs/cobyte/web-ui-v2-design-spec.md](../../../docs/cobyte/web-ui-v2-design-spec.md#73-three-open-ux-micro-decisions-pending-maintainer-pick-on-next-device) ([中文版](../../../docs/cobyte/web-ui-v2-design-spec.zh-CN.md)):
+
+1. **`⌘,` Settings Default Opening Mode**: **Option A (Default)** centered large frosted-glass sheet with `[◫ Dock into Split Column]` vs **Option B** direct right-hand split column in the dock tree.
+2. **Session Details & Git Workbench**: **Option A (Default)** single `branch · PR #N ✓ ▾` header micro-pill opening the frosted workbench popover (zero persistent details sidebar) vs **Option B** also keeping a dedicated dockable `Inspector` preset item.
+3. **Model + Effort + `Default / Plan` Mode**: **Option A (Default)** unified 3-column frosted popover under `Model · Effort ▾` vs **Option B** splitting `Default / Plan` into a separate Slim Composer chip.
+
+### 6.4 Resuming on Another Device (Quickstart Commands)
+
+```bash
+# Create an isolated sibling worktree tracking origin/feat/web-ui-v2 (leave main develop checkout untouched!)
+git fetch origin feat/web-ui-v2
+git worktree add ../CoByte-web-ui-v2 -b feat/web-ui-v2 origin/feat/web-ui-v2
+cd ../CoByte-web-ui-v2
+vp install
+```
+
+Then read [docs/cobyte/web-ui-v2-design-spec.zh-CN.md](../../../docs/cobyte/web-ui-v2-design-spec.zh-CN.md) + this `handoff.md`, confirm Options 1–3 above, and proceed sequentially through Phase 1 → Phase 2 → Phase 3 in [tasks.md](./tasks.md).

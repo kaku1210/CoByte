@@ -280,3 +280,67 @@
 - **FableAI（`claude-fable-5-2` · 视觉材质与微交互精雕）**：负责 `1 浅 + 3 深` 光学 CSS Token 体系、智能呼吸缝与无框撕出浮窗玻璃动效、去灰槽水墨微眉/智能聚散晶丸、去套娃杂志纸面对话流及 `$ai-review` 视觉品质把关。
 - **GPT / Codex（`gpt-6.2-sol` · 状态机引擎与测试完备性）**：负责 `@cobyte/client-runtime/state/workspace-layout` V2 全节点平权递归分屏树与 `floats[]` 纯函数状态机、五区几何命中与 `180px` 钳制算法、防御性持久化编解码、`knip` 死代码清零审计与 Vitest 单测/浏览器测试套件。
 - **每阶段独立干净提交**：每完成一个阶段（Phase 1 / Phase 2 / Phase 3），必须跑通对应门禁（`vp fmt`、`vp lint --quiet`、`vp run knip:check`、`node scripts/check-seams.ts --base develop`、`node scripts/check-zero-telemetry.ts`、`node scripts/i18n-check.ts`、类型检查与测试）并做一次干净的英文 Conventional Commit。
+
+---
+
+## 7. V2 第一版（v1.0 可直接替代版）全页面与控件解剖、V1 全量承接矩阵与待拍板选项
+
+既然 V2 已明确 **“不留 `V1 ⇄ V2` 切换开关、做好后一步替换 `develop`”**，第一版（v1.0）必须 **100% 零阉割承接 V1 全部高频真实功能**，在完全复用底层状态与 RPC 基座的前提下，将 V1 叠床架屋的常驻横条与 `1px` 灰框彻底重塑为 **「平时静如一张纸，点按才浮出毛玻璃气泡」** 的渐进披露交互。
+
+- **随分支归档的两份自包含可交互 HTML 基准原型（跨设备拉取分支即可直接预览体验）**：
+  - 空间分屏树、智能呼吸缝与 `1 浅 + 3 深` 光学材质基准展厅：[v2-spatial-material-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/v2-spatial-material-showroom.html)
+  - 第一版全页面、顶栏/右键菜单、三栏模型选择器、协同/AI Review 浮层与 1 画布 5 分组设置交互展厅：[v2-page-controls-anatomy-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/v2-page-controls-anatomy-showroom.html)
+
+### 7.1 五大核心界面与微控件交互解剖
+
+1. **顶栏玻璃胶囊带（Window Topbar · `28px–32px`）**：
+   - 唯一系统窗口控制点安全区（macOS 左上交通灯 / Windows 右上 WCO）；
+   - `⌘B` 目录抽屉触发胶囊（仅在 `Arc 悬浮目录抽屉` 模式下显现）；
+   - `项目 · 机器 ▾` 快切胶囊（切换项目作用域、本机/远程链接机器、添加或克隆项目）；
+   - `+ 新会话 ▾` 胶囊：单击在当前焦点组新建会话（`Shift+Click` 直接拆出新并排列）；点右侧小箭头浮出 **新建会话隔离策略气泡**（`执行机器：本机 / 远程 VPS / 自动均衡` · `工作区模式：本地 Local / 独立 Worktree` · `基线分支 / PR 检出` —— 替代 V1 常驻占高的 `BranchToolbar.tsx`）；
+   - 按需状态微丸（`审批 N` 或 `更新就绪` —— 数量为 `0` 时完全隐身）；
+   - `⌘K` 液态玻璃全局命令面板与 `Layout ▾` 空间菜单（`underdir / standard / drawer / focus / pair / wall` 预设 + 一键召唤 `终端 / Diff / 预览 / 项目文件 / 设置 / 插件面板`）。
+2. **Slim Composer 单行紧凑控制条与毛玻璃浮层簇（窄至 `280px` 亦永不折叠消失）**：
+   - 复用 `ComposerPromptEditorTiptap` 富文本编辑器，底部浓缩为单行胶囊栏：
+     - **左侧触发簇**：`+`（文件/图片/视频附件、目录拖入自动转 WSL 路径、桌面 SnapShot 粘贴）、`@`（文件/目录/跨机器会话/远程机器/模型）、`/`（内置 `/model` `/clear` `/compact` `/side` `/btw` 与 Provider 命令）、`$`（Skills）、`#`（PR 引用）；
+     - **`Model · Effort ▾` 模型胶囊**（如 `Opus 5.5 · High ▾`）：点开 **三栏毛玻璃模型与特征浮层**（底层复用 `ProviderModelPicker.tsx` 与 `ComposerModelEffort.tsx`）—— **左栏**：Provider 实例 + `★ 1–9` 收藏快捷键 + 自动负载均衡；**中栏**：模糊搜索模型列表（草稿态支持 `Shift+Click` 多模型并行开跑）；**右栏**：推理强度（`Low / Med / High / XHigh / Max / Ultrathink`）、`Standard / Fast` 服务档位、以及 `Default / Plan` 交互模式；
+     - **`Collab · Auto ▾` 协同胶囊**：点开 **多代理协同与双行 AI Review 浮层**（底层复用 `CoordinatorModeControl.tsx`）—— 策略（`Off / Auto / Split`）、角色模板（如 `Gemini-Fable-GPT` 及 L0/L1/L2 模型覆写、条件专家路由、限流兜底模型）与独立双行 AI Review（`设计定稿时` / `功能交付前`：`Off / Auto / Single / Deep`）；
+     - **`Permission ▾` 权限胶囊**：4 档运行权限（`Full Access` / `Auto` / `Auto-Edit` / `Supervised`）；
+     - **运行态排队胶囊与动态主按钮**：Agent 执行中在输入框上方轻浮 `排队 · N` 微丸（悬停支持 `立即插队 Steer / 编辑 / 取消`，复用 `QueuedRunsControl.tsx`），右侧主按钮按状态动态切换 `发送 / 插队 / 入队 / 停止 (■)`。
+3. **会话面板头、`分支 · PR` 工作台微浮层与纸面消息流微交互**：
+   - **彻底废除 V1 常驻占屏的 15 项 `ThreadDetailsPanel` 右侧详情栏**：平时仅在单列水墨微眉或合页胶囊轨旁露一枚极克制的 **`feat/web-ui-v2 · PR #42 ✓ ▾` 上下文微印**，点开即浮出 **毛玻璃会话与 Git 工作台气泡**：
+     - 切分支 / 开启或迁移 Worktree；
+     - `Open in Cursor / VS Code`（含本机与 SSH 远端，复用 `OpenInPicker.tsx`）+ 项目快捷脚本（`dev / test / build` 及 `cobyte.json` 导入，复用 `ProjectScriptsControl.tsx`）；
+     - Git 快捷动作（`Commit / Push / Pull / Create PR`、关联 PR 的 CI 检查与合并/盯盘、关联 Issue）；
+     - 子代理血缘树（升级 L1 / Merge-back / 停止子代理）、本会话 Token 与费用账单（`TaskAccountingCard` + 上下文窗口占用率）及任务清单（`ThreadTaskList`）。
+   - **右上角悬停隐身胶囊（静置 `opacity: 0`）**：`[🔍 页内查找 ⌘F]` `[⋯ 会话菜单]` `[↗ 撕成浮窗]` `[× 收起回目录 Park]`。
+   - **列内局部 `28px` 琥珀色就地审批窄缎带**：严格限制在触发审批的当前会话列头部下方（绝不横跨左侧目录或弹窗打断隔壁并行列），直显 10 分钟倒计时与 `[批准] / [拒绝]`（遇到配额限流时同位承载 `UsageLimitRecoveryBanner` 一键切兜底模型）。
+   - **杂志纸面消息流微控件**：悬停消息浮现 `复制 / 回滚检查点 Revert / 分叉 Fork / 引用回复`；划选 AI 文本浮现 `引用 Cite / 拆子任务 Split / 升级 L1`；工具流、子代理组与 `ProposedPlanCard` 均无框内联展开。
+4. **极简零徽章会话目录与右键生命周期菜单（严分 `Delete` 与 `× Park`）**：
+   - 顶部内嵌纸面搜索 + 多机器筛选（`SidebarDeviceFilter`）；项目分组折叠行（悬停露 `+` 新建会话；右键项目：新建会话/复制路径/添加子项目/移动层级/置顶/项目设置）；底部极简 `归档 / 已完结` 折叠抽屉。
+   - 会话行严守 **`状态呼吸点 + 会话名` 零徽章铁律**（未上屏 `440` 浅墨、已上屏 `650` 加粗、焦点唯一 `--accent-soft` 底色）；**右键会话行** 弹出毛玻璃生命周期菜单（重命名、智能重新生成标题、置顶 Pin、稍后提醒 Snooze、完结 Settle、在此分支新建、移至项目、复制路径/分支/ID、归档 Archive、彻底删除 Delete，复用 `useThreadActionMenu.ts`），与画布右上角 `×`（仅收起待命，后台继续运行）语义边界绝对清晰。
+
+### 7.2 V1（25 个设置子页 + Control Center 5 大 Tab）→ V2「1 画布 + 5 分组」零遗漏承接表
+
+吸顶毛玻璃头完整保留 **`全局 / 本机 / 项目 / 工作树` 四轴作用域切换器** 与 **`⌘,` 实时模糊全搜**（复用 `settingsSearch.ts` 直搜全部设置项、快捷键、Provider 与插件）：
+
+| V2 五大设置分组                        | 100% 吸收合并的 V1 原设置路由与 Control Center 模块                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| :------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **1. 通用与工作区**                    | `general`（10 语种语言、通知、高危确认项、JSON 导入导出、Win Defender 排除项、恢复默认）、`chat`（发送快捷键、富文本、下一句建议、追问排队/插队、工具折叠、屏幕阅读器）、`projects`（项目名称/图标/脚本/多仓库/工作树布局）、`source-control` & `diffs`（并排/叠放 Diff、自动拉取、合并方式、GitHub/GitLab 账号授权、Issue 追踪、PR 模板与审查指南）、`worktrees`（目录、远端基线、分支命名、自动清理规则）、`keybindings`（快捷键实时录制与 `when` 条件）、`snap-shot`（桌面截屏快捷键与权限）、`archived`（已归档会话管理）。                                                 |
+| **2. 智能体与模型**                    | `providers`（按机器管理 Provider 实例卡、OAuth / `secretRef` 零明文密钥、模型收藏/隐藏/排序、自定义模型、CLI 更新、外部压缩、用量与文本生成模型）、`threads`（默认与兜底模型、默认运行权限与工作树模式、协同角色模板 `Gemini-Fable-GPT`、AI Review 单轮/深度评审模型绑定、限流自动恢复/休眠、自动完结）、`browser`（Agent 浏览器权限、多 Profile 与 Cookie 导入、录屏配置）、`scheduled-tasks`（定时与 Webhook 任务及投递日志）。                                                                                                                                               |
+| **3. 插件、机器人与同步**              | 100% 融合原 **CoByte Control Center**（`CoByteControlCenterModal.tsx`）：`plugins`（内置与 Ed25519 签名市场插件安装/启停/回退/卸载、行内配置 + 热重载、接缝 `ui-slots-v01` 插件设置入口）、`bots`（官方 IM 通道与 NapCatQQ、`SOUL.md`、记忆与决策门）、`xray`（`official.context-xray` 指标与 Token Watchdog 配置）、`sync`（便携配置 Git 同步）、`import`（签名只读旧工作区数据迁移器）。                                                                                                                                                                                      |
+| **4. 布局与外观**                      | `appearance`（`appearanceMode` 跟随昼夜/浅色/深色、`白昼冰晶` + 默认深色 `黑曜极光琉璃` + 可选 `钛金微光黑檀` / `星云流体半透` 可视卡片切换、`Auto/T2/T1/T0` 毛玻璃性能档、对比度与透光度微调、界面/代码/终端字体字号与换行、`ThemeEditorHost` 主题编辑器入口）+ 空间布局预设。                                                                                                                                                                                                                                                                                                 |
+| **5. 隐私、安全与系统**                | **🔒 零商业遥测锁定徽章（不可关闭的品牌承诺）**、**Egress Guard L1 出网防火墙** + `Run EgressProof`、**10 分钟 TTL 特权审批队列**与哈希链审计历史、`access` & `connections`（网络暴露、Tailscale HTTPS、WSL 后端、Relay 宿主网关与扫码配对、已授权设备、链接环境、负载均衡、PR 路由）、`tunnel`（独立外部隧道与 Hysteria2/frpc 一键包）、`about`（版本与 Stable/Beta/Nightly/Internal 四频道切换、快捷本地更新、CLI 命令、开源许可、重开 `/welcome`）、`maintenance` & `diagnostics`（后台活动档位、防休眠、SQLite 空间回收、日志保留策略、CPU/RAM/子进程树与本地 Span 诊断）。 |
+| **保留在分屏画布外的系统级独立守护页** | 首次启动引导 `/welcome`（`FirstRunGate.tsx`）、未鉴权配对 `/pair`、外部代理授权 `/connect-agent`、跨路由主题编辑器 `ThemeEditorHost.tsx`、首次旧数据迁移提示 `LegacyMigrationStartupPrompt.tsx`，以及添加项目、Worktree 脚本审批、SSH 密码、通用确认与外部隧道告警宿主。                                                                                                                                                                                                                                                                                                        |
+
+### 7.3 待维护者在后续设备拍板的 3 个微交互选项（未改选时默认按推荐项 A 落地）
+
+1. **选项 1 —— 设置页（`⌘,`）默认唤起形态**：
+   - **方案 A（推荐默认）**：默认以 **居中大尺寸毛玻璃浮层** 弹出，右上角带 `[◫ 嵌入分屏列]` 按钮（需要边调材质/字体边对比会话时一键嵌入分屏树）。
+   - **方案 B**：默认直接在画布右侧 **作为一等平权分屏列展开**（右上角带 `[↗ 撕成浮层]`）。
+2. **选项 2 —— 原右侧 15 项会话详情的收纳粒度**：
+   - **方案 A（推荐默认）**：彻底取消常驻详情侧栏，平时仅在会话标题旁露一枚 **`feat/web-ui-v2 · PR #42 ✓ ▾` 微胶囊**，点开浮出「分支 / Open in Editor / 脚本 / Git / 子代理血缘与 Token 账单」工作台气泡（需要长盯任务树时可单独揪出面板）。
+   - **方案 B**：除头部微胶囊外，在 `Layout ▾` 中额外保留一个可常驻停靠的 `会话检查器（Inspector）` 面板项。
+3. **选项 3 —— 模型 + 推理强度 + `Default / Plan` 模式整合方式**：
+   - **方案 A（推荐默认）**：将 **左栏 Provider 实例（`★ 1–9` 收藏）｜中栏模型模糊搜索（`Shift+Click` 多模型并行草稿）｜右栏 Effort 推理强度 + Fast + `Default / Plan` 模式** 整合在 **同一个三栏毛玻璃浮层** 内一次点选完成。
+   - **方案 B**：将 `Default / Plan` 交互模式从三栏浮层拆出，作为独立微胶囊并排放在 Slim Composer 底栏上。
