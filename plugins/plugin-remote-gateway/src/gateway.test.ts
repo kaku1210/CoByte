@@ -961,6 +961,80 @@ describe("consented remote sessions", () => {
     await restarted.shutdown();
   });
 
+  it.each([false, true])(
+    "reconciles the original device on another pairing (expired: %s)",
+    async (expired) => {
+      const records = new Map<string, PersistedRemoteDeviceRecord>();
+      const sessions: GatewaySessionPersistenceAdapter = {
+        saveDevice: async (record) => {
+          records.set(record.session.deviceId, record);
+        },
+        commitDevice: async (id, transactionId) => {
+          const staged = records.get(id)!;
+          expect(staged.transactionId).toBe(transactionId);
+          records.set(id, { ...staged, commitState: "committed" });
+          if (records.size === 1) throw new Error("Commit acknowledgement lost");
+        },
+        rollbackStagedDevice: vi
+          .fn<NonNullable<GatewaySessionPersistenceAdapter["rollbackStagedDevice"]>>(
+            async (id, transactionId) => {
+              expect(records.get(id)).toMatchObject({ transactionId, commitState: "committed" });
+              return "already_committed";
+            },
+          )
+          .mockRejectedValueOnce(new Error("Storage temporarily unavailable")),
+        loadDevices: async () => [...records.values()],
+        deleteDevice: async (id) => {
+          records.delete(id);
+        },
+        clearAllDevices: async () => {
+          records.clear();
+        },
+      };
+      const { gateway, audit } = host({ sessions });
+      const original = await pending(gateway);
+      const id = original.hello.deviceId;
+      await gateway.confirm(id, original.sas);
+      const confirm = () => sealRequest(original.session, "pair.confirm", { sas: original.sas });
+      await expect(gateway.handle(await confirm())).rejects.toThrow(AggregateError);
+      const committed = records.get(id);
+      expect(committed?.transactionId).toBeTruthy();
+      if (expired) vi.setSystemTime(original.invite.expiresAt);
+
+      const invite = await gateway.invite();
+      vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(id);
+      const replacement = await beginPair(invite);
+      expect(replacement.hello.deviceId).toBe(id);
+      await expect(gateway.handle(replacement.hello)).rejects.toMatchObject({ status: 403 });
+
+      await paired(gateway);
+      expect(gateway.status().devices).toContainEqual(
+        expect.objectContaining({ deviceId: id, state: "paired" }),
+      );
+      const retry = await confirm();
+      expect(await openReply(original.session, retry, await gateway.handle(retry))).toEqual({
+        ok: true,
+      });
+      expect(records.get(id)).toBe(committed);
+      expect(
+        audit.mock.calls.filter(
+          ([event, deviceId]) => event === "remote.device.paired" && deviceId === id,
+        ),
+      ).toHaveLength(1);
+      await expect(
+        gateway.handle(await sealRequest(replacement.session, "hb", {})),
+      ).rejects.toMatchObject({ status: 401 });
+      await gateway.shutdown();
+      const { gateway: restarted } = host({ sessions });
+      restarted.enable();
+      expect(await restarted.restorePersistedDevices()).toBe(2);
+      const wire = await sealRequest(original.session, "hb", {});
+      expect(await openReply(original.session, wire, await restarted.handle(wire))).toEqual({
+        op: "hb",
+      });
+    },
+  );
+
   it("retains and drains unfinished rollback transactions after exhausted rollback failures for both bootstrap pair and pair.confirm", async () => {
     const persisted = new Map<string, PersistedRemoteDeviceRecord>();
     const vaultKeys = new Map<string, { transactionId?: string | undefined; deviceId: string }>();

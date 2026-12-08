@@ -1003,7 +1003,7 @@ const routes = Effect.gen(function* () {
 
     const clearTransactionSessionSecretUnlocked = async (
       deviceId: string,
-      transactionId: string,
+      transactionId: string | undefined,
       verifiedMetaEntry?: StoredRemoteDeviceMeta | null,
     ): Promise<void> => {
       const account = deviceSessionKeyringAccount(environmentId, deviceId);
@@ -1024,63 +1024,35 @@ const routes = Effect.gen(function* () {
         metaEntry?.commitState === "staged" && metaEntry.transactionId === transactionId;
 
       if (Option.isSome(secretStore)) {
-        let shouldClearKeyring = false;
+        const ownsSecret = (value: string) => {
+          let owner: unknown;
+          try {
+            owner = JSON.parse(value)?.transactionId;
+          } catch {
+            // Older vault entries rely on staged metadata for ownership.
+          }
+          return typeof owner === "string" ? owner === transactionId : isVerifiedStagedOwner;
+        };
+        let mutationError: unknown;
         try {
           await mutateVaultMap((entries) => {
-            if (!(account in entries)) {
-              shouldClearKeyring = true;
-              return false;
-            }
-            const rawEntry = entries[account];
-            let entryTxId: string | undefined;
-            if (rawEntry) {
-              try {
-                const parsed = JSON.parse(rawEntry) as { transactionId?: unknown };
-                if (
-                  parsed &&
-                  typeof parsed === "object" &&
-                  typeof parsed.transactionId === "string"
-                ) {
-                  entryTxId = parsed.transactionId;
-                }
-              } catch {
-                // Non-JSON entry has no verifiable transactionId.
-              }
-            }
-            if (entryTxId !== undefined) {
-              if (entryTxId !== transactionId) {
-                shouldClearKeyring = false;
-                return false;
-              }
-              delete entries[account];
-              shouldClearKeyring = true;
-              return true;
-            }
-            // Legacy entry without transactionId: only delete if DEVICES_META explicitly confirms staged ownership.
-            if (!isVerifiedStagedOwner) {
-              shouldClearKeyring = false;
-              return false;
-            }
+            const value = entries[account];
+            if (value === undefined || !ownsSecret(value)) return false;
             delete entries[account];
-            shouldClearKeyring = true;
             return true;
           });
-        } catch (vaultError) {
-          let verifiedEntries: Record<string, string> | undefined;
-          try {
-            await persistenceChain;
-            verifiedEntries = await readVaultMapStrictUnlocked();
-          } catch {
-            verifiedEntries = undefined;
-          }
-          if (!verifiedEntries || account in verifiedEntries) {
-            throw vaultError;
-          }
-          shouldClearKeyring = true;
+        } catch (error) {
+          mutationError = error;
         }
-        if (shouldClearKeyring) {
-          await writeKeyringToken(account, null).catch(() => undefined);
+        await persistenceChain;
+        const remaining = (await readVaultMapStrictUnlocked())[account];
+        if (remaining !== undefined) {
+          if (ownsSecret(remaining)) {
+            throw mutationError ?? new Error("Remote session secret deletion was not persisted.");
+          }
+          return;
         }
+        await writeKeyringToken(account, null).catch(() => undefined);
         return;
       }
       await writeKeyringToken(account, null);
@@ -1088,7 +1060,7 @@ const routes = Effect.gen(function* () {
 
     const cleanupStagedDeviceUnlocked = async (
       deviceId: string,
-      transactionId: string,
+      transactionId: string | undefined,
       verifiedMetaEntry?: StoredRemoteDeviceMeta | null,
     ): Promise<void> => {
       // Delete and verify the transaction's vault secret FIRST so staged metadata stays retryable on failure.
@@ -1389,7 +1361,19 @@ const routes = Effect.gen(function* () {
           ]);
           const records: PersistedRemoteDeviceRecord[] = [];
           for (const [deviceId, meta] of Object.entries(devicesMeta)) {
-            if (meta.commitState === "staged") continue;
+            if (meta.commitState === "staged") {
+              try {
+                await cleanupStagedDeviceUnlocked(deviceId, meta.transactionId, meta);
+              } catch (error) {
+                await run(
+                  Effect.logError("Failed to clean up staged remote device.", {
+                    deviceId,
+                    error: String(error),
+                  }),
+                );
+              }
+              continue;
+            }
             const rawSession = await readRuntimeSecret(
               deviceSessionKeyringAccount(environmentId, deviceId),
             );

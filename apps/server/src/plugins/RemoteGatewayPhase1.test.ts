@@ -5848,6 +5848,9 @@ it.effect(
       const VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
       const VAULT_AAD = encoder.encode("cobyte.remote-vault.v1");
 
+      let ignoreVaultDelete = false;
+      let failReadAfterVaultDelete = false;
+      let failNextVaultRead = false;
       let failNextPairAudit = false;
       let failMetaReadsAfterNextAuditFailure = 0;
       let failMetaReadsRemaining = 0;
@@ -5873,6 +5876,15 @@ it.effect(
           return SecretStore.ServerSecretStore.of({
             ...(inner.directory ? { directory: inner.directory } : {}),
             get: (name) => {
+              if (name === "remote-gateway-vault" && failNextVaultRead) {
+                failNextVaultRead = false;
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("Injected vault verification read error"),
+                  }),
+                );
+              }
               if (name === "remote-gateway-devices-meta" && failMetaReadsRemaining > 0) {
                 failMetaReadsRemaining -= 1;
                 return Effect.fail(
@@ -5884,7 +5896,16 @@ it.effect(
               }
               return inner.get(name);
             },
-            set: inner.set,
+            set: (name, value) => {
+              if (name === "remote-gateway-vault") {
+                if (ignoreVaultDelete) return Effect.void;
+                if (failReadAfterVaultDelete) {
+                  failReadAfterVaultDelete = false;
+                  failNextVaultRead = true;
+                }
+              }
+              return inner.set(name, value);
+            },
             create: inner.create,
             getOrCreateRandom: inner.getOrCreateRandom,
             remove: inner.remove,
@@ -6005,6 +6026,7 @@ it.effect(
             if (!res.ok) return { ok: false as const, status: res.status };
             const body = (await res.json()) as {
               deviceId: string;
+              environmentId: string;
               hostKey: string;
               signingKey: string;
               code: string;
@@ -6167,7 +6189,9 @@ it.effect(
         encoder.encode(JSON.stringify(seededMeta)),
       );
       const seededVault = yield* readVaultEntries();
-      seededVault.entries["device-session:unrelated-staged-slot"] = JSON.stringify({
+      seededVault.entries[
+        `device-session:${NodeCrypto.createHash("sha256").update(`${deviceA.body.environmentId}\0${unrelatedStagedId}`).digest("base64url")}`
+      ] = JSON.stringify({
         deviceId: unrelatedStagedId,
         transactionId: "unrelated-tx-id",
       });
@@ -6176,13 +6200,16 @@ it.effect(
       const assertPersistedDevicesAndUsable = (
         origin: string,
         expectedCommittedSessions: ReadonlyArray<{ deviceId: string; session: RemoteSession }>,
-        options?: { readonly extraExpectedStagedIds?: ReadonlyArray<string> },
+        options?: {
+          readonly extraExpectedStagedIds?: ReadonlyArray<string>;
+          readonly purged?: boolean;
+        },
       ) =>
         Effect.gen(function* () {
           const expectedCommittedIds = expectedCommittedSessions.map((d) => d.deviceId).sort();
           const expectedAllMetaIds = [
             ...expectedCommittedIds,
-            unrelatedStagedId,
+            ...(options?.purged ? [] : [unrelatedStagedId]),
             ...(options?.extraExpectedStagedIds ?? []),
           ].sort();
 
@@ -6191,10 +6218,11 @@ it.effect(
           for (const id of expectedCommittedIds) {
             expect(meta[id]?.commitState).toBe("committed");
           }
-          expect(meta[unrelatedStagedId]).toMatchObject({
-            commitState: "staged",
-            transactionId: "unrelated-tx-id",
-          });
+          if (!options?.purged)
+            expect(meta[unrelatedStagedId]).toMatchObject({
+              commitState: "staged",
+              transactionId: "unrelated-tx-id",
+            });
 
           const vault = yield* readVaultDeviceSessionIds();
           expect(vault.vaultExists).toBe(true);
@@ -6346,6 +6374,24 @@ it.effect(
 
       // Restart verifies ONLY the 4 committed devices restore and authenticate cleanly (never staged orphans).
       yield* Scope.close(first.scope, Exit.void);
+      // A successful write acknowledgement can still leave the old vault on disk.
+      ignoreVaultDelete = true;
+      const failedCleanup = yield* bootInstance();
+      yield* Effect.promise(() => postControl(failedCleanup.origin, { action: "status" }));
+      yield* assertPersistedDevicesAndUsable(failedCleanup.origin, committedSessions);
+      yield* Scope.close(failedCleanup.scope, Exit.void);
+      ignoreVaultDelete = false;
+
+      failReadAfterVaultDelete = true;
+      const failedVerification = yield* bootInstance();
+      yield* Effect.promise(() => postControl(failedVerification.origin, { action: "status" }));
+      expect(failReadAfterVaultDelete).toBe(false);
+      expect(failNextVaultRead).toBe(false);
+      expect((yield* readMetaJson())[unrelatedStagedId]?.commitState).toBe("staged");
+      expect((yield* readVaultDeviceSessionIds()).deviceIds).toEqual(
+        committedSessions.map((d) => d.deviceId).sort(),
+      );
+      yield* Scope.close(failedVerification.scope, Exit.void);
       const restarted = yield* bootInstance();
       yield* Effect.promise(async () => {
         const status = (await (
@@ -6356,7 +6402,7 @@ it.effect(
         );
         expect(status.devices.every((d) => d.state === "paired")).toBe(true);
       });
-      yield* assertPersistedDevicesAndUsable(restarted.origin, committedSessions);
+      yield* assertPersistedDevicesAndUsable(restarted.origin, committedSessions, { purged: true });
 
       yield* Scope.close(restarted.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
