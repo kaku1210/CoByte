@@ -19,6 +19,7 @@ import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
   ApnsDeviceRegistration,
   ApnsDirectClient,
+  BootstrapProofReceipt,
   ApnsEnvironment,
   ApnsPushEventInput,
   GatewaySessionPersistenceAdapter,
@@ -103,7 +104,52 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const REMOTE_VAULT_AAD = textEncoder.encode("cobyte.remote-vault.v1");
 const testRelayKeyring = new Map<string, string>();
 
+type VaultDeviceSession = SerializedHostRemoteSession &
+  Pick<PersistedRemoteDeviceRecord, "transactionId" | "bootstrapClaim">;
+
+function verifyBootstrapProof(
+  raw: unknown,
+  exchange: string,
+  identity: string,
+  now: number,
+): BootstrapProofReceipt | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const { nonce, timestamp, signature } = raw as Record<string, unknown>;
+  if (
+    typeof timestamp !== "number" ||
+    !Number.isSafeInteger(timestamp) ||
+    Math.abs(now - timestamp) > 30_000 ||
+    typeof nonce !== "string" ||
+    !/^[A-Za-z0-9_-]{16,128}$/u.test(nonce) ||
+    typeof signature !== "string" ||
+    !/^[A-Za-z0-9_-]{86}$/u.test(signature)
+  )
+    return;
+  try {
+    const key = NodeCrypto.createPublicKey({
+      key: Buffer.from(identity, "base64url"),
+      format: "der",
+      type: "spki",
+    });
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1")
+      return;
+    const message = ["cobyte.bootstrap.pair.v1", exchange, identity, timestamp, nonce].join("\n");
+    if (
+      NodeCrypto.verify(
+        "sha256",
+        Buffer.from(message),
+        { key, dsaEncoding: "ieee-p1363" },
+        Buffer.from(signature, "base64url"),
+      )
+    )
+      return { nonce, timestamp };
+  } catch {
+    // Malformed SPKI is an invalid proof.
+  }
+}
+
 interface StoredRemoteDeviceMeta {
+  readonly sas?: string;
   readonly access: RemoteDeviceAccess;
   readonly lastSeen: number;
   readonly commitState?: RemoteDeviceCommitState;
@@ -854,6 +900,7 @@ const routes = Effect.gen(function* () {
         (meta.commitState !== undefined &&
           meta.commitState !== "staged" &&
           meta.commitState !== "committed") ||
+        (meta.sas !== undefined && typeof meta.sas !== "string") ||
         (meta.transactionId !== undefined && typeof meta.transactionId !== "string") ||
         (meta.commitToken !== undefined && typeof meta.commitToken !== "string")
       ) {
@@ -861,6 +908,7 @@ const routes = Effect.gen(function* () {
       }
       out[deviceId] = {
         access: meta.access,
+        ...(meta.sas ? { sas: meta.sas } : {}),
         lastSeen: meta.lastSeen,
         ...(meta.commitState ? { commitState: meta.commitState } : {}),
         ...(meta.transactionId ? { transactionId: meta.transactionId } : {}),
@@ -1125,6 +1173,7 @@ const routes = Effect.gen(function* () {
               account,
               JSON.stringify({
                 ...record.session,
+                bootstrapClaim: record.bootstrapClaim,
                 ...(transactionId ? { transactionId } : {}),
               }),
             );
@@ -1132,6 +1181,7 @@ const routes = Effect.gen(function* () {
             await updateDevicesMeta((devicesMeta) => {
               devicesMeta[record.session.deviceId] = {
                 access: record.access,
+                ...(record.sas ? { sas: record.sas } : {}),
                 lastSeen: record.lastSeen,
                 commitState,
                 ...(transactionId ? { transactionId } : {}),
@@ -1234,10 +1284,8 @@ const routes = Effect.gen(function* () {
                 );
               }
               devicesMeta[deviceId] = {
-                access: existing.access,
-                lastSeen: existing.lastSeen,
+                ...existing,
                 commitState: "committed",
-                ...(existing.transactionId ? { transactionId: existing.transactionId } : {}),
                 commitToken,
               };
               return true;
@@ -1286,17 +1334,50 @@ const routes = Effect.gen(function* () {
           await cleanupStagedDeviceUnlocked(deviceId, transactionId, existing);
           return "rolled_back";
         }),
+      useBootstrapClaim: (deviceId, transactionId, proof) =>
+        withStorageLock(async () => {
+          const account = deviceSessionKeyringAccount(environmentId, deviceId);
+          const readSession = async () => {
+            if (Option.isNone(secretStore)) return readKeyringToken(account);
+            await persistenceChain;
+            return (await readVaultMapStrictUnlocked())[account];
+          };
+          const raw = await readSession();
+          if (!raw) throw new Error("Missing committed device session");
+          const session = JSON.parse(raw) as VaultDeviceSession;
+          if (session.transactionId !== transactionId)
+            throw new Error("Device session transaction mismatch");
+          const claim = session.bootstrapClaim;
+          if (!claim) return false;
+          if (claim.transactionId !== transactionId)
+            throw new Error("Bootstrap claim transaction mismatch");
+          const now = (await run(DateTime.now)).epochMilliseconds;
+          const receipts = claim.receipts.filter((r) => r.timestamp + 30_000 >= now);
+          if (
+            proof &&
+            (Math.abs(now - proof.timestamp) > 30_000 ||
+              receipts.length >= 256 ||
+              receipts.some((r) => r.nonce === proof.nonce))
+          )
+            return false;
+          const updated = JSON.stringify({
+            ...session,
+            bootstrapClaim: proof ? { ...claim, receipts: [...receipts, proof] } : undefined,
+          });
+          await writeRuntimeSecret(account, updated);
+          if ((await readSession()) !== updated)
+            throw new Error("Bootstrap claim update was not persisted");
+          return true;
+        }),
       updateDeviceMetadata: ({ deviceId, access, lastSeen }) =>
         withStorageLock(async () => {
           await updateDevicesMeta((devicesMeta) => {
             const existing = devicesMeta[deviceId];
             if (!existing) return false;
             devicesMeta[deviceId] = {
+              ...existing,
               access,
               lastSeen,
-              ...(existing.commitState ? { commitState: existing.commitState } : {}),
-              ...(existing.transactionId ? { transactionId: existing.transactionId } : {}),
-              ...(existing.commitToken ? { commitToken: existing.commitToken } : {}),
             };
             return true;
           });
@@ -1379,8 +1460,9 @@ const routes = Effect.gen(function* () {
             );
             if (!rawSession) continue;
             let session: SerializedHostRemoteSession;
+            let bootstrapClaim: VaultDeviceSession["bootstrapClaim"];
             try {
-              const parsed = JSON.parse(rawSession) as Partial<SerializedHostRemoteSession>;
+              const parsed = JSON.parse(rawSession) as Partial<VaultDeviceSession>;
               if (
                 !parsed ||
                 typeof parsed !== "object" ||
@@ -1392,6 +1474,11 @@ const routes = Effect.gen(function* () {
               ) {
                 continue;
               }
+              if (
+                parsed.transactionId === meta.transactionId &&
+                parsed.bootstrapClaim?.transactionId === meta.transactionId
+              )
+                bootstrapClaim = parsed.bootstrapClaim;
               session = {
                 deviceId: parsed.deviceId,
                 signingKey: parsed.signingKey,
@@ -1427,6 +1514,9 @@ const routes = Effect.gen(function* () {
             }
             records.push({
               session,
+              sas: meta.sas,
+              transactionId: meta.transactionId,
+              bootstrapClaim,
               access: meta.access,
               lastSeen: meta.lastSeen,
               commitState: meta.commitState ?? "committed",
@@ -2920,6 +3010,24 @@ const routes = Effect.gen(function* () {
       });
     }),
   );
+  const pairResponse = async (
+    paired: Awaited<ReturnType<RemoteGateway["bootstrapAuthenticatedPair"]>>,
+  ) => {
+    const host = await resolveHostInfo().catch(() => ({
+      environmentId: "local",
+      label: "CoByte Host",
+    }));
+    return {
+      ok: true,
+      deviceId: paired.deviceId,
+      hostKey: paired.hostKey,
+      signingKey: paired.signingKey,
+      code: paired.code,
+      access: paired.access,
+      environmentId: host.environmentId,
+      hostLabel: host.label,
+    };
+  };
   const pairRoute = HttpRouter.add(
     "POST",
     "/v1/remote/pair",
@@ -2969,10 +3077,35 @@ const routes = Effect.gen(function* () {
           : undefined;
       const pairingCode = typeof payload.pairingCode === "string" ? payload.pairingCode.trim() : "";
 
+      const now = yield* DateTime.now;
+      const proof = verifyBootstrapProof(
+        payload.clientProof,
+        clientPublicKey,
+        clientSigningKey,
+        now.epochMilliseconds,
+      );
+      if (payload.clientProof !== undefined && !proof)
+        return json({ error: "Invalid bootstrap proof" }, 401);
+      const recovery = yield* Effect.tryPromise({
+        try: async () => {
+          await waitForStartupRestore();
+          return current?.reclaimBootstrapPair(
+            clientPublicKey,
+            clientSigningKey,
+            proof,
+            now.epochMilliseconds,
+          );
+        },
+        catch: responseError,
+      }).pipe(Effect.result);
+      if (recovery._tag === "Failure") return recovery.failure;
+      if (recovery.success) {
+        const paired = recovery.success;
+        return json(yield* Effect.promise(() => pairResponse(paired)));
+      }
       let grantedScopes: ReadonlyArray<string>;
       let mintedSessionId: AuthSessionId | undefined;
       if (pairingCode.length > 0) {
-        const now = yield* DateTime.now;
         if (isDesktopBootstrapCredential(pairingCode, now.epochMilliseconds)) {
           return json({ error: "Invalid or expired pairing code." }, 401);
         }
@@ -3039,23 +3172,11 @@ const routes = Effect.gen(function* () {
             const paired = await gateway.bootstrapAuthenticatedPair({
               clientPublicKey,
               clientSigningKey,
+              proof,
               access,
             });
             await initializeLanDirectOnPairIfUnset();
-            const host = await resolveHostInfo().catch(() => ({
-              environmentId: "local",
-              label: "CoByte Host",
-            }));
-            return {
-              ok: true,
-              deviceId: paired.deviceId,
-              hostKey: paired.hostKey,
-              signingKey: paired.signingKey,
-              code: paired.code,
-              access: paired.access,
-              environmentId: host.environmentId,
-              hostLabel: host.label,
-            };
+            return pairResponse(paired);
           } catch (error) {
             if (mintedSessionId !== undefined) {
               await run(auth.revokeSession(mintedSessionId).pipe(Effect.ignore)).catch(

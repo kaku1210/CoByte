@@ -152,6 +152,8 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private var gatedStreamGate: ManualReleaseGate?
     private var gatedStreamShouldFail: Bool = false
 
+    private let loseFirstPairReply: Bool
+    private var lostReplyKeys: (exchange: String, signing: String, nonce: String)?
     private var codeConsumed = false
     private var derivedToHostKey: SymmetricKey?
     private var derivedToClientKey: SymmetricKey?
@@ -161,6 +163,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
 
     init(
         validCode: String = "PAIR-TEST-CODE-99",
+        loseFirstPairReply: Bool = false,
         lanCandidateAddress: String = "100.64.10.20",
         lanCandidateAddresses: [String]? = nil,
         lanProbeSucceeds: Bool = false,
@@ -171,6 +174,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         onLateCandidatesComplete: (@Sendable () -> Void)? = nil,
         onLateProbeComplete: (@Sendable () -> Void)? = nil
     ) {
+        self.loseFirstPairReply = loseFirstPairReply
         self.validCode = validCode
         self.hostExchangePrivate = P256.KeyAgreement.PrivateKey()
         self.hostSigningKeySPKI = GoldenVector.signingKey
@@ -286,14 +290,28 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         let clientPublicKey = (json["clientPublicKey"] as? String) ?? ""
         let clientSigningKey = (json["clientSigningKey"] as? String) ?? ""
 
+        let proof = try XCTUnwrap(json["clientProof"] as? [String: Any])
+        let timestamp = try XCTUnwrap(proof["timestamp"] as? NSNumber)
+        let nonce = try XCTUnwrap(proof["nonce"] as? String)
+        let signature = try XCTUnwrap(proof["signature"] as? String)
+        let raw = try XCTUnwrap(Data(base64URLEncoded: signature))
+        let message = ["cobyte.bootstrap.pair.v1", clientPublicKey, clientSigningKey, timestamp.stringValue, nonce].joined(separator: "\n")
+        let signing = try KeyDerivation.signingPublicKey(spkiBase64URL: clientSigningKey)
+        XCTAssertTrue(signing.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: raw), for: Data(message.utf8)))
+
         lock.lock()
         let alreadyConsumed = codeConsumed
-        if pairingCode == validCode && !alreadyConsumed {
+        let reclaim = lostReplyKeys.map { $0.exchange == clientPublicKey && $0.signing == clientSigningKey && $0.nonce != nonce } ?? false
+        let loseReply = pairingCode == validCode && !alreadyConsumed && loseFirstPairReply
+        if pairingCode == validCode {
             codeConsumed = true
+            if loseReply { lostReplyKeys = (clientPublicKey, clientSigningKey, nonce) }
+            if reclaim { lostReplyKeys = nil }
         }
         lock.unlock()
 
-        guard pairingCode == validCode, !alreadyConsumed else {
+        if loseReply { throw URLError(.networkConnectionLost) }
+        guard pairingCode == validCode, !alreadyConsumed || reclaim else {
             let errBody = Data(#"{"error":"Invalid or expired pairing code."}"#.utf8)
             return RelayHTTPResponse(statusCode: 401, body: errBody)
         }
@@ -744,10 +762,41 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(headers["Content-Type"], "application/json")
     }
 
+    func testConnectorRecoversDroppedBootstrapReplyAndRotatesKeysAfterInputChange() async throws {
+        let transport = MockCloudServerTransport(validCode: "code", loseFirstPairReply: true)
+        let connector = try RelayClientConnector(
+            configuration: RelayClientConfiguration(baseURL: URL(string: "https://pair.example")!),
+            transport: transport
+        )
+        for code in ["wrong", "code"] {
+            do {
+                _ = try await connector.pairWithServerCode(pairingCode: code)
+                XCTFail("Expected the attempt to fail")
+            } catch {}
+        }
+        let result = try await connector.pairWithServerCode(pairingCode: " code ")
+        let shell = try await connector.fetchShellSnapshot()
+        XCTAssertEqual(shell.seq, 7)
+        XCTAssertEqual(result.access, "full")
+        let requests = try transport.recordedRequests.prefix(3).map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any])
+        }
+        for field in ["clientPublicKey", "clientSigningKey"] {
+            XCTAssertNotEqual(requests[0][field] as? String, requests[1][field] as? String)
+            XCTAssertEqual(requests[1][field] as? String, requests[2][field] as? String)
+        }
+    }
+
     func testPairWithServerCodeRoundTripAndReplayRejection() async throws {
-        let transport = MockCloudServerTransport(validCode: "ONE-TIME-CODE")
+        let transport = MockCloudServerTransport(validCode: "ONE-TIME-CODE", loseFirstPairReply: true)
         let serverURL = URL(string: "https://t3.didyou.eat")!
 
+        do {
+            _ = try await RelayClientConnector.pairWithServerCode(serverURL: serverURL, pairingCode: "ONE-TIME-CODE", transport: transport)
+            XCTFail("Expected the first response to be lost")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
         let (connector, result) = try await RelayClientConnector.pairWithServerCode(
             serverURL: serverURL,
             pairingCode: "ONE-TIME-CODE",
@@ -773,7 +822,7 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(shell.seq, 7)
         XCTAssertEqual(shell.projects?.first?.title, "CoByte Cloud")
 
-        let exchangeRequest = try XCTUnwrap(transport.recordedRequests.dropFirst().first)
+        let exchangeRequest = try XCTUnwrap(transport.recordedRequests.last)
         XCTAssertEqual(exchangeRequest.url.absoluteString, "https://t3.didyou.eat/v1/remote/exchange")
         XCTAssertNil(exchangeRequest.headers["Authorization"])
         XCTAssertNil(exchangeRequest.headers["X-CoByte-Route"])
@@ -800,6 +849,7 @@ final class ServerCodePairingTests: XCTestCase {
         // Case 1: LAN probe unreachable -> falls back automatically to Cloud Server URL.
         let fallbackTransport = MockCloudServerTransport(
             validCode: "CLOUD-FALLBACK-CODE",
+            loseFirstPairReply: true,
             lanCandidateAddress: "100.64.10.20",
             lanProbeSucceeds: false
         )
@@ -824,6 +874,12 @@ final class ServerCodePairingTests: XCTestCase {
         )
         defer { manager1.shutdown() }
 
+        do {
+            _ = try await manager1.pairWithServerCode(serverURL: URL(string: "https://T3.didyou.eat:443/")!, pairingCode: "CLOUD-FALLBACK-CODE")
+            XCTFail("Expected the first response to be lost")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
         let outcome1 = try await manager1.pairWithServerCode(
             serverURL: URL(string: "https://t3.didyou.eat")!,
             pairingCode: "CLOUD-FALLBACK-CODE"

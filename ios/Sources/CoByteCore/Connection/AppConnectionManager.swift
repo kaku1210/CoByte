@@ -110,6 +110,7 @@ public final class AppConnectionManager: ObservableObject {
     private let resumeCoalesceWindow: TimeInterval
 
     private var activeRecord: VaultHostRecord?
+    private var pendingServerPair: PendingServerPair?
     private var activeConnector: RelayClientConnector?
     private var activeLanController: LanDirectController?
     private var activeTransport: (any RelayTransport)?
@@ -317,13 +318,17 @@ public final class AppConnectionManager: ObservableObject {
         summary: VaultHostSummary,
         initialShell: RelayShellSnapshotReply?
     ) {
+        let attempt = try PendingServerPair.prepare(&pendingServerPair, url: serverURL, code: pairingCode)
         let transport = transportFactory()
         let (pairedConnector, pairResult) = try await RelayClientConnector.pairWithServerCode(
-            serverURL: serverURL,
+            serverURL: attempt.url,
             pairingCode: pairingCode,
             clientLabel: clientLabel,
-            transport: transport
+            transport: transport,
+            exchangeKey: attempt.exchangeKey,
+            identityKey: attempt.identityKey
         )
+        guard pendingServerPair?.id == attempt.id else { throw RelayClientConnectorError.cancelled }
 
         let trimmedEnvId = pairResult.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hostId: String
@@ -341,7 +346,7 @@ public final class AppConnectionManager: ObservableObject {
             hostId: hostId,
             label: hostLabel,
             environmentId: pairResult.environmentId,
-            relayURL: serverURL,
+            relayURL: attempt.url,
             routeToken: "",
             deviceAccess: pairResult.access,
             session: pairResult.session
@@ -350,6 +355,7 @@ public final class AppConnectionManager: ObservableObject {
         lanDirectEnabled = true
         startNetworkPathMonitoring()
         let summary = try await saveAndActivateHost(record, makeActive: true)
+        if pendingServerPair?.id == attempt.id { pendingServerPair = nil }
 
         if activeWatchTarget == .none {
             setWatchTarget(.shell)

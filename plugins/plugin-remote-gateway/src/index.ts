@@ -201,8 +201,22 @@ export interface GatewayApnsAdapter {
   readonly defaultBundleId?: string | undefined;
   readonly client?: ApnsDirectClient | undefined;
 }
+export interface BootstrapProofReceipt {
+  readonly nonce: string;
+  readonly timestamp: number;
+}
+interface BootstrapClaim {
+  readonly clientPublicKey: string;
+  readonly hostKey: string;
+  readonly signingKey: string;
+  readonly code: string;
+  readonly transactionId: string;
+  readonly receipts: readonly BootstrapProofReceipt[];
+}
 export interface PersistedRemoteDeviceRecord {
   readonly session: SerializedHostRemoteSession;
+  readonly sas?: string | undefined;
+  readonly bootstrapClaim?: BootstrapClaim | undefined;
   readonly access: RemoteDeviceAccess;
   readonly lastSeen: number;
   readonly commitState?: RemoteDeviceCommitState | undefined;
@@ -217,6 +231,11 @@ export interface GatewaySessionPersistenceAdapter {
     deviceId: string,
     transactionId: string,
   ) => Promise<RemoteDeviceRollbackResult>;
+  readonly useBootstrapClaim?: (
+    deviceId: string,
+    transactionId: string,
+    proof?: BootstrapProofReceipt,
+  ) => Promise<boolean>;
   readonly updateDeviceMetadata?: (input: {
     readonly deviceId: string;
     readonly access: RemoteDeviceAccess;
@@ -253,6 +272,8 @@ export interface GatewayOptions {
 interface Device {
   session: RemoteSession;
   sas: string;
+  bootstrapClaim?: BootstrapClaim | undefined;
+  identitySpki?: string | undefined;
   hostConfirmed: boolean;
   access: RemoteDeviceAccess;
   state: "pending" | "paired";
@@ -370,7 +391,14 @@ export class RemoteGateway {
         const session = await importHostRemoteSession(entry.session, { extractable: false });
         this.devices.set(session.deviceId, {
           session,
-          sas: "",
+          sas: entry.sas ?? "",
+          identitySpki: entry.session.identitySpki,
+          bootstrapClaim:
+            this.options.sessions.useBootstrapClaim &&
+            entry.transactionId &&
+            entry.bootstrapClaim?.transactionId === entry.transactionId
+              ? entry.bootstrapClaim
+              : undefined,
           hostConfirmed: true,
           access: entry.access,
           state: "paired",
@@ -595,7 +623,7 @@ export class RemoteGateway {
     return occupied < this.maxPairedDevices;
   }
   private async drainPendingRollbacks(
-    targetDeviceId: string,
+    targetDeviceId?: string,
     targetDevice?: Device,
   ): Promise<void> {
     const sessions = this.options.sessions;
@@ -631,6 +659,57 @@ export class RemoteGateway {
       }
     }
   }
+  /** Reconcile uncertain commits before the HTTP adapter exchanges a new credential. */
+  async reclaimBootstrapPair(
+    clientPublicKey: string,
+    clientSigningKey: string,
+    proof: BootstrapProofReceipt | undefined,
+    now: number,
+  ) {
+    await this.drainPendingRollbacks();
+    if (!proof) return;
+    for (const { device } of this.pendingRollbacks.values()) {
+      if (
+        device.identitySpki === clientSigningKey &&
+        device.bootstrapClaim?.clientPublicKey === clientPublicKey
+      )
+        throw new RemoteError(503, "Pairing recovery awaits storage");
+    }
+    for (const [deviceId, device] of this.devices) {
+      const claim = device.bootstrapClaim;
+      if (
+        !claim ||
+        claim.clientPublicKey !== clientPublicKey ||
+        device.identitySpki !== clientSigningKey
+      )
+        continue;
+      const receipts = claim.receipts.filter((r) => r.timestamp + 30_000 >= now);
+      if (
+        Math.abs(now - proof.timestamp) > 30_000 ||
+        receipts.length >= 256 ||
+        receipts.some((r) => r.nonce === proof.nonce)
+      ) {
+        throw new RemoteError(401, "Invalid bootstrap proof");
+      }
+      // Reserve the nonce before yielding to storage or another request.
+      device.bootstrapClaim = { ...claim, receipts: [...receipts, proof] };
+      if (
+        this.options.sessions?.useBootstrapClaim &&
+        !(await this.options.sessions.useBootstrapClaim(deviceId, claim.transactionId, proof))
+      ) {
+        throw new RemoteError(401, "Invalid bootstrap proof");
+      }
+      device.abort.signal.throwIfAborted();
+      if (!device.bootstrapClaim) throw new RemoteError(401, "Bootstrap claim expired");
+      return {
+        deviceId,
+        hostKey: claim.hostKey,
+        signingKey: claim.signingKey,
+        code: claim.code,
+        access: device.access,
+      };
+    }
+  }
   /**
    * Complete an already-authenticated 1-step pairing (`POST /v1/remote/pair`) using the exact same
    * `cobyte.pair.v1` ECDH/ECDSA key validation, HKDF-SHA256 derivation, persistence, and audit trail.
@@ -638,6 +717,7 @@ export class RemoteGateway {
   async bootstrapAuthenticatedPair(input: {
     readonly clientPublicKey: string;
     readonly clientSigningKey: string;
+    readonly proof?: BootstrapProofReceipt | undefined;
     readonly access: RemoteDeviceAccess;
     readonly deviceId?: string;
     readonly signal?: AbortSignal;
@@ -710,7 +790,18 @@ export class RemoteGateway {
         return this.deny(400, "Invalid client public keys", "remote.pair.denied");
       }
       signal.throwIfAborted();
+      const transactionId = generateDeviceUuidV4();
+      const bootstrapClaim = {
+        clientPublicKey,
+        hostKey: invite.hostKey,
+        signingKey: invite.signingKey,
+        code: invite.code,
+        transactionId,
+        receipts: input.proof ? [input.proof] : [],
+      };
       const device: Device = {
+        bootstrapClaim,
+        identitySpki: clientSigningKey,
         session: paired.session,
         sas: paired.sas,
         hostConfirmed: true,
@@ -723,7 +814,6 @@ export class RemoteGateway {
         activeStreams: 0,
         pushTokenStatus: "none",
       };
-      const transactionId = generateDeviceUuidV4();
       let staged = false;
       let commitAttempted = false;
       let stagedRecord: PersistedRemoteDeviceRecord | undefined;
@@ -734,6 +824,8 @@ export class RemoteGateway {
         signal.throwIfAborted();
         stagedRecord = {
           session: serialized,
+          sas: device.sas,
+          bootstrapClaim: this.options.sessions.useBootstrapClaim ? bootstrapClaim : undefined,
           access: device.access,
           lastSeen: device.lastSeen,
           commitState: "staged",
@@ -1000,6 +1092,14 @@ export class RemoteGateway {
       return this.deny(401, "Invalid proof", "remote.proof.denied");
     device.nonces.set(wire.nonce, wire.time + 30_000);
     device.lastSeen = now;
+    if (req.op !== "pair.confirm" && device.bootstrapClaim) {
+      await this.options.sessions?.useBootstrapClaim?.(
+        wire.deviceId,
+        device.bootstrapClaim.transactionId,
+      );
+      device.abort.signal.throwIfAborted();
+      device.bootstrapClaim = undefined;
+    }
     if (
       req.op !== "pair.confirm" &&
       (device.state !== "paired" || !(operations as readonly string[]).includes(req.op))
@@ -1029,8 +1129,13 @@ export class RemoteGateway {
     };
     let result: unknown;
     if (op === "pair.confirm") {
-      if (!record(params) || params.sas !== device.sas) {
-        await this.kick(wire.deviceId);
+      if (
+        !record(params) ||
+        typeof params.sas !== "string" ||
+        !params.sas.trim() ||
+        (device.sas && params.sas !== device.sas)
+      ) {
+        if (device.state !== "paired") await this.kick(wire.deviceId);
         return this.deny(403, "Pairing denied", "remote.pair.denied", wire.deviceId);
       }
       if (!device.hostConfirmed) throw new RemoteError(409, "Awaiting host confirmation");
@@ -1062,6 +1167,7 @@ export class RemoteGateway {
               }
               stagedRecord = {
                 session: serialized,
+                sas: device.sas,
                 access: device.access,
                 lastSeen: device.lastSeen,
                 commitState: "staged",

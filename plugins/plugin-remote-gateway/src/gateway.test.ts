@@ -394,8 +394,17 @@ describe("consented remote sessions", () => {
       sessions,
       apns: { registerDevice: async () => {}, revokeDevice },
     });
+    // Records written before SAS persistence still require a nonempty SAS from the authenticated session.
+    const legacy = { ...persisted.get(session.deviceId)!, sas: undefined };
+    persisted.set(session.deviceId, legacy);
     restored.enable();
     expect(await restored.restorePersistedDevices()).toBe(1);
+    await expect(
+      restored.handle(await sealRequest(session, "pair.confirm", { sas: "" })),
+    ).rejects.toMatchObject({ status: 403 });
+    const retry = await sealRequest(session, "pair.confirm", { sas: "123456" });
+    expect(await openReply(session, retry, await restored.handle(retry))).toEqual({ ok: true });
+    expect(persisted.get(session.deviceId)).toBe(legacy);
     const infoWire = await sealRequest(session, "host.info", {});
     expect(await openReply(session, infoWire, await restored.handle(infoWire))).toMatchObject({
       access: "full",
@@ -1028,6 +1037,18 @@ describe("consented remote sessions", () => {
       const { gateway: restarted } = host({ sessions });
       restarted.enable();
       expect(await restarted.restorePersistedDevices()).toBe(2);
+      const badConfirm = await sealRequest(original.session, "pair.confirm", { sas: "invalid" });
+      await expect(restarted.handle(badConfirm)).rejects.toMatchObject({ status: 403 });
+      const confirmed = await confirm();
+      expect(
+        await openReply(original.session, confirmed, await restarted.handle(confirmed)),
+      ).toEqual({ ok: true });
+      expect(records.get(id)).toBe(committed);
+      await expect(
+        restarted.handle(
+          await sealRequest(replacement.session, "pair.confirm", { sas: original.sas }),
+        ),
+      ).rejects.toMatchObject({ status: 401 });
       const wire = await sealRequest(original.session, "hb", {});
       expect(await openReply(original.session, wire, await restarted.handle(wire))).toEqual({
         op: "hb",

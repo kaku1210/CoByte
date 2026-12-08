@@ -4834,18 +4834,46 @@ it.effect(
       const pairBootstrap = (origin: string, label: string) =>
         Effect.gen(function* () {
           const cred = yield* environmentAuth.issuePairingCredential({ label });
+          const now = (yield* DateTime.now).epochMilliseconds;
           return yield* Effect.promise(async () => {
             const keys = await makeKeys();
-            const res = await fetch(`${origin}/v1/remote/pair`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                pairingCode: cred.credential,
-                clientPublicKey: keys.clientPublicKey,
-                clientSigningKey: keys.clientSigningKey,
-              }),
-            });
-            if (!res.ok) return { ok: false as const, status: res.status };
+            const post = async (
+              base: string,
+              clientProof: unknown,
+              exchange = keys.clientPublicKey,
+            ) =>
+              fetch(`${base}/v1/remote/pair`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  pairingCode: cred.credential,
+                  clientPublicKey: exchange,
+                  clientSigningKey: keys.clientSigningKey,
+                  clientProof,
+                }),
+              });
+            const sign = async (timestamp = now) => {
+              const nonce = crypto.randomUUID();
+              const message = [
+                "cobyte.bootstrap.pair.v1",
+                keys.clientPublicKey,
+                keys.clientSigningKey,
+                timestamp,
+                nonce,
+              ].join("\n");
+              const signature = base64url(
+                await crypto.subtle.sign(
+                  { name: "ECDSA", hash: "SHA-256" },
+                  keys.identity.privateKey,
+                  new TextEncoder().encode(message),
+                ),
+              );
+              return { nonce, timestamp, signature };
+            };
+            const firstProof = await sign();
+            const res = await post(origin, firstProof);
+            if (!res.ok)
+              return { ok: false as const, status: res.status, post, sign, firstProof, keys };
             const body = (await res.json()) as {
               deviceId: string;
               hostKey: string;
@@ -5024,6 +5052,38 @@ it.effect(
       );
       expect(unconfirmableDeviceId).toBeTruthy();
       expect(metaAfterUnconfirmable[unconfirmableDeviceId!]?.commitState).toBe("committed");
+      if (unconfirmableRes.ok) throw new Error("Expected an uncertain commit");
+      const { post, sign, firstProof, keys } = unconfirmableRes;
+      const receipt = yield* Effect.promise(async () => {
+        // A different client triggers cleanup before the owner retries.
+        await fetch(`${afterF1Restart.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: "expired",
+            clientPublicKey: keys.clientSigningKey,
+            clientSigningKey: keys.clientPublicKey,
+          }),
+        });
+        expect((await post(afterF1Restart.origin, firstProof)).status).toBe(401);
+        expect(
+          (await post(afterF1Restart.origin, await sign(firstProof.timestamp - 60_000))).status,
+        ).toBe(401);
+        expect(
+          (await post(afterF1Restart.origin, await sign(), keys.clientSigningKey)).status,
+        ).toBe(401);
+        const proof = await sign();
+        const res = await post(afterF1Restart.origin, proof);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          deviceId: string;
+          hostKey: string;
+          signingKey: string;
+          code: string;
+        };
+        expect(body.deviceId).toBe(unconfirmableDeviceId);
+        return { proof, body };
+      });
       // Verify the session secret was NOT corrupted/deleted: a fresh restart recovers it cleanly!
       yield* Scope.close(afterF1Restart.scope, Exit.void);
       const afterUnconfirmableRestart = yield* bootInstance();
@@ -5036,6 +5096,28 @@ it.effect(
       expect(statusAfterUnconfirmableRestart.devices.map((d) => d.deviceId)).toContain(
         unconfirmableDeviceId!,
       );
+      yield* Effect.promise(async () => {
+        const { origin } = afterUnconfirmableRestart;
+        expect((await post(origin, receipt.proof)).status).toBe(401);
+        const recovered = await post(origin, await sign());
+        expect(recovered.status).toBe(200);
+        expect(await recovered.json()).toEqual(receipt.body);
+        const session = await deriveClientSessionFromServerPair({
+          ...receipt.body,
+          clientPublicKey: keys.clientPublicKey,
+          clientSigningKey: keys.clientSigningKey,
+          clientExchangePrivateKey: keys.exchange.privateKey,
+          clientIdentityPrivateKey: keys.identity.privateKey,
+        });
+        const wire = await sealRequest(session, "hb", {});
+        const hb = await fetch(`${origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(wire),
+        });
+        expect(hb.status).toBe(200);
+        expect((await post(origin, await sign())).status).toBe(401);
+      });
       // Cleanly revoke the extra unconfirmable device so baseline stays tidy.
       yield* Effect.promise(async () => {
         expect(

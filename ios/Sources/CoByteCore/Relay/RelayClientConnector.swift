@@ -780,6 +780,37 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
     }
 }
 
+/// An unacknowledged server-code exchange can only be recovered with its original private keys.
+struct PendingServerPair: Sendable {
+    let url: URL
+    let code: String
+    let exchangeKey: P256.KeyAgreement.PrivateKey
+    let identityKey: P256.Signing.PrivateKey
+    let id = UUID()
+
+    static func prepare(
+        _ pending: inout Self?, url: URL, code: String,
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil
+    ) throws -> Self {
+        let normalized = try ServerURLAndCodeParser.normalizeServerURL(url.absoluteString)
+        var parts = URLComponents(url: normalized, resolvingAgainstBaseURL: false)
+        parts?.host = normalized.host?.lowercased()
+        parts?.scheme = normalized.scheme?.lowercased()
+        if (parts?.scheme == "https" && parts?.port == 443) || (parts?.scheme == "http" && parts?.port == 80) {
+            parts?.port = nil
+        }
+        let endpoint = parts?.url ?? normalized
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let current = pending, current.url == endpoint, current.code == trimmed {
+            return current
+        }
+        let next = Self(url: endpoint, code: trimmed, exchangeKey: exchangeKey ?? .init(), identityKey: identityKey ?? .init())
+        pending = next
+        return next
+    }
+}
+
 // MARK: - RelayClientConnector
 
 /// JSON response returned by `POST /v1/remote/pair` for 1-step Cloud Server URL + Pairing Code pairing.
@@ -854,10 +885,33 @@ public actor RelayClientConnector {
         let ok: Bool
     }
 
+    private actor FactoryPairKeys {
+        var pending: PendingServerPair?
+
+        func prepare(url: URL, code: String) throws -> PendingServerPair {
+            try PendingServerPair.prepare(&pending, url: url, code: code)
+        }
+
+        func finish(_ attempt: PendingServerPair) throws {
+            guard pending?.id == attempt.id else { throw RelayClientConnectorError.cancelled }
+            pending = nil
+        }
+    }
+
+    private static let factoryKeys = FactoryPairKeys()
+    private var pendingServerPair: PendingServerPair?
+
+    private struct ClientProof: Encodable {
+        let timestamp: UInt64
+        let nonce: String
+        let signature: String
+    }
+
     private struct ServerCodePairRequestBody: Encodable {
         let pairingCode: String
         let clientPublicKey: String
         let clientSigningKey: String
+        let clientProof: ClientProof
         let clientLabel: String?
     }
 
@@ -1110,8 +1164,8 @@ public actor RelayClientConnector {
     public func pairWithServerCode(
         pairingCode: String,
         clientLabel: String? = nil,
-        exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
-        identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil
     ) async throws -> ServerCodePairResult {
         let baseScheme = configuration.baseURL.scheme?.lowercased()
         let baseHost = configuration.baseURL.host ?? ""
@@ -1129,13 +1183,21 @@ public actor RelayClientConnector {
         let trimmedLabel = clientLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
 
+        let attempt = try PendingServerPair.prepare(&pendingServerPair, url: configuration.baseURL, code: trimmedCode, exchangeKey: exchangeKey, identityKey: identityKey)
+        let exchangeKey = attempt.exchangeKey
+        let identityKey = attempt.identityKey
         let clientPublicKey = KeyDerivation.spkiBase64URL(for: exchangeKey.publicKey)
         let clientSigningKey = KeyDerivation.spkiBase64URL(for: identityKey.publicKey)
 
+        let timestamp = nowMs()
+        let nonce = UUID().uuidString
+        let message = ["cobyte.bootstrap.pair.v1", clientPublicKey, clientSigningKey, String(timestamp), nonce].joined(separator: "\n")
+        let signature = try identityKey.signature(for: Data(message.utf8)).rawRepresentation.base64URLEncodedString()
         let payload = ServerCodePairRequestBody(
             pairingCode: trimmedCode,
             clientPublicKey: clientPublicKey,
             clientSigningKey: clientSigningKey,
+            clientProof: ClientProof(timestamp: timestamp, nonce: nonce, signature: signature),
             clientLabel: normalizedLabel
         )
         let body = try JSONEncoder().encode(payload)
@@ -1213,6 +1275,8 @@ public actor RelayClientConnector {
             identity: identityKey
         )
 
+        guard pendingServerPair?.id == attempt.id else { throw RelayClientConnectorError.cancelled }
+        pendingServerPair = nil
         self.session = newSession
         self.pairingConfirmed = true
         self.pendingSAS = nil
@@ -1235,8 +1299,8 @@ public actor RelayClientConnector {
         clientLabel: String? = nil,
         transport: (any RelayTransport)? = nil,
         lanController: LanDirectController? = nil,
-        exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
-        identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil
     ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
         let scheme = serverURL.scheme?.lowercased()
         let host = serverURL.host ?? ""
@@ -1247,8 +1311,14 @@ public actor RelayClientConnector {
                 "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
             )
         }
+        let attempt: PendingServerPair?
+        if exchangeKey == nil && identityKey == nil {
+            attempt = try await factoryKeys.prepare(url: serverURL, code: pairingCode)
+        } else {
+            attempt = nil
+        }
         let config = RelayClientConfiguration(
-            baseURL: serverURL,
+            baseURL: attempt?.url ?? serverURL,
             routeToken: "",
             allowVerifiedPrivateLanHTTP: false
         )
@@ -1260,9 +1330,10 @@ public actor RelayClientConnector {
         let result = try await connector.pairWithServerCode(
             pairingCode: pairingCode,
             clientLabel: clientLabel,
-            exchangeKey: exchangeKey,
-            identityKey: identityKey
+            exchangeKey: exchangeKey ?? attempt?.exchangeKey,
+            identityKey: identityKey ?? attempt?.identityKey
         )
+        if let attempt { try await factoryKeys.finish(attempt) }
         return (connector, result)
     }
 
