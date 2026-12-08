@@ -287,9 +287,12 @@
 
 既然 V2 已明确 **“不留 `V1 ⇄ V2` 切换开关、做好后一步替换 `develop`”**，第一版（v1.0）必须 **100% 零阉割承接 V1 全部高频真实功能**，在完全复用底层状态与 RPC 基座的前提下，将 V1 叠床架屋的常驻横条与 `1px` 灰框彻底重塑为 **「平时静如一张纸，点按才浮出毛玻璃气泡」** 的渐进披露交互。
 
-- **随分支归档的两份自包含可交互 HTML 基准原型（跨设备拉取分支即可直接预览体验）**：
-  - 空间分屏树、智能呼吸缝与 `1 浅 + 3 深` 光学材质基准展厅：[v2-spatial-material-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/v2-spatial-material-showroom.html)
-  - 第一版全页面、顶栏/右键菜单、三栏模型选择器、协同/AI Review 浮层与 1 画布 5 分组设置交互展厅：[v2-page-controls-anatomy-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/v2-page-controls-anatomy-showroom.html)
+- **随分支归档的完整 V1→V2 源码级控件台账与 11 份多状态对比 HTML 原型（跨设备拉取分支即可直接打开体验）**：
+  - V1 全量控件（含精确 `file:line`）→ V2 第一版承接总台账：[v1-to-v2-full-control-inventory.md](../../openspec/changes/cobyte-web-ui-v2/v1-to-v2-full-control-inventory.md)
+  - 11 份设计演进与多状态 HTML 对比总目录（`01`–`11`）：[prototypes/README.md](../../openspec/changes/cobyte-web-ui-v2/prototypes/README.md)
+  - **3 个待拍板细节（方案 A ⇄ 方案 B 实时切换）+ 第一版 5 大运行态/窄列自适应同屏对比**：[11-v2-options-and-states-comparison.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/11-v2-options-and-states-comparison.html)
+  - 第一版全页面、顶栏/右键菜单、三栏模型选择器、协同/AI Review 浮层与 1 画布 5 分组设置交互展厅：[10-v2-page-controls-anatomy-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/10-v2-page-controls-anatomy-showroom.html)
+  - 空间分屏树、智能呼吸缝与 `1 浅 + 3 深` 光学材质基准展厅：[09-v2-spatial-material-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/09-v2-spatial-material-showroom.html)
 
 ### 7.1 五大核心界面与微控件交互解剖
 

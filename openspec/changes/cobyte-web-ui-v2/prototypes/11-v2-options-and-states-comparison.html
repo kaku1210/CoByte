@@ -1,0 +1,2203 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CoByte V2 · 3 项待拍板 A/B 对比 × 5 大运行态</title>
+    <style>
+      /* ===== 宿主容器契约：html/body/.root 无背景无边框；顶部芯片仅用宿主 :root 变量 ===== */
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+      .root {
+        max-width: 728px;
+        margin: 0 auto;
+        font-family:
+          -apple-system, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, Roboto,
+          "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 4px 2px;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .c-grp {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+      }
+      .chip {
+        font: 600 11.5px/1 inherit;
+        font-family: inherit;
+        color: var(--muted-foreground, #9ca3af);
+        background: var(--secondary, rgba(128, 128, 140, 0.14));
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.22));
+        border-radius: 999px;
+        padding: 5.5px 11px;
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          border-color 0.15s,
+          color 0.15s;
+        white-space: nowrap;
+      }
+      .chip:hover {
+        border-color: var(--primary, #3b82f6);
+        color: var(--foreground, #e5e7eb);
+      }
+      .chip.on {
+        background: var(--primary, #2563eb);
+        border-color: var(--primary, #2563eb);
+        color: var(--primary-foreground, #fff);
+      }
+      .title-line {
+        font-size: 11px;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 2px 4px 6px;
+      }
+      .qrow,
+      .srow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+        padding: 0 2px 6px;
+      }
+      .qrow[hidden],
+      .srow[hidden],
+      .qrow.hid,
+      .srow.hid {
+        display: none;
+      }
+      .qcap,
+      .scap {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 0 3px;
+      }
+      .flip {
+        font: 700 12px/1 inherit;
+        color: var(--primary, #3b82f6);
+        background: none;
+        border: none;
+        cursor: pointer;
+        padding: 2px 7px;
+      }
+
+      /* ===== 舞台材质引擎（4 款锁定 CSS 变量，昼夜自动，复制自 v2-first-release-anatomy-showroom） ===== */
+      .stage {
+        position: relative;
+        width: 100%;
+        margin: 2px auto 6px;
+        border-radius: 20px;
+        overflow: hidden;
+        padding: 12px;
+      }
+      .stage::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .stage::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: var(--grain-op, 0.04);
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+        mix-blend-mode: overlay;
+      }
+      .stage > * {
+        position: relative;
+        z-index: 1;
+      }
+      .stage[data-mat="daylight-ice"] {
+        --ink: #161b26;
+        --ink-2: rgba(22, 27, 38, 0.64);
+        --ink-3: rgba(22, 27, 38, 0.38);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --ok: #16a34a;
+        --think: #3b82f6;
+        --frame-bg: rgba(255, 255, 255, 0.36);
+        --frame-glow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.94), inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+          0 24px 55px rgba(35, 48, 85, 0.22);
+        --win-main-bg: #ffffff;
+        --glass-bg: rgba(255, 255, 255, 0.92);
+        --glass-glow: inset 0 1px 1px #ffffff, 0 18px 42px rgba(22, 34, 68, 0.24);
+        --panel-sheen: inset 0 1.2px 0 rgba(255, 255, 255, 0.96);
+        --pill-glass: rgba(255, 255, 255, 0.58);
+        --hint-glass: rgba(255, 255, 255, 0.5);
+        --row-hover: rgba(22, 27, 38, 0.042);
+        --tab-strip-bg: rgba(22, 27, 38, 0.048);
+        --tab-off: rgba(22, 27, 38, 0.45);
+        --pill-on: #ffffff;
+        --pill-on-ink: #161b26;
+        --pill-on-glow: 0 2px 6px rgba(25, 42, 85, 0.13), inset 0 1px 0 #ffffff;
+        --ask-bg: rgba(37, 99, 235, 0.085);
+        --ask-ink: #1e3a8a;
+        --code-bg: rgba(22, 27, 38, 0.044);
+        --composer-bg: rgba(22, 27, 38, 0.042);
+        --code-ok: #15803d;
+        --code-bad: #be123c;
+        --seam-glow: rgba(37, 99, 235, 0.65);
+        --dot-idle: rgba(22, 27, 38, 0.28);
+        --aux-line: 0 0 0 0.5px rgba(22, 27, 38, 0.08);
+        --warn: #b45309;
+        --warn-soft: rgba(180, 83, 9, 0.1);
+        --warn-line: rgba(180, 83, 9, 0.25);
+        --t0: #ffffff;
+        --t1: #f1f5fc;
+        --t2: #f7f9fe;
+        --t3: #ebf1fa;
+        --grain-op: 0.03;
+      }
+      .stage[data-mat="daylight-ice"]::before {
+        background:
+          radial-gradient(150px 150px at 12% 16%, rgba(255, 130, 82, 0.55), transparent 70%),
+          radial-gradient(190px 190px at 88% 10%, rgba(66, 148, 255, 0.5), transparent 70%),
+          radial-gradient(170px 170px at 84% 88%, rgba(160, 114, 255, 0.42), transparent 70%),
+          radial-gradient(150px 150px at 12% 90%, rgba(40, 210, 170, 0.45), transparent 70%),
+          linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+      }
+      .stage[data-mat="obsidian-aurora"] {
+        --ink: #eef2fb;
+        --ink-2: rgba(238, 242, 251, 0.68);
+        --ink-3: rgba(238, 242, 251, 0.4);
+        --accent: #7fb4ff;
+        --accent-soft: rgba(127, 180, 255, 0.14);
+        --ok: #3fd98a;
+        --think: #6ea8ff;
+        --frame-bg: rgba(7, 10, 18, 0.56);
+        --frame-glow:
+          inset 1.5px 2px 2px rgba(255, 255, 255, 0.22),
+          inset -1.5px -1.5px 2px rgba(255, 255, 255, 0.05),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.06), 0 30px 70px rgba(0, 0, 0, 0.55);
+        --win-main-bg: rgba(9, 12, 20, 0.72);
+        --glass-bg: rgba(12, 16, 26, 0.86);
+        --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.16), 0 20px 44px rgba(0, 0, 0, 0.55);
+        --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+        --pill-glass: rgba(255, 255, 255, 0.09);
+        --hint-glass: rgba(255, 255, 255, 0.06);
+        --row-hover: rgba(255, 255, 255, 0.055);
+        --tab-strip-bg: rgba(255, 255, 255, 0.05);
+        --tab-off: rgba(238, 242, 251, 0.42);
+        --pill-on: rgba(255, 255, 255, 0.1);
+        --pill-on-ink: #f4f7ff;
+        --pill-on-glow: 0 3px 9px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+        --ask-bg: rgba(127, 180, 255, 0.13);
+        --ask-ink: #aecdff;
+        --code-bg: rgba(255, 255, 255, 0.045);
+        --composer-bg: rgba(255, 255, 255, 0.05);
+        --code-ok: #4ade80;
+        --code-bad: #fb7185;
+        --seam-glow: rgba(127, 180, 255, 0.75);
+        --dot-idle: rgba(238, 242, 251, 0.25);
+        --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+        --warn: #ffb06b;
+        --warn-soft: rgba(255, 176, 107, 0.13);
+        --warn-line: rgba(255, 176, 107, 0.3);
+        --t0: rgba(16, 20, 30, 0.92);
+        --t1: rgba(13, 17, 27, 0.89);
+        --t2: rgba(20, 25, 38, 0.92);
+        --t3: rgba(11, 14, 22, 0.93);
+        --grain-op: 0.05;
+      }
+      .stage[data-mat="obsidian-aurora"]::before {
+        background:
+          radial-gradient(200px 200px at 15% 12%, rgba(0, 229, 182, 0.2), transparent 70%),
+          radial-gradient(230px 230px at 88% 14%, rgba(86, 130, 255, 0.22), transparent 72%),
+          radial-gradient(210px 210px at 86% 86%, rgba(168, 122, 255, 0.18), transparent 72%),
+          radial-gradient(180px 180px at 10% 90%, rgba(255, 176, 107, 0.12), transparent 70%),
+          linear-gradient(148deg, #0a0f1d 0%, #0d1528 38%, #0a1a24 70%, #140f2e 100%);
+        box-shadow: inset 0 0 90px rgba(110, 168, 255, 0.05);
+      }
+      .stage[data-mat="titanium-obsidian"] {
+        --ink: #e7e9ee;
+        --ink-2: rgba(231, 233, 238, 0.66);
+        --ink-3: rgba(231, 233, 238, 0.38);
+        --accent: #8fa7e8;
+        --accent-soft: rgba(143, 167, 232, 0.12);
+        --ok: #59c98d;
+        --think: #8fa7e8;
+        --frame-bg: rgba(11, 12, 16, 0.62);
+        --frame-glow:
+          inset 0 1px 1px rgba(255, 255, 255, 0.15), inset 0 -1px 1px rgba(255, 255, 255, 0.045),
+          0 26px 62px rgba(0, 0, 0, 0.62);
+        --win-main-bg: rgba(10, 11, 14, 0.78);
+        --glass-bg: rgba(12, 13, 17, 0.9);
+        --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.13), 0 20px 44px rgba(0, 0, 0, 0.55);
+        --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+        --pill-glass: rgba(255, 255, 255, 0.08);
+        --hint-glass: rgba(255, 255, 255, 0.05);
+        --row-hover: rgba(255, 255, 255, 0.045);
+        --tab-strip-bg: rgba(255, 255, 255, 0.045);
+        --tab-off: rgba(231, 233, 238, 0.4);
+        --pill-on: rgba(255, 255, 255, 0.09);
+        --pill-on-ink: #eef0f4;
+        --pill-on-glow: 0 3px 8px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+        --ask-bg: rgba(143, 167, 232, 0.11);
+        --ask-ink: #b9c8ef;
+        --code-bg: rgba(255, 255, 255, 0.038);
+        --composer-bg: rgba(255, 255, 255, 0.045);
+        --code-ok: #5bd88f;
+        --code-bad: #f27d94;
+        --seam-glow: rgba(143, 167, 232, 0.7);
+        --dot-idle: rgba(231, 233, 238, 0.24);
+        --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+        --warn: #f0b27e;
+        --warn-soft: rgba(240, 178, 126, 0.11);
+        --warn-line: rgba(240, 178, 126, 0.26);
+        --t0: #141519;
+        --t1: #101115;
+        --t2: #181a20;
+        --t3: #0c0d10;
+        --grain-op: 0.04;
+      }
+      .stage[data-mat="titanium-obsidian"]::before {
+        background:
+          radial-gradient(240px 240px at 85% 10%, rgba(143, 167, 232, 0.1), transparent 70%),
+          linear-gradient(180deg, #0b0c0f 0%, #07080a 100%);
+      }
+      .stage[data-mat="nebula-translucent"] {
+        --ink: #eef1fc;
+        --ink-2: rgba(238, 241, 252, 0.68);
+        --ink-3: rgba(238, 241, 252, 0.4);
+        --accent: #8f7bff;
+        --accent-soft: rgba(143, 123, 255, 0.15);
+        --ok: #39d98a;
+        --think: #8f7bff;
+        --frame-bg: rgba(10, 13, 24, 0.42);
+        --frame-glow:
+          inset 1px 1.5px 1px rgba(255, 255, 255, 0.18),
+          inset -1px -1.5px 2px rgba(255, 255, 255, 0.05), 0 28px 66px rgba(2, 4, 12, 0.6);
+        --win-main-bg: rgba(10, 13, 23, 0.38);
+        --glass-bg: rgba(13, 17, 30, 0.74);
+        --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.14), 0 22px 46px rgba(0, 0, 0, 0.5);
+        --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        --pill-glass: rgba(255, 255, 255, 0.085);
+        --hint-glass: rgba(255, 255, 255, 0.05);
+        --row-hover: rgba(255, 255, 255, 0.06);
+        --tab-strip-bg: rgba(255, 255, 255, 0.05);
+        --tab-off: rgba(238, 241, 252, 0.44);
+        --pill-on: rgba(255, 255, 255, 0.12);
+        --pill-on-ink: #f6f8ff;
+        --pill-on-glow: 0 4px 10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        --ask-bg: rgba(143, 123, 255, 0.15);
+        --ask-ink: #cfc6ff;
+        --code-bg: rgba(255, 255, 255, 0.05);
+        --composer-bg: rgba(255, 255, 255, 0.055);
+        --code-ok: #43e08a;
+        --code-bad: #ff8ba0;
+        --seam-glow: rgba(143, 123, 255, 0.8);
+        --dot-idle: rgba(238, 241, 252, 0.25);
+        --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+        --warn: #ffb489;
+        --warn-soft: rgba(255, 180, 137, 0.13);
+        --warn-line: rgba(255, 180, 137, 0.3);
+        --t0: rgba(14, 18, 31, 0.78);
+        --t1: rgba(11, 14, 25, 0.72);
+        --t2: rgba(21, 26, 44, 0.64);
+        --t3: rgba(8, 11, 20, 0.8);
+        --grain-op: 0.05;
+      }
+      .stage[data-mat="nebula-translucent"]::before {
+        background:
+          radial-gradient(260px 260px at 20% 10%, rgba(143, 123, 255, 0.3), transparent 70%),
+          radial-gradient(240px 240px at 85% 18%, rgba(86, 130, 255, 0.26), transparent 72%),
+          radial-gradient(260px 260px at 80% 88%, rgba(0, 229, 182, 0.22), transparent 72%),
+          radial-gradient(220px 220px at 8% 82%, rgba(255, 90, 170, 0.16), transparent 70%),
+          linear-gradient(148deg, #0b0f22 0%, #101a3c 45%, #1b1040 100%);
+      }
+
+      /* ===== 通用组件：窗口 / 顶栏 / 缎带 / 流 / 底栏 ===== */
+      .win {
+        border-radius: 18px;
+        background: var(--frame-bg);
+        box-shadow: var(--frame-glow);
+        backdrop-filter: blur(24px) saturate(170%);
+        padding: 8px;
+      }
+      .win-in {
+        border-radius: 14px;
+        background: var(--win-main-bg);
+        overflow: hidden;
+        height: 560px;
+        position: relative;
+      }
+      .panel {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        color: var(--ink);
+        font-size: 11.5px;
+      }
+      .panel[hidden] {
+        display: none;
+      }
+      .topbar {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 10px;
+        color: var(--ink-2);
+        min-width: 0;
+      }
+      .tb-ctrl {
+        display: flex;
+        gap: 4px;
+        padding-right: 6px;
+      }
+      .tb-ctrl i {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--dot-idle);
+        display: block;
+      }
+      .tb-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 500 11px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 5px 10px;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .tb-pill span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tb-pill.act {
+        color: var(--ink);
+        background: var(--accent-soft);
+        box-shadow: 0 0 0 0.5px var(--seam-glow);
+      }
+      .tb-spacer {
+        flex: 1;
+      }
+      .tb-dot {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font: 500 10.5px/1 inherit;
+        color: var(--warn);
+        background: var(--warn-soft);
+        box-shadow: 0 0 0 0.5px var(--warn-line);
+        border-radius: 999px;
+        padding: 4px 8px;
+        white-space: nowrap;
+      }
+      .tb-dot.ok {
+        color: var(--ok);
+        background: var(--hint-glass);
+        box-shadow: 0 0 0 0.5px var(--code-ok);
+      }
+      i[data-ic] {
+        width: 11px;
+        height: 11px;
+        display: inline-flex;
+        flex: none;
+      }
+      i[data-ic] svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .stream {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 10px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .ln {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--ink-2);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .ln b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .ln span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ln i[data-ic] {
+        color: var(--ink-3);
+      }
+      .ln.ok {
+        color: var(--code-ok);
+      }
+      .ln.ok i {
+        color: var(--code-ok);
+      }
+      .ln.think {
+        color: var(--think);
+      }
+      .ln.think i {
+        color: var(--think);
+      }
+      .ln.pause {
+        color: var(--warn);
+      }
+      .ln.pause i {
+        color: var(--warn);
+      }
+      .stream.dimmed {
+        opacity: 0.55;
+      }
+      .composer {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 9px 12px;
+        background: var(--composer-bg);
+        box-shadow: inset 0 0.5px 0 var(--hint-glass);
+      }
+      .composer input {
+        flex: 1;
+        min-width: 0;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        outline: none;
+        border-radius: 8px;
+        padding: 7px 10px;
+        font: inherit;
+        font-family: inherit;
+        font-size: 11px;
+        color: var(--ink);
+      }
+      .composer input::placeholder {
+        color: var(--ink-3);
+      }
+      .send {
+        flex: none;
+        width: 26px;
+        height: 26px;
+        border: none;
+        border-radius: 8px;
+        background: var(--accent);
+        color: var(--pill-on-ink);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+      }
+      .dot {
+        width: 5.5px;
+        height: 5.5px;
+        border-radius: 50%;
+        flex: none;
+        display: inline-block;
+      }
+      .dot.run {
+        background: var(--ok);
+        box-shadow: 0 0 5px var(--ok);
+      }
+      .dot.think {
+        background: var(--think);
+        box-shadow: 0 0 5px var(--think);
+      }
+      .dot.idle {
+        background: var(--dot-idle);
+        opacity: 0.5;
+      }
+      .ghost {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font: 600 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 4.5px 9px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .ghost:hover {
+        color: var(--ink);
+      }
+      .swatch {
+        width: 15px;
+        height: 15px;
+        border-radius: 5px;
+        cursor: pointer;
+        box-shadow: 0 0 0 0.5px var(--ink-3);
+        flex: none;
+      }
+      .swatch.on {
+        box-shadow: 0 0 0 1.5px var(--accent);
+      }
+      .sws {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+      }
+      .capsule {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 10.5px/1 inherit;
+        font-family: inherit;
+        color: var(--ink);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 5.5px 11px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .capsule .cap-x {
+        width: 9px;
+        height: 9px;
+        color: var(--ink-3);
+      }
+
+      /* ===== Q1 设置形态：A 居中大毛玻璃浮层 / B 52/48 平权分屏（0px 实线·色温阶差分界） ===== */
+      .q1-canvas {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 12px;
+      }
+      .q1-sessions {
+        filter: blur(1.6px);
+        opacity: 0.78;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .sess-card {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--t1);
+        border-radius: 10px;
+        padding: 11px 13px;
+        box-shadow: var(--aux-line);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .sess-card b {
+        font-weight: 650;
+      }
+      .sess-card .sd {
+        color: var(--ink-3);
+        font-size: 10.5px;
+        margin-left: auto;
+      }
+      .float-glass {
+        position: absolute;
+        left: 50%;
+        top: 12px;
+        transform: translateX(-50%);
+        width: 430px;
+        max-width: 86%;
+        background: var(--glass-bg);
+        backdrop-filter: blur(18px) saturate(150%);
+        box-shadow: var(--glass-glow), var(--panel-sheen);
+        border-radius: 14px;
+        padding: 10px 12px;
+        z-index: 4;
+      }
+      .fg-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 2px 8px;
+        color: var(--ink);
+        font-weight: 700;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .fg-head .fg-sub {
+        color: var(--ink-3);
+        font-weight: 500;
+        font-size: 10px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .fg-head .ghost {
+        margin-left: auto;
+        flex: none;
+      }
+      .fg-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .fg-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6.5px 8px;
+        border-radius: 8px;
+        background: var(--hint-glass);
+        color: var(--ink-2);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .fg-row i[data-ic] {
+        color: var(--accent);
+      }
+      .fg-row .rv {
+        margin-left: auto;
+        font-size: 10px;
+        color: var(--ink-3);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .split52 {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: 52% 48%;
+        gap: 0;
+        overflow: hidden;
+      }
+      .q1b-left,
+      .q1b-right {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        overflow: auto;
+        padding: 10px;
+        gap: 8px;
+      }
+      .q1b-left {
+        background: var(--t0);
+      }
+      .q1b-right {
+        background: var(--t1);
+      }
+      .q1b-left .stream,
+      .q1b-right .fg-rows {
+        flex: none;
+      }
+      .q1b-right .fg-head {
+        padding: 0 0 6px;
+      }
+
+      /* ===== Q2 15 项详情收纳：A 头部微印气泡 / B 220px 停靠 Inspector ===== */
+      .ink-micro {
+        cursor: pointer;
+        font-weight: 700;
+        color: var(--ink);
+      }
+      .bubble {
+        position: absolute;
+        top: 42px;
+        right: 12px;
+        z-index: 6;
+        width: 256px;
+        background: var(--glass-bg);
+        backdrop-filter: blur(18px) saturate(150%);
+        box-shadow: var(--glass-glow);
+        border-radius: 12px;
+        padding: 9px 10px;
+        display: none;
+      }
+      .bubble.open {
+        display: block;
+      }
+      .bh {
+        font: 700 9px/1.4 inherit;
+        letter-spacing: 0.4px;
+        text-transform: uppercase;
+        color: var(--ink-3);
+        margin-bottom: 4px;
+      }
+      .ir {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 3.5px 2px;
+        color: var(--ink-2);
+        font-size: 10.5px;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .bubble .ir i[data-ic] {
+        color: var(--accent);
+      }
+      .grid-i {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: 1fr 220px;
+        gap: 0;
+        overflow: hidden;
+      }
+      .q2b-main {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        background: var(--t0);
+      }
+      .insp {
+        background: var(--t2);
+        padding: 10px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .insp-sec {
+        border-radius: 9px;
+        padding: 8px 9px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+      }
+      .insp-sec .ih {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font-weight: 650;
+        color: var(--ink);
+        font-size: 10.5px;
+        margin-bottom: 3px;
+      }
+      .insp-sec .ih i[data-ic] {
+        color: var(--accent);
+      }
+      .insp-sec .ir {
+        font-size: 10px;
+        gap: 0;
+      }
+
+      /* ===== Q3 模型 + 模式：A 单胶囊三栏浮层 / B 双胶囊双栏浮层 ===== */
+      .mfloat {
+        position: absolute;
+        left: 50%;
+        bottom: 56px;
+        transform: translateX(-50%);
+        z-index: 6;
+        width: 530px;
+        max-width: 94%;
+        background: var(--glass-bg);
+        backdrop-filter: blur(20px) saturate(150%);
+        box-shadow: var(--glass-glow), var(--panel-sheen);
+        border-radius: 13px;
+        padding: 10px;
+        display: none;
+        grid-auto-flow: column;
+      }
+      .mfloat.open {
+        display: grid;
+      }
+      .m3 {
+        grid-template-columns: 1fr 1.15fr 1fr;
+        gap: 9px;
+      }
+      .m2 {
+        grid-template-columns: 1.1fr 1fr;
+        gap: 9px;
+      }
+      .mcol {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+      .mh {
+        font: 700 9.5px/1.3 inherit;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        color: var(--ink-3);
+      }
+      .mrow {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4.5px 7px;
+        border-radius: 7px;
+        color: var(--ink-2);
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .mrow:hover {
+        background: var(--row-hover);
+        color: var(--ink);
+      }
+      .mrow.sel {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .mrow.sel i[data-ic] {
+        color: var(--accent);
+      }
+      .msearch {
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 7px;
+        padding: 5px 8px;
+        font-size: 10.5px;
+        color: var(--ink-3);
+        display: flex;
+        gap: 5px;
+        align-items: center;
+      }
+      .fav {
+        width: 15px;
+        height: 15px;
+        border-radius: 4px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        font: 700 9px/15px inherit;
+        font-style: normal;
+        text-align: center;
+        color: var(--ink-3);
+        flex: none;
+      }
+      .fav.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .seg {
+        display: flex;
+        gap: 3px;
+        background: var(--hint-glass);
+        border-radius: 8px;
+        padding: 3px;
+      }
+      .seg b {
+        flex: 1;
+        text-align: center;
+        font: 600 9.5px/1 inherit;
+        padding: 4.5px 2px;
+        border-radius: 6px;
+        color: var(--ink-3);
+        cursor: pointer;
+      }
+      .seg b.on {
+        background: var(--pill-on);
+        color: var(--pill-on-ink);
+        box-shadow: var(--pill-on-glow);
+      }
+      .tog {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10.5px;
+        color: var(--ink-2);
+        cursor: pointer;
+        padding: 2px;
+      }
+      .tog i.k {
+        width: 26px;
+        height: 14px;
+        border-radius: 999px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        position: relative;
+        flex: none;
+        display: block;
+      }
+      .tog i.k::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--ink-3);
+      }
+      .tog.on i.k {
+        background: var(--accent);
+      }
+      .tog.on i.k::after {
+        left: 14px;
+        background: #fff;
+      }
+      .hint {
+        font-size: 9.5px;
+        color: var(--ink-3);
+        display: flex;
+        gap: 4px;
+        align-items: center;
+      }
+      .plan-cap {
+        background: var(--accent-soft);
+        color: var(--accent);
+        box-shadow: 0 0 0 0.5px var(--seam-glow);
+      }
+
+      /* ===== 视图② 五大运行态 ===== */
+      .draft {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        padding: 30px 26px;
+        text-align: center;
+      }
+      .d-ic {
+        width: 22px;
+        height: 22px;
+        color: var(--accent);
+      }
+      .draft h2 {
+        margin: 0;
+        font: 700 15px/1 inherit;
+        font-family: inherit;
+        color: var(--ink);
+        letter-spacing: 0.5px;
+      }
+      .draft p {
+        margin: 0;
+        font-size: 10.5px;
+        color: var(--ink-3);
+        max-width: 390px;
+        line-height: 1.6;
+      }
+      .sel-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: center;
+      }
+      .sel-row .capsule.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+        box-shadow: 0 0 0 0.5px var(--seam-glow);
+      }
+      .model-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      .mchip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 10.5px/1 inherit;
+        border-radius: 999px;
+        padding: 6px 11px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .mchip.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+        box-shadow: 0 0 0 0.5px var(--seam-glow);
+      }
+      .mhint {
+        font-size: 9.5px;
+        color: var(--ink-3);
+      }
+      .draft-c {
+        width: 100%;
+        max-width: 420px;
+        display: flex;
+        gap: 7px;
+      }
+      .draft-c input {
+        flex: 1;
+        min-width: 0;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        outline: none;
+        border-radius: 8px;
+        padding: 8px 10px;
+        font: inherit;
+        font-family: inherit;
+        font-size: 11px;
+        color: var(--ink);
+      }
+      .s2-head {
+        flex: none;
+        position: relative;
+        padding: 30px 46px 8px 16px;
+      }
+      .ink-eyebrow {
+        font: 600 11px/1 inherit;
+        font-family: inherit;
+        letter-spacing: 1.6px;
+        color: var(--ink-2);
+      }
+      .hz {
+        position: absolute;
+        top: 18px;
+        right: 12px;
+        display: flex;
+        gap: 5px;
+        opacity: 0;
+        transition: opacity 0.22s;
+      }
+      .p-s2:hover .hz {
+        opacity: 1;
+      }
+      .hz i[data-ic] {
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .hz i[data-ic]:hover {
+        color: var(--ink);
+      }
+      .rail {
+        display: flex;
+        gap: 4px;
+        align-items: center;
+      }
+      .rpill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 10px/1 inherit;
+        font-family: inherit;
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 5px 9px;
+        color: var(--ink-2);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .rpill.on {
+        background: var(--pill-on);
+        color: var(--pill-on-ink);
+        box-shadow: var(--pill-on-glow);
+      }
+      .ribbon {
+        height: 28px;
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 12px;
+        font: 500 10.5px/1 inherit;
+        font-family: inherit;
+        color: var(--warn);
+        background: var(--warn-soft);
+        box-shadow: inset 0 -0.5px 0 var(--warn-line);
+        overflow: hidden;
+        transition:
+          height 0.28s ease,
+          opacity 0.24s ease;
+      }
+      .ribbon.gone {
+        height: 0;
+        opacity: 0;
+        box-shadow: none;
+      }
+      .ribbon .rb-name {
+        color: var(--ink);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .ribbon .rb-desc {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .rb-t {
+        font-variant-numeric: tabular-nums;
+        opacity: 0.9;
+      }
+      .rb-sp {
+        flex: 1;
+      }
+      .rb-btn {
+        font: 600 10px/1 inherit;
+        font-family: inherit;
+        border-radius: 999px;
+        padding: 3.5px 9px;
+        cursor: pointer;
+        flex: none;
+      }
+      .rb-approve {
+        color: #fff;
+        background: var(--warn);
+        border: none;
+      }
+      .stage:not([data-mat="daylight-ice"]) .rb-approve {
+        color: #161006;
+      }
+      .rb-reject {
+        background: none;
+        color: var(--ink-2);
+        box-shadow: 0 0 0 0.5px var(--warn-line);
+        border: none;
+      }
+      .queue {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 12px 7px;
+      }
+      .q-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 5px 10px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .q-stop {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 700 10px/1 inherit;
+        font-family: inherit;
+        color: var(--code-bad);
+        background: none;
+        box-shadow: 0 0 0 0.5px var(--code-bad);
+        border: none;
+        border-radius: 999px;
+        padding: 5px 10px;
+        cursor: pointer;
+      }
+      .recov {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 12px;
+        font-size: 10.5px;
+        color: var(--think);
+        background: var(--ask-bg);
+        box-shadow: inset 0 -0.5px 0 var(--seam-glow);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .recov b {
+        color: var(--ink);
+      }
+      .recov .sp {
+        flex: 1;
+      }
+      .recov .ghost i {
+        width: 10px;
+        height: 10px;
+      }
+
+      /* ===== 态⑤ 极端多列 · 真 CSS Container Queries（400 / 290 / 190 实机断点） ===== */
+      .s5 {
+        overflow: auto;
+      }
+      .triwrap {
+        width: 100%;
+        position: relative;
+        padding: 0 2px;
+      }
+      .tri {
+        display: flex;
+        gap: 8px;
+        width: 896px;
+        transform-origin: top left;
+      }
+      .col {
+        container-type: inline-size;
+        container-name: c;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+      }
+      .c-cap {
+        font: 600 9.5px/1.5 inherit;
+        font-family: inherit;
+        color: var(--ink-3);
+        margin-bottom: 5px;
+        padding: 0 2px;
+      }
+      .cbox {
+        height: 300px;
+        border-radius: 12px;
+        background: var(--t0);
+        box-shadow: var(--aux-line);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        position: relative;
+      }
+      .cbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 9px;
+        color: var(--ink-2);
+      }
+      .c-title {
+        font-weight: 650;
+        color: var(--ink);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mcaps {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font: 600 9.5px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 999px;
+        padding: 4px 8px;
+        white-space: nowrap;
+      }
+      .mcaps i[data-ic] {
+        width: 10px;
+        height: 10px;
+      }
+      .cstream {
+        flex: 1;
+        overflow: auto;
+        padding: 6px 9px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .mln {
+        font-size: 10px;
+        color: var(--ink-2);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mln.dim {
+        color: var(--ink-3);
+      }
+      .ccomp {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 9px;
+        background: var(--composer-bg);
+      }
+      .ccomp input {
+        flex: 1;
+        min-width: 40px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        outline: none;
+        border-radius: 7px;
+        padding: 5px 8px;
+        font: inherit;
+        font-family: inherit;
+        font-size: 10px;
+        color: var(--ink);
+      }
+      .send.s {
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+      }
+      .c-rail {
+        display: none;
+        flex: 1;
+        flex-direction: column;
+        gap: 6px;
+        padding: 9px;
+      }
+      .rcap {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font: 600 9.5px/1 inherit;
+        font-family: inherit;
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 999px;
+        padding: 5px 8px;
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .rcap.sel {
+        background: var(--pill-on);
+        color: var(--pill-on-ink);
+        box-shadow: var(--pill-on-glow);
+      }
+      .rhint {
+        margin-top: auto;
+        font: 600 9px/1.4 inherit;
+        font-family: inherit;
+        color: var(--accent);
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+      }
+      .peek {
+        display: none;
+        position: absolute;
+        inset: 24px 5px 5px;
+        z-index: 5;
+        background: var(--glass-bg);
+        backdrop-filter: blur(16px) saturate(150%);
+        box-shadow: var(--glass-glow);
+        border-radius: 10px;
+        padding: 8px;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .col.peeking .peek {
+        display: flex;
+      }
+      @container c (max-width:210px) {
+        .c-full {
+          display: none !important;
+        }
+        .c-rail {
+          display: flex;
+        }
+        .cbox {
+          background: var(--t3);
+        }
+      }
+      @container c (min-width:211px) and (max-width:380px) {
+        .c-title {
+          max-width: 112px;
+        }
+        .mcaps .mcaps-full {
+          display: none;
+        }
+      }
+
+      /* ===== 底部优劣对照条 ===== */
+      .verdict {
+        margin: 6px auto 2px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--secondary, rgba(128, 128, 140, 0.08));
+        border: 1px solid rgba(128, 128, 140, 0.18);
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--muted-foreground, #9ca3af);
+      }
+      .verdict span {
+        display: block;
+      }
+      .verdict b {
+        color: var(--foreground, #e5e7eb);
+      }
+      .verdict .v-on b {
+        color: var(--primary, #3b82f6);
+      }
+      .verdict span:not(.v-on) {
+        opacity: 0.55;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="root">
+      <div class="chips">
+        <div class="c-grp">
+          <button class="chip" data-view="1">视图① 3 项待拍板 A/B</button>
+          <button class="chip" data-view="2">视图② 5 大运行态</button>
+        </div>
+        <div class="c-grp">
+          <span class="qcap" style="display: none" id="matcap"></span>
+          <button class="chip" data-mat="daylight-ice">冰晶</button>
+          <button class="chip" data-mat="obsidian-aurora">黑曜极光</button>
+          <button class="chip" data-mat="titanium-obsidian">钛黑</button>
+          <button class="chip" data-mat="nebula-translucent">星云</button>
+        </div>
+      </div>
+      <div class="title-line" id="title"></div>
+
+      <div class="qrow" id="qrow">
+        <span class="qcap">待拍板 ·</span>
+        <button class="chip" data-q="1">① 设置 ⌘, 形态</button>
+        <button class="chip" data-q="2">② 15 项详情收纳</button>
+        <button class="chip" data-q="3">③ 模型 + 模式</button>
+        <span class="qcap" style="margin-left: 6px">对比 ·</span>
+        <button class="chip opt-a">方案 A（推荐）</button>
+        <button class="flip" id="flip">⇄</button>
+        <button class="chip opt-b">方案 B</button>
+      </div>
+      <div class="srow hid" id="srow">
+        <span class="scap">运行态 ·</span>
+        <button class="chip" data-s="1">① 草稿态</button>
+        <button class="chip" data-s="2">② 沉浸阅读</button>
+        <button class="chip" data-s="3">③ 多会话 + 审批 + 插队</button>
+        <button class="chip" data-s="4">④ 限流恢复</button>
+        <button class="chip" data-s="5">⑤ 窄列自适应</button>
+      </div>
+
+      <div class="stage" id="stage" data-mat="obsidian-aurora">
+        <div class="win">
+          <div class="win-in">
+            <!-- ═══ 视图① · 问题① 设置 ⌘, 形态 ═══ -->
+            <section class="panel" id="p1a">
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill act"><i data-ic="gear"></i>设置 ⌘,</span>
+                <span class="tb-pill"><i data-ic="branch"></i>develop</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot ok"><i class="dot run"></i>本地</span>
+              </div>
+              <div class="q1-canvas">
+                <div class="q1-sessions">
+                  <div class="sess-card">
+                    <i class="dot run"></i><b>feat/web-ui-v2</b
+                    ><span class="sd">正在流式生成 ShellChrome…</span>
+                  </div>
+                  <div class="sess-card">
+                    <i class="dot think"></i><b>fix/checkpoints</b
+                    ><span class="sd">等待工具结果 · 2</span>
+                  </div>
+                  <div class="sess-card">
+                    <i class="dot idle"></i><b>docs/i18n-sync</b><span class="sd">空闲</span>
+                  </div>
+                </div>
+                <div class="float-glass">
+                  <div class="fg-head">
+                    <i data-ic="gear"></i><b>设置</b
+                    ><span class="fg-sub">⌘, 居中大毛玻璃浮层 · 底层原位微虚化</span>
+                    <button class="ghost" id="btn-embed">
+                      <i data-ic="split"></i>嵌入右侧分屏列
+                    </button>
+                  </div>
+                  <div class="fg-rows" data-fgrow></div>
+                </div>
+              </div>
+            </section>
+            <section class="panel" id="p1b" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill act"><i data-ic="gear"></i>设置 ⌘,</span>
+                <span class="tb-pill"><i data-ic="branch"></i>develop</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot ok"><i class="dot run"></i>本地</span>
+              </div>
+              <div class="split52">
+                <div class="q1b-left">
+                  <div class="sess-card">
+                    <i class="dot run"></i><b>feat/web-ui-v2</b
+                    ><span class="sd">流式中 · 随右列同色变</span>
+                  </div>
+                  <div class="stream">
+                    <div class="ln think">
+                      <i data-ic="sparkle"></i><span>正在思考 · 断点 210 / 380px…</span>
+                    </div>
+                    <div class="ln ok">
+                      <i data-ic="check"></i><b>12/12</b><span>测试通过</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="q1b-right">
+                  <div class="fg-head">
+                    <i data-ic="gear"></i><b>设置</b
+                    ><span class="fg-sub">右 48% 纸面列 · 0px 实线·色温分界</span>
+                    <button class="ghost" id="btn-rip"><i data-ic="out"></i>撕成浮层</button>
+                  </div>
+                  <div class="fg-rows" data-fgrow></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ═══ 视图① · 问题② 15 项会话详情收纳 ═══ -->
+            <section class="panel" id="p2a" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill ink-micro" id="q2a-pill"
+                  ><i data-ic="branch"></i><b>feat/web-ui-v2</b>· PR #42 ✓
+                  <i data-ic="chev" class="cap-x"></i
+                ></span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot ok"><i class="dot run"></i>运行中</span>
+              </div>
+              <div class="bubble open" id="q2a-bub">
+                <div class="bh">零常驻侧栏 · 头部微印气泡 · 15 项收纳</div>
+                <div class="ir"><i data-ic="branch"></i>feat/web-ui-v2 · worktree dc9b5a7</div>
+                <div class="ir"><i data-ic="cursor"></i>Open in Cursor</div>
+                <div class="ir"><i data-ic="terminal"></i>dev / test · vp run dev</div>
+                <div class="ir"><i data-ic="commit"></i>Git Commit · PR #42 ✓ 已合并</div>
+                <div class="ir"><i data-ic="tree"></i>子代理血缘 · review → verify → fix</div>
+                <div class="ir"><i data-ic="coin"></i>Token 账单 · $0.36</div>
+              </div>
+              <div class="stream">
+                <div class="ln">
+                  <i data-ic="check"></i><b>ShellChrome 骨架</b><span>已重写 · 3 个文件</span>
+                </div>
+                <div class="ln think">
+                  <i data-ic="sparkle"></i><span>正在思考 · Container 断点…</span>
+                </div>
+                <div class="ln ok"><i data-ic="check"></i><b>检查</b><span>12/12 通过</span></div>
+                <div class="ln">
+                  <i data-ic="commit"></i><span>提交 88314f10 · archive V2 anatomy</span>
+                </div>
+              </div>
+              <div class="composer">
+                <input placeholder="消息 CoByte…（⌘⏎ 发送）" /><button class="send">
+                  <i data-ic="play"></i>
+                </button>
+              </div>
+            </section>
+            <section class="panel" id="p2b" hidden>
+              <div class="grid-i">
+                <div class="q2b-main">
+                  <div class="topbar">
+                    <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                    <span class="tb-pill"><i data-ic="branch"></i>feat/web-ui-v2</span>
+                    <span class="tb-spacer"></span>
+                    <span class="tb-dot ok"><i class="dot run"></i>运行中</span>
+                  </div>
+                  <div class="stream">
+                    <div class="ln">
+                      <i data-ic="check"></i><b>ShellChrome</b><span>已重写 · 3 个文件</span>
+                    </div>
+                    <div class="ln ok">
+                      <i data-ic="check"></i><b>检查</b><span>12/12 通过</span>
+                    </div>
+                    <div class="ln dim" style="color: var(--ink-3)">
+                      <span>详情已收纳至右侧 220px 检查器列 →</span>
+                    </div>
+                  </div>
+                  <div class="composer">
+                    <input placeholder="消息 CoByte…" /><button class="send">
+                      <i data-ic="play"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="insp">
+                  <div class="insp-sec">
+                    <div class="ih"><i data-ic="branch"></i>分支 / PR</div>
+                    <div class="ir">feat/web-ui-v2 · worktree dc9b5a7</div>
+                    <div class="ir">PR #42 ✓ · CI 通过</div>
+                    <div class="ir">Open in Cursor</div>
+                  </div>
+                  <div class="insp-sec">
+                    <div class="ih"><i data-ic="terminal"></i>脚本</div>
+                    <div class="ir">dev · vp run dev</div>
+                    <div class="ir">test · vp test run</div>
+                    <div class="ir">build · vp build</div>
+                  </div>
+                  <div class="insp-sec">
+                    <div class="ih"><i data-ic="tree"></i>子代理血缘</div>
+                    <div class="ir">main</div>
+                    <div class="ir" style="padding-left: 10px">↳ review</div>
+                    <div class="ir" style="padding-left: 10px">↳ verify</div>
+                    <div class="ir" style="padding-left: 20px; color: var(--think)">
+                      ↳ fix · 运行中
+                    </div>
+                  </div>
+                  <div class="insp-sec">
+                    <div class="ih"><i data-ic="coin"></i>Token 账单</div>
+                    <div class="ir">$0.36 · 本次会话</div>
+                    <div class="ir" style="color: var(--ink-3)">Opus 0.28 · Sonnet 0.08</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ═══ 视图① · 问题③ 模型 + 模式选择器 ═══ -->
+            <section class="panel" id="p3a" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill"><i data-ic="branch"></i>feat/web-ui-v2</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot ok"><i class="dot run"></i>单胶囊 · 三栏合一</span>
+              </div>
+              <div class="stream">
+                <div class="ln">
+                  <i data-ic="check"></i><b>Slim Composer</b><span>仅保留 1 枚模型胶囊</span>
+                </div>
+                <div class="ln think">
+                  <i data-ic="sparkle"></i><span>点胶囊展开三栏浮层…</span>
+                </div>
+              </div>
+              <div class="mfloat m3 open" id="q3a-f">
+                <div class="mcol">
+                  <div class="mh">Provider · 收藏 1–9</div>
+                  <div class="mrow sel"><i class="fav on">1</i>Claude Code</div>
+                  <div class="mrow"><i class="fav on">2</i>Cursor</div>
+                  <div class="mrow"><i class="fav">3</i>Antigravity</div>
+                  <div class="mrow"><i class="fav">4</i>Codex</div>
+                  <div class="hint"><i data-ic="keyboard"></i>数字键 1–9 直达</div>
+                </div>
+                <div class="mcol">
+                  <div class="mh">模型 · Shift 并行</div>
+                  <div class="msearch"><i data-ic="search"></i>搜索模型…</div>
+                  <div class="mrow sel"><i data-ic="check"></i>Opus 5.5</div>
+                  <div class="mrow"><i data-ic="check"></i>Sonnet 5.5</div>
+                  <div class="mrow"><i data-ic="check"></i>Gemini 4 Carbon</div>
+                  <div class="hint"><i data-ic="bolt"></i>Shift+Click 多模型并行</div>
+                </div>
+                <div class="mcol">
+                  <div class="mh">推理强度 · 模式</div>
+                  <div class="seg"><b>Low</b><b>Med</b><b class="on">High</b><b>Max</b></div>
+                  <div class="tog on" data-tog><i class="k"></i>Fast</div>
+                  <div class="seg"><b class="on">Default</b><b>Plan</b></div>
+                  <div class="hint">三栏合一 · 一次拍齐</div>
+                </div>
+              </div>
+              <div class="composer">
+                <button class="capsule" id="q3a-cap">
+                  <i data-ic="bolt"></i>Opus 5.5 · High <i data-ic="chev" class="cap-x"></i>
+                </button>
+                <input placeholder="消息 CoByte…（⌘⏎ 发送）" /><button class="send">
+                  <i data-ic="play"></i>
+                </button>
+              </div>
+            </section>
+            <section class="panel" id="p3b" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill"><i data-ic="branch"></i>feat/web-ui-v2</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot ok"><i class="dot run"></i>双胶囊 · 双栏浮层</span>
+              </div>
+              <div class="stream">
+                <div class="ln">
+                  <i data-ic="check"></i><b>Slim Composer</b
+                  ><span>并排两枚胶囊 · Plan 独立显式</span>
+                </div>
+                <div class="ln think">
+                  <i data-ic="sparkle"></i><span>浮层收敛双栏 · 一键直切…</span>
+                </div>
+              </div>
+              <div class="mfloat m2 open" id="q3b-f">
+                <div class="mcol">
+                  <div class="mh">Provider + 模型</div>
+                  <div class="mrow sel"><i class="fav on">1</i>Claude Code</div>
+                  <div class="mrow sel"><i data-ic="check"></i>Opus 5.5</div>
+                  <div class="mrow"><i data-ic="check"></i>Sonnet 5.5</div>
+                  <div class="mrow"><i data-ic="check"></i>Gemini 4 Carbon</div>
+                </div>
+                <div class="mcol">
+                  <div class="mh">Effort + 模式直切</div>
+                  <div class="seg"><b>Low</b><b>Med</b><b class="on">High</b><b>Max</b></div>
+                  <div class="tog on" data-tog><i class="k"></i>Fast</div>
+                  <div class="seg" style="margin-top: 4px">
+                    <b>Default</b><b class="on">Plan</b>
+                  </div>
+                  <div class="hint"><i data-ic="bolt"></i>一键直切 Default ⇄ Plan</div>
+                </div>
+              </div>
+              <div class="composer">
+                <button class="capsule plan-cap" id="q3b-plan">
+                  <i data-ic="layers"></i>Plan 模式 <i data-ic="chev" class="cap-x"></i>
+                </button>
+                <button class="capsule" id="q3b-cap">
+                  <i data-ic="bolt"></i>Opus 5.5 · High <i data-ic="chev" class="cap-x"></i>
+                </button>
+                <input placeholder="消息 CoByte…" /><button class="send">
+                  <i data-ic="play"></i>
+                </button>
+              </div>
+            </section>
+
+            <!-- ═══ 视图② · 态① 新建会话草稿态 ═══ -->
+            <section class="panel" id="s1" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill act"><i data-ic="plus"></i>新建会话 · Draft</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot ok"><i class="dot run"></i>本地</span>
+              </div>
+              <div class="draft">
+                <i data-ic="sparkle" class="d-ic"></i>
+                <h2>新建会话</h2>
+                <p>
+                  选择运行环境、工作区与模型组合 —— Shift+Click 可让 2
+                  个模型并行开跑，对比产出后择优
+                </p>
+                <div class="sel-row">
+                  <button class="capsule on"><i data-ic="machine"></i>本机</button>
+                  <button class="capsule"><i data-ic="globe"></i>远程 VPS</button>
+                  <button class="capsule on"><i data-ic="folder"></i>Local</button>
+                  <button class="capsule"><i data-ic="branch"></i>独立 Worktree</button>
+                  <button class="capsule"><i data-ic="commit"></i>origin/develop</button>
+                </div>
+                <div class="model-row">
+                  <span class="mchip on"><i data-ic="check"></i>Opus 5.5</span>
+                  <span class="mchip on"><i data-ic="check"></i>Gemini 4 Carbon</span>
+                  <span class="mhint">2 模型并行开跑（Shift+Click 已勾选）</span>
+                </div>
+                <div class="draft-c">
+                  <input placeholder="描述任务…（⌘⏎ 开始）" /><button class="send">
+                    <i data-ic="play"></i>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <!-- ═══ 视图② · 态② 单会话沉浸阅读（零横条·眉签直印纸面·右上悬停才露） ═══ -->
+            <section class="panel p-s2" id="s2" hidden>
+              <div class="s2-head">
+                <span class="ink-eyebrow">feat/web-ui-v2 · 沉浸阅读</span>
+                <span class="hz">
+                  <i data-ic="search" title="搜索"></i><i data-ic="more" title="更多"></i
+                  ><i data-ic="external" title="外部打开"></i><i data-ic="x" title="关闭"></i>
+                </span>
+              </div>
+              <div class="stream">
+                <div class="ln">
+                  <i data-ic="check"></i><b>重读 §2.3</b><span>材质 Token 全部取自定稿规范</span>
+                </div>
+                <div class="ln">
+                  <i data-ic="check"></i><b>ShellChrome</b><span>骨架重写 · 3 个文件</span>
+                </div>
+                <div class="ln think">
+                  <i data-ic="sparkle"></i><span>正在思考 · 容器查询 210 / 380px…</span>
+                </div>
+                <div class="ln ok"><i data-ic="check"></i><b>测试</b><span>12/12 通过</span></div>
+                <div class="ln">
+                  <i data-ic="commit"></i><span>88314f10 · archive V2 anatomy</span>
+                </div>
+                <div class="ln" style="color: var(--ink-3)">
+                  <span>无横条 · 无 Tab · 眉签直印纸面（悬停右上才浮现控件）</span>
+                </div>
+              </div>
+              <div class="composer">
+                <input placeholder="消息 CoByte…（⌘⏎ 发送）" /><button class="send">
+                  <i data-ic="play"></i>
+                </button>
+              </div>
+            </section>
+
+            <!-- ═══ 视图② · 态③ 多会话合页 + 列内 28px 琥珀审批 + 排队插队 ═══ -->
+            <section class="panel" id="s3" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="rail">
+                  <button class="rpill on"><i class="dot run"></i>feat/web-ui-v2</button>
+                  <button class="rpill"><i class="dot think"></i>fix/checks</button>
+                  <button class="rpill">+3</button>
+                </span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot"><i data-ic="clock"></i>审批等待</span>
+              </div>
+              <div class="ribbon" id="s3-rb">
+                <i data-ic="terminal"></i><b class="rb-name">bash · pnpm build</b>
+                <span class="rb-desc">需批准执行（仅限当前会话列）</span>
+                <span class="rb-t">09:42</span><span class="rb-sp"></span>
+                <button class="rb-btn rb-approve" data-rb="1">批准</button>
+                <button class="rb-btn rb-reject" data-rb="0">拒绝</button>
+              </div>
+              <div class="stream">
+                <div class="ln">
+                  <i data-ic="check"></i><b>ShellChrome</b><span>已重写 · 3 个文件</span>
+                </div>
+                <div class="ln think">
+                  <i data-ic="sparkle"></i><span>等待审批 · 倒计时 09:42…</span>
+                </div>
+                <div class="ln"><i data-ic="queue"></i><span>队列 2 条消息待发出</span></div>
+              </div>
+              <div class="queue">
+                <button class="q-chip" id="s3-steer">
+                  <i data-ic="queue"></i><span id="s3-steer-t">排队 · 2（立即插队 Steer）</span>
+                </button>
+                <button class="q-stop"><i data-ic="stop"></i>停止</button>
+              </div>
+              <div class="composer">
+                <input placeholder="排队的消息…（插队即打断当前步）" /><button class="send">
+                  <i data-ic="play"></i>
+                </button>
+              </div>
+            </section>
+
+            <!-- ═══ 视图② · 态④ 配额限流恢复态 ═══ -->
+            <section class="panel" id="s4" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill"><i data-ic="branch"></i>feat/web-ui-v2</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot"><i data-ic="clock"></i>限流</span>
+              </div>
+              <div class="recov">
+                <i data-ic="clock"></i><b>Claude Opus 配额触顶 · 14m 后自动恢复</b
+                ><span class="sp"></span>
+                <button class="ghost" id="s4-fb">
+                  <i data-ic="bolt"></i>一键切兜底 Gemini 4 Carbon 继续
+                </button>
+                <button class="ghost"><i data-ic="moon"></i>休眠 Snooze</button>
+              </div>
+              <div class="stream dimmed">
+                <div class="ln">
+                  <i data-ic="check"></i><b>步骤 3/5</b><span>组件骨架已生成</span>
+                </div>
+                <div class="ln pause">
+                  <i data-ic="moon"></i><span>等待配额窗口（14m）… 或一键切兜底继续</span>
+                </div>
+              </div>
+              <div class="composer"><input placeholder="配额窗口恢复前 · 可切兜底模型继续" /></div>
+            </section>
+
+            <!-- ═══ 视图② · 态⑤ 极端多列窄宽自适应三态同屏（Container Queries） ═══ -->
+            <section class="panel s5" id="s5" hidden>
+              <div class="topbar">
+                <span class="tb-ctrl"><i></i><i></i><i></i></span>
+                <span class="tb-pill"><i data-ic="layers"></i>极端多列 · 三态同屏</span>
+                <span class="tb-spacer"></span>
+                <span class="tb-dot"><i data-ic="clock"></i>400 / 290 / 190</span>
+              </div>
+              <div class="triwrap" id="triwrap">
+                <div class="tri" id="tri">
+                  <div class="col" style="width: 400px">
+                    <div class="c-cap">宽列 ≥400px · 完整胶囊 + 完整输入</div>
+                    <div class="cbox">
+                      <div class="cbar c-full">
+                        <i class="dot run"></i><span class="c-title">feat/web-ui-v2</span>
+                        <span class="mcaps"
+                          ><i data-ic="bolt"></i><span class="mcaps-full">Opus 5.5 · High</span
+                          ><i data-ic="chev"></i
+                        ></span>
+                      </div>
+                      <div class="cstream c-full">
+                        <div class="mln">· ShellChrome 骨架已重写</div>
+                        <div class="mln">· 12/12 测试通过</div>
+                        <div class="mln dim">· 等待下一步指令…</div>
+                      </div>
+                      <div class="ccomp c-full">
+                        <input placeholder="消息 CoByte…" /><button class="send s">
+                          <i data-ic="play"></i>
+                        </button>
+                      </div>
+                      <div class="c-rail">
+                        <div class="rcap sel"><i class="dot run"></i>feat</div>
+                        <div class="rcap"><i class="dot think"></i>fix</div>
+                        <div class="rcap"><i class="dot idle"></i>doc</div>
+                        <div class="rhint"><i data-ic="out"></i>Peek 展开 · 再点收起</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="col" style="width: 290px">
+                    <div class="c-cap">微缩列 290px · 紧凑标题，输入框永不折叠</div>
+                    <div class="cbox">
+                      <div class="cbar c-full">
+                        <i class="dot run"></i><span class="c-title">feat/web-ui-v2 · 全控件</span>
+                        <span class="mcaps"
+                          ><i data-ic="bolt"></i><span class="mcaps-full">Opus 5.5 · High</span
+                          ><i data-ic="chev"></i
+                        ></span>
+                      </div>
+                      <div class="cstream c-full">
+                        <div class="mln">· ShellChrome 骨架已重写</div>
+                        <div class="mln dim">· 等待下一步指令…</div>
+                      </div>
+                      <div class="ccomp c-full">
+                        <input placeholder="输入永不折叠" /><button class="send s">
+                          <i data-ic="play"></i>
+                        </button>
+                      </div>
+                      <div class="c-rail">
+                        <div class="rcap sel"><i class="dot run"></i>feat</div>
+                        <div class="rcap"><i class="dot think"></i>fix</div>
+                        <div class="rcap"><i class="dot idle"></i>doc</div>
+                        <div class="rhint"><i data-ic="out"></i>Peek 展开 · 再点收起</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="col" style="width: 190px">
+                    <div class="c-cap">极窄列 190px · 自动降级竖向 Rail · 点按 Peek</div>
+                    <div class="cbox">
+                      <div class="cbar c-full">
+                        <i class="dot run"></i><span class="c-title">feat/web-ui-v2</span>
+                        <span class="mcaps"
+                          ><i data-ic="bolt"></i><span class="mcaps-full">Opus 5.5 · High</span
+                          ><i data-ic="chev"></i
+                        ></span>
+                      </div>
+                      <div class="cstream c-full"><div class="mln">· 流式中…</div></div>
+                      <div class="ccomp c-full">
+                        <input placeholder="…" /><button class="send s">
+                          <i data-ic="play"></i>
+                        </button>
+                      </div>
+                      <div class="c-rail" data-rail>
+                        <div class="rcap sel"><i class="dot run"></i>feat</div>
+                        <div class="rcap"><i class="dot think"></i>fix</div>
+                        <div class="rcap"><i class="dot idle"></i>doc</div>
+                        <div class="rhint"><i data-ic="out"></i>Peek 展开 · 再点收起</div>
+                      </div>
+                      <div class="peek">
+                        <div class="c-title" style="font-size: 10.5px">feat/web-ui-v2 · Peek</div>
+                        <div class="mln">· 正在流式生成 ShellChrome…</div>
+                        <div class="mln dim">· 12/12 测试通过</div>
+                        <div class="rhint" style="margin-top: auto">
+                          <i data-ic="x"></i>点按任意处收起 Peek
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <div class="verdict" id="verdict"></div>
+    </div>
+
+    <script>
+      const $ = (s) => document.querySelector(s),
+        $$ = (s) => [...document.querySelectorAll(s)];
+      const STAGE = $("#stage"),
+        VERDICT = $("#verdict"),
+        TITLE = $("#title");
+      /* 全量 1.65px 线性 SVG 图标（零 Emoji） */
+      const P = {
+        chev: '<path d="M6 9.5l6 6 6-6"/>',
+        check: '<path d="M4.5 12.5l4.5 4.5L19.5 7"/>',
+        x: '<path d="M6 6l12 12M18 6L6 18"/>',
+        split: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16"/>',
+        out: '<path d="M7 17L17 7M10 7h7v7"/>',
+        gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.7M12 18.5v2.7M2.8 12h2.7M18.5 12h2.7M5.4 5.4l1.9 1.9M16.7 16.7l1.9 1.9M18.6 5.4l-1.9 1.9M7.3 16.7l-1.9 1.9"/>',
+        layers:
+          '<path d="M12 3.5l8.5 4.5L12 12.5 3.5 8z"/><path d="M4.5 12.5L12 16.5l7.5-4M4.5 16L12 20l7.5-4"/>',
+        keyboard:
+          '<rect x="3" y="7" width="18" height="11" rx="2"/><path d="M7 11h1M11 11h1M15 11h1M7 14.5h10"/>',
+        machine:
+          '<rect x="4" y="4.5" width="16" height="11.5" rx="2"/><path d="M9 19.5h6M12 16v3.5"/>',
+        bolt: '<path d="M13 3L5.5 13H11l-1 8L17.5 11H12z"/>',
+        branch:
+          '<circle cx="18" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><path d="M6 3.6v12M18 8.4c0 4.8-3.8 8.6-9.2 8.6"/>',
+        cursor: '<path d="M5 4l6.5 15.5 2.2-6.3L20 11z"/>',
+        terminal: '<path d="M4.5 5.5h15v13h-15zM8 9.5l3 2.8-3 2.8M13 15.5h4"/>',
+        commit: '<circle cx="12" cy="12" r="3.4"/><path d="M2.8 12h5.8M15.4 12h5.8"/>',
+        tree: '<rect x="9" y="3.5" width="6" height="4.6" rx="1.2"/><rect x="3.5" y="15.9" width="6" height="4.6" rx="1.2"/><rect x="14.5" y="15.9" width="6" height="4.6" rx="1.2"/><path d="M12 8.1v4.2M6.5 15.9v-2h11v2"/>',
+        coin: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.2v9.6M14.9 9.3c-.7-.8-3.9-1-4.2.5-.3 1.6 3.9 1.3 4.2 3 .3 1.5-3 1.6-4 .6"/>',
+        search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.6-4.6"/>',
+        more: '<circle cx="5.5" cy="12" r="1.1"/><circle cx="12" cy="12" r="1.1"/><circle cx="18.5" cy="12" r="1.1"/>',
+        external: '<path d="M14 5h5v5M19 5l-7.5 7.5"/><path d="M19 13.5V19H5V5h5.5"/>',
+        stop: '<rect x="7.5" y="7.5" width="9" height="9" rx="1.5"/>',
+        clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.5 2"/>',
+        moon: '<path d="M19.5 13.5A7.5 7.5 0 1 1 10.5 4.5a6 6 0 0 0 9 9z"/>',
+        play: '<path d="M8 5.5l10 6.5-10 6.5z"/>',
+        queue: '<path d="M4 7.5h11M4 12h11M4 16.5h7"/><path d="M16.5 5l3 3-3 3"/>',
+        globe:
+          '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.4 3.8 5.4 3.8 8.5s-1.3 6.1-3.8 8.5c-2.5-2.4-3.8-5.4-3.8-8.5S9.5 5.9 12 3.5z"/>',
+        folder: '<path d="M4 6h5.5l2 2.5H20v10.5H4z"/>',
+        sparkle: '<path d="M12 4.5l1.6 4.6L18 10.7l-4.4 1.6L12 17l-1.6-4.7L6 10.7l4.4-1.6z"/>',
+        plus: '<path d="M12 5v14M5 12h14"/>',
+      };
+      function iconify(root) {
+        root.querySelectorAll("i[data-ic]").forEach((el) => {
+          el.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' +
+            (P[el.dataset.ic] || "") +
+            "</svg>";
+        });
+      }
+      /* 设置 5 分组（A 浮层 / B 分屏列 复用同一份） */
+      const SW =
+        '<span class="sws"><i class="swatch" data-matsw="daylight-ice" style="background:#D0E6FF"></i><i class="swatch" data-matsw="obsidian-aurora" style="background:#0D1528"></i><i class="swatch" data-matsw="titanium-obsidian" style="background:#0C0D10"></i><i class="swatch" data-matsw="nebula-translucent" style="background:#1B1040"></i></span>';
+      function fillSettings() {
+        $$("[data-fgrow]").forEach((el) => {
+          el.innerHTML =
+            '<div class="fg-row"><i data-ic="gear"></i><span>通用</span><span class="rv">主题 · 语言 · 更新</span></div>' +
+            '<div class="fg-row"><i data-ic="layers"></i><span>外观 · 昼夜自动</span><span class="rv">' +
+            SW +
+            "</span></div>" +
+            '<div class="fg-row"><i data-ic="keyboard"></i><span>快捷键 / 键位</span><span class="rv">⌘, · ⇧⌘P</span></div>' +
+            '<div class="fg-row"><i data-ic="machine"></i><span>Provider 实例</span><span class="rv">Claude · Cursor ×3</span></div>' +
+            '<div class="fg-row"><i data-ic="bolt"></i><span>性能</span><span class="rv">热备 · 并发</span></div>';
+        });
+        iconify(document);
+      }
+      const S = { v: 1, q: 1, opt: "a", s: 1, mat: "obsidian-aurora" };
+      const VTEXT = {
+        1: {
+          a: "居中大毛玻璃浮层：全局聚焦、底层会话原位微虚化，主画布零挤压，随时可一键撕成分屏列",
+          b: "52/48 平权分屏：左会话右设置并读，0px 实线靠色温阶差分界，点材质卡片左会话同色变",
+        },
+        2: {
+          a: "零常驻侧栏：会话占满 100% 宽，标题旁微印气泡即用即收，沉浸不割裂",
+          b: "220px 停靠 Inspector 窄列：15 项详情一屏纵览，代价是常驻一列窄纸面",
+        },
+        3: {
+          a: "单胶囊极简：Opus 5.5 · High 一枚收口，三栏合一浮层（收藏 1–9 / Shift 并行 / Effort+模式）",
+          b: "双胶囊显式：Plan 模式独立并排，浮层收敛双栏，Default ⇄ Plan 一键直切",
+        },
+      };
+      function sync() {
+        $$(".chip[data-view]").forEach((c) => c.classList.toggle("on", +c.dataset.view === S.v));
+        $$(".chip[data-q]").forEach((c) =>
+          c.classList.toggle("on", +c.dataset.q === S.q && S.v === 1),
+        );
+        $$(".chip.opt-a").forEach((c) => c.classList.toggle("on", S.opt === "a"));
+        $$(".chip.opt-b").forEach((c) => c.classList.toggle("on", S.opt === "b"));
+        $$(".chip[data-s]").forEach((c) =>
+          c.classList.toggle("on", +c.dataset.s === S.s && S.v === 2),
+        );
+        $$(".swatch").forEach((c) => c.classList.toggle("on", c.dataset.matsw === S.mat));
+        $("#qrow").classList.toggle("hid", S.v !== 1);
+        $("#srow").classList.toggle("hid", S.v !== 2);
+        TITLE.textContent =
+          S.v === 1
+            ? "视图① · 3 项待拍板细节 方案 A ⇄ B 实景对比（浮层内按钮可互切 · 点材质卡片试同色变）"
+            : "视图② · 第一版 5 大真实运行态（态⑤ 由 CSS Container Queries 驱动 400/290/190 三断点）";
+        if (S.v === 1) {
+          const V = VTEXT[S.q];
+          VERDICT.innerHTML =
+            '<span class="' +
+            (S.opt === "a" ? "v-on" : "") +
+            '"><b>方案 A（推荐）</b> · ' +
+            V.a +
+            '</span><span class="' +
+            (S.opt === "b" ? "v-on" : "") +
+            '"><b>方案 B</b> · ' +
+            V.b +
+            "</span>";
+        } else
+          VERDICT.innerHTML =
+            "<span><b>优劣小结</b> · 5 态同套「静如纸 · 动如玻璃」规范：动效只在玻璃层，纸面永远静；窄列三态 = 宽列完整胶囊 → 微缩列输入永不折叠 → 极窄列竖向 Rail + Peek</span>";
+      }
+      function render() {
+        $$("section.panel").forEach((p) => (p.hidden = true));
+        const id = S.v === 1 ? "p" + S.q + S.opt : "s" + S.s;
+        const el = $("#" + id);
+        if (el) el.hidden = false;
+        sync();
+        if (S.v === 2 && S.s === 5) requestAnimationFrame(fitTri);
+      }
+      function fitTri() {
+        const w = $("#triwrap"),
+          t = $("#tri");
+        if (!w || !t) return;
+        const k = Math.min(1, w.clientWidth / 896);
+        t.style.transform = "scale(" + k + ")";
+        w.style.height = 318 * k + "px";
+      }
+      function setMat(m) {
+        S.mat = m;
+        STAGE.dataset.mat = m;
+        sync();
+      }
+      document.addEventListener("click", (e) => {
+        const v = e.target.closest(".chip[data-view]");
+        if (v) {
+          S.v = +v.dataset.view;
+          render();
+          return;
+        }
+        const q = e.target.closest(".chip[data-q]");
+        if (q) {
+          S.q = +q.dataset.q;
+          render();
+          return;
+        }
+        const s = e.target.closest(".chip[data-s]");
+        if (s) {
+          S.s = +s.dataset.s;
+          render();
+          return;
+        }
+        if (e.target.closest("#flip")) {
+          S.opt = S.opt === "a" ? "b" : "a";
+          render();
+          return;
+        }
+        if (e.target.closest(".opt-a")) {
+          S.opt = "a";
+          render();
+          return;
+        }
+        if (e.target.closest(".opt-b")) {
+          S.opt = "b";
+          render();
+          return;
+        }
+        if (e.target.closest("#btn-embed")) {
+          S.opt = "b";
+          render();
+          return;
+        }
+        if (e.target.closest("#btn-rip")) {
+          S.opt = "a";
+          render();
+          return;
+        }
+        const sw = e.target.closest("[data-matsw]");
+        if (sw) {
+          setMat(sw.dataset.matsw);
+          return;
+        }
+        if (e.target.closest("#q2a-pill")) $("#q2a-bub").classList.toggle("open");
+        if (e.target.closest("#q3a-cap")) $("#q3a-f").classList.toggle("open");
+        if (e.target.closest("#q3b-cap") || e.target.closest("#q3b-plan"))
+          $("#q3b-f").classList.toggle("open");
+        const tog = e.target.closest("[data-tog]");
+        if (tog) tog.classList.toggle("on");
+        if (e.target.closest(".rb-approve") || e.target.closest(".rb-reject"))
+          $("#s3-rb").classList.add("gone");
+        const st = e.target.closest("#s3-steer");
+        if (st) $("#s3-steer-t").textContent = "已插队 · 移至队首（当前步打断）";
+        const rail = e.target.closest("[data-rail]");
+        if (rail) e.target.closest(".col").classList.toggle("peeking");
+        if (e.target.closest(".peek")) e.target.closest(".col").classList.toggle("peeking");
+      });
+      /* 昼夜自动：浅色系统 → 冰晶；深色系统 → 黑曜极光 */
+      S.mat = matchMedia("(prefers-color-scheme: light)").matches
+        ? "daylight-ice"
+        : "obsidian-aurora";
+      STAGE.dataset.mat = S.mat;
+      fillSettings();
+      setMat(S.mat);
+      render();
+    </script>
+  </body>
+</html>

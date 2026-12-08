@@ -81,15 +81,14 @@ To test V2 against live threads and providers without touching `~/.cobyte/userda
 
 ## 6. Cross-Device Continuation Handoff: V1 → V2 Reuse Map, Prototypes & Open Decisions
 
-### 6.1 Bundled Self-Contained Interactive Prototypes (In-Repo)
+### 6.1 Bundled Self-Contained Interactive Prototypes (`01`–`11`) & Full V1 Control Inventory
 
-Open or preview either file directly on any machine after checking out `feat/web-ui-v2`:
+Open or preview any file directly on any machine after checking out `feat/web-ui-v2` (full index in [prototypes/README.md](./prototypes/README.md), full `file:line` V1 audit in [v1-to-v2-full-control-inventory.md](./v1-to-v2-full-control-inventory.md)):
 
-1. [prototypes/v2-spatial-material-showroom.html](./prototypes/v2-spatial-material-showroom.html) — Equal-citizen recursive split tree (`Session Directory` + bottom-left `Terminal` + multi-column/merged sessions + tear-off floats + `⌘B` Arc drawer), Smart Breathing Seam (`0px` → `7px`), zero-badge directory, and `1 Light + 3 Dark` day/night auto-follow materials.
-2. [prototypes/v2-page-controls-anatomy-showroom.html](./prototypes/v2-page-controls-anatomy-showroom.html) — Complete V2 v1.0 page & micro-control anatomy across 3 interactive scenes:
-   - **Scene ①**: Session pane + Slim Composer single-row capsules (`+`, `@`, `/`, `Model · Effort ▾` 3-column frosted picker, `Collab · Auto ▾` with `Gemini-Fable-GPT` & dual-row AI Review, `Permission ▾` 4-tier selector, `Queued · N` hover-steer chip), `.sess-head` `branch · PR #42 ✓ ▾` Git/Editor/Scripts/Accounting workbench popover, `+ New Session ▾` machine/worktree/base-branch draft popover, and column-local `28px` amber approval ribbon.
-   - **Scene ②**: Topbar `Layout ▾` preset & panel launcher menu, Zero-Badge directory session right-click lifecycle menu (`Rename / Pin / Snooze / Settle / Move / Archive / Delete` vs canvas `× Park`), project context menu, and centered `⌘K` Liquid-Glass Command Palette.
-   - **Scene ③**: Consolidated `1-Canvas + 5-Group` Settings absorbing all 25 V1 `_chat.settings.*.tsx` routes + all 5 `CoByteControlCenterModal.tsx` tabs behind sticky `4-Axis Scope (Global / Machine / Project / Worktree)` + `⌘,` instant fuzzy search + locked Zero-Telemetry badge.
+1. **[prototypes/11-v2-options-and-states-comparison.html](./prototypes/11-v2-options-and-states-comparison.html)** — Live **Plan A ⇄ Plan B** visual comparison for all 3 pending UX micro-decisions (`⌘,` Settings sheet vs docked split column; header `branch · PR ▾` popover vs docked `Inspector` column; unified 3-column Model+Mode popover vs explicit `Plan ▾` composer capsule) PLUS **5 V2 v1.0 runtime & narrow-column Container-Query states** (Draft multi-model parallel setup, single-session quiet paper reading, merged tabs + `28px` amber approval + queue steer, rate-limit fallback ribbon, and `>=400px` / `290px` / `190px` Vertical Rail comparison).
+2. **[prototypes/10-v2-page-controls-anatomy-showroom.html](./prototypes/10-v2-page-controls-anatomy-showroom.html)** — Complete V2 v1.0 page & micro-control anatomy across 3 interactive scenes (Scene ① Session + Slim Composer 3-column Model/Traits, Collab/AI Review, Permissions, `@`/`/`, `+ New Session` Worktree, `branch · PR #42 ✓` workbench popover, `28px` amber ribbon; Scene ② `Layout ▾`, Zero-Badge directory right-click lifecycle menu vs `× Park`, project menu, `⌘K` Command Palette; Scene ③ `1-Canvas + 5-Group` Settings with 4-axis scope + `⌘,` fuzzy search + locked Zero-Telemetry badge).
+3. **[prototypes/09-v2-spatial-material-showroom.html](./prototypes/09-v2-spatial-material-showroom.html)** — Equal-citizen recursive split tree (`Session Directory` + bottom-left `Terminal` + multi-column/merged sessions + tear-off floats + `⌘B` Arc drawer), Smart Breathing Seam (`0px` → `7px`), zero-badge directory, and `1 Light + 3 Dark` day/night auto-follow materials.
+4. **Historical Design Comparison Trail (`01`–`08`)**: [01-macos-glass-showroom.html](./prototypes/01-macos-glass-showroom.html) through [08-v2-final-cockpit-session-list.html](./prototypes/08-v2-final-cockpit-session-list.html), preserving every multi-paradigm anti-fragmentation, header Option ①/②/③, and directory comparison evaluated during design sign-off.
 
 ### 6.2 Underlying V1 Logic Modules to Reuse Under V2 Surfaces (Zero Reinvention of RPC/State)
 

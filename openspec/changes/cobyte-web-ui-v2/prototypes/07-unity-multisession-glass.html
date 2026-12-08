@@ -1,0 +1,1639 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CoByte V2 · 无灰槽多会话并排/合页标题视觉 × 智能呼吸缝</title>
+    <style>
+      :root {
+        --ui-font:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+          "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+        --ui-mono:
+          "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: var(--ui-font);
+        color: var(--foreground, #e5e7eb);
+        -webkit-font-smoothing: antialiased;
+        letter-spacing: -0.012em;
+        user-select: none;
+      }
+      svg.sf {
+        width: 12.5px;
+        height: 12.5px;
+        flex-shrink: 0;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .root {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      /* Host-Adaptive Switcher Bars (never override CoByte :root theme vars!) */
+      .ctrl-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 5px;
+        padding: 4px 7px;
+        border-radius: 11px;
+        background: var(--secondary, rgba(128, 128, 140, 0.16));
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.22));
+      }
+      .grp {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 3px;
+        align-items: center;
+      }
+      .c-lbl {
+        font-size: 10.8px;
+        font-weight: 700;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 0 4px;
+      }
+      .btn-chip {
+        padding: 4.5px 8.5px;
+        border-radius: 7px;
+        border: none;
+        background: transparent;
+        color: var(--muted-foreground, #9ca3af);
+        font-family: var(--ui-font);
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition:
+          background 0.14s,
+          color 0.14s;
+      }
+      .btn-chip.on {
+        background: var(--primary, #2563eb);
+        color: var(--primary-foreground, #ffffff);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+      }
+
+      /* ==================== 564px MACOS A-SHELL GLASS STAGE ==================== */
+      .stage {
+        position: relative;
+        height: 564px;
+        border-radius: 20px;
+        overflow: hidden;
+        --ink: #161b26;
+        --ink-2: rgba(22, 27, 38, 0.64);
+        --ink-3: rgba(22, 27, 38, 0.4);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --ok: #16a34a;
+        --think: #3b82f6;
+      }
+
+      .wallpaper {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        background: linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+      }
+      .orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(32px);
+      }
+      .o1 {
+        width: 420px;
+        height: 420px;
+        top: -90px;
+        left: -60px;
+        background: radial-gradient(circle, rgba(255, 130, 82, 0.88) 0%, transparent 70%);
+      }
+      .o2 {
+        width: 440px;
+        height: 440px;
+        top: -75px;
+        right: -70px;
+        background: radial-gradient(circle, rgba(66, 148, 255, 0.86) 0%, transparent 70%);
+      }
+      .o3 {
+        width: 400px;
+        height: 400px;
+        bottom: -100px;
+        left: 20%;
+        background: radial-gradient(circle, rgba(160, 114, 255, 0.78) 0%, transparent 70%);
+      }
+      .o4 {
+        width: 360px;
+        height: 360px;
+        bottom: -75px;
+        right: 4%;
+        background: radial-gradient(circle, rgba(40, 210, 170, 0.82) 0%, transparent 70%);
+      }
+      .grain {
+        position: absolute;
+        inset: 0;
+        opacity: 0.03;
+        pointer-events: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+      }
+
+      /* Paradigm-A Outer Translucent Aurora Glass Frame */
+      .a-window {
+        position: absolute;
+        top: 9px;
+        left: 11px;
+        right: 11px;
+        bottom: 38px;
+        z-index: 2;
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.36);
+        backdrop-filter: blur(32px) saturate(200%);
+        -webkit-backdrop-filter: blur(32px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.94),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+          0 24px 55px rgba(35, 48, 85, 0.22);
+        padding: 6px 8px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .win-topbar {
+        height: 26px;
+        flex-shrink: 0;
+        padding: 0 6px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        color: var(--ink);
+      }
+      .lights {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .lights i {
+        width: 11.5px;
+        height: 11.5px;
+        border-radius: 50%;
+        display: block;
+        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.5);
+      }
+      .lr {
+        background: radial-gradient(circle at 35% 30%, #ff8e88, #ff5f57 65%);
+      }
+      .ly {
+        background: radial-gradient(circle at 35% 30%, #ffe07d, #febc2e 65%);
+      }
+      .lg {
+        background: radial-gradient(circle at 35% 30%, #6be892, #28c840 65%);
+      }
+
+      .top-hint-pill {
+        padding: 2.5px 11px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.5);
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--ink-2);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        max-width: 455px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .top-hint-pill.float-armed {
+        background: rgba(37, 99, 235, 0.22);
+        color: var(--accent);
+        box-shadow: inset 0 0 0 1.5px var(--accent);
+      }
+      .top-right {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .glass-pill {
+        padding: 2px 8.5px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.58);
+        font-size: 10.2px;
+        font-weight: 600;
+        color: var(--ink);
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+      }
+      .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--ok);
+      }
+
+      /* ==================== SMART BREATHING SEAM ARENA (LOCKED IN!) ==================== */
+      /* At rest: 1 unbroken rounded sheet (0px gap, 0px line). While dragging: 7px glowing aurora glass gap! */
+      .dock-arena {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+        border-radius: 14px;
+        overflow: hidden;
+        background: #ffffff;
+        box-shadow: 0 6px 24px rgba(35, 50, 95, 0.09);
+        transition:
+          background 0.18s ease,
+          box-shadow 0.18s ease;
+      }
+      .dock-arena.breathing-open {
+        background: transparent;
+        box-shadow: none;
+      }
+
+      .split-box {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+      .split-row {
+        flex-direction: row;
+      }
+      .split-col {
+        flex-direction: column;
+      }
+
+      .seam {
+        flex-shrink: 0;
+        position: relative;
+        z-index: 8;
+        transition:
+          width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+          height 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      .seam-row {
+        width: 0px;
+      }
+      .seam-col {
+        height: 0px;
+      }
+      .seam-row::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -5px;
+        width: 10px;
+        cursor: col-resize;
+      }
+      .seam-col::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: -5px;
+        height: 10px;
+        cursor: row-resize;
+      }
+      .breathing-open .seam-row {
+        width: 7px;
+        cursor: col-resize;
+      }
+      .breathing-open .seam-col {
+        height: 7px;
+        cursor: row-resize;
+      }
+
+      .seam::after {
+        content: "";
+        position: absolute;
+        border-radius: 99px;
+        background: rgba(37, 99, 235, 0.65);
+        box-shadow: 0 0 10px rgba(37, 99, 235, 0.5);
+        opacity: 0;
+        transition: opacity 0.14s;
+        pointer-events: none;
+      }
+      .seam-row::after {
+        top: 8%;
+        bottom: 8%;
+        left: -1px;
+        width: 2.5px;
+      }
+      .breathing-open .seam-row::after {
+        left: 2.2px;
+      }
+      .seam-col::after {
+        left: 8%;
+        right: 8%;
+        top: -1px;
+        height: 2.5px;
+      }
+      .breathing-open .seam-col::after {
+        top: 2.2px;
+      }
+      .seam.dragging::after,
+      .seam:hover::after {
+        opacity: 1;
+      }
+
+      /* ==================== PANEL COLUMN / GROUP ==================== */
+      .panel-group {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        min-width: 96px;
+        min-height: 70px;
+        overflow: hidden;
+        background: var(--pg-bg);
+        transition:
+          border-radius 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+          background 0.18s ease,
+          box-shadow 0.18s ease;
+      }
+      .breathing-open .panel-group {
+        border-radius: 13px;
+        background: var(--pg-glass-bg);
+        backdrop-filter: blur(22px) saturate(185%);
+        -webkit-backdrop-filter: blur(22px) saturate(185%);
+        box-shadow:
+          inset 0 1.2px 0 rgba(255, 255, 255, 0.96),
+          0 6px 18px rgba(35, 50, 95, 0.09);
+      }
+      .tone-0 {
+        --pg-bg: #ffffff;
+        --pg-glass-bg: rgba(255, 255, 255, 0.9);
+      }
+      .tone-1 {
+        --pg-bg: #f4f7fc;
+        --pg-glass-bg: rgba(244, 247, 252, 0.85);
+      }
+      .tone-2 {
+        --pg-bg: #ecf1fa;
+        --pg-glass-bg: rgba(236, 241, 250, 0.83);
+      }
+      .tone-3 {
+        --pg-bg: #f1f5fb;
+        --pg-glass-bg: rgba(241, 245, 251, 0.85);
+      }
+
+      /* ==================== 3 NO-GRAY-TROUGH MULTI-SESSION HEADER STYLES ==================== */
+      /* Common structure: ZERO full-width gray background trough! ZERO border-bottom divider! */
+      .pg-head {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 10px 2px 11px;
+        flex-shrink: 0;
+        gap: 6px;
+        background: transparent;
+      }
+      .tab-strip {
+        display: inline-flex;
+        align-items: center;
+        min-width: 0;
+        max-width: 100%;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .tab-strip::-webkit-scrollbar {
+        display: none;
+      }
+
+      .s-tab {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: none;
+        background: transparent;
+        font-family: var(--ui-font);
+        font-size: 11.2px;
+        cursor: grab;
+        white-space: nowrap;
+        transition:
+          color 0.14s,
+          background 0.14s,
+          box-shadow 0.14s,
+          opacity 0.14s;
+      }
+      .s-tab:active {
+        cursor: grabbing;
+      }
+      .s-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 112px;
+      }
+      .s-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+      .s-dot.run {
+        background: #16a34a;
+        box-shadow: 0 0 5px rgba(22, 163, 74, 0.55);
+      }
+      .s-dot.think {
+        background: #2563eb;
+        box-shadow: 0 0 5px rgba(37, 99, 235, 0.5);
+      }
+      .s-dot.idle {
+        background: rgba(22, 27, 38, 0.28);
+      }
+
+      /* ---------- STYLE 1: 纸面水墨微眉 (Editorial Ink · Zero Box, Direct Paper Print) ---------- */
+      .hstyle-ink .tab-strip {
+        gap: 11px;
+        padding: 2px 1px 4px;
+      }
+      .hstyle-ink .s-tab {
+        padding: 1px 0;
+        color: rgba(22, 27, 38, 0.4);
+        font-weight: 500;
+      }
+      .hstyle-ink .s-tab:not(.on) .s-dot {
+        opacity: 0.45;
+        box-shadow: none;
+      }
+      .hstyle-ink .s-tab:hover {
+        color: rgba(22, 27, 38, 0.78);
+      }
+      .hstyle-ink .s-tab.on {
+        color: var(--ink);
+        font-weight: 650;
+      }
+      /* Subtle 14x2px floating ice-blue cursor ONLY when >= 2 sessions/tabs are merged in this column! */
+      .hstyle-ink .panel-group[data-tab-count="multi"] .s-tab.on::after,
+      .hstyle-ink .float-win[data-tab-count="multi"] .s-tab.on::after {
+        content: "";
+        position: absolute;
+        left: 11px;
+        bottom: -3px;
+        width: 15px;
+        height: 2px;
+        border-radius: 99px;
+        background: var(--accent);
+      }
+
+      /* ---------- STYLE 2: 悬浮水滴玻璃丸 (Floating Liquid Glass Droplet Capsule) ---------- */
+      .hstyle-pill .tab-strip {
+        gap: 2px;
+        padding: 2px;
+        border-radius: 99px;
+        background: rgba(22, 27, 38, 0.052);
+        box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
+      }
+      .hstyle-pill .s-tab {
+        padding: 3px 8.5px;
+        border-radius: 99px;
+        font-size: 10.8px;
+        font-weight: 550;
+        color: rgba(22, 27, 38, 0.5);
+      }
+      .hstyle-pill .s-tab:not(.on) .s-dot {
+        opacity: 0.5;
+        box-shadow: none;
+      }
+      .hstyle-pill .s-tab:hover {
+        color: var(--ink);
+      }
+      .hstyle-pill .s-tab.on {
+        background: #ffffff;
+        color: var(--ink);
+        font-weight: 650;
+        box-shadow:
+          0 2px 6px rgba(25, 42, 85, 0.13),
+          inset 0 1px 0 #ffffff;
+      }
+
+      /* ---------- STYLE 3: 智能聚散 (Single = Quiet Watermark · Stacked >=2 = Condenses into Droplet Pill!) ---------- */
+      /* Single-session column: quiet minimal ink watermark, zero capsule border! */
+      .hstyle-smart .panel-group[data-tab-count="single"] .tab-strip,
+      .hstyle-smart .float-win[data-tab-count="single"] .tab-strip {
+        background: transparent;
+        padding: 1px 0;
+      }
+      .hstyle-smart .panel-group[data-tab-count="single"] .s-tab.on,
+      .hstyle-smart .float-win[data-tab-count="single"] .s-tab.on {
+        padding: 2px 2px;
+        font-size: 10.8px;
+        font-weight: 600;
+        color: rgba(22, 27, 38, 0.46);
+        background: transparent;
+        box-shadow: none;
+      }
+      .hstyle-smart .panel-group[data-tab-count="single"]:hover .s-tab.on,
+      .hstyle-smart .float-win[data-tab-count="single"]:hover .s-tab.on {
+        color: var(--ink);
+      }
+      /* Multi-session merged column (>=2 tabs): automatically condenses into clean segmented glass capsule! */
+      .hstyle-smart .panel-group[data-tab-count="multi"] .tab-strip,
+      .hstyle-smart .float-win[data-tab-count="multi"] .tab-strip {
+        gap: 2px;
+        padding: 2px;
+        border-radius: 99px;
+        background: rgba(22, 27, 38, 0.055);
+      }
+      .hstyle-smart .panel-group[data-tab-count="multi"] .s-tab,
+      .hstyle-smart .float-win[data-tab-count="multi"] .s-tab {
+        padding: 2.5px 8.5px;
+        border-radius: 99px;
+        font-size: 10.8px;
+        font-weight: 550;
+        color: rgba(22, 27, 38, 0.48);
+      }
+      .hstyle-smart .panel-group[data-tab-count="multi"] .s-tab.on,
+      .hstyle-smart .float-win[data-tab-count="multi"] .s-tab.on {
+        background: #ffffff;
+        color: var(--ink);
+        font-weight: 650;
+        box-shadow: 0 2px 6px rgba(25, 42, 85, 0.13);
+      }
+
+      /* ==================== LOCKED CHOICE #2: TOP-RIGHT HOVER-ONLY PURE ICON PILL ==================== */
+      /* 100% invisible at rest! Only materializes when cursor enters that panel! */
+      .hover-aux {
+        position: absolute;
+        top: 6px;
+        right: 7px;
+        z-index: 12;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px 3px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.86);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        box-shadow:
+          0 4px 14px rgba(25, 40, 80, 0.14),
+          0 0 0 0.5px rgba(22, 27, 38, 0.08);
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-2px);
+        transition:
+          opacity 0.14s ease,
+          transform 0.14s ease;
+      }
+      .panel-group:hover .hover-aux,
+      .float-win:hover .hover-aux {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+      }
+      .aux-btn {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        font-size: 10.5px;
+      }
+      .aux-btn:hover {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      /* ==================== EDITORIAL CARD-FREE SESSION STREAM CONTENT ==================== */
+      .pg-body {
+        flex: 1;
+        min-height: 0;
+        padding: 6px 11px 10px;
+        overflow-y: auto;
+        font-size: 11.2px;
+        color: var(--ink);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .pg-body::-webkit-scrollbar {
+        width: 4px;
+      }
+      .pg-body::-webkit-scrollbar-thumb {
+        background: rgba(22, 27, 38, 0.14);
+        border-radius: 4px;
+      }
+
+      .u-ask {
+        padding: 5.5px 9.5px;
+        border-radius: 10px;
+        background: rgba(37, 99, 235, 0.085);
+        color: #1e3a8a;
+        font-weight: 600;
+        font-size: 11px;
+        line-height: 1.45;
+        width: fit-content;
+        max-width: 98%;
+      }
+      .ai-txt {
+        font-size: 11.2px;
+        line-height: 1.56;
+        color: var(--ink-2);
+      }
+      .ai-txt strong {
+        color: var(--ink);
+        font-weight: 650;
+      }
+      .ai-txt code {
+        font-family: var(--ui-mono);
+        font-size: 10px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        padding: 1px 4.5px;
+        border-radius: 4px;
+      }
+      .code-strip {
+        font-family: var(--ui-mono);
+        font-size: 10px;
+        line-height: 1.55;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: rgba(22, 27, 38, 0.044);
+        white-space: pre;
+        overflow-x: auto;
+      }
+      .prog-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10.4px;
+        color: var(--ink-2);
+      }
+      .prog-bar {
+        flex: 1;
+        height: 5px;
+        border-radius: 99px;
+        background: rgba(37, 99, 235, 0.12);
+        overflow: hidden;
+      }
+      .prog-bar > i {
+        display: block;
+        height: 100%;
+        border-radius: 99px;
+        background: linear-gradient(90deg, #2563eb, #60a5fa);
+      }
+
+      .slim-composer {
+        margin-top: auto;
+        padding: 5.5px 6px 5.5px 9.5px;
+        border-radius: 9.5px;
+        background: rgba(22, 27, 38, 0.042);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10.4px;
+        color: var(--ink-3);
+      }
+      .send-dot {
+        width: 19px;
+        height: 19px;
+        border-radius: 6px;
+        background: var(--accent);
+        color: #fff;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+
+      /* ==================== TEAR-OFF FLOATING SESSION WINDOW ==================== */
+      .float-win {
+        position: absolute;
+        z-index: 40;
+        border-radius: 15px;
+        background: rgba(255, 255, 255, 0.84);
+        backdrop-filter: blur(28px) saturate(200%);
+        -webkit-backdrop-filter: blur(28px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px #ffffff,
+          0 22px 50px rgba(22, 34, 68, 0.26),
+          0 4px 14px rgba(22, 34, 68, 0.1);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        cursor: move;
+      }
+      .float-win .pg-body {
+        cursor: default;
+      }
+      .float-resize {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        width: 12px;
+        height: 12px;
+        cursor: nwse-resize;
+        opacity: 0.38;
+      }
+
+      /* ==================== MAGNETIC DROP OVERLAY & GHOST ==================== */
+      .drop-ind {
+        position: absolute;
+        z-index: 60;
+        pointer-events: none;
+        border-radius: 11px;
+        background: rgba(37, 99, 235, 0.2);
+        backdrop-filter: blur(6px);
+        box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.78);
+        display: grid;
+        place-items: center;
+        color: #1e40af;
+        font-size: 10.8px;
+        font-weight: 700;
+        text-align: center;
+        padding: 4px;
+      }
+      .tear-ghost {
+        position: fixed;
+        z-index: 9999;
+        pointer-events: none;
+        padding: 5px 11px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.92);
+        backdrop-filter: blur(18px);
+        box-shadow:
+          0 14px 32px rgba(25, 40, 80, 0.25),
+          inset 0 1px 0 #fff;
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .foot-bar {
+        position: absolute;
+        left: 11px;
+        right: 11px;
+        bottom: 5px;
+        height: 27px;
+        z-index: 5;
+        border-radius: 9px;
+        padding: 0 11px;
+        background: rgba(255, 255, 255, 0.74);
+        backdrop-filter: blur(18px);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10.3px;
+        color: var(--ink-2);
+      }
+      .foot-bar b {
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <svg style="display: none" aria-hidden="true">
+      <symbol id="i-float" viewBox="0 0 24 24">
+        <rect x="4" y="8" width="12" height="12" rx="2" />
+        <path d="M10 4h10v10" />
+        <line x1="14" y1="10" x2="20" y2="4" />
+      </symbol>
+      <symbol id="i-up" viewBox="0 0 24 24">
+        <line x1="12" y1="18" x2="12" y2="6" />
+        <polyline points="7 11 12 6 17 11" />
+      </symbol>
+      <symbol id="i-term" viewBox="0 0 24 24">
+        <polyline points="5 8 10 12 5 16" />
+        <line x1="12" y1="16" x2="19" y2="16" />
+      </symbol>
+      <symbol id="i-diff" viewBox="0 0 24 24">
+        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 3 14 8 19 8" />
+        <line x1="9" y1="13" x2="15" y2="13" />
+      </symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24">
+        <rect x="4" y="4" width="16" height="16" rx="3" />
+        <line x1="4" y1="9" x2="20" y2="9" />
+      </symbol>
+    </svg>
+
+    <div class="root">
+      <!-- Row 1: 3 No-Gray-Trough Multi-Session Title Visuals -->
+      <div class="ctrl-bar">
+        <div class="grp">
+          <span class="c-lbl">去灰槽会话标题：</span>
+          <button class="btn-chip on" data-hstyle="ink">① 纸面水墨微眉 (无框直印纸上)</button>
+          <button class="btn-chip" data-hstyle="pill">② 悬浮水滴胶囊 (半透圆角微丸)</button>
+          <button class="btn-chip" data-hstyle="smart">③ 智能聚散 (单会话淡印·合页聚丸)</button>
+        </div>
+      </div>
+
+      <!-- Row 2: Multi-Session Parallel Presets + Live Breathing Preview -->
+      <div class="ctrl-bar">
+        <div class="grp">
+          <span class="c-lbl">Layout ▾</span>
+          <button class="btn-chip on" data-preset="redbox">
+            红框同款：4会话三列 (左叠2+中1+右1)
+          </button>
+          <button class="btn-chip" data-preset="quad4">4会话田字四宫格</button>
+          <button class="btn-chip" data-preset="dualfloat">双会话并排+悬浮会话</button>
+          <button class="btn-chip" data-preset="allmerged">4会话单列合页</button>
+        </div>
+      </div>
+
+      <div class="stage hstyle-ink" id="stage">
+        <div class="wallpaper">
+          <div class="orb o1"></div>
+          <div class="orb o2"></div>
+          <div class="orb o3"></div>
+          <div class="orb o4"></div>
+          <div class="grain"></div>
+        </div>
+
+        <div class="a-window">
+          <header class="win-topbar">
+            <div class="lights"><i class="lr"></i><i class="ly"></i><i class="lg"></i></div>
+            <div class="top-hint-pill" id="float-drop-pill">
+              <svg class="sf"><use href="#i-float" /></svg>
+              <span
+                >直接按住任意「会话名」互拖合页/三列并排（拖动瞬间触发智能呼吸缝 ·
+                拖至此悬浮）</span
+              >
+            </div>
+            <div class="top-right">
+              <span class="glass-pill"><b class="live-dot"></b>4 会话并行</span>
+              <span class="glass-pill">⇄ V1</span>
+            </div>
+          </header>
+
+          <main class="dock-arena" id="arena"></main>
+        </div>
+
+        <div class="foot-bar" id="foot-bar">
+          <span
+            ><b>① 纸面水墨微眉</b>：砍掉整条灰底槽与文件夹框，会话名直接清透印在纸面（左列 2
+            会话合页点字秒切，按住名字自由拖走）</span
+          >
+          <span>右上角图标移入才浮现</span>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        var stage = document.getElementById("stage");
+        var arena = document.getElementById("arena");
+        var footBar = document.getElementById("foot-bar");
+        var floatDropPill = document.getElementById("float-drop-pill");
+
+        /* 4 Distinct Live AI Coding Sessions + 3 Bottom/Dockable Tool Surfaces */
+        var PANELS = {
+          s1: {
+            dot: "run",
+            label: "三端 UI 重构",
+            html:
+              '<div class="u-ask">多个会话要能像 Unity 红框那样：左列叠 2 个，中列和右列再并排 2 个！</div>' +
+              '<p class="ai-txt">已全部打通！每个<strong>会话（Thread）</strong>本身就是一颗自由停靠节点：<br>• 左列现在合页叠放了 <strong>三端 UI 重构</strong> 与 <strong>三频道更新</strong>，零灰底槽；<br>• 随便按住上方任意会话名，就能拖去中列合页、拆成第 4 列，或撕成独立悬浮会话窗！</p>' +
+              '<div class="slim-composer"><span>回复「三端 UI 重构」…</span><span class="send-dot"><svg class="sf" style="width:10px;height:10px"><use href="#i-up"/></svg></span></div>',
+          },
+          s2: {
+            dot: "think",
+            label: "三频道更新",
+            html:
+              '<div class="u-ask">检查 stable / beta / nightly 三个桌面更新频道的签名清单</div>' +
+              '<p class="ai-txt">正在核验双架构安装包与 <code>local-package.json</code> 哈希：</p>' +
+              '<div class="prog-row"><span style="width:66px">win-x64</span><span class="prog-bar"><i style="width:100%"></i></span><span>100%</span></div>' +
+              '<div class="prog-row"><span style="width:66px">mac-arm64</span><span class="prog-bar"><i style="width:76%"></i></span><span>76%</span></div>' +
+              '<div class="slim-composer"><span>回复「三频道更新」…</span><span class="send-dot"><svg class="sf" style="width:10px;height:10px"><use href="#i-up"/></svg></span></div>',
+          },
+          s3: {
+            dot: "run",
+            label: "iOS 远程舱",
+            html:
+              '<div class="u-ask">手机端切后台重连时保留当前分屏会话焦点</div>' +
+              '<p class="ai-txt">已在 <code>client-runtime</code> 补齐断线续租回放：</p>' +
+              '<div class="code-strip"><span style="color:#be123c">- await this.reconnect()</span>\n<span style="color:#15803d">+ await this.resumeLease(id)</span>\n<span style="color:#15803d">+ syncActiveSessionLayout()</span></div>' +
+              '<div class="slim-composer"><span>回复「iOS 远程舱」…</span><span class="send-dot"><svg class="sf" style="width:10px;height:10px"><use href="#i-up"/></svg></span></div>',
+          },
+          s4: {
+            dot: "idle",
+            label: "插件热重载",
+            html:
+              '<div class="u-ask">跑一遍 seam-ledger 与零遥测门禁检查</div>' +
+              '<div class="code-strip">$ vp run check:seams\n<span style="color:#15803d">✓ 14 core seams & R4 clean</span>\n$ vp run check:telemetry\n<span style="color:#15803d">✓ 0 telemetry domains</span></div>' +
+              '<p class="ai-txt">两项门禁均零报错通过，待命等待下一步指令。</p>' +
+              '<div class="slim-composer"><span>回复「插件热重载」…</span><span class="send-dot"><svg class="sf" style="width:10px;height:10px"><use href="#i-up"/></svg></span></div>',
+          },
+          console: {
+            dot: "run",
+            icon: "i-term",
+            label: "终端 Console",
+            html: '<div class="code-strip">$ vp run dev --port 5173   <span style="color:#15803d">✓ HMR ready in 310ms · 底部工具栏同样支持与上方任意会话互拖合页/拆屏</span></div>',
+          },
+          diff: {
+            dot: "think",
+            icon: "i-diff",
+            label: "Diff 审阅",
+            html: '<div class="code-strip">apps/web/src/v2/MultiSessionStage.tsx   <span style="color:#15803d">+148</span> <span style="color:#be123c">-0</span>   (与 V1 零冲突隔离，支持一键无缝互切)</div>',
+          },
+          preview: {
+            dot: "idle",
+            icon: "i-prev",
+            label: "实时预览",
+            html: '<div class="code-strip">http://localhost:5173/v2   ·   Desktop Electron Acrylic + Web Aurora Glass 双端同步渲染正常</div>',
+          },
+        };
+
+        var rootTree = null;
+        var floats = [];
+        var zSeed = 45;
+        var uidCounter = 1;
+        function uid(p) {
+          return p + "_" + ++uidCounter;
+        }
+
+        var PRESETS = {
+          /* Exact reproduction of User's Red-Boxed Unity Screenshot:
+       Top row has 3 side-by-side columns:
+         Col 1 (left): 2 sessions merged [s1: 三端 UI 重构, s2: 三频道更新]
+         Col 2 (mid):  1 session [s3: iOS 远程舱]
+         Col 3 (right):1 session [s4: 插件热重载]
+       Bottom row (100% full-width): [console, diff, preview] */
+          redbox: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "col",
+              ratio: 0.78,
+              a: {
+                type: "split",
+                id: uid("s"),
+                dir: "row",
+                ratio: 0.38,
+                a: { type: "group", id: uid("g"), tabs: ["s1", "s2"], active: "s1" },
+                b: {
+                  type: "split",
+                  id: uid("s"),
+                  dir: "row",
+                  ratio: 0.5,
+                  a: { type: "group", id: uid("g"), tabs: ["s3"], active: "s3" },
+                  b: { type: "group", id: uid("g"), tabs: ["s4"], active: "s4" },
+                },
+              },
+              b: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["console", "diff", "preview"],
+                active: "console",
+              },
+            };
+            floats = [];
+          },
+          quad4: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "col",
+              ratio: 0.5,
+              a: {
+                type: "split",
+                id: uid("s"),
+                dir: "row",
+                ratio: 0.5,
+                a: { type: "group", id: uid("g"), tabs: ["s1"], active: "s1" },
+                b: { type: "group", id: uid("g"), tabs: ["s2"], active: "s2" },
+              },
+              b: {
+                type: "split",
+                id: uid("s"),
+                dir: "row",
+                ratio: 0.5,
+                a: { type: "group", id: uid("g"), tabs: ["s3"], active: "s3" },
+                b: { type: "group", id: uid("g"), tabs: ["s4", "console"], active: "s4" },
+              },
+            };
+            floats = [];
+          },
+          dualfloat: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "row",
+              ratio: 0.52,
+              a: { type: "group", id: uid("g"), tabs: ["s1", "s2"], active: "s1" },
+              b: { type: "group", id: uid("g"), tabs: ["s3", "diff"], active: "s3" },
+            };
+            floats = [
+              {
+                id: uid("f"),
+                tabs: ["s4", "console"],
+                active: "s4",
+                x: 396,
+                y: 196,
+                w: 256,
+                h: 196,
+                z: ++zSeed,
+              },
+            ];
+          },
+          allmerged: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "col",
+              ratio: 0.78,
+              a: { type: "group", id: uid("g"), tabs: ["s1", "s2", "s3", "s4"], active: "s1" },
+              b: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["console", "diff", "preview"],
+                active: "console",
+              },
+            };
+            floats = [];
+          },
+        };
+
+        function totalDockedTabs(n) {
+          if (!n) return 0;
+          return n.type === "group" ? n.tabs.length : totalDockedTabs(n.a) + totalDockedTabs(n.b);
+        }
+
+        function removePanelEverywhere(panelKey) {
+          function prune(n) {
+            if (!n) return null;
+            if (n.type === "group") {
+              var i = n.tabs.indexOf(panelKey);
+              if (i !== -1) {
+                n.tabs.splice(i, 1);
+                if (n.tabs.length === 0) return null;
+                if (n.active === panelKey) n.active = n.tabs[0];
+              }
+              return n;
+            }
+            n.a = prune(n.a);
+            n.b = prune(n.b);
+            if (!n.a) return n.b;
+            if (!n.b) return n.a;
+            return n;
+          }
+          rootTree = prune(rootTree);
+          floats = floats.filter(function (f) {
+            var i = f.tabs.indexOf(panelKey);
+            if (i !== -1) f.tabs.splice(i, 1);
+            if (f.tabs.length === 0) return false;
+            if (f.active === panelKey) f.active = f.tabs[0];
+            return true;
+          });
+        }
+
+        function insertIntoGroup(node, targetId, panelKey, zone) {
+          if (!node) return { type: "group", id: uid("g"), tabs: [panelKey], active: panelKey };
+          if (node.type === "group") {
+            if (node.id !== targetId) return node;
+            if (zone === "center") {
+              if (node.tabs.indexOf(panelKey) === -1) node.tabs.push(panelKey);
+              node.active = panelKey;
+              return node;
+            }
+            var fresh = { type: "group", id: uid("g"), tabs: [panelKey], active: panelKey };
+            var isRow = zone === "left" || zone === "right";
+            var first = zone === "left" || zone === "top" ? fresh : node;
+            var second = zone === "left" || zone === "top" ? node : fresh;
+            return {
+              type: "split",
+              id: uid("s"),
+              dir: isRow ? "row" : "col",
+              ratio: 0.5,
+              a: first,
+              b: second,
+            };
+          }
+          node.a = insertIntoGroup(node.a, targetId, panelKey, zone);
+          node.b = insertIntoGroup(node.b, targetId, panelKey, zone);
+          return node;
+        }
+
+        function dockAtRootEdge(panelKey, edge) {
+          var fresh = { type: "group", id: uid("g"), tabs: [panelKey], active: panelKey };
+          if (!rootTree) {
+            rootTree = fresh;
+            return;
+          }
+          var isRow = edge === "root-left" || edge === "root-right";
+          var isFirst = edge === "root-left" || edge === "root-top";
+          rootTree = {
+            type: "split",
+            id: uid("s"),
+            dir: isRow ? "row" : "col",
+            ratio: isFirst ? 0.27 : 0.73,
+            a: isFirst ? fresh : rootTree,
+            b: isFirst ? rootTree : fresh,
+          };
+        }
+
+        function tearOffToFloat(panelKey) {
+          if (
+            totalDockedTabs(rootTree) <= 1 &&
+            rootTree &&
+            rootTree.type === "group" &&
+            rootTree.tabs.indexOf(panelKey) !== -1
+          )
+            return;
+          removePanelEverywhere(panelKey);
+          var rect = arena.getBoundingClientRect();
+          floats.push({
+            id: uid("f"),
+            tabs: [panelKey],
+            active: panelKey,
+            x: Math.max(18, rect.width - 270),
+            y: 74,
+            w: 252,
+            h: 190,
+            z: ++zSeed,
+          });
+          render();
+        }
+
+        /* Build No-Gray-Trough Session Header + Hover-Only Right-Corner Icon Pill */
+        function buildSessionHeader(holder, isFloat) {
+          var head = document.createElement("header");
+          head.className = "pg-head";
+
+          var strip = document.createElement("div");
+          strip.className = "tab-strip";
+
+          holder.tabs.forEach(function (k) {
+            var item = PANELS[k];
+            var btn = document.createElement("button");
+            btn.className = "s-tab" + (holder.active === k ? " on" : "");
+            btn.title = item.label + "（点击切换 · 按住揪出可任意并排/合页/悬浮）";
+
+            if (item.icon) {
+              btn.innerHTML =
+                '<svg class="sf" style="width:11px;height:11px;opacity:0.75"><use href="#' +
+                item.icon +
+                '"/></svg><span class="s-name">' +
+                item.label +
+                "</span>";
+            } else {
+              btn.innerHTML =
+                '<span class="s-dot ' +
+                item.dot +
+                '"></span><span class="s-name">' +
+                item.label +
+                "</span>";
+            }
+
+            btn.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+              if (holder.active !== k) {
+                holder.active = k;
+                render();
+              }
+              beginUnityDrag(e, k, holder.id, isFloat);
+            });
+            strip.appendChild(btn);
+          });
+          head.appendChild(strip);
+
+          /* Choice #2 Locked: Hover-only right-corner pure icon capsule */
+          var aux = document.createElement("div");
+          aux.className = "hover-aux";
+          var actBtn = document.createElement("button");
+          actBtn.className = "aux-btn";
+          if (!isFloat) {
+            actBtn.title = "撕成独立悬浮会话窗";
+            actBtn.innerHTML =
+              '<svg class="sf" style="width:11px;height:11px"><use href="#i-float"/></svg>';
+            actBtn.addEventListener("click", function (e) {
+              e.stopPropagation();
+              tearOffToFloat(holder.active);
+            });
+          } else {
+            actBtn.title = "停靠回右列并排";
+            actBtn.textContent = "↙";
+            actBtn.addEventListener("click", function (e) {
+              e.stopPropagation();
+              var key = holder.active;
+              removePanelEverywhere(key);
+              dockAtRootEdge(key, "root-right");
+              render();
+            });
+          }
+          aux.appendChild(actBtn);
+          head.appendChild(aux);
+          return head;
+        }
+
+        function render() {
+          arena.innerHTML = "";
+          var colToneIdx = 0;
+          if (rootTree)
+            arena.appendChild(
+              buildDOM(rootTree, function () {
+                var t = "tone-" + (colToneIdx % 4);
+                colToneIdx++;
+                return t;
+              }),
+            );
+          floats.forEach(function (f) {
+            arena.appendChild(buildFloatDOM(f));
+          });
+        }
+
+        function buildDOM(node, nextTone) {
+          if (node.type === "group") {
+            var el = document.createElement("section");
+            el.className = "panel-group " + nextTone();
+            el.dataset.groupId = node.id;
+            el.dataset.tabCount = node.tabs.length > 1 ? "multi" : "single";
+            el.style.flex = "1 1 0%";
+
+            el.addEventListener("pointerdown", function (e) {
+              if (e.altKey) {
+                e.preventDefault();
+                beginUnityDrag(e, node.active, node.id, false);
+              }
+            });
+
+            el.appendChild(buildSessionHeader(node, false));
+
+            var body = document.createElement("div");
+            body.className = "pg-body";
+            body.innerHTML = PANELS[node.active].html;
+            el.appendChild(body);
+            return el;
+          }
+
+          var box = document.createElement("div");
+          box.className = "split-box " + (node.dir === "row" ? "split-row" : "split-col");
+          var domA = buildDOM(node.a, nextTone);
+          var domB = buildDOM(node.b, nextTone);
+          domA.style.flex = node.ratio + " 1 0%";
+          domB.style.flex = 1 - node.ratio + " 1 0%";
+
+          var seam = document.createElement("div");
+          seam.className = "seam " + (node.dir === "row" ? "seam-row" : "seam-col");
+          seam.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            seam.classList.add("dragging");
+            var rect = box.getBoundingClientRect();
+            function mv(ev) {
+              var r =
+                node.dir === "row"
+                  ? (ev.clientX - rect.left) / Math.max(1, rect.width)
+                  : (ev.clientY - rect.top) / Math.max(1, rect.height);
+              node.ratio = Math.max(0.18, Math.min(0.82, r));
+              domA.style.flex = node.ratio + " 1 0%";
+              domB.style.flex = 1 - node.ratio + " 1 0%";
+            }
+            function up() {
+              seam.classList.remove("dragging");
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+
+          box.appendChild(domA);
+          box.appendChild(seam);
+          box.appendChild(domB);
+          return box;
+        }
+
+        function buildFloatDOM(f) {
+          var w = document.createElement("div");
+          w.className = "float-win";
+          w.dataset.tabCount = f.tabs.length > 1 ? "multi" : "single";
+          w.style.left = f.x + "px";
+          w.style.top = f.y + "px";
+          w.style.width = f.w + "px";
+          w.style.height = f.h + "px";
+          w.style.zIndex = f.z;
+          w.addEventListener("pointerdown", function (e) {
+            f.z = ++zSeed;
+            w.style.zIndex = f.z;
+            if (e.altKey) {
+              e.preventDefault();
+              beginUnityDrag(e, f.active, f.id, true);
+              return;
+            }
+            if (
+              e.target.closest(".s-tab") ||
+              e.target.closest(".hover-aux") ||
+              e.target.closest(".float-resize")
+            )
+              return;
+            var sx = e.clientX - f.x,
+              sy = e.clientY - f.y;
+            function mv(ev) {
+              f.x = Math.max(4, Math.min(arena.clientWidth - f.w - 4, ev.clientX - sx));
+              f.y = Math.max(4, Math.min(arena.clientHeight - f.h - 4, ev.clientY - sy));
+              w.style.left = f.x + "px";
+              w.style.top = f.y + "px";
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+
+          w.appendChild(buildSessionHeader(f, true));
+
+          var body = document.createElement("div");
+          body.className = "pg-body";
+          body.innerHTML = PANELS[f.active].html;
+          w.appendChild(body);
+
+          var rz = document.createElement("svg");
+          rz.className = "float-resize";
+          rz.setAttribute("viewBox", "0 0 12 12");
+          rz.innerHTML =
+            '<line x1="10" y1="3" x2="3" y2="10" stroke="currentColor" stroke-width="1.4"/><line x1="10" y1="7" x2="7" y2="10" stroke="currentColor" stroke-width="1.4"/>';
+          rz.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var sw = f.w,
+              sh = f.h,
+              sx = e.clientX,
+              sy = e.clientY;
+            function mv(ev) {
+              f.w = Math.max(190, Math.min(arena.clientWidth - f.x, sw + ev.clientX - sx));
+              f.h = Math.max(120, Math.min(arena.clientHeight - f.y, sh + ev.clientY - sy));
+              w.style.width = f.w + "px";
+              w.style.height = f.h + "px";
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+          w.appendChild(rz);
+          return w;
+        }
+
+        function beginUnityDrag(startEv, panelKey, sourceId, fromFloat) {
+          startEv.preventDefault();
+          var sx = startEv.clientX,
+            sy = startEv.clientY;
+          var activeDrag = false,
+            ghost = null,
+            ind = null,
+            dropPlan = null;
+
+          function clearInd() {
+            if (ind && ind.parentNode) ind.parentNode.removeChild(ind);
+            ind = null;
+            floatDropPill.classList.remove("float-armed");
+          }
+
+          function onMove(ev) {
+            if (!activeDrag && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) {
+              if (!fromFloat && totalDockedTabs(rootTree) <= 1) return;
+              activeDrag = true;
+              /* Smart Breathing Seam engages immediately on drag! */
+              arena.classList.add("breathing-open");
+              ghost = document.createElement("div");
+              ghost.className = "tear-ghost";
+              ghost.innerHTML =
+                '<span class="s-dot ' +
+                (PANELS[panelKey].dot || "run") +
+                '"></span><span>' +
+                PANELS[panelKey].label +
+                "</span>";
+              document.body.appendChild(ghost);
+            }
+            if (!activeDrag) return;
+            ghost.style.left = ev.clientX + 12 + "px";
+            ghost.style.top = ev.clientY + 10 + "px";
+
+            var pillRect = floatDropPill.getBoundingClientRect();
+            if (ev.clientY <= pillRect.bottom + 4) {
+              clearInd();
+              floatDropPill.classList.add("float-armed");
+              dropPlan = { kind: "float" };
+              return;
+            }
+
+            var aRect = arena.getBoundingClientRect();
+            if (
+              ev.clientX < aRect.left ||
+              ev.clientX > aRect.right ||
+              ev.clientY < aRect.top ||
+              ev.clientY > aRect.bottom
+            ) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            var EDGE_BAND = 15;
+            var rootZone = null;
+            if (ev.clientY - aRect.top < EDGE_BAND) rootZone = "root-top";
+            else if (aRect.bottom - ev.clientY < EDGE_BAND) rootZone = "root-bottom";
+            else if (ev.clientX - aRect.left < EDGE_BAND) rootZone = "root-left";
+            else if (aRect.right - ev.clientX < EDGE_BAND) rootZone = "root-right";
+
+            if (rootZone) {
+              clearInd();
+              ind = document.createElement("div");
+              ind.className = "drop-ind";
+              var rCfg = {
+                "root-top": {
+                  top: "4px",
+                  left: "4px",
+                  right: "4px",
+                  height: "25%",
+                  text: "⤒ 顶栏 100% 通宽停靠",
+                },
+                "root-bottom": {
+                  bottom: "4px",
+                  left: "4px",
+                  right: "4px",
+                  height: "25%",
+                  text: "⤓ 底栏 100% 通宽停靠",
+                },
+                "root-left": {
+                  top: "4px",
+                  bottom: "4px",
+                  left: "4px",
+                  width: "24%",
+                  text: "← 最左新开全高列",
+                },
+                "root-right": {
+                  top: "4px",
+                  bottom: "4px",
+                  right: "4px",
+                  width: "24%",
+                  text: "最右新开全高列 →",
+                },
+              }[rootZone];
+              Object.assign(ind.style, rCfg);
+              ind.textContent = rCfg.text;
+              arena.appendChild(ind);
+              dropPlan = { kind: "root", edge: rootZone };
+              return;
+            }
+
+            var hit = document.elementFromPoint(ev.clientX, ev.clientY);
+            var pg = hit && hit.closest ? hit.closest(".panel-group") : null;
+            if (!pg) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            var gid = pg.dataset.groupId;
+            var gRect = pg.getBoundingClientRect();
+            var rx = (ev.clientX - gRect.left) / Math.max(1, gRect.width);
+            var ry = (ev.clientY - gRect.top) / Math.max(1, gRect.height);
+            var m = Math.min(rx, 1 - rx, ry, 1 - ry);
+            var zone =
+              m > 0.24
+                ? "center"
+                : m === rx
+                  ? "left"
+                  : m === 1 - rx
+                    ? "right"
+                    : m === ry
+                      ? "top"
+                      : "bottom";
+
+            if (!fromFloat && gid === sourceId) {
+              if (pg.querySelectorAll(".s-tab").length <= 1 || zone === "center") {
+                clearInd();
+                dropPlan = null;
+                return;
+              }
+            }
+
+            clearInd();
+            ind = document.createElement("div");
+            ind.className = "drop-ind";
+            var pCfg = {
+              left: {
+                top: "6px",
+                bottom: "6px",
+                left: "6px",
+                width: "46%",
+                text: "← 并排拆为左列",
+              },
+              right: {
+                top: "6px",
+                bottom: "6px",
+                right: "6px",
+                width: "46%",
+                text: "并排拆为右列 →",
+              },
+              top: { top: "6px", left: "6px", right: "6px", height: "46%", text: "↑ 拆为上分屏" },
+              bottom: {
+                bottom: "6px",
+                left: "6px",
+                right: "6px",
+                height: "46%",
+                text: "↓ 拆为下分屏",
+              },
+              center: {
+                top: "6px",
+                bottom: "6px",
+                left: "6px",
+                right: "6px",
+                text: "⊕ 与此列会话合页叠放",
+              },
+            }[zone];
+            Object.assign(ind.style, pCfg);
+            ind.textContent = pCfg.text;
+            pg.appendChild(ind);
+            dropPlan = { kind: "group", targetId: gid, zone: zone };
+          }
+
+          function onUp() {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+            clearInd();
+            /* Smart Breathing Seam glides back into 1 seamless calm sheet! */
+            arena.classList.remove("breathing-open");
+            if (!activeDrag || !dropPlan) return;
+            if (dropPlan.kind === "float") {
+              tearOffToFloat(panelKey);
+            } else if (dropPlan.kind === "root") {
+              removePanelEverywhere(panelKey);
+              dockAtRootEdge(panelKey, dropPlan.edge);
+              render();
+            } else if (dropPlan.kind === "group") {
+              removePanelEverywhere(panelKey);
+              rootTree = insertIntoGroup(rootTree, dropPlan.targetId, panelKey, dropPlan.zone);
+              render();
+            }
+          }
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        }
+
+        /* Header Style Switcher */
+        var H_NOTES = {
+          ink: [
+            "<b>① 纸面水墨微眉</b>：0 灰底槽、0 标签外框，会话名直接清透印在纸面（左列合页叠 2 个会话以深浅墨色 + 冰蓝微游标区分）",
+            "右上角图标移入才浮现",
+          ],
+          pill: [
+            "<b>② 悬浮水滴胶囊</b>：同样砍掉通宽灰底槽，仅在左上角浮一枚半透磨砂圆角微丸（多会话合页像两颗水滴吸在同一胶囊内）",
+            "按住任意水滴丸即可拖走",
+          ],
+          smart: [
+            "<b>③ 智能聚散</b>：单会话列（中列/右列）退化为极淡纸面微印，最大化阅读留白；<b>≥2 个会话合页列（左列/底栏）自动聚成白色水滴胶囊</b>",
+            "一眼分清哪列叠了多会话",
+          ],
+        };
+        document.querySelectorAll("[data-hstyle]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            document.querySelectorAll("[data-hstyle]").forEach(function (x) {
+              x.classList.toggle("on", x === b);
+            });
+            var s = b.dataset.hstyle;
+            stage.className = "stage hstyle-" + s;
+            footBar.innerHTML =
+              "<span>" + H_NOTES[s][0] + "</span><span>" + H_NOTES[s][1] + "</span>";
+          });
+        });
+
+        document.querySelectorAll("[data-preset]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            document.querySelectorAll("[data-preset]").forEach(function (x) {
+              x.classList.toggle("on", x === btn);
+            });
+            PRESETS[btn.dataset.preset]();
+            render();
+          });
+        });
+
+        PRESETS.redbox();
+        render();
+      })();
+    </script>
+  </body>
+</html>

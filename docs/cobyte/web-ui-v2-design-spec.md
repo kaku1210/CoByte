@@ -339,9 +339,12 @@ While the maintainer continues using the daily `develop` desktop package, all V2
 
 Because V2 eliminates V1 in-place without a `V1 ⇄ V2` fallback switch, **V2 v1.0 MUST carry 100% of V1's real daily interactive capabilities** while replacing V1's persistent multi-bar chrome and `1px` gray boxes with **progressive-disclosure frosted-glass popovers over calm paper/mica sheets**.
 
-- **Bundled Interactive Reference Prototypes (Self-Contained HTML)**:
-  - Spatial Topology, Smart Breathing Seam & `1 Light + 3 Dark` Material Showroom: [v2-spatial-material-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/v2-spatial-material-showroom.html)
-  - Full Page, Menus, 3-Column Model Picker, Collaboration/AI Review & 1-Canvas 5-Group Settings Showroom: [v2-page-controls-anatomy-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/v2-page-controls-anatomy-showroom.html)
+- **Bundled Interactive Reference Prototypes & Complete V1 → V2 Inventory (In-Repo)**:
+  - Complete V1 → V2 Source-Level Control Inventory (`file:line`): [v1-to-v2-full-control-inventory.md](../../openspec/changes/cobyte-web-ui-v2/v1-to-v2-full-control-inventory.md)
+  - Full 11-Prototype Evolution & Multi-State Index: [prototypes/README.md](../../openspec/changes/cobyte-web-ui-v2/prototypes/README.md)
+  - **3 Pending UX Options (Plan A ⇄ Plan B) & 5 Runtime/Width States Comparison**: [11-v2-options-and-states-comparison.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/11-v2-options-and-states-comparison.html)
+  - Full Page, Menus, 3-Column Model Picker, Collaboration/AI Review & 1-Canvas 5-Group Settings Showroom: [10-v2-page-controls-anatomy-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/10-v2-page-controls-anatomy-showroom.html)
+  - Spatial Topology, Smart Breathing Seam & `1 Light + 3 Dark` Material Showroom: [09-v2-spatial-material-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/09-v2-spatial-material-showroom.html)
 
 ### 7.1 Surface-by-Surface Page & Menu Anatomy
 
