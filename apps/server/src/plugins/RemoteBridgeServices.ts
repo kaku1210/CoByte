@@ -1267,11 +1267,23 @@ function waitForWindowsPtyPid(
   const socket = nativePty._socket;
   return new Promise<void>((resolve, reject) => {
     let settled = false;
+    let exitDisp: import("node-pty").IDisposable | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      socket.off("ready_datapipe", onReady);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+      exitDisp?.dispose();
+      exitDisp = undefined;
+    };
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
       cleanup();
-      killStartingWindowsPty(nativePty);
       reject(err);
     };
     const succeed = () => {
@@ -1286,22 +1298,19 @@ function waitForWindowsPtyPid(
     };
     const onError = (err: Error) => fail(err);
     const onClose = () => fail(new Error("Windows PTY closed before its PID was available."));
-    const exitDisp = nativePty.onExit(({ exitCode }) => {
-      fail(new Error(`Windows PTY exited before its PID was available (exit code ${exitCode}).`));
-    });
-    const timer = setTimeout(() => {
-      fail(new Error("Timed out waiting for Windows PTY startup."));
-    }, timeoutMs);
-    const cleanup = () => {
-      clearTimeout(timer);
-      socket.off("ready_datapipe", onReady);
-      socket.off("error", onError);
-      socket.off("close", onClose);
-      exitDisp.dispose();
-    };
     socket.once("ready_datapipe", onReady);
     socket.once("error", onError);
     socket.once("close", onClose);
+    exitDisp = nativePty.onExit(({ exitCode }) => {
+      fail(new Error(`Windows PTY exited before its PID was available (exit code ${exitCode}).`));
+    });
+    if (settled) {
+      cleanup();
+      return;
+    }
+    timer = setTimeout(() => {
+      fail(new Error("Timed out waiting for Windows PTY startup."));
+    }, timeoutMs);
   });
 }
 
@@ -1336,6 +1345,10 @@ export class RemoteTerminalManager {
     readonly loadNodePty?: (() => typeof import("node-pty") | null) | undefined;
   }) {
     this.loadNodePty = options?.loadNodePty ?? loadNodePtyModule;
+  }
+
+  get activeSessionCount(): number {
+    return this.sessions.size;
   }
 
   private appendOutput(session: TerminalSessionState, chunk: string) {
@@ -1413,27 +1426,30 @@ export class RemoteTerminalManager {
     }
 
     let exited = false;
+    let exitDisp: import("node-pty").IDisposable | undefined;
     const dataDisp = nativePty.onData((chunk) => input.onData(chunk));
-    const exitDisp = nativePty.onExit((event) => {
+    exitDisp = nativePty.onExit((event) => {
       if (exited) return;
       exited = true;
       dataDisp.dispose();
-      exitDisp.dispose();
+      exitDisp?.dispose();
       input.onExit(event.exitCode ?? 0);
     });
+    if (exited) {
+      exitDisp.dispose();
+    }
 
     if (isWin32) {
       try {
         await waitForWindowsPtyPid(nativePty);
       } catch (error) {
+        const wasExited = exited;
         exited = true;
-        dataDisp.dispose();
-        exitDisp.dispose();
-        try {
-          nativePty.kill(undefined);
-        } catch {
-          // Ignore cleanup failure on uninitialized Windows PTY handle.
+        if (!wasExited) {
+          dataDisp.dispose();
+          exitDisp.dispose();
         }
+        killStartingWindowsPty(nativePty);
         throw new RemoteError(
           503,
           error instanceof Error && error.message
@@ -1506,6 +1522,33 @@ export class RemoteTerminalManager {
     }
     this.sessions.clear();
   }
+
+  readonly handleEffect = Effect.fn("RemoteTerminalManager.handleEffect")(
+    (input: {
+      readonly params: Record<string, unknown>;
+      readonly projects: ProjectStoreV2["Service"];
+      readonly orchestrator: OrchestratorV2Shape;
+      readonly worktreesDir?: string | undefined;
+    }) =>
+      Effect.flatMap(Effect.context<never>(), (ctx) =>
+        Effect.tryPromise({
+          try: () =>
+            this.handle({
+              ...input,
+              run: Effect.runPromiseWith(ctx),
+            }),
+          catch: (error): RemoteError =>
+            error instanceof RemoteError
+              ? error
+              : new RemoteError(
+                  500,
+                  error instanceof Error && error.message
+                    ? error.message
+                    : "Remote terminal operation failed.",
+                ),
+        }),
+      ),
+  );
 
   async handle(input: {
     readonly params: Record<string, unknown>;

@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
@@ -54,6 +55,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Auth from "../auth/EnvironmentAuth.ts";
@@ -68,6 +70,7 @@ import * as ApplicationEvents from "../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import type { SecretRequests } from "../secrets/SecretRequests.ts";
 import { PluginControlPlane, makePluginControlPlane } from "./PluginControlPlane.ts";
+import { RemoteTerminalManager } from "./RemoteBridgeServices.ts";
 import * as GatewayHttp from "./RemoteGatewayHttp.ts";
 import { makeRemoteOrchestration, type RemoteOrchestrationExtras } from "./RemoteOrchestration.ts";
 import { createThread, instanceId, layer } from "./testkit/remoteSync.ts";
@@ -2219,7 +2222,10 @@ it.effect(
       );
 
       if ((yield* HostProcess.Platform) === "win32") {
-        let killedBrokenWinPty = 0;
+        let agentKills = 0;
+        let deferredPublicKills = 0;
+        let dataDisposals = 0;
+        let exitDisposals = 0;
         const remoteWinReadyFail = makeRemoteOrchestration(
           orchestrator,
           yield* ApplicationEvents.OrchestrationEventStore,
@@ -2229,23 +2235,46 @@ it.effect(
           {
             loadNodePty: () =>
               ({
-                spawn: () => ({
-                  pid: 0,
-                  cols: 80,
-                  rows: 24,
-                  process: "pwsh.exe",
-                  handleFlowControl: false,
-                  onData: () => ({ dispose: () => {} }),
-                  onExit: () => ({ dispose: () => {} }),
-                  resize: () => {},
-                  clear: () => {},
-                  write: () => {},
-                  kill: () => {
-                    killedBrokenWinPty += 1;
-                  },
-                  pause: () => {},
-                  resume: () => {},
-                }),
+                spawn: () => {
+                  const deferreds: Array<{ run: () => void }> = [];
+                  return {
+                    pid: 0,
+                    cols: 80,
+                    rows: 24,
+                    process: "pwsh.exe",
+                    handleFlowControl: false,
+                    _isReady: false,
+                    _deferreds: deferreds,
+                    _agent: {
+                      kill: () => {
+                        agentKills += 1;
+                      },
+                    },
+                    onData: () => ({
+                      dispose: () => {
+                        dataDisposals += 1;
+                      },
+                    }),
+                    onExit: () => ({
+                      dispose: () => {
+                        exitDisposals += 1;
+                      },
+                    }),
+                    resize: () => {},
+                    clear: () => {},
+                    write: () => {},
+                    kill: () => {
+                      deferredPublicKills += 1;
+                      deferreds.push({
+                        run: () => {
+                          agentKills += 1;
+                        },
+                      });
+                    },
+                    pause: () => {},
+                    resume: () => {},
+                  };
+                },
               }) as unknown as typeof import("node-pty"),
           },
         );
@@ -2268,7 +2297,203 @@ it.effect(
             status: 503,
           }),
         );
-        expect(killedBrokenWinPty).toBe(1);
+        expect(agentKills).toBe(1);
+        expect(deferredPublicKills).toBe(0);
+        expect(dataDisposals).toBe(1);
+        expect(exitDisposals).toBe(1);
       }
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "cleans up starting Windows PTYs before readiness without deferring or duplicating kills",
+  () =>
+    Effect.gen(function* () {
+      const testProjectId = ProjectId.make("proj-win-pty-readiness");
+      const projectsStub = {
+        getShell: (id: ProjectId) =>
+          Effect.succeed(
+            id === testProjectId
+              ? Option.some({
+                  id: testProjectId,
+                  workspaceRoot: import.meta.dirname,
+                } as unknown as import("@cobyte/contracts").OrchestrationProjectShell)
+              : Option.none(),
+          ),
+      } as unknown as ProjectStore.ProjectStoreV2["Service"];
+      const orchestratorStub =
+        {} as unknown as import("../orchestration-v2/Orchestrator.ts").OrchestratorV2Shape;
+
+      // 1. Missing readiness _socket with pid=0 and deferred public kill(): must invoke _agent.kill() once, dispose subscriptions, return 503, and register 0 sessions.
+      {
+        let agentKills = 0;
+        let deferredPublicKills = 0;
+        let dataDisposals = 0;
+        let exitDisposals = 0;
+        const manager = new RemoteTerminalManager({
+          loadNodePty: () =>
+            ({
+              spawn: () => {
+                const deferreds: Array<{ run: () => void }> = [];
+                return {
+                  pid: 0,
+                  cols: 80,
+                  rows: 24,
+                  process: "cmd.exe",
+                  handleFlowControl: false,
+                  _isReady: false,
+                  _deferreds: deferreds,
+                  _agent: {
+                    kill: () => {
+                      agentKills += 1;
+                    },
+                  },
+                  onData: () => ({
+                    dispose: () => {
+                      dataDisposals += 1;
+                    },
+                  }),
+                  onExit: () => ({
+                    dispose: () => {
+                      exitDisposals += 1;
+                    },
+                  }),
+                  resize: () => {},
+                  clear: () => {},
+                  write: () => {},
+                  kill: () => {
+                    deferredPublicKills += 1;
+                    deferreds.push({
+                      run: () => {
+                        agentKills += 1;
+                      },
+                    });
+                  },
+                  pause: () => {},
+                  resume: () => {},
+                };
+              },
+            }) as unknown as typeof import("node-pty"),
+        });
+
+        const res = yield* manager
+          .handleEffect({
+            params: { action: "open", projectId: testProjectId },
+            projects: projectsStub,
+            orchestrator: orchestratorStub,
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(res)).toBe(true);
+        if (Result.isFailure(res)) {
+          expect(res.failure).toMatchObject({
+            status: 503,
+            message: "Windows PTY readiness socket is unavailable.",
+          });
+        }
+        expect(agentKills).toBe(1);
+        expect(deferredPublicKills).toBe(0);
+        expect(dataDisposals).toBe(1);
+        expect(exitDisposals).toBe(1);
+        expect(manager.activeSessionCount).toBe(0);
+        manager.dispose();
+        expect(agentKills).toBe(1);
+      }
+
+      // 2. Existing readiness NodeNet.Socket failing before PID is available: must clean up once (no duplicate kill) and unregister socket/exit listeners.
+      for (const failureMode of ["close", "ready_without_pid"] as const) {
+        let agentKills = 0;
+        let deferredPublicKills = 0;
+        let dataDisposals = 0;
+        let exitDisposals = 0;
+        const socket = new NodeNet.Socket();
+        const manager = new RemoteTerminalManager({
+          loadNodePty: () =>
+            ({
+              spawn: () => {
+                const deferreds: Array<{ run: () => void }> = [];
+                queueMicrotask(() => {
+                  if (failureMode === "close") {
+                    socket.emit("close");
+                  } else {
+                    socket.emit("ready_datapipe");
+                  }
+                });
+                return {
+                  pid: 0,
+                  cols: 80,
+                  rows: 24,
+                  process: "cmd.exe",
+                  handleFlowControl: false,
+                  _isReady: false,
+                  _deferreds: deferreds,
+                  _socket: socket,
+                  _agent: {
+                    kill: () => {
+                      agentKills += 1;
+                    },
+                  },
+                  onData: () => ({
+                    dispose: () => {
+                      dataDisposals += 1;
+                    },
+                  }),
+                  onExit: () => ({
+                    dispose: () => {
+                      exitDisposals += 1;
+                    },
+                  }),
+                  resize: () => {},
+                  clear: () => {},
+                  write: () => {},
+                  kill: () => {
+                    deferredPublicKills += 1;
+                    deferreds.push({
+                      run: () => {
+                        agentKills += 1;
+                      },
+                    });
+                  },
+                  pause: () => {},
+                  resume: () => {},
+                };
+              },
+            }) as unknown as typeof import("node-pty"),
+        });
+
+        const res = yield* manager
+          .handleEffect({
+            params: { action: "open", projectId: testProjectId },
+            projects: projectsStub,
+            orchestrator: orchestratorStub,
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(res)).toBe(true);
+        if (Result.isFailure(res)) {
+          expect(res.failure).toMatchObject({
+            status: 503,
+            message:
+              failureMode === "close"
+                ? "Windows PTY closed before its PID was available."
+                : "Windows PTY became ready without a valid PID.",
+          });
+        }
+        expect(agentKills).toBe(1);
+        expect(deferredPublicKills).toBe(0);
+        expect(dataDisposals).toBe(1);
+        // 1 subscription from spawnBackend + 1 temporary subscription from waitForWindowsPtyPid.
+        expect(exitDisposals).toBe(2);
+        expect(socket.listenerCount("ready_datapipe")).toBe(0);
+        expect(socket.listenerCount("error")).toBe(0);
+        expect(socket.listenerCount("close")).toBe(0);
+        expect(manager.activeSessionCount).toBe(0);
+        socket.destroy();
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(HostProcess.Platform, "win32"),
+          Layer.succeed(HostProcess.Architecture, "x64"),
+        ),
+      ),
+    ),
 );
