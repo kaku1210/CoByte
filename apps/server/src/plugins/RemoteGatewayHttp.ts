@@ -87,6 +87,7 @@ const LAN_DIRECT_ENABLED_SECRET_NAME = "remote-gateway-lan-direct-enabled";
 const APNS_CONFIG_SECRET_NAME = "remote-gateway-apns-config";
 const APNS_DEVICES_META_SECRET_NAME = "remote-gateway-apns-devices-meta";
 const REMOTE_DEVICES_META_SECRET_NAME = "remote-gateway-devices-meta";
+const REMOTE_PENDING_REVOCATION_SECRET_NAME = "remote-gateway-pending-revocation";
 const REMOTE_VAULT_SECRET_NAME = "remote-gateway-vault";
 const REMOTE_VAULT_KEY_SECRET_NAME = "remote-gateway-vault-key";
 const REMOTE_VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
@@ -377,6 +378,10 @@ const mime: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
 };
+
+function storageUnavailable(cause: unknown) {
+  return Object.assign(new Error("Remote device storage unavailable.", { cause }), { status: 503 });
+}
 
 function responseError(error: unknown) {
   const status =
@@ -1592,11 +1597,11 @@ const routes = Effect.gen(function* () {
     }
     await serializePersistence(async () => {
       await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
+      const meta = await readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME);
+      const vault = await readVaultMapStrictUnlocked();
       if (
-        (await readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME)) !== undefined ||
-        Object.keys(await readVaultMapStrictUnlocked()).some((key) =>
-          key.startsWith("device-session:"),
-        )
+        meta !== undefined ||
+        Object.keys(vault).some((key) => key.startsWith("device-session:"))
       ) {
         throw new Error("Remote device revocation could not be verified.");
       }
@@ -2266,11 +2271,33 @@ const routes = Effect.gen(function* () {
   };
 
   // Accessed only with the lifecycle permit held. A failed wipe must precede any restore.
-  let pendingRevocationCleanup: (() => Promise<void>) | undefined;
+  let pendingRevocation: { relayUrl: string | null } | undefined;
+  const persistRevocation = async () => {
+    await writeSecretString(REMOTE_PENDING_REVOCATION_SECRET_NAME, "pending");
+    if ((await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== "pending") {
+      throw new Error("Remote revocation marker could not be verified.");
+    }
+  };
   const finishRevocationCleanup = async () => {
-    if (pendingRevocationCleanup) {
-      await pendingRevocationCleanup();
-      pendingRevocationCleanup = undefined;
+    try {
+      const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
+      if (marker === undefined && !pendingRevocation) return;
+      pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
+      if (current) await shutdown();
+      if (marker === undefined) await persistRevocation();
+      const host = await resolveHostInfo();
+      const relayUrl =
+        pendingRevocation.relayUrl ?? (await resolveRelayConfig({ allowMigration: false })).url;
+      await withStorageLock(async () => {
+        await clearPersistedGatewayState(host.environmentId, relayUrl);
+        await writeSecretString(REMOTE_PENDING_REVOCATION_SECRET_NAME, null);
+        if ((await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined) {
+          throw new Error("Remote revocation marker removal could not be verified.");
+        }
+      });
+      pendingRevocation = undefined;
+    } catch (error) {
+      throw storageUnavailable(error);
     }
   };
 
@@ -2287,18 +2314,14 @@ const routes = Effect.gen(function* () {
       routeToken = "";
       activeRelay = null;
       adapter.dispose();
-      pendingRevocationCleanup ??= async () => {
-        const host = await resolveHostInfo();
-        const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
-          url: undefined,
-        }));
-        await withStorageLock(() =>
-          clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url),
-        );
-      };
+      pendingRevocation ??= { relayUrl: previousRelayUrl };
       try {
+        await persistRevocation();
         if (gateway) await gateway.pause();
         await finishRevocationCleanup();
+      } catch (error) {
+        await gateway?.shutdown();
+        throw storageUnavailable(error);
       } finally {
         epoch++;
         if (disablePlugin) await setPlugin(false);
@@ -2324,8 +2347,10 @@ const routes = Effect.gen(function* () {
     readonly onLocalReady?: () => void;
     readonly deviceSnapshot?: InactiveDeviceSnapshot;
   }) => {
-    await finishRevocationCleanup();
     if (current) {
+      await current.ensurePersistedDevicesRestored().catch((error: unknown) => {
+        throw storageUnavailable(error);
+      });
       options.onLocalReady?.();
       return;
     }
@@ -2425,7 +2450,9 @@ const routes = Effect.gen(function* () {
       },
     });
     gateway.enable();
-    await signingKeysPromise;
+    await signingKeysPromise.catch((error: unknown) => {
+      throw storageUnavailable(error);
+    });
     for (const cleanup of options.deviceSnapshot?.cleanup ?? []) {
       await cleanup().catch((error: unknown) =>
         run(
@@ -2435,13 +2462,17 @@ const routes = Effect.gen(function* () {
     }
     await gateway
       .ensurePersistedDevicesRestored(options.deviceSnapshot?.records)
-      .catch((error: unknown) =>
-        run(
+      .catch(async (error: unknown) => {
+        if (!options.isAutoResume) {
+          await gateway.shutdown();
+          throw storageUnavailable(error);
+        }
+        await run(
           Effect.logWarning("Remote device restore will be retried on request.", {
             error: String(error),
           }),
-        ),
-      );
+        );
+      });
     if (generation !== epoch) {
       await gateway.shutdown();
       throw new Error("Superseded.");
@@ -2493,13 +2524,14 @@ const routes = Effect.gen(function* () {
     startupRestoreReady = new Promise<void>((resolve) => {
       resolveLocalReady = resolve;
     });
-    void withLifecycle(() =>
-      activateGateway({
+    void withLifecycle(async () => {
+      await finishRevocationCleanup();
+      await activateGateway({
         base: "",
         isAutoResume: true,
         onLocalReady: () => resolveLocalReady(),
-      }),
-    )
+      });
+    })
       .catch((error: unknown) =>
         run(
           Effect.logError("Failed to auto-resume remote gateway on startup.", {
@@ -2765,7 +2797,10 @@ const routes = Effect.gen(function* () {
       return buildStatus();
     }
     if (body.action === "enable") {
-      await withLifecycle(() => activateGateway({ base, isAutoResume: false }));
+      await withLifecycle(async () => {
+        await finishRevocationCleanup();
+        await activateGateway({ base, isAutoResume: false });
+      });
       return buildStatus(base);
     }
     const gateway = current;
@@ -2967,12 +3002,18 @@ const routes = Effect.gen(function* () {
     }),
   );
 
-  const retryableRestoreError = () =>
-    json({ error: "Remote device storage unavailable. Retry pairing or reconnect." }, 503);
-
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
     yield* Effect.promise(() => waitForStartupRestore());
-    const gateway = current;
+    const ready = yield* Effect.tryPromise({
+      try: () =>
+        withLifecycle(async () => {
+          await finishRevocationCleanup();
+          return current;
+        }),
+      catch: responseError,
+    }).pipe(Effect.result);
+    if (ready._tag === "Failure") return ready.failure;
+    const gateway = ready.success;
     if (!gateway) return json({}, 403);
     const request = yield* HttpServerRequest.HttpServerRequest;
     if (
@@ -3157,12 +3198,11 @@ const routes = Effect.gen(function* () {
           );
           if (payload.clientProof !== undefined && !proof)
             return json({ error: "Invalid bootstrap proof" }, 401);
-          const gateway = current;
           const restore = yield* Effect.tryPromise({
             try: async () => {
               await finishRevocationCleanup();
-              if (gateway) {
-                await gateway.ensurePersistedDevicesRestored();
+              if (current) {
+                await current.ensurePersistedDevicesRestored();
                 return;
               }
               // Pause has finished clearing storage. Hold its permit through exchange and activation
@@ -3175,12 +3215,12 @@ const routes = Effect.gen(function* () {
               ).loadDevices();
               return { records, cleanup };
             },
-            catch: retryableRestoreError,
+            catch: (error) => responseError(storageUnavailable(error)),
           }).pipe(Effect.result);
           if (restore._tag === "Failure") return restore.failure;
           const recovery = yield* Effect.tryPromise({
             try: async () => {
-              return gateway?.reclaimBootstrapPair(
+              return current?.reclaimBootstrapPair(
                 clientPublicKey,
                 clientSigningKey,
                 proof,

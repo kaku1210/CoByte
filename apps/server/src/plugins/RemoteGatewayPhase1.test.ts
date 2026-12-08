@@ -4566,6 +4566,10 @@ it.effect(
       let failMetaReadsRemaining = 0;
       let pauseVaultWrite: "throw" | "ignore" | undefined;
       let ignorePauseMetaDelete = false;
+      let failMarkerRead = false;
+      let ignoreMarkerWrite = false;
+      let ignoreMarkerRemoval = false;
+      const marker = "remote-gateway-pending-revocation";
       const interceptPauseVaultWrite = () =>
         pauseVaultWrite === "throw"
           ? Effect.fail(
@@ -4617,6 +4621,14 @@ it.effect(
           return SecretStore.ServerSecretStore.of({
             ...(inner.directory ? { directory: inner.directory } : {}),
             get: (name) => {
+              if (name === marker && failMarkerRead) {
+                return Effect.fail(
+                  new SecretStore.SecretStoreReadError({
+                    resource: name,
+                    cause: new Error("Injected revocation marker read failure"),
+                  }),
+                );
+              }
               if (name === "remote-gateway-devices-meta" && failMetaReadsRemaining > 0) {
                 failMetaReadsRemaining -= 1;
                 return Effect.fail(
@@ -4645,6 +4657,7 @@ it.effect(
               return inner.get(name);
             },
             set: (name, value) => {
+              if (name === marker && ignoreMarkerWrite) return Effect.void;
               if (name === "remote-gateway-vault" && pauseVaultWrite)
                 return interceptPauseVaultWrite();
               if (name === "remote-gateway-lan-direct-enabled") {
@@ -4738,6 +4751,7 @@ it.effect(
             create: inner.create,
             getOrCreateRandom: inner.getOrCreateRandom,
             remove: (name) => {
+              if (name === marker && ignoreMarkerRemoval) return Effect.void;
               if (name === "remote-gateway-vault" && pauseVaultWrite)
                 return interceptPauseVaultWrite();
               if (name === "remote-gateway-devices-meta" && ignorePauseMetaDelete)
@@ -4752,7 +4766,7 @@ it.effect(
         }),
       ).pipe(Layer.provide(SecretStore.layer));
 
-      const makePlaneLayer = () =>
+      const makePlaneLayer = (resumeOnBoot: boolean) =>
         Layer.effect(
           PluginControlPlane,
           Effect.gen(function* () {
@@ -4766,6 +4780,13 @@ it.effect(
               autoStartChannels: false,
               watchFiles: false,
             });
+            if (resumeOnBoot) {
+              yield* realPlane.setPluginEnabled({
+                pluginId: "builtin.remote-gateway",
+                enabled: true,
+                actor: { kind: "host-client", actorId: "restart-test" },
+              });
+            }
             const originalRecordAudit = realPlane.approvals.recordAudit.bind(realPlane.approvals);
             return {
               ...realPlane,
@@ -4831,7 +4852,7 @@ it.effect(
         scopes: [...AuthStandardClientScopes],
       });
 
-      const bootInstance = () =>
+      const bootInstance = (resumeOnBoot = false) =>
         Effect.gen(function* () {
           const scope = yield* Scope.make();
           const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
@@ -4847,7 +4868,7 @@ it.effect(
                 return yield* handler;
               }),
           }).pipe(
-            Layer.provideMerge(makePlaneLayer()),
+            Layer.provideMerge(makePlaneLayer(resumeOnBoot)),
             Layer.provideMerge(sharedLayer),
             Layer.provideMerge(NodeHttpServer.layerTest),
             Layer.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
@@ -5459,78 +5480,119 @@ it.effect(
       });
       const revoked = yield* pairBootstrap(afterF2Restart.origin, "Revoked by pause");
       if (!revoked.ok) throw new Error("Expected pairing before pause to succeed.");
-      const reclaim = async () => revoked.post(afterF2Restart.origin, await revoked.sign());
       const beforePauseExchange = credentialExchangeCount;
+      const vaultBeforePause = yield* secretStore.get("remote-gateway-vault");
+      expect(Option.isSome(vaultBeforePause)).toBe(true);
+      const newDevice = yield* Effect.promise(makeKeys);
+      const request = (origin: string) =>
+        fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: retryCode.credential,
+            clientPublicKey: newDevice.clientPublicKey,
+            clientSigningKey: newDevice.clientSigningKey,
+          }),
+        });
       yield* Effect.promise(async () => {
         const { origin } = afterF2Restart;
         const pauseRequest = postControl(origin, { action: "pause" });
         try {
           await pauseEntered.promise;
           pairRequestArrived = requestArrived.resolve;
-          const newDevice = await makeKeys();
-          const request = () =>
-            fetch(`${origin}/v1/remote/pair`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                pairingCode: retryCode.credential,
-                clientPublicKey: newDevice.clientPublicKey,
-                clientSigningKey: newDevice.clientSigningKey,
-              }),
-            });
-          const pairing = request();
+          const pairing = request(origin);
           await requestArrived.promise;
           pauseVaultWrite = "throw";
           finishPause.resolve();
-          expect((await pauseRequest).ok).toBe(false);
+          expect((await pauseRequest).status).toBe(503);
           expect((await pairing).status).toBe(503);
           expect(credentialExchangeCount).toBe(beforePauseExchange);
-
-          pauseVaultWrite = "ignore";
-          ignorePauseMetaDelete = true;
-          expect((await reclaim()).status).toBe(503);
-          ignorePauseMetaDelete = false;
-          expect((await request()).status).toBe(503);
-          expect(credentialExchangeCount).toBe(beforePauseExchange);
-          pauseVaultWrite = undefined;
-          const response = await request();
-          expect(response.status).toBe(200);
-          const paired = (await response.json()) as { deviceId: string };
-          expect(expectedCommittedIds).not.toContain(paired.deviceId);
-          const status = (await (await postControl(origin, { action: "status" })).json()) as {
-            devices: Array<{ deviceId: string }>;
-          };
-          expect(status.devices.map((device) => device.deviceId)).toEqual([paired.deviceId]);
-          expect(credentialExchangeCount).toBe(beforePauseExchange + 1);
-
-          expect((await reclaim()).status).toBe(401);
-          const revokedExchange = await fetch(`${origin}/v1/remote/exchange`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(await sealRequest(revoked.session, "host.info", {})),
-          });
-          expect(revokedExchange.ok).toBe(false);
-          await postControl(origin, { action: "pause" });
-          const exchangesAfterReclaim = credentialExchangeCount;
-          const unspent = () => post(origin, undefined, keys.clientPublicKey, spareCode.credential);
-          failMetaReadsRemaining = 1;
-          expect((await unspent()).status).toBe(503);
-          expect(credentialExchangeCount).toBe(exchangesAfterReclaim);
-          expect((await unspent()).status).toBe(200);
-
-          ignorePauseMetaDelete = true;
-          expect((await postControl(origin, { action: "pause" })).ok).toBe(false);
-          expect((await reclaim()).status).toBe(503);
-          ignorePauseMetaDelete = false;
-          expect((await reclaim()).status).toBe(401);
         } finally {
           pairRequestArrived = undefined;
           finishPause.resolve();
           paused.mockRestore();
         }
       });
-
+      expect(Option.isSome(yield* secretStore.get(marker))).toBe(true);
+      expect(Object.keys(yield* readMetaJson())).toContain(revoked.session.deviceId);
+      expect(yield* secretStore.get("remote-gateway-vault")).toEqual(vaultBeforePause);
       yield* Scope.close(afterF2Restart.scope, Exit.void);
+
+      // Boot with the plugin enabled, as after a crash before pause disabled it.
+      const restarted = yield* bootInstance(true);
+      yield* Effect.promise(async () => {
+        const { origin } = restarted;
+        const reclaim = async () => revoked.post(origin, await revoked.sign());
+        const checkInactive = async () => {
+          const status = await postControl(origin, { action: "status" });
+          expect(await status.json()).toMatchObject({ enabled: false, devices: [] });
+        };
+        await checkInactive();
+        const checkBlocked = async () => {
+          expect((await postControl(origin, { action: "enable" })).status).toBe(503);
+          expect((await request(origin)).status).toBe(503);
+          expect((await reclaim()).status).toBe(503);
+          await checkInactive();
+          expect(credentialExchangeCount).toBe(beforePauseExchange);
+        };
+        const oldExchange = () =>
+          sealRequest(revoked.session, "hb", {}).then((wire) =>
+            fetch(`${origin}/v1/remote/exchange`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(wire),
+            }),
+          );
+        expect((await oldExchange()).status).toBe(503);
+        await checkBlocked();
+
+        pauseVaultWrite = "ignore";
+        ignorePauseMetaDelete = true;
+        await checkBlocked();
+        ignorePauseMetaDelete = false;
+        await checkBlocked();
+        pauseVaultWrite = undefined;
+        ignoreMarkerRemoval = true;
+        await checkBlocked();
+        ignoreMarkerRemoval = false;
+        const response = await request(origin);
+        expect(response.status).toBe(200);
+        const paired = (await response.json()) as { deviceId: string };
+        expect(expectedCommittedIds).not.toContain(paired.deviceId);
+        const status = (await (await postControl(origin, { action: "status" })).json()) as {
+          devices: Array<{ deviceId: string }>;
+        };
+        expect(status.devices.map((device) => device.deviceId)).toEqual([paired.deviceId]);
+        expect(credentialExchangeCount).toBe(beforePauseExchange + 1);
+
+        expect((await reclaim()).status).toBe(401);
+        expect((await oldExchange()).status).toBe(401);
+        failMarkerRead = true;
+        expect((await oldExchange()).status).toBe(503);
+        expect((await reclaim()).status).toBe(503);
+        expect((await postControl(origin, { action: "enable" })).status).toBe(503);
+        failMarkerRead = false;
+        expect((await postControl(origin, { action: "pause" })).status).toBe(200);
+        const exchangesAfterReclaim = credentialExchangeCount;
+        const unspent = () => post(origin, undefined, keys.clientPublicKey, spareCode.credential);
+        failMetaReadsRemaining = 2;
+        expect((await postControl(origin, { action: "enable" })).status).toBe(503);
+        expect((await unspent()).status).toBe(503);
+        expect(credentialExchangeCount).toBe(exchangesAfterReclaim);
+        expect((await unspent()).status).toBe(200);
+
+        ignoreMarkerWrite = true;
+        expect((await postControl(origin, { action: "pause" })).status).toBe(503);
+        expect((await postControl(origin, { action: "enable" })).status).toBe(503);
+        ignoreMarkerWrite = false;
+        ignorePauseMetaDelete = true;
+        expect((await postControl(origin, { action: "enable" })).status).toBe(503);
+        expect((await reclaim()).status).toBe(503);
+        ignorePauseMetaDelete = false;
+        expect((await reclaim()).status).toBe(401);
+      });
+      expect(Option.isNone(yield* secretStore.get(marker))).toBe(true);
+      yield* Scope.close(restarted.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
 
