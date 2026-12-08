@@ -874,6 +874,17 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const readApnsDevicesMetaStrict = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
+    await persistenceChain;
+    const raw = await readSecretStringStrict(APNS_DEVICES_META_SECRET_NAME);
+    if (raw === undefined) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Corrupted APNs device metadata: expected JSON object.");
+    }
+    return parsed as Record<string, StoredApnsDeviceMeta>;
+  };
+
   const readApnsDevicesMeta = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
     await persistenceChain;
     return readApnsDevicesMetaUnlocked();
@@ -1460,7 +1471,7 @@ const routes = Effect.gen(function* () {
         withStorageLock(async () => {
           const [devicesMeta, apnsMeta] = await Promise.all([
             readDevicesMetaStrict(),
-            readApnsDevicesMeta(),
+            readApnsDevicesMetaStrict(),
           ]);
           const records: PersistedRemoteDeviceRecord[] = [];
           for (const [deviceId, meta] of Object.entries(devicesMeta)) {
@@ -2278,7 +2289,7 @@ const routes = Effect.gen(function* () {
     }
   };
   let recoveredRevocation = false;
-  const finishRevocationCleanup = async (duringPause = false) => {
+  const finishRevocationCleanup = async (recovering = true) => {
     try {
       const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
       const enabled = await run(plane.isPluginEnabled(id));
@@ -2304,9 +2315,19 @@ const routes = Effect.gen(function* () {
         }
       });
       pendingRevocation = undefined;
-      recoveredRevocation = !duringPause;
+      recoveredRevocation = recovering;
     } catch (error) {
       throw storageUnavailable(error);
+    }
+  };
+
+  const recordPause = async (disablePlugin: boolean) => {
+    try {
+      if (disablePlugin && (await setPlugin(false)).status !== "applied") {
+        throw new Error("Remote gateway could not be disabled.");
+      }
+    } finally {
+      await persistRevocation();
     }
   };
 
@@ -2324,17 +2345,20 @@ const routes = Effect.gen(function* () {
       activeRelay = null;
       adapter.dispose();
       pendingAutoResume = false;
-      pendingRevocation ??= { relayUrl: previousRelayUrl };
       try {
+        let recovering: boolean;
         try {
-          if (disablePlugin && (await setPlugin(false)).status !== "applied") {
-            throw new Error("Remote gateway could not be disabled.");
-          }
+          recovering =
+            pendingRevocation !== undefined ||
+            (await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined ||
+            (!(await run(plane.isPluginEnabled(id))) &&
+              (await serializePersistence(hasPersistedDeviceStateUnlocked)));
         } finally {
-          await persistRevocation();
+          pendingRevocation ??= { relayUrl: previousRelayUrl };
+          await recordPause(disablePlugin);
         }
         if (gateway) await gateway.pause();
-        await finishRevocationCleanup(true);
+        await finishRevocationCleanup(recovering);
       } catch (error) {
         await gateway?.shutdown();
         throw storageUnavailable(error);

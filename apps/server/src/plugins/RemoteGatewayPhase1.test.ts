@@ -4587,6 +4587,7 @@ it.effect(
       let pauseVaultWrite: "throw" | "ignore" | undefined;
       let ignorePauseMetaDelete = false;
       let failMarkerRead = false;
+      let failApnsMetaRead = false;
       let ignoreMarkerWrite = false;
       let ignoreMarkerRemoval = false;
       const marker = "remote-gateway-pending-revocation";
@@ -4641,11 +4642,14 @@ it.effect(
           return SecretStore.ServerSecretStore.of({
             ...(inner.directory ? { directory: inner.directory } : {}),
             get: (name) => {
-              if (name === marker && failMarkerRead) {
+              if (
+                (name === marker && failMarkerRead) ||
+                (name === "remote-gateway-apns-devices-meta" && failApnsMetaRead)
+              ) {
                 return Effect.fail(
                   new SecretStore.SecretStoreReadError({
                     resource: name,
-                    cause: new Error("Injected revocation marker read failure"),
+                    cause: new Error(`Injected read failure for ${name}`),
                   }),
                 );
               }
@@ -5778,6 +5782,45 @@ it.effect(
         });
         yield* Scope.close(retry.scope, Exit.void);
       }
+
+      const persistedDevices = yield* secretStore.get(devicesMeta);
+      expect(Object.keys(yield* readMetaJson())).toContain(reclaimDevice.session.deviceId);
+      const adminRetryCode = yield* environmentAuth.issuePairingCredential({
+        label: "After admin retries pause",
+      });
+      failApnsMetaRead = true;
+      const adminRetry = yield* bootInstance(true);
+      const adminPair = () =>
+        post(adminRetry.origin, undefined, keys.clientPublicKey, adminRetryCode.credential);
+      const adminPause = () => postControl(adminRetry.origin, { action: "pause" });
+      const beforeAdminRetry = credentialExchangeCount;
+      expect((yield* Effect.promise(adminPair)).status).toBe(503);
+      failApnsMetaRead = false;
+      for (const invalid of ["[]", "{broken"]) {
+        yield* secretStore.set(apnsMeta, encoder.encode(invalid));
+        expect((yield* Effect.promise(adminPair)).status).toBe(503);
+      }
+      failApnsMetaRead = true;
+      expect((yield* Effect.promise(adminPause)).status).toBe(503);
+      expect((yield* Effect.promise(adminPair)).status).toBe(503);
+      expect(yield* secretStore.get(devicesMeta)).toEqual(persistedDevices);
+      expect(credentialExchangeCount).toBe(beforeAdminRetry);
+      failApnsMetaRead = false;
+      expect((yield* Effect.promise(adminPause)).status).toBe(200);
+      for (const name of [devicesMeta, apnsMeta, marker]) {
+        expect(Option.isNone(yield* secretStore.get(name))).toBe(true);
+      }
+      yield* Effect.promise(async () => {
+        const { origin } = adminRetry;
+        expect(await (await postControl(origin, { action: "status" })).json()).toMatchObject({
+          enabled: false,
+          devices: [],
+        });
+        expect((await reclaimDevice.post(origin, await reclaimDevice.sign())).status).toBe(401);
+        expect((await heartbeat(origin, heartbeatDevice.session)).status).toBe(401);
+        expect((await adminPair()).status).toBe(200);
+      });
+      yield* Scope.close(adminRetry.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
 
