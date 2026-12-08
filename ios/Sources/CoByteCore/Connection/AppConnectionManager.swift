@@ -628,13 +628,11 @@ public final class AppConnectionManager: ObservableObject {
 
         let probeTask = Task<TransportRouteMode, Never> {
             do {
-                return try await LanDirectController.raceAgainstDeadline(deadline: deadline) {
+                _ = try await LanDirectController.raceAgainstDeadline(deadline: deadline) {
                     let offer = try await connector.fetchLanCandidates()
-                    guard !Task.isCancelled, clock.now < deadline else {
-                        return await lanController.fallbackToRelay(
-                            reason: "lan_probe_budget_exceeded",
-                            generation: generation
-                        )
+                    try Task.checkCancellation()
+                    guard clock.now < deadline else {
+                        throw URLError(.timedOut)
                     }
                     return await lanController.evaluateOffer(
                         offer,
@@ -643,24 +641,30 @@ public final class AppConnectionManager: ObservableObject {
                         deadline: deadline
                     )
                 }
+                return await lanController.currentSnapshot().route
             } catch is CancellationError {
-                return await lanController.fallbackToRelay(
+                return await lanController.fallbackProbeAttemptToRelay(
                     reason: "lan_probe_cancelled",
                     generation: generation
-                )
+                ).route
             } catch let urlError as URLError where urlError.code == .timedOut {
-                return await lanController.fallbackToRelay(
+                return await lanController.fallbackProbeAttemptToRelay(
                     reason: "lan_probe_budget_exceeded",
                     generation: generation
-                )
+                ).route
             } catch {
-                let reason = (Task.isCancelled || clock.now >= deadline)
-                    ? "lan_probe_budget_exceeded"
-                    : "lan_candidates_failed"
-                return await lanController.fallbackToRelay(
+                let reason: String
+                if Task.isCancelled {
+                    reason = "lan_probe_cancelled"
+                } else if clock.now >= deadline {
+                    reason = "lan_probe_budget_exceeded"
+                } else {
+                    reason = "lan_candidates_failed"
+                }
+                return await lanController.fallbackProbeAttemptToRelay(
                     reason: reason,
                     generation: generation
-                )
+                ).route
             }
         }
         lanProbeTask = probeTask

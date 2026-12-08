@@ -205,12 +205,14 @@ export interface PersistedRemoteDeviceRecord {
   readonly access: RemoteDeviceAccess;
   readonly lastSeen: number;
   readonly commitState?: RemoteDeviceCommitState | undefined;
+  readonly transactionId?: string | undefined;
   readonly apnsRegistration?: ApnsDeviceRegistration | undefined;
   readonly pushTokenStatus?: ApnsTokenStatus | undefined;
 }
 export interface GatewaySessionPersistenceAdapter {
   readonly saveDevice: (record: PersistedRemoteDeviceRecord) => Promise<void>;
-  readonly commitDevice?: (deviceId: string) => Promise<void>;
+  readonly commitDevice?: (deviceId: string, transactionId?: string) => Promise<void>;
+  readonly rollbackStagedDevice?: (deviceId: string, transactionId: string) => Promise<void>;
   readonly updateDeviceMetadata?: (input: {
     readonly deviceId: string;
     readonly access: RemoteDeviceAccess;
@@ -226,6 +228,8 @@ export interface GatewayOptions {
   inviteTtlMs?: number;
   /** Optional bounded extension (<= 300,000 ms) granted after the host confirms SAS so mobile clients can finish pairing. */
   postConfirmTtlMs?: number;
+  /** Optional maximum paired/pending device capacity (defaults to 64). */
+  maxPairedDevices?: number;
   /** Optional persisted Ed25519 signing keypair so module signatures and LAN fingerprints survive server restarts. */
   signingKeys?: Promise<{
     readonly publicKey: RemoteCryptoKey;
@@ -307,16 +311,24 @@ function isHello(v: unknown): v is PairHello {
 /** The server supplies trusted local controls separately from the two public encrypted routes. */
 export class RemoteGateway {
   private readonly options: GatewayOptions;
+  private readonly maxPairedDevices: number;
   private lifecycle: AbortController | undefined;
   private signing: ReturnType<typeof moduleSigningKeys> | undefined;
   private offer: { invite: RemoteInvite; privateKey: RemoteCryptoKey } | undefined;
   private readonly devices = new Map<string, Device>();
+  private readonly pendingCommitReservations = new Set<string>();
+  private readonly inFlightConfirmations = new Map<string, Promise<void>>();
   private readonly actionTokens = new OneTimeActionTokenStore();
   private lanOffer: LanCandidateExchangePayload | undefined;
   private tunnel: AbortController | undefined;
   private relayState: RelayTunnelState | undefined;
   constructor(options: GatewayOptions) {
     this.options = options;
+    const configuredMax = options.maxPairedDevices;
+    this.maxPairedDevices =
+      configuredMax !== undefined && Number.isInteger(configuredMax) && configuredMax >= 1
+        ? Math.min(64, configuredMax)
+        : 64;
   }
   enable() {
     if (!this.lifecycle) {
@@ -331,9 +343,15 @@ export class RemoteGateway {
     const records = await this.options.sessions.loadDevices().catch(() => []);
     let restored = 0;
     for (const entry of records) {
-      if (this.devices.size >= 64) break;
+      if (this.devices.size + this.pendingCommitReservations.size >= this.maxPairedDevices) break;
       if (entry.commitState === "staged") continue;
-      if (!isDeviceId(entry.session.deviceId) || this.devices.has(entry.session.deviceId)) continue;
+      if (
+        !isDeviceId(entry.session.deviceId) ||
+        this.devices.has(entry.session.deviceId) ||
+        this.pendingCommitReservations.has(entry.session.deviceId)
+      ) {
+        continue;
+      }
       if (entry.access !== "read" && entry.access !== "chat" && entry.access !== "full") continue;
       try {
         const session = await importHostRemoteSession(entry.session, { extractable: false });
@@ -558,6 +576,7 @@ export class RemoteGateway {
     readonly clientSigningKey: string;
     readonly access: RemoteDeviceAccess;
     readonly deviceId?: string;
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly deviceId: string;
     readonly hostKey: string;
@@ -565,7 +584,11 @@ export class RemoteGateway {
     readonly code: string;
     readonly access: RemoteDeviceAccess;
   }> {
-    const { signal, signing } = this.active();
+    const { signal: lifecycleSignal, signing } = this.active();
+    const signal = input.signal
+      ? AbortSignal.any([lifecycleSignal, input.signal])
+      : lifecycleSignal;
+    signal.throwIfAborted();
     this.expire();
     if (input.access !== "read" && input.access !== "chat" && input.access !== "full") {
       throw new RemoteError(400, "Invalid device permission");
@@ -584,114 +607,127 @@ export class RemoteGateway {
     if (!isDeviceId(deviceId)) {
       throw new RemoteError(400, "Invalid device identifier");
     }
-    if (this.devices.has(deviceId) || this.devices.size >= 64) {
+    if (
+      this.devices.has(deviceId) ||
+      this.pendingCommitReservations.has(deviceId) ||
+      this.devices.size + this.pendingCommitReservations.size >= this.maxPairedDevices
+    ) {
       return this.deny(403, "Pairing unavailable", "remote.pair.denied");
     }
-    const [host, identity] = await Promise.all([exchangeKeys(), signing]);
-    const invite: RemoteInvite = {
-      code: base64url(crypto.getRandomValues(new Uint8Array(32))),
-      hostKey: await publicKey(host.publicKey),
-      signingKey: await publicKey(identity.publicKey),
-      expiresAt: Date.now() + 60_000,
-    };
-    let paired: Awaited<ReturnType<typeof receiveBootstrapPair>>;
+    // Reserve capacity before staging/committing so commitDevice is the final point of no return.
+    this.pendingCommitReservations.add(deviceId);
     try {
-      paired = await receiveBootstrapPair(
-        invite,
-        {
-          deviceId,
-          clientKey: clientPublicKey,
-          deviceKey: clientSigningKey,
-        },
-        host.privateKey,
-        { extractable: Boolean(this.options.sessions) },
-      );
-    } catch {
-      return this.deny(400, "Invalid client public keys", "remote.pair.denied");
-    }
-    signal.throwIfAborted();
-    if (this.devices.has(deviceId) || this.devices.size >= 64) {
-      return this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
-    }
-    const device: Device = {
-      session: paired.session,
-      sas: paired.sas,
-      hostConfirmed: true,
-      access: input.access,
-      state: "paired",
-      lastSeen: Date.now(),
-      expiresAt: Number.POSITIVE_INFINITY,
-      abort: new AbortController(),
-      nonces: new Map(),
-      activeStreams: 0,
-      pushTokenStatus: "none",
-    };
-    let staged = false;
-    let stagedRecord: PersistedRemoteDeviceRecord | undefined;
-    let nonExtractableSession: RemoteSession | undefined;
-    if (this.options.sessions) {
-      const serialized = await exportHostRemoteSession(device.session);
-      nonExtractableSession = await importHostRemoteSession(serialized, { extractable: false });
-      stagedRecord = {
-        session: serialized,
-        access: device.access,
-        lastSeen: device.lastSeen,
-        commitState: "staged",
-        pushTokenStatus: device.pushTokenStatus,
+      const [host, identity] = await Promise.all([exchangeKeys(), signing]);
+      const invite: RemoteInvite = {
+        code: base64url(crypto.getRandomValues(new Uint8Array(32))),
+        hostKey: await publicKey(host.publicKey),
+        signingKey: await publicKey(identity.publicKey),
+        expiresAt: Date.now() + 60_000,
       };
-      // Two-phase persistence: stage as uncommitted until audit succeeds, then commit.
-      await this.options.sessions.saveDevice(stagedRecord);
-      staged = true;
-    }
-    try {
-      signal.throwIfAborted();
-      if (this.devices.has(deviceId) || this.devices.size >= 64) {
-        return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
+      let paired: Awaited<ReturnType<typeof receiveBootstrapPair>>;
+      try {
+        paired = await receiveBootstrapPair(
+          invite,
+          {
+            deviceId,
+            clientKey: clientPublicKey,
+            deviceKey: clientSigningKey,
+          },
+          host.privateKey,
+          { extractable: Boolean(this.options.sessions) },
+        );
+      } catch {
+        return this.deny(400, "Invalid client public keys", "remote.pair.denied");
       }
-      await this.options.audit("remote.device.paired", deviceId);
       signal.throwIfAborted();
-      if (this.devices.has(deviceId) || this.devices.size >= 64) {
-        return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
+      const device: Device = {
+        session: paired.session,
+        sas: paired.sas,
+        hostConfirmed: true,
+        access: input.access,
+        state: "paired",
+        lastSeen: Date.now(),
+        expiresAt: Number.POSITIVE_INFINITY,
+        abort: new AbortController(),
+        nonces: new Map(),
+        activeStreams: 0,
+        pushTokenStatus: "none",
+      };
+      const transactionId = generateDeviceUuidV4();
+      let staged = false;
+      let stagedRecord: PersistedRemoteDeviceRecord | undefined;
+      let nonExtractableSession: RemoteSession | undefined;
+      if (this.options.sessions) {
+        const serialized = await exportHostRemoteSession(device.session);
+        nonExtractableSession = await importHostRemoteSession(serialized, { extractable: false });
+        signal.throwIfAborted();
+        stagedRecord = {
+          session: serialized,
+          access: device.access,
+          lastSeen: device.lastSeen,
+          commitState: "staged",
+          transactionId,
+          pushTokenStatus: device.pushTokenStatus,
+        };
+        // Two-phase persistence: stage as uncommitted until audit succeeds, then commit.
+        await this.options.sessions.saveDevice(stagedRecord);
+        staged = true;
       }
-      if (staged && this.options.sessions && stagedRecord) {
-        if (this.options.sessions.commitDevice) {
-          await this.options.sessions.commitDevice(deviceId);
-        } else {
-          await this.options.sessions.saveDevice({ ...stagedRecord, commitState: "committed" });
+      try {
+        signal.throwIfAborted();
+        await this.options.audit("remote.device.paired", deviceId);
+        // Final abort cutoff strictly before commitDevice (point of no return).
+        signal.throwIfAborted();
+        if (staged && this.options.sessions && stagedRecord) {
+          if (this.options.sessions.commitDevice) {
+            await this.options.sessions.commitDevice(deviceId, transactionId);
+          } else {
+            await this.options.sessions.saveDevice({
+              ...stagedRecord,
+              commitState: "committed",
+            });
+          }
         }
-      }
-      signal.throwIfAborted();
-      if (this.devices.has(deviceId) || this.devices.size >= 64) {
-        return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
-      }
-    } catch (error) {
-      if (staged && this.options.sessions) {
-        try {
-          await this.options.sessions.deleteDevice(deviceId);
-        } catch (rollbackError) {
-          throw new AggregateError(
-            [error, rollbackError],
-            `Remote pairing failed and rollback cleanup for device ${deviceId} also failed`,
-          );
+      } catch (error) {
+        if (staged && this.options.sessions) {
+          try {
+            if (this.options.sessions.rollbackStagedDevice) {
+              await this.options.sessions.rollbackStagedDevice(deviceId, transactionId);
+            } else {
+              await this.options.sessions.deleteDevice(deviceId);
+            }
+          } catch (rollbackError) {
+            throw new AggregateError(
+              [error, rollbackError],
+              `Remote pairing failed and rollback cleanup for device ${deviceId} also failed`,
+            );
+          }
         }
+        throw error;
       }
-      throw error;
+      if (nonExtractableSession) {
+        device.session = nonExtractableSession;
+      }
+      this.pendingCommitReservations.delete(deviceId);
+      this.devices.set(deviceId, device);
+      return {
+        deviceId,
+        hostKey: invite.hostKey,
+        signingKey: invite.signingKey,
+        code: invite.code,
+        access: input.access,
+      };
+    } finally {
+      this.pendingCommitReservations.delete(deviceId);
     }
-    if (nonExtractableSession) {
-      device.session = nonExtractableSession;
-    }
-    this.devices.set(deviceId, device);
-    return {
-      deviceId,
-      hostKey: invite.hostKey,
-      signingKey: invite.signingKey,
-      code: invite.code,
-      access: input.access,
-    };
   }
   private expire() {
     for (const [id, d] of this.devices) {
-      if (d.state === "pending" && d.expiresAt <= Date.now()) {
+      if (
+        d.state === "pending" &&
+        !this.inFlightConfirmations.has(id) &&
+        d.expiresAt <= Date.now()
+      ) {
         d.abort.abort();
         this.devices.delete(id);
       }
@@ -804,7 +840,8 @@ export class RemoteGateway {
       !offer ||
       offer.invite.expiresAt <= Date.now() ||
       this.devices.has(hello.deviceId) ||
-      this.devices.size >= 64
+      this.pendingCommitReservations.has(hello.deviceId) ||
+      this.devices.size + this.pendingCommitReservations.size >= this.maxPairedDevices
     ) {
       return this.deny(403, "Pairing unavailable", "remote.pair.denied");
     }
@@ -824,7 +861,8 @@ export class RemoteGateway {
     if (
       offer.invite.expiresAt <= Date.now() ||
       this.devices.has(hello.deviceId) ||
-      this.devices.size >= 64
+      this.pendingCommitReservations.has(hello.deviceId) ||
+      this.devices.size + this.pendingCommitReservations.size >= this.maxPairedDevices
     )
       return this.deny(403, "Pairing unavailable", "remote.pair.denied", hello.deviceId);
     this.devices.set(hello.deviceId, {
@@ -900,64 +938,101 @@ export class RemoteGateway {
       }
       if (!device.hostConfirmed) throw new RemoteError(409, "Awaiting host confirmation");
       if (device.state !== "paired") {
-        let staged = false;
-        let stagedRecord: PersistedRemoteDeviceRecord | undefined;
-        let nonExtractableSession: RemoteSession | undefined;
-        if (this.options.sessions) {
-          const serialized = await exportHostRemoteSession(device.session);
-          // Drop extractability in runtime memory after committing persisted credentials.
-          nonExtractableSession = await importHostRemoteSession(serialized, {
-            extractable: false,
-          });
-          stagedRecord = {
-            session: serialized,
-            access: device.access,
-            lastSeen: device.lastSeen,
-            commitState: "staged",
-            pushTokenStatus: device.pushTokenStatus,
-          };
-          await this.options.sessions.saveDevice(stagedRecord);
-          staged = true;
-        }
-        try {
-          context.signal.throwIfAborted();
-          if (device.expiresAt <= Date.now())
-            return await this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
-          await this.options.audit("remote.device.paired", wire.deviceId);
-          context.signal.throwIfAborted();
-          if (device.expiresAt <= Date.now())
-            return await this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
-          if (staged && this.options.sessions && stagedRecord) {
-            if (this.options.sessions.commitDevice) {
-              await this.options.sessions.commitDevice(wire.deviceId);
-            } else {
-              await this.options.sessions.saveDevice({
-                ...stagedRecord,
-                commitState: "committed",
+        let inFlight = this.inFlightConfirmations.get(wire.deviceId);
+        if (!inFlight) {
+          const confirmTx = (async () => {
+            const transactionId = generateDeviceUuidV4();
+            let staged = false;
+            let stagedRecord: PersistedRemoteDeviceRecord | undefined;
+            let nonExtractableSession: RemoteSession | undefined;
+            if (this.options.sessions) {
+              const serialized = await exportHostRemoteSession(device.session);
+              // Drop extractability in runtime memory after committing persisted credentials.
+              nonExtractableSession = await importHostRemoteSession(serialized, {
+                extractable: false,
               });
+              context.signal.throwIfAborted();
+              if (device.expiresAt <= Date.now()) {
+                return await this.deny(
+                  403,
+                  "Pairing unavailable",
+                  "remote.pair.denied",
+                  wire.deviceId,
+                );
+              }
+              stagedRecord = {
+                session: serialized,
+                access: device.access,
+                lastSeen: device.lastSeen,
+                commitState: "staged",
+                transactionId,
+                pushTokenStatus: device.pushTokenStatus,
+              };
+              await this.options.sessions.saveDevice(stagedRecord);
+              staged = true;
             }
-          }
-          context.signal.throwIfAborted();
-          if (device.expiresAt <= Date.now())
-            return await this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
-        } catch (error) {
-          if (staged && this.options.sessions) {
             try {
-              await this.options.sessions.deleteDevice(wire.deviceId);
-            } catch (rollbackError) {
-              throw new AggregateError(
-                [error, rollbackError],
-                `Remote pairing confirmation failed and rollback cleanup for device ${wire.deviceId} also failed`,
-              );
+              context.signal.throwIfAborted();
+              if (device.expiresAt <= Date.now()) {
+                return await this.deny(
+                  403,
+                  "Pairing unavailable",
+                  "remote.pair.denied",
+                  wire.deviceId,
+                );
+              }
+              await this.options.audit("remote.device.paired", wire.deviceId);
+              // Final abort / expiry cutoff strictly before commitDevice (point of no return).
+              context.signal.throwIfAborted();
+              if (device.expiresAt <= Date.now()) {
+                return await this.deny(
+                  403,
+                  "Pairing unavailable",
+                  "remote.pair.denied",
+                  wire.deviceId,
+                );
+              }
+              if (staged && this.options.sessions && stagedRecord) {
+                if (this.options.sessions.commitDevice) {
+                  await this.options.sessions.commitDevice(wire.deviceId, transactionId);
+                } else {
+                  await this.options.sessions.saveDevice({
+                    ...stagedRecord,
+                    commitState: "committed",
+                  });
+                }
+              }
+            } catch (error) {
+              if (staged && this.options.sessions) {
+                try {
+                  if (this.options.sessions.rollbackStagedDevice) {
+                    await this.options.sessions.rollbackStagedDevice(wire.deviceId, transactionId);
+                  } else {
+                    await this.options.sessions.deleteDevice(wire.deviceId);
+                  }
+                } catch (rollbackError) {
+                  throw new AggregateError(
+                    [error, rollbackError],
+                    `Remote pairing confirmation failed and rollback cleanup for device ${wire.deviceId} also failed`,
+                  );
+                }
+              }
+              throw error;
             }
-          }
-          throw error;
+            if (nonExtractableSession) {
+              device.session = nonExtractableSession;
+            }
+            device.state = "paired";
+            device.expiresAt = Number.POSITIVE_INFINITY;
+          })().finally(() => {
+            if (this.inFlightConfirmations.get(wire.deviceId) === confirmTx) {
+              this.inFlightConfirmations.delete(wire.deviceId);
+            }
+          });
+          this.inFlightConfirmations.set(wire.deviceId, confirmTx);
+          inFlight = confirmTx;
         }
-        if (nonExtractableSession) {
-          device.session = nonExtractableSession;
-        }
-        device.state = "paired";
-        device.expiresAt = Number.POSITIVE_INFINITY;
+        await inFlight;
       }
       result = { ok: true };
     } else if (op === "host.info") {

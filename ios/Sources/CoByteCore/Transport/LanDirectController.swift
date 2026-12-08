@@ -164,9 +164,10 @@ public actor LanDirectController {
         case fellBackToRelay
     }
 
-    /// Generation-fenced route snapshot returned by `LanDirectController`.
+    /// Generation- and routeId-fenced route snapshot returned by `LanDirectController`.
     public struct RouteSnapshot: Equatable, Sendable {
         public let generation: UInt64
+        public let publishedRouteId: UInt64?
         public let phase: AttemptPhase
         public let route: TransportRouteMode
         public let latencyMs: Int?
@@ -174,12 +175,14 @@ public actor LanDirectController {
 
         public init(
             generation: UInt64,
+            publishedRouteId: UInt64? = nil,
             phase: AttemptPhase,
             route: TransportRouteMode,
             latencyMs: Int?,
             fallbackReason: String?
         ) {
             self.generation = generation
+            self.publishedRouteId = publishedRouteId
             self.phase = phase
             self.route = route
             self.latencyMs = latencyMs
@@ -209,6 +212,8 @@ public actor LanDirectController {
     private var lastMeasuredLatencyMs: Int?
     private var activeAttemptGeneration: UInt64 = 0
     private var attemptPhase: AttemptPhase = .idle
+    private var nextPublishedRouteId: UInt64 = 0
+    private var activePublishedRouteId: UInt64?
 
     public init(
         probeTimeout: TimeInterval = LanDirectController.defaultProbeTimeout,
@@ -250,9 +255,22 @@ public actor LanDirectController {
         attemptPhase
     }
 
+    public func currentPublishedRouteId() -> UInt64? {
+        activePublishedRouteId
+    }
+
+    /// Returns the active verified LAN direct origin and its published route identity, or `nil` when on Relay.
+    public func activeLanEndpointWithRouteId() -> (url: URL, routeId: UInt64)? {
+        guard case .lanDirect(let origin, _) = route, let routeId = activePublishedRouteId else {
+            return nil
+        }
+        return (origin, routeId)
+    }
+
     public func currentSnapshot() -> RouteSnapshot {
         RouteSnapshot(
             generation: activeAttemptGeneration,
+            publishedRouteId: activePublishedRouteId,
             phase: attemptPhase,
             route: route,
             latencyMs: lastMeasuredLatencyMs,
@@ -276,6 +294,7 @@ public actor LanDirectController {
         enabled = isEnabled
         if !isEnabled {
             activeAttemptGeneration &+= 1
+            activePublishedRouteId = nil
             route = .relay
             attemptPhase = .fellBackToRelay
             cachedOffer = nil
@@ -359,21 +378,36 @@ public actor LanDirectController {
         let effectiveDeadline = deadline ?? (clock.now + Self.totalFallbackBudget)
         probeAttemptCount = 0
         guard enabled else {
-            return fallbackToRelay(reason: "lan_direct_disabled", generation: effectiveGeneration)
+            return fallbackProbeAttemptToRelay(
+                reason: "lan_direct_disabled",
+                generation: effectiveGeneration
+            ).route
         }
         guard offer.enabled else {
-            return fallbackToRelay(reason: "offer_disabled", generation: effectiveGeneration)
+            return fallbackProbeAttemptToRelay(
+                reason: "offer_disabled",
+                generation: effectiveGeneration
+            ).route
         }
         guard offer.expiresAt > nowMs else {
-            return fallbackToRelay(reason: "offer_expired", generation: effectiveGeneration)
+            return fallbackProbeAttemptToRelay(
+                reason: "offer_expired",
+                generation: effectiveGeneration
+            ).route
         }
         guard offer.expiresAt <= offer.issuedAt &+ Self.exchangeWindowMs else {
-            return fallbackToRelay(reason: "offer_window_exceeded", generation: effectiveGeneration)
+            return fallbackProbeAttemptToRelay(
+                reason: "offer_window_exceeded",
+                generation: effectiveGeneration
+            ).route
         }
 
         let expectedFingerprint = Self.deriveHostKeyFingerprint(signingKeyBase64URL: expectedSigningKey)
         guard offer.fingerprint == expectedFingerprint else {
-            return fallbackToRelay(reason: "fingerprint_mismatch", generation: effectiveGeneration)
+            return fallbackProbeAttemptToRelay(
+                reason: "fingerprint_mismatch",
+                generation: effectiveGeneration
+            ).route
         }
 
         let validCandidates = offer.candidates.filter { candidate in
@@ -384,7 +418,10 @@ public actor LanDirectController {
                 && Self.candidateOriginURL(candidate) != nil
         }
         guard !validCandidates.isEmpty else {
-            return fallbackToRelay(reason: "no_valid_private_candidates", generation: effectiveGeneration)
+            return fallbackProbeAttemptToRelay(
+                reason: "no_valid_private_candidates",
+                generation: effectiveGeneration
+            ).route
         }
 
         cachedOffer = offer
@@ -394,10 +431,18 @@ public actor LanDirectController {
                 return route
             }
             guard enabled else {
-                return fallbackToRelay(reason: "lan_direct_disabled", generation: effectiveGeneration)
+                return fallbackProbeAttemptToRelay(
+                    reason: "lan_direct_disabled",
+                    generation: effectiveGeneration
+                ).route
             }
-            guard !Task.isCancelled else {
-                return fallbackToRelay(reason: "lan_probe_budget_exceeded", generation: effectiveGeneration)
+            if Task.isCancelled {
+                return fallbackProbeAttemptToRelay(
+                    reason: clock.now >= effectiveDeadline
+                        ? "lan_probe_budget_exceeded"
+                        : "lan_probe_cancelled",
+                    generation: effectiveGeneration
+                ).route
             }
             let loopNow = clock.now
             guard loopNow < effectiveDeadline else {
@@ -425,10 +470,18 @@ public actor LanDirectController {
                     return route
                 }
                 guard enabled else {
-                    return fallbackToRelay(reason: "lan_direct_disabled", generation: effectiveGeneration)
+                    return fallbackProbeAttemptToRelay(
+                        reason: "lan_direct_disabled",
+                        generation: effectiveGeneration
+                    ).route
                 }
-                guard !Task.isCancelled else {
-                    return fallbackToRelay(reason: "lan_probe_budget_exceeded", generation: effectiveGeneration)
+                if Task.isCancelled {
+                    return fallbackProbeAttemptToRelay(
+                        reason: clock.now >= effectiveDeadline
+                            ? "lan_probe_budget_exceeded"
+                            : "lan_probe_cancelled",
+                        generation: effectiveGeneration
+                    ).route
                 }
                 guard clock.now <= effectiveDeadline else {
                     budgetExhausted = true
@@ -441,6 +494,8 @@ public actor LanDirectController {
                 {
                     let elapsedSeconds = Self.seconds(from: start.duration(to: clock.now))
                     let elapsedMs = max(1, Int((elapsedSeconds * 1000.0).rounded()))
+                    nextPublishedRouteId &+= 1
+                    activePublishedRouteId = nextPublishedRouteId
                     route = .lanDirect(origin: origin, hostId: offer.hostId)
                     attemptPhase = .establishedLan
                     lastMeasuredLatencyMs = elapsedMs
@@ -451,7 +506,15 @@ public actor LanDirectController {
                 guard activeAttemptGeneration == effectiveGeneration, attemptPhase == .probing else {
                     return route
                 }
-                if Task.isCancelled || clock.now >= effectiveDeadline {
+                if Task.isCancelled {
+                    return fallbackProbeAttemptToRelay(
+                        reason: clock.now >= effectiveDeadline
+                            ? "lan_probe_budget_exceeded"
+                            : "lan_probe_cancelled",
+                        generation: effectiveGeneration
+                    ).route
+                }
+                if clock.now >= effectiveDeadline {
                     budgetExhausted = true
                     break
                 }
@@ -462,10 +525,10 @@ public actor LanDirectController {
         guard activeAttemptGeneration == effectiveGeneration, attemptPhase == .probing else {
             return route
         }
-        return fallbackToRelay(
+        return fallbackProbeAttemptToRelay(
             reason: budgetExhausted ? "lan_probe_budget_exceeded" : "probe_failed",
             generation: effectiveGeneration
-        )
+        ).route
     }
 
     /// Alias for `evaluateOffer(_:expectedSigningKey:nowMs:generation:deadline:)` kept for existing callers.
@@ -485,25 +548,58 @@ public actor LanDirectController {
         )
     }
 
-    /// Transitions back to Relay only when `generation` matches `activeAttemptGeneration`.
-    /// Stale attempts (`generation != activeAttemptGeneration`) are strictly ignored as no-ops.
+    /// Commits a probing fallback at most once while `attemptPhase == .probing` for `generation`.
+    /// Once `attemptPhase` has left `.probing` (either `.establishedLan` or `.fellBackToRelay`) or
+    /// `generation != activeAttemptGeneration`, this is a strict no-op leaving state untouched.
     @discardableResult
-    public func fallbackToRelay(reason: String, generation: UInt64) -> TransportRouteMode {
-        guard generation == activeAttemptGeneration else {
-            return route
+    public func fallbackProbeAttemptToRelay(
+        reason: String,
+        generation: UInt64
+    ) -> RouteSnapshot {
+        guard generation == activeAttemptGeneration, attemptPhase == .probing else {
+            return currentSnapshot()
         }
+        activePublishedRouteId = nil
         route = .relay
         attemptPhase = .fellBackToRelay
         cachedOffer = nil
         lastMeasuredLatencyMs = nil
         fallbackReason = reason
-        return .relay
+        return currentSnapshot()
+    }
+
+    /// Tears down an established LAN route ONLY when `activePublishedRouteId == routeId`.
+    /// Late HTTP/SSE transport failures from a superseded route are strict no-ops.
+    @discardableResult
+    public func fallbackPublishedRouteToRelay(
+        reason: String,
+        routeId: UInt64
+    ) -> RouteSnapshot {
+        guard activePublishedRouteId == routeId else {
+            return currentSnapshot()
+        }
+        activePublishedRouteId = nil
+        route = .relay
+        if attemptPhase != .probing {
+            attemptPhase = .fellBackToRelay
+        }
+        cachedOffer = nil
+        lastMeasuredLatencyMs = nil
+        fallbackReason = reason
+        return currentSnapshot()
+    }
+
+    /// Transitions back to Relay only while `generation` matches `activeAttemptGeneration` and `attemptPhase == .probing`.
+    @discardableResult
+    public func fallbackToRelay(reason: String, generation: UInt64) -> TransportRouteMode {
+        fallbackProbeAttemptToRelay(reason: reason, generation: generation).route
     }
 
     /// Unconditionally resets routing to Relay and advances generation for disconnect or host switch.
     @discardableResult
     public func resetToRelay(reason: String) -> TransportRouteMode {
         activeAttemptGeneration &+= 1
+        activePublishedRouteId = nil
         route = .relay
         attemptPhase = .fellBackToRelay
         cachedOffer = nil

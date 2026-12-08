@@ -133,7 +133,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private let deviceId: String
     private let environmentId: String
     private let hostLabel: String
-    private let lanCandidateAddresses: [String]
+    private var lanCandidateAddresses: [String]
     private var lanProbeSucceeds: Bool
     private let lanCandidatesDelayNs: UInt64
     private let lanProbeDelayNs: UInt64
@@ -145,6 +145,12 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private var gatedCandidatesGate: ManualReleaseGate?
     private var gatedCandidatesShouldFail: Bool = false
     private var lanCandidatesCallCount: Int = 0
+    private var gatedExchangeHost: String?
+    private var gatedExchangeGate: ManualReleaseGate?
+    private var gatedExchangeShouldFail: Bool = false
+    private var gatedStreamHost: String?
+    private var gatedStreamGate: ManualReleaseGate?
+    private var gatedStreamShouldFail: Bool = false
 
     private var codeConsumed = false
     private var derivedToHostKey: SymmetricKey?
@@ -191,11 +197,33 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         lock.unlock()
     }
 
+    func setLanCandidateAddresses(_ addresses: [String]) {
+        lock.lock()
+        lanCandidateAddresses = addresses
+        lock.unlock()
+    }
+
     func gateLanCandidatesCall(attemptNumber: Int, gate: ManualReleaseGate, shouldFailAfterRelease: Bool) {
         lock.lock()
         gatedCandidatesAttemptNumber = attemptNumber
         gatedCandidatesGate = gate
         gatedCandidatesShouldFail = shouldFailAfterRelease
+        lock.unlock()
+    }
+
+    func gateExchangeForHost(_ host: String, gate: ManualReleaseGate, shouldFailAfterRelease: Bool) {
+        lock.lock()
+        gatedExchangeHost = host
+        gatedExchangeGate = gate
+        gatedExchangeShouldFail = shouldFailAfterRelease
+        lock.unlock()
+    }
+
+    func gateEventStreamForHost(_ host: String, gate: ManualReleaseGate, shouldFailAfterRelease: Bool) {
+        lock.lock()
+        gatedStreamHost = host
+        gatedStreamGate = gate
+        gatedStreamShouldFail = shouldFailAfterRelease
         lock.unlock()
     }
 
@@ -225,7 +253,25 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
         lock.lock()
         observedRequests.append(request)
+        let streamGate: ManualReleaseGate?
+        let shouldFail: Bool
+        if let targetHost = gatedStreamHost, request.url.host == targetHost {
+            streamGate = gatedStreamGate
+            shouldFail = gatedStreamShouldFail
+            gatedStreamHost = nil
+            gatedStreamGate = nil
+        } else {
+            streamGate = nil
+            shouldFail = false
+        }
         lock.unlock()
+
+        if let streamGate {
+            await streamGate.enterAndWaitUntilReleased()
+            if shouldFail {
+                throw URLError(.networkConnectionLost)
+            }
+        }
         return AsyncThrowingStream { continuation in
             continuation.yield(Data(": keepalive\n\n".utf8))
             continuation.finish()
@@ -324,6 +370,25 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         let replyData: Data
         switch op {
         case "hb":
+            lock.lock()
+            let exchangeGate: ManualReleaseGate?
+            let shouldFailExchange: Bool
+            if let targetHost = gatedExchangeHost, request.url.host == targetHost {
+                exchangeGate = gatedExchangeGate
+                shouldFailExchange = gatedExchangeShouldFail
+                gatedExchangeHost = nil
+                gatedExchangeGate = nil
+            } else {
+                exchangeGate = nil
+                shouldFailExchange = false
+            }
+            lock.unlock()
+            if let exchangeGate {
+                await exchangeGate.enterAndWaitUntilReleased()
+                if shouldFailExchange {
+                    throw URLError(.networkConnectionLost)
+                }
+            }
             replyData = Data(#"{"seq":7}"#.utf8)
         case "sync.shell":
             replyData = Data(
@@ -355,6 +420,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
             let nonce = "lan-nonce-cloud-test-\(callNum)"
             lock.lock()
             activeLanNonce = nonce
+            let currentAddresses = lanCandidateAddresses
             lock.unlock()
             let offer = LanCandidateExchangePayload(
                 enabled: true,
@@ -364,7 +430,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
                 expiresAt: nowMs + 60_000,
                 nonce: nonce,
                 fingerprint: hostSigningFingerprint,
-                candidates: lanCandidateAddresses.map { address in
+                candidates: currentAddresses.map { address in
                     LanCandidateEndpoint(
                         hostId: environmentId,
                         family: .ipv4,
@@ -1054,8 +1120,12 @@ final class ServerCodePairingTests: XCTestCase {
         let elapsed = start.duration(to: clock.now)
         let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
 
+        let snapshotAtFallback = await manager.lanController?.currentSnapshot()
         XCTAssertEqual(hb.seq, 7)
         XCTAssertEqual(manager.activeRouteMode, .relay)
+        XCTAssertEqual(snapshotAtFallback?.route, .relay)
+        XCTAssertEqual(snapshotAtFallback?.phase, .fellBackToRelay)
+        XCTAssertEqual(snapshotAtFallback?.fallbackReason, "lan_probe_budget_exceeded")
         XCTAssertLessThanOrEqual(
             elapsedSeconds,
             1.7,
@@ -1069,8 +1139,10 @@ final class ServerCodePairingTests: XCTestCase {
         // Wait for the late non-cooperative lan.candidates continuation to resolve (> 3.0s) and settle.
         await lateGate.enterAndWaitUntilReleased()
         try await Task.sleep(nanoseconds: 150_000_000)
-        let controllerRouteAfterLate = await manager.lanController?.activeRoute()
-        XCTAssertEqual(controllerRouteAfterLate, .relay)
+        let snapshotAfterLate = await manager.lanController?.currentSnapshot()
+        XCTAssertEqual(snapshotAfterLate?.route, snapshotAtFallback?.route)
+        XCTAssertEqual(snapshotAfterLate?.phase, snapshotAtFallback?.phase)
+        XCTAssertEqual(snapshotAfterLate?.fallbackReason, snapshotAtFallback?.fallbackReason)
         XCTAssertEqual(manager.activeRouteMode, .relay)
 
         _ = try await outcome.connector.heartbeat()
@@ -1122,8 +1194,12 @@ final class ServerCodePairingTests: XCTestCase {
         let elapsed = start.duration(to: clock.now)
         let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
 
+        let snapshotAtFallback = await manager.lanController?.currentSnapshot()
         XCTAssertEqual(hb.seq, 7)
         XCTAssertEqual(manager.activeRouteMode, .relay)
+        XCTAssertEqual(snapshotAtFallback?.route, .relay)
+        XCTAssertEqual(snapshotAtFallback?.phase, .fellBackToRelay)
+        XCTAssertEqual(snapshotAtFallback?.fallbackReason, "lan_probe_budget_exceeded")
         XCTAssertLessThanOrEqual(
             elapsedSeconds,
             1.7,
@@ -1137,8 +1213,10 @@ final class ServerCodePairingTests: XCTestCase {
         // Wait for the late 200 OK lan.probe continuation to resolve (> 3.0s) and settle.
         await lateProbeGate.enterAndWaitUntilReleased()
         try await Task.sleep(nanoseconds: 150_000_000)
-        let controllerRouteAfterLate = await manager.lanController?.activeRoute()
-        XCTAssertEqual(controllerRouteAfterLate, .relay)
+        let snapshotAfterLate = await manager.lanController?.currentSnapshot()
+        XCTAssertEqual(snapshotAfterLate?.route, snapshotAtFallback?.route)
+        XCTAssertEqual(snapshotAfterLate?.phase, snapshotAtFallback?.phase)
+        XCTAssertEqual(snapshotAfterLate?.fallbackReason, snapshotAtFallback?.fallbackReason)
         XCTAssertEqual(manager.activeRouteMode, .relay)
 
         _ = try await outcome.connector.heartbeat()
@@ -1146,6 +1224,126 @@ final class ServerCodePairingTests: XCTestCase {
             transport.recordedRequests.last?.url.absoluteString,
             "https://t3.didyou.eat/v1/remote/exchange",
             "Late 200 OK lan.probe must never flip route back to LAN Direct"
+        )
+    }
+
+    @MainActor
+    func testOldRouteHttpAndSseFailureDuringReprobeDoesNotTearDownNewLanRoute() async throws {
+        let route1Origin = URL(string: "http://192.168.1.10:3773")!
+        let route2Origin = URL(string: "http://192.168.1.20:3773")!
+        let transport = MockCloudServerTransport(
+            validCode: "ROUTE-ID-FENCE-CODE",
+            lanCandidateAddress: "192.168.1.10",
+            lanProbeSucceeds: true
+        )
+        let manager = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.route-id-fence",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-route-id-fence-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { transport },
+            lanDirectEnabled: true
+        )
+        defer { manager.shutdown() }
+
+        // 1. Establish LAN Route 1 (routeId = 1, http://192.168.1.10:3773).
+        let outcome = try await manager.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "ROUTE-ID-FENCE-CODE"
+        )
+        manager.setWatchTarget(.none)
+        let route1Snapshot = await manager.lanController?.currentSnapshot()
+        XCTAssertEqual(
+            route1Snapshot?.route,
+            .lanDirect(origin: route1Origin, hostId: "env-cloud-01")
+        )
+        XCTAssertEqual(route1Snapshot?.publishedRouteId, 1)
+        XCTAssertEqual(route1Snapshot?.phase, .establishedLan)
+
+        // 2. Start re-probe (generation = 2) offering Route 2 (192.168.1.20), held in .probing.
+        let reprobeGate = ManualReleaseGate()
+        transport.setLanCandidateAddresses(["192.168.1.20"])
+        transport.gateLanCandidatesCall(
+            attemptNumber: 2,
+            gate: reprobeGate,
+            shouldFailAfterRelease: false
+        )
+        let reprobeTask = Task { @MainActor in
+            await manager.probeLanDirectIfEligible()
+        }
+        await reprobeGate.waitForEntry()
+
+        // 3. While generation = 2 is probing, launch BOTH an HTTP sendRequest and an SSE stream
+        //    over Route 1 (routeId = 1), held in flight.
+        let oldHttpGate = ManualReleaseGate()
+        let oldSseGate = ManualReleaseGate()
+        transport.gateExchangeForHost("192.168.1.10", gate: oldHttpGate, shouldFailAfterRelease: true)
+        transport.gateEventStreamForHost("192.168.1.10", gate: oldSseGate, shouldFailAfterRelease: true)
+
+        let connector = outcome.connector
+        let oldHttpTask = Task {
+            try await connector.heartbeat()
+        }
+        let oldSseTask = Task {
+            let stream = try await connector.streamThreadEvents(
+                threadId: "thr-cloud",
+                afterSequence: 0,
+                watch: false,
+                reconnectOnCleanEOF: false
+            )
+            for try await _ in stream {}
+        }
+        await oldHttpGate.waitForEntry()
+        await oldSseGate.waitForEntry()
+
+        // 4. Complete generation = 2 probe establishing LAN Route 2 (routeId = 2).
+        reprobeGate.release()
+        let route2Mode = await reprobeTask.value
+        XCTAssertEqual(
+            route2Mode,
+            .lanDirect(origin: route2Origin, hostId: "env-cloud-01")
+        )
+        let route2Snapshot = await manager.lanController?.currentSnapshot()
+        XCTAssertEqual(route2Snapshot?.publishedRouteId, 2)
+        XCTAssertEqual(route2Snapshot?.phase, .establishedLan)
+
+        // 5. Fail BOTH the held Route-1 HTTP request and the held Route-1 SSE stream.
+        oldHttpGate.release()
+        oldSseGate.release()
+        let oldHttpReply = try await oldHttpTask.value
+        XCTAssertEqual(oldHttpReply.seq, 7)
+        try await oldSseTask.value
+
+        // 6. Verify Route 2 (routeId = 2) is completely intact in both controller and AppConnectionManager.
+        let finalSnapshot = await manager.lanController?.currentSnapshot()
+        XCTAssertEqual(
+            finalSnapshot?.route,
+            .lanDirect(origin: route2Origin, hostId: "env-cloud-01")
+        )
+        XCTAssertEqual(finalSnapshot?.publishedRouteId, 2)
+        XCTAssertEqual(finalSnapshot?.phase, .establishedLan)
+        XCTAssertNil(finalSnapshot?.fallbackReason)
+        XCTAssertEqual(
+            manager.activeRouteMode,
+            .lanDirect(origin: route2Origin, hostId: "env-cloud-01")
+        )
+        XCTAssertTrue(manager.status.isLanDirect)
+
+        // 7. Next sendRequest executes over Route 2 (192.168.1.20), NOT Cloud or Route 1.
+        let nextHb = try await connector.heartbeat()
+        XCTAssertEqual(nextHb.seq, 7)
+        XCTAssertEqual(
+            transport.recordedRequests.last?.url.absoluteString,
+            "http://192.168.1.20:3773/v1/remote/exchange"
         )
     }
 

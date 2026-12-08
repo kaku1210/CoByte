@@ -572,4 +572,205 @@ describe("consented remote sessions", () => {
       }),
     ]);
   });
+
+  it("enforces pre-commit abort cutoff, pre-commit capacity reservation, and single-flight pair.confirm with transaction-owned rollback", async () => {
+    const persisted = new Map<string, PersistedRemoteDeviceRecord>();
+    let saveCalls = 0;
+    let commitCalls = 0;
+    let rollbackCalls = 0;
+    const sessions: GatewaySessionPersistenceAdapter = {
+      saveDevice: async (record) => {
+        saveCalls += 1;
+        persisted.set(record.session.deviceId, record);
+      },
+      commitDevice: async (deviceId, transactionId) => {
+        commitCalls += 1;
+        const existing = persisted.get(deviceId);
+        if (!existing) throw new Error(`Missing staged device ${deviceId}`);
+        if (transactionId && existing.transactionId && existing.transactionId !== transactionId) {
+          throw new Error("Transaction mismatch");
+        }
+        persisted.set(deviceId, { ...existing, commitState: "committed" });
+      },
+      rollbackStagedDevice: async (deviceId, transactionId) => {
+        rollbackCalls += 1;
+        const existing = persisted.get(deviceId);
+        if (!existing) return;
+        if (
+          existing.commitState !== "staged" ||
+          (existing.transactionId !== undefined && existing.transactionId !== transactionId)
+        ) {
+          return;
+        }
+        persisted.delete(deviceId);
+      },
+      deleteDevice: async (deviceId) => {
+        persisted.delete(deviceId);
+      },
+      clearAllDevices: async () => {
+        persisted.clear();
+      },
+      loadDevices: async () => [...persisted.values()],
+    };
+
+    const pairKeys = async () => {
+      const ex = await exchangeKeys();
+      const id = await identityKeys();
+      return {
+        clientPublicKey: await publicKey(ex.publicKey),
+        clientSigningKey: await publicKey(id.publicKey),
+      };
+    };
+
+    // 1. Pre-commit abort triggered during audit before commitDevice -> rejects, never commits, rolls back cleanly.
+    const abortController = new AbortController();
+    const { gateway: abortGw } = host({
+      sessions,
+      audit: async (event) => {
+        if (event === "remote.device.paired") {
+          abortController.abort();
+        }
+      },
+    });
+    abortGw.enable();
+    await expect(
+      abortGw.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+        signal: abortController.signal,
+      }),
+    ).rejects.toThrow();
+    expect(commitCalls).toBe(0);
+    expect(rollbackCalls).toBe(1);
+    expect(persisted.size).toBe(0);
+    await abortGw.shutdown();
+
+    const { gateway: afterAbortRestart } = host({ sessions });
+    afterAbortRestart.enable();
+    expect(await afterAbortRestart.restorePersistedDevices()).toBe(0);
+    await afterAbortRestart.shutdown();
+
+    // 2. Concurrent pairings racing against maxPairedDevices reserve capacity BEFORE staging/committing.
+    saveCalls = 0;
+    commitCalls = 0;
+    rollbackCalls = 0;
+    let releaseAudit!: () => void;
+    let auditEntered!: () => void;
+    const auditGate = new Promise<void>((resolve) => {
+      releaseAudit = resolve;
+    });
+    const waitAuditEntered = new Promise<void>((resolve) => {
+      auditEntered = resolve;
+    });
+    const { gateway: capGw } = host({
+      sessions,
+      maxPairedDevices: 1,
+      audit: async (event) => {
+        if (event === "remote.device.paired") {
+          auditEntered();
+          await auditGate;
+        }
+      },
+    });
+    capGw.enable();
+    const firstKeys = await pairKeys();
+    const secondKeys = await pairKeys();
+    const firstPairPromise = capGw.bootstrapAuthenticatedPair({
+      ...firstKeys,
+      access: "chat",
+    });
+    await waitAuditEntered;
+    // Second concurrent pair must be rejected BEFORE saveDevice/commitDevice due to reserved capacity.
+    await expect(
+      capGw.bootstrapAuthenticatedPair({
+        ...secondKeys,
+        access: "full",
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(saveCalls).toBe(1);
+    expect(commitCalls).toBe(0);
+    releaseAudit();
+    const firstPair = await firstPairPromise;
+    expect(commitCalls).toBe(1);
+    expect(capGw.status().devices.map((d) => d.deviceId)).toEqual([firstPair.deviceId]);
+    await capGw.shutdown();
+    await sessions.clearAllDevices();
+
+    // 3. Single-flight pair.confirm per deviceId: transient audit failure followed by two concurrent valid confirms.
+    saveCalls = 0;
+    commitCalls = 0;
+    rollbackCalls = 0;
+    let failNextConfirmAudit = true;
+    let confirmAuditEntered!: () => void;
+    let releaseConfirmAudit!: () => void;
+    const waitConfirmAuditEntered = new Promise<void>((resolve) => {
+      confirmAuditEntered = resolve;
+    });
+    const confirmAuditGate = new Promise<void>((resolve) => {
+      releaseConfirmAudit = resolve;
+    });
+    const { gateway: confirmGw } = host({
+      sessions,
+      audit: async (event) => {
+        if (event === "remote.device.paired") {
+          if (failNextConfirmAudit) {
+            failNextConfirmAudit = false;
+            throw new Error("transient confirm audit failure");
+          }
+          confirmAuditEntered();
+          await confirmAuditGate;
+        }
+      },
+    });
+    const pendingPair = await pending(confirmGw);
+    await confirmGw.confirm(pendingPair.session.deviceId, pendingPair.sas, "full");
+
+    // Attempt 1 fails during audit and rolls back staged entry cleanly.
+    const reqFail = await sealRequest(pendingPair.session, "pair.confirm", {
+      sas: pendingPair.sas,
+    });
+    await expect(confirmGw.handle(reqFail)).rejects.toThrow("transient confirm audit failure");
+    expect(rollbackCalls).toBe(1);
+    expect(persisted.size).toBe(0);
+
+    // Fire two concurrent valid pair.confirm calls for the same pending deviceId.
+    saveCalls = 0;
+    commitCalls = 0;
+    const req1 = await sealRequest(pendingPair.session, "pair.confirm", { sas: pendingPair.sas });
+    const req2 = await sealRequest(pendingPair.session, "pair.confirm", { sas: pendingPair.sas });
+    const p1 = confirmGw.handle(req1);
+    await waitConfirmAuditEntered;
+    const p2 = confirmGw.handle(req2);
+    releaseConfirmAudit();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(await openReply(pendingPair.session, req1, r1)).toEqual({ ok: true });
+    expect(await openReply(pendingPair.session, req2, r2)).toEqual({ ok: true });
+    expect(saveCalls).toBe(1);
+    expect(commitCalls).toBe(1);
+
+    // Stale rollbackStagedDevice cannot delete an already-committed device.
+    await sessions.rollbackStagedDevice!(pendingPair.session.deviceId, "stale-tx-id");
+    expect(persisted.get(pendingPair.session.deviceId)?.commitState).toBe("committed");
+
+    // Device works immediately and survives restart.
+    const hbWire = await sealRequest(pendingPair.session, "hb", {});
+    expect(await openReply(pendingPair.session, hbWire, await confirmGw.handle(hbWire))).toEqual({
+      op: "hb",
+    });
+    await confirmGw.shutdown();
+
+    const { gateway: confirmRestarted } = host({ sessions });
+    confirmRestarted.enable();
+    expect(await confirmRestarted.restorePersistedDevices()).toBe(1);
+    const hbAfterRestart = await sealRequest(pendingPair.session, "hb", {});
+    expect(
+      await openReply(
+        pendingPair.session,
+        hbAfterRestart,
+        await confirmRestarted.handle(hbAfterRestart),
+      ),
+    ).toEqual({ op: "hb" });
+    await confirmRestarted.shutdown();
+  });
 });

@@ -496,22 +496,26 @@ final class LanDirectControllerTests: XCTestCase {
         )
         let elapsed = start.duration(to: clock.now)
         let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        let phase = await controller.currentPhase()
+        let snapshotAtFallback = await controller.currentSnapshot()
 
         XCTAssertEqual(route, .relay)
-        XCTAssertEqual(phase, .fellBackToRelay)
+        XCTAssertEqual(snapshotAtFallback.route, .relay)
+        XCTAssertEqual(snapshotAtFallback.phase, .fellBackToRelay)
+        XCTAssertEqual(snapshotAtFallback.fallbackReason, "lan_probe_budget_exceeded")
+        XCTAssertNil(snapshotAtFallback.publishedRouteId)
         XCTAssertLessThanOrEqual(
             elapsedSeconds,
             1.7,
             "Non-cooperative 3s probe must complete fallback within <= 1.7s, took \(elapsedSeconds)s"
         )
 
-        // Wait past 3.2s for the late 200 OK probe continuation to resolve and confirm it is ignored.
+        // Wait past 3.2s for the late 200 OK probe continuation to resolve and confirm route, phase, and fallbackReason are untouched.
         try await Task.sleep(nanoseconds: 2_000_000_000)
-        let routeAfterLateReply = await controller.activeRoute()
-        let phaseAfterLateReply = await controller.currentPhase()
-        XCTAssertEqual(routeAfterLateReply, .relay)
-        XCTAssertEqual(phaseAfterLateReply, .fellBackToRelay)
+        let snapshotAfterLateReply = await controller.currentSnapshot()
+        XCTAssertEqual(snapshotAfterLateReply.route, snapshotAtFallback.route)
+        XCTAssertEqual(snapshotAfterLateReply.phase, snapshotAtFallback.phase)
+        XCTAssertEqual(snapshotAfterLateReply.fallbackReason, snapshotAtFallback.fallbackReason)
+        XCTAssertEqual(snapshotAfterLateReply.publishedRouteId, snapshotAtFallback.publishedRouteId)
     }
 
     func testStaleGenerationFallbackAndEvaluateOfferAreNoOps() async {
@@ -569,5 +573,106 @@ final class LanDirectControllerTests: XCTestCase {
         XCTAssertEqual(snapshot.generation, gen2)
         XCTAssertEqual(snapshot.phase, .establishedLan)
         XCTAssertEqual(snapshot.route, expectedRoute)
+    }
+
+    func testPublishedRouteIdFencesOldRouteFallbackAfterReprobeAndCommitsProbingFallbackAtMostOnce() async {
+        let now: UInt64 = 1_800_000_000_000
+        let controller = LanDirectController { candidate, _ in
+            LanProbeReply(
+                ok: true,
+                hostId: candidate.hostId,
+                fingerprint: candidate.fingerprint,
+                nonce: candidate.nonce,
+                echoedAt: now
+            )
+        }
+        await controller.setEnabled(true)
+
+        let route1Origin = URL(string: "http://192.168.1.10:3773")!
+        let route2Origin = URL(string: "http://192.168.1.20:3773")!
+
+        let offer1 = LanCandidateExchangePayload(
+            enabled: true,
+            hostId: "host-1",
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            nonce: "offer-route-1",
+            fingerprint: Self.tsGoldenFingerprint,
+            candidates: [makeCandidate(address: "192.168.1.10", nonce: "offer-route-1", expiresAt: now + 60_000)]
+        )
+        let gen1 = await controller.beginUpgradeAttempt()
+        _ = await controller.evaluateOffer(
+            offer1,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            generation: gen1
+        )
+        let snap1 = await controller.currentSnapshot()
+        XCTAssertEqual(snap1.route, .lanDirect(origin: route1Origin, hostId: "host-1"))
+        XCTAssertEqual(snap1.publishedRouteId, 1)
+        XCTAssertEqual(snap1.phase, .establishedLan)
+
+        // Start re-probe (generation 2); active published endpoint MUST keep routeId = 1 during probing.
+        let gen2 = await controller.beginUpgradeAttempt()
+        let duringProbeEndpoint = await controller.activeLanEndpointWithRouteId()
+        XCTAssertEqual(duringProbeEndpoint?.url, route1Origin)
+        XCTAssertEqual(duringProbeEndpoint?.routeId, 1)
+
+        // Commit Route 2 under generation 2 -> fresh publishedRouteId = 2.
+        let offer2 = LanCandidateExchangePayload(
+            enabled: true,
+            hostId: "host-1",
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            nonce: "offer-route-2",
+            fingerprint: Self.tsGoldenFingerprint,
+            candidates: [makeCandidate(address: "192.168.1.20", nonce: "offer-route-2", expiresAt: now + 60_000)]
+        )
+        _ = await controller.evaluateOffer(
+            offer2,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            generation: gen2
+        )
+        let snap2 = await controller.currentSnapshot()
+        XCTAssertEqual(snap2.route, .lanDirect(origin: route2Origin, hostId: "host-1"))
+        XCTAssertEqual(snap2.publishedRouteId, 2)
+        XCTAssertEqual(snap2.phase, .establishedLan)
+        XCTAssertNil(snap2.fallbackReason)
+
+        // Late HTTP + SSE transport failures from Route 1 (routeId = 1) must be strict no-ops.
+        let afterOldHttpFail = await controller.fallbackPublishedRouteToRelay(
+            reason: "lan_exchange_failed",
+            routeId: 1
+        )
+        let afterOldSseFail = await controller.fallbackPublishedRouteToRelay(
+            reason: "lan_stream_failed",
+            routeId: 1
+        )
+        // Late probe fallback for gen2 after .establishedLan must also be a strict no-op.
+        let afterLateProbeFallback = await controller.fallbackProbeAttemptToRelay(
+            reason: "lan_probe_cancelled",
+            generation: gen2
+        )
+        XCTAssertEqual(afterOldHttpFail, snap2)
+        XCTAssertEqual(afterOldSseFail, snap2)
+        XCTAssertEqual(afterLateProbeFallback, snap2)
+
+        // Probing fallback commits at most once from .probing and cannot overwrite lastFallbackReason.
+        let gen3 = await controller.beginUpgradeAttempt()
+        let firstFallback = await controller.fallbackProbeAttemptToRelay(
+            reason: "lan_probe_budget_exceeded",
+            generation: gen3
+        )
+        XCTAssertEqual(firstFallback.route, .relay)
+        XCTAssertEqual(firstFallback.phase, .fellBackToRelay)
+        XCTAssertEqual(firstFallback.fallbackReason, "lan_probe_budget_exceeded")
+        XCTAssertNil(firstFallback.publishedRouteId)
+
+        let secondFallback = await controller.fallbackProbeAttemptToRelay(
+            reason: "lan_candidates_failed",
+            generation: gen3
+        )
+        XCTAssertEqual(secondFallback, firstFallback)
     }
 }

@@ -1784,8 +1784,7 @@ public actor RelayClientConnector {
                         continuation.finish()
                         return
                     }
-                    var openingUsedLanDirect = false
-                    var openingLanGeneration: UInt64?
+                    var openingLanRouteId: UInt64?
                     do {
                         let opening = try await self.buildStreamOpeningRequest(
                             threadId: trimmedThreadId,
@@ -1794,8 +1793,7 @@ public actor RelayClientConnector {
                             deltaMode: deltaMode,
                             transportMode: resolvedMode
                         )
-                        openingUsedLanDirect = opening.usedLanDirect
-                        openingLanGeneration = opening.lanGeneration
+                        openingLanRouteId = opening.lanRouteId
                         let rawChunks = try await transportRef.openEventStream(
                             opening.httpRequest,
                             idleTimeout: idleTimeout
@@ -1849,10 +1847,10 @@ public actor RelayClientConnector {
                             continuation.finish()
                             return
                         }
-                        if openingUsedLanDirect {
-                            await self.fallbackLanToRelay(
+                        if let routeId = openingLanRouteId {
+                            await self.fallbackLanRouteToRelay(
                                 reason: "lan_stream_failed",
-                                generation: openingLanGeneration
+                                routeId: routeId
                             )
                             continue
                         }
@@ -1998,16 +1996,11 @@ public actor RelayClientConnector {
         let session: RemoteSession
         let wireRequest: RemoteRequest
         let httpRequest: RelayHTTPRequest
-        let usedLanDirect: Bool
-        let lanGeneration: UInt64?
+        let lanRouteId: UInt64?
     }
 
-    private func fallbackLanToRelay(reason: String, generation: UInt64?) async {
-        if let generation {
-            _ = await lanController?.fallbackToRelay(reason: reason, generation: generation)
-        } else {
-            _ = await lanController?.resetToRelay(reason: reason)
-        }
+    private func fallbackLanRouteToRelay(reason: String, routeId: UInt64) async {
+        _ = await lanController?.fallbackPublishedRouteToRelay(reason: reason, routeId: routeId)
     }
 
     private final class LockedEventBuffer: @unchecked Sendable {
@@ -2071,24 +2064,18 @@ public actor RelayClientConnector {
         )
         let (body, contentType) = try Self.encodeWireRequest(wireRequest, mode: transportMode)
         let targetURL: URL
-        let lanGeneration: UInt64?
-        if let lanController {
-            let snapshot = await lanController.currentSnapshot()
-            lanGeneration = snapshot.generation
-            if case .lanDirect(let origin, _) = snapshot.route {
-                targetURL = origin
-                    .appendingPathComponent("v1")
-                    .appendingPathComponent("remote")
-                    .appendingPathComponent("events")
-            } else {
-                targetURL = configuration.eventsURL
-            }
+        let lanRouteId: UInt64?
+        if let lanController, let lanEndpoint = await lanController.activeLanEndpointWithRouteId() {
+            lanRouteId = lanEndpoint.routeId
+            targetURL = lanEndpoint.url
+                .appendingPathComponent("v1")
+                .appendingPathComponent("remote")
+                .appendingPathComponent("events")
         } else {
-            lanGeneration = nil
+            lanRouteId = nil
             targetURL = configuration.eventsURL
         }
-        let usedLanDirect = targetURL != configuration.eventsURL
-        let connectTimeout = usedLanDirect
+        let connectTimeout = lanRouteId != nil
             ? min(configuration.streamConnectTimeout, LanDirectController.defaultProbeTimeout)
             : configuration.streamConnectTimeout
         let httpRequest = RelayHTTPRequest(
@@ -2104,8 +2091,7 @@ public actor RelayClientConnector {
             session: activeSession,
             wireRequest: wireRequest,
             httpRequest: httpRequest,
-            usedLanDirect: usedLanDirect,
-            lanGeneration: lanGeneration
+            lanRouteId: lanRouteId
         )
     }
 
@@ -2161,23 +2147,17 @@ public actor RelayClientConnector {
             throw RelayClientConnectorError.notPaired
         }
         let resolvedURL: URL
-        let lanGeneration: UInt64?
-        if let lanController {
-            let snapshot = await lanController.currentSnapshot()
-            lanGeneration = snapshot.generation
-            if case .lanDirect(let origin, _) = snapshot.route {
-                resolvedURL = origin
-                    .appendingPathComponent("v1")
-                    .appendingPathComponent("remote")
-                    .appendingPathComponent("exchange")
-            } else {
-                resolvedURL = configuration.exchangeURL
-            }
+        let lanRouteId: UInt64?
+        if let lanController, let lanEndpoint = await lanController.activeLanEndpointWithRouteId() {
+            lanRouteId = lanEndpoint.routeId
+            resolvedURL = lanEndpoint.url
+                .appendingPathComponent("v1")
+                .appendingPathComponent("remote")
+                .appendingPathComponent("exchange")
         } else {
-            lanGeneration = nil
+            lanRouteId = nil
             resolvedURL = configuration.exchangeURL
         }
-        let usingLanDirect = resolvedURL != configuration.exchangeURL
 
         do {
             return try await performSingleSealedExchange(
@@ -2185,15 +2165,15 @@ public actor RelayClientConnector {
                 plaintext: plaintext,
                 transportMode: transportMode,
                 url: resolvedURL,
-                timeout: usingLanDirect
+                timeout: lanRouteId != nil
                     ? min(configuration.requestTimeout, LanDirectController.defaultProbeTimeout)
                     : configuration.requestTimeout,
                 timestampMs: timestampMs,
                 nonce: nonce
             )
         } catch {
-            if usingLanDirect, !(error is CancellationError), !Task.isCancelled {
-                await fallbackLanToRelay(reason: "lan_exchange_failed", generation: lanGeneration)
+            if let routeId = lanRouteId, !(error is CancellationError), !Task.isCancelled {
+                await fallbackLanRouteToRelay(reason: "lan_exchange_failed", routeId: routeId)
                 return try await performSingleSealedExchange(
                     session: activeSession,
                     plaintext: plaintext,

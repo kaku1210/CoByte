@@ -106,6 +106,8 @@ interface StoredRemoteDeviceMeta {
   readonly access: RemoteDeviceAccess;
   readonly lastSeen: number;
   readonly commitState?: RemoteDeviceCommitState;
+  readonly transactionId?: string;
+  readonly commitToken?: string;
 }
 
 interface StoredApnsConfigMeta {
@@ -400,15 +402,14 @@ const routes = Effect.gen(function* () {
     }
   };
 
-  // Propagates storage read/decode failures instead of collapsing them to "unset".
+  // Propagates storage read/decode failures and preserves empty/whitespace values so only Option.none means missing.
   const readSecretStringStrict = async (name: string): Promise<string | undefined> => {
     if (Option.isNone(secretStore)) {
       throw new Error("Server secret store unavailable.");
     }
     const raw = await run(secretStore.value.get(name));
-    if (Option.isNone(raw) || raw.value.byteLength === 0) return undefined;
-    const value = textDecoder.decode(raw.value).trim();
-    return value.length > 0 ? value : undefined;
+    if (Option.isNone(raw)) return undefined;
+    return textDecoder.decode(raw.value);
   };
 
   const writeSecretString = async (name: string, value: string | null) => {
@@ -474,7 +475,7 @@ const routes = Effect.gen(function* () {
       throw new Error("Server secret store unavailable.");
     }
     const raw = await run(secretStore.value.get(REMOTE_VAULT_SECRET_NAME));
-    if (Option.isNone(raw) || raw.value.byteLength === 0) return {};
+    if (Option.isNone(raw)) return {};
     let key = providedKey;
     if (!key) {
       const keyOpt = await run(secretStore.value.get(REMOTE_VAULT_KEY_SECRET_NAME));
@@ -724,12 +725,10 @@ const routes = Effect.gen(function* () {
   const readLanDirectState = async (): Promise<LanDirectConfigState> => {
     if (Option.isNone(secretStore)) return "error";
     try {
-      const raw = await run(secretStore.value.get(LAN_DIRECT_ENABLED_SECRET_NAME));
-      if (Option.isNone(raw) || raw.value.byteLength === 0) return "unset";
-      const decoded = textDecoder.decode(raw.value).trim();
-      if (decoded.length === 0) return "unset";
-      if (decoded === "true") return "true";
-      if (decoded === "false") return "false";
+      const raw = await readSecretStringStrict(LAN_DIRECT_ENABLED_SECRET_NAME);
+      if (raw === undefined) return "unset";
+      if (raw === "true") return "true";
+      if (raw === "false") return "false";
       return "error";
     } catch {
       return "error";
@@ -804,6 +803,9 @@ const routes = Effect.gen(function* () {
   > => {
     const raw = await readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME);
     if (raw === undefined) return {};
+    if (raw.trim().length === 0) {
+      throw new Error("Corrupted remote devices metadata: empty or whitespace-only payload.");
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -827,7 +829,9 @@ const routes = Effect.gen(function* () {
         !Number.isFinite(meta.lastSeen) ||
         (meta.commitState !== undefined &&
           meta.commitState !== "staged" &&
-          meta.commitState !== "committed")
+          meta.commitState !== "committed") ||
+        (meta.transactionId !== undefined && typeof meta.transactionId !== "string") ||
+        (meta.commitToken !== undefined && typeof meta.commitToken !== "string")
       ) {
         throw new Error(`Corrupted remote devices metadata entry for ${deviceId}.`);
       }
@@ -835,6 +839,8 @@ const routes = Effect.gen(function* () {
         access: meta.access,
         lastSeen: meta.lastSeen,
         ...(meta.commitState ? { commitState: meta.commitState } : {}),
+        ...(meta.transactionId ? { transactionId: meta.transactionId } : {}),
+        ...(meta.commitToken ? { commitToken: meta.commitToken } : {}),
       };
     }
     return out;
@@ -936,193 +942,322 @@ const routes = Effect.gen(function* () {
 
   const makeSessionPersistenceAdapter = (
     environmentId: string,
-  ): GatewaySessionPersistenceAdapter => ({
-    saveDevice: async (record) => {
-      const account = deviceSessionKeyringAccount(environmentId, record.session.deviceId);
-      const commitState: RemoteDeviceCommitState = record.commitState ?? "committed";
-      let wroteSessionSecret = false;
-      try {
-        await writeRuntimeSecret(account, JSON.stringify(record.session));
-        wroteSessionSecret = true;
-        await updateDevicesMeta((devicesMeta) => {
-          devicesMeta[record.session.deviceId] = {
-            access: record.access,
-            lastSeen: record.lastSeen,
-            commitState,
-          };
-          return true;
-        });
-      } catch (error) {
-        let cleanupError: unknown;
-        if (wroteSessionSecret) {
+  ): GatewaySessionPersistenceAdapter => {
+    let storageLockChain: Promise<void> = Promise.resolve();
+    const withStorageLock = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = storageLockChain.then(fn, fn);
+      storageLockChain = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
+
+    return {
+      saveDevice: (record) =>
+        withStorageLock(async () => {
+          const account = deviceSessionKeyringAccount(environmentId, record.session.deviceId);
+          const commitState: RemoteDeviceCommitState = record.commitState ?? "committed";
+          const transactionId = record.transactionId;
+          const commitToken = commitState === "committed" ? NodeCrypto.randomUUID() : undefined;
+          let wroteSessionSecret = false;
           try {
-            await writeRuntimeSecret(account, null);
-          } catch (rollbackError) {
-            cleanupError = rollbackError;
-          }
-        }
-        await run(
-          Effect.logError("Failed to persist paired remote device session.", {
-            deviceId: record.session.deviceId,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        ).catch(() => undefined);
-        if (cleanupError !== undefined) {
-          throw new AggregateError(
-            [error, cleanupError],
-            `Failed to persist remote device ${record.session.deviceId} and failed to clean up its session secret`,
-          );
-        }
-        throw error;
-      }
-    },
-    commitDevice: async (deviceId) => {
-      await updateDevicesMeta((devicesMeta) => {
-        const existing = devicesMeta[deviceId];
-        if (!existing) {
-          throw new Error(`Cannot commit unknown remote device metadata for ${deviceId}.`);
-        }
-        if (existing.commitState === "committed") return false;
-        devicesMeta[deviceId] = {
-          access: existing.access,
-          lastSeen: existing.lastSeen,
-          commitState: "committed",
-        };
-        return true;
-      });
-    },
-    updateDeviceMetadata: async ({ deviceId, access, lastSeen }) => {
-      await updateDevicesMeta((devicesMeta) => {
-        const existing = devicesMeta[deviceId];
-        if (!existing) return false;
-        devicesMeta[deviceId] = {
-          access,
-          lastSeen,
-          ...(existing.commitState ? { commitState: existing.commitState } : {}),
-        };
-        return true;
-      });
-    },
-    deleteDevice: async (deviceId) => {
-      const cleanupErrors: unknown[] = [];
-      try {
-        await updateDevicesMeta((devicesMeta) => {
-          if (!(deviceId in devicesMeta)) return false;
-          delete devicesMeta[deviceId];
-          return true;
-        });
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      if (cleanupErrors.length === 1) {
-        throw cleanupErrors[0];
-      }
-      if (cleanupErrors.length > 1) {
-        throw new AggregateError(
-          cleanupErrors,
-          `Failed to delete persisted metadata and session secret for remote device ${deviceId}`,
-        );
-      }
-    },
-    clearAllDevices: async () => {
-      const devicesMeta = await readDevicesMetaBestEffort();
-      if (Option.isSome(secretStore)) {
-        await mutateVaultMap((entries) => {
-          let changed = false;
-          for (const key of Object.keys(entries)) {
-            if (key.startsWith("device-session:")) {
-              delete entries[key];
-              changed = true;
+            const existingMeta = await readDevicesMetaStrict();
+            const existing = existingMeta[record.session.deviceId];
+            if (commitState === "staged" && existing && existing.commitState !== "staged") {
+              throw new Error(
+                `Cannot stage over already-committed remote device ${record.session.deviceId}.`,
+              );
             }
-          }
-          return changed;
-        }).catch(() => undefined);
-      }
-      for (const deviceId of Object.keys(devicesMeta)) {
-        await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
-          () => undefined,
-        );
-      }
-      await serializePersistence(async () => {
-        await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
-      });
-    },
-    loadDevices: async () => {
-      const [devicesMeta, apnsMeta] = await Promise.all([
-        readDevicesMetaStrict(),
-        readApnsDevicesMeta(),
-      ]);
-      const records: PersistedRemoteDeviceRecord[] = [];
-      for (const [deviceId, meta] of Object.entries(devicesMeta)) {
-        if (meta.commitState === "staged") continue;
-        const rawSession = await readRuntimeSecret(
-          deviceSessionKeyringAccount(environmentId, deviceId),
-        );
-        if (!rawSession) continue;
-        let session: SerializedHostRemoteSession;
-        try {
-          const parsed = JSON.parse(rawSession) as Partial<SerializedHostRemoteSession>;
-          if (
-            !parsed ||
-            typeof parsed !== "object" ||
-            parsed.deviceId !== deviceId ||
-            typeof parsed.signingKey !== "string" ||
-            typeof parsed.identitySpki !== "string" ||
-            !parsed.writeKeyJwk ||
-            !parsed.readKeyJwk
-          ) {
-            continue;
-          }
-          session = {
-            deviceId: parsed.deviceId,
-            signingKey: parsed.signingKey,
-            writeKeyJwk: parsed.writeKeyJwk,
-            readKeyJwk: parsed.readKeyJwk,
-            identitySpki: parsed.identitySpki,
-          };
-        } catch {
-          continue;
-        }
-        let apnsRegistration: ApnsDeviceRegistration | undefined;
-        let pushTokenStatus: PersistedRemoteDeviceRecord["pushTokenStatus"] = "none";
-        const deviceApnsMeta = apnsMeta[deviceId];
-        if (deviceApnsMeta) {
-          pushTokenStatus = deviceApnsMeta.status;
-          if (deviceApnsMeta.status === "registered") {
-            const apnsToken = await readRuntimeSecret(
-              apnsDeviceKeyringAccount(environmentId, deviceId),
-            );
-            if (apnsToken) {
-              apnsRegistration = {
-                deviceId,
-                apnsToken,
-                apnsEnv: deviceApnsMeta.apnsEnv,
-                bundleId: deviceApnsMeta.bundleId,
-                registeredAt: deviceApnsMeta.registeredAt,
-                status: "registered",
+            await writeRuntimeSecret(account, JSON.stringify(record.session));
+            wroteSessionSecret = true;
+            await updateDevicesMeta((devicesMeta) => {
+              devicesMeta[record.session.deviceId] = {
+                access: record.access,
+                lastSeen: record.lastSeen,
+                commitState,
+                ...(transactionId ? { transactionId } : {}),
+                ...(commitToken ? { commitToken } : {}),
               };
-            } else {
-              pushTokenStatus = "none";
+              return true;
+            });
+          } catch (error) {
+            if (commitToken) {
+              try {
+                const verified = await readDevicesMetaStrict();
+                const persisted = verified[record.session.deviceId];
+                if (
+                  persisted?.commitState === "committed" &&
+                  persisted.commitToken === commitToken
+                ) {
+                  return;
+                }
+              } catch {
+                // Verification read failed; proceed to cleanup and rethrow original error.
+              }
             }
+            let cleanupError: unknown;
+            if (wroteSessionSecret) {
+              try {
+                await writeRuntimeSecret(account, null);
+              } catch (rollbackError) {
+                cleanupError = rollbackError;
+              }
+            }
+            await run(
+              Effect.logError("Failed to persist paired remote device session.", {
+                deviceId: record.session.deviceId,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ).catch(() => undefined);
+            if (cleanupError !== undefined) {
+              throw new AggregateError(
+                [error, cleanupError],
+                `Failed to persist remote device ${record.session.deviceId} and failed to clean up its session secret`,
+              );
+            }
+            throw error;
           }
-        }
-        records.push({
-          session,
-          access: meta.access,
-          lastSeen: meta.lastSeen,
-          commitState: meta.commitState ?? "committed",
-          ...(apnsRegistration ? { apnsRegistration } : {}),
-          pushTokenStatus,
-        });
-      }
-      return records;
-    },
-  });
+        }),
+      commitDevice: (deviceId, transactionId) =>
+        withStorageLock(async () => {
+          const commitToken = NodeCrypto.randomUUID();
+          try {
+            await updateDevicesMeta((devicesMeta) => {
+              const existing = devicesMeta[deviceId];
+              if (!existing) {
+                throw new Error(`Cannot commit unknown remote device metadata for ${deviceId}.`);
+              }
+              if (existing.commitState !== "staged") {
+                if (
+                  transactionId &&
+                  existing.transactionId &&
+                  existing.transactionId !== transactionId
+                ) {
+                  throw new Error(
+                    `Remote device ${deviceId} was already committed by a different transaction.`,
+                  );
+                }
+                return false;
+              }
+              if (
+                transactionId &&
+                existing.transactionId &&
+                existing.transactionId !== transactionId
+              ) {
+                throw new Error(
+                  `Cannot commit remote device ${deviceId}: staged transaction mismatch.`,
+                );
+              }
+              devicesMeta[deviceId] = {
+                access: existing.access,
+                lastSeen: existing.lastSeen,
+                commitState: "committed",
+                ...(existing.transactionId ? { transactionId: existing.transactionId } : {}),
+                commitToken,
+              };
+              return true;
+            });
+          } catch (error) {
+            // If ServerSecretStore.setAt threw after atomic rename (e.g. post-rename chmod),
+            // verify commitToken on disk so memory, HTTP response, and post-restart recovery agree.
+            try {
+              const verified = await readDevicesMetaStrict();
+              const persisted = verified[deviceId];
+              if (persisted?.commitState === "committed" && persisted.commitToken === commitToken) {
+                return;
+              }
+            } catch {
+              // Read-back failed; rethrow original error so caller performs staged rollback.
+            }
+            throw error;
+          }
+        }),
+      rollbackStagedDevice: (deviceId, transactionId) =>
+        withStorageLock(async () => {
+          const devicesMeta = await readDevicesMetaStrict();
+          const existing = devicesMeta[deviceId];
+          if (!existing) return;
+          if (
+            existing.commitState !== "staged" ||
+            (existing.transactionId !== undefined && existing.transactionId !== transactionId)
+          ) {
+            // Never delete a committed device or a record owned by a different staging transaction.
+            return;
+          }
+          const cleanupErrors: unknown[] = [];
+          try {
+            await updateDevicesMeta((currentMeta) => {
+              const currentEntry = currentMeta[deviceId];
+              if (!currentEntry) return false;
+              if (
+                currentEntry.commitState !== "staged" ||
+                (currentEntry.transactionId !== undefined &&
+                  currentEntry.transactionId !== transactionId)
+              ) {
+                return false;
+              }
+              delete currentMeta[deviceId];
+              return true;
+            });
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+          try {
+            await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+          if (cleanupErrors.length === 1) {
+            throw cleanupErrors[0];
+          }
+          if (cleanupErrors.length > 1) {
+            throw new AggregateError(
+              cleanupErrors,
+              `Failed to roll back staged metadata and session secret for remote device ${deviceId}`,
+            );
+          }
+        }),
+      updateDeviceMetadata: ({ deviceId, access, lastSeen }) =>
+        withStorageLock(async () => {
+          await updateDevicesMeta((devicesMeta) => {
+            const existing = devicesMeta[deviceId];
+            if (!existing) return false;
+            devicesMeta[deviceId] = {
+              access,
+              lastSeen,
+              ...(existing.commitState ? { commitState: existing.commitState } : {}),
+              ...(existing.transactionId ? { transactionId: existing.transactionId } : {}),
+              ...(existing.commitToken ? { commitToken: existing.commitToken } : {}),
+            };
+            return true;
+          });
+        }),
+      deleteDevice: (deviceId) =>
+        withStorageLock(async () => {
+          const cleanupErrors: unknown[] = [];
+          try {
+            await updateDevicesMeta((devicesMeta) => {
+              if (!(deviceId in devicesMeta)) return false;
+              delete devicesMeta[deviceId];
+              return true;
+            });
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+          try {
+            await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+          if (cleanupErrors.length === 1) {
+            throw cleanupErrors[0];
+          }
+          if (cleanupErrors.length > 1) {
+            throw new AggregateError(
+              cleanupErrors,
+              `Failed to delete persisted metadata and session secret for remote device ${deviceId}`,
+            );
+          }
+        }),
+      clearAllDevices: () =>
+        withStorageLock(async () => {
+          const devicesMeta = await readDevicesMetaBestEffort();
+          if (Option.isSome(secretStore)) {
+            await mutateVaultMap((entries) => {
+              let changed = false;
+              for (const key of Object.keys(entries)) {
+                if (key.startsWith("device-session:")) {
+                  delete entries[key];
+                  changed = true;
+                }
+              }
+              return changed;
+            }).catch(() => undefined);
+          }
+          for (const deviceId of Object.keys(devicesMeta)) {
+            await writeKeyringToken(
+              deviceSessionKeyringAccount(environmentId, deviceId),
+              null,
+            ).catch(() => undefined);
+          }
+          await serializePersistence(async () => {
+            await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
+          });
+        }),
+      loadDevices: () =>
+        withStorageLock(async () => {
+          const [devicesMeta, apnsMeta] = await Promise.all([
+            readDevicesMetaStrict(),
+            readApnsDevicesMeta(),
+          ]);
+          const records: PersistedRemoteDeviceRecord[] = [];
+          for (const [deviceId, meta] of Object.entries(devicesMeta)) {
+            if (meta.commitState === "staged") continue;
+            const rawSession = await readRuntimeSecret(
+              deviceSessionKeyringAccount(environmentId, deviceId),
+            );
+            if (!rawSession) continue;
+            let session: SerializedHostRemoteSession;
+            try {
+              const parsed = JSON.parse(rawSession) as Partial<SerializedHostRemoteSession>;
+              if (
+                !parsed ||
+                typeof parsed !== "object" ||
+                parsed.deviceId !== deviceId ||
+                typeof parsed.signingKey !== "string" ||
+                typeof parsed.identitySpki !== "string" ||
+                !parsed.writeKeyJwk ||
+                !parsed.readKeyJwk
+              ) {
+                continue;
+              }
+              session = {
+                deviceId: parsed.deviceId,
+                signingKey: parsed.signingKey,
+                writeKeyJwk: parsed.writeKeyJwk,
+                readKeyJwk: parsed.readKeyJwk,
+                identitySpki: parsed.identitySpki,
+              };
+            } catch {
+              continue;
+            }
+            let apnsRegistration: ApnsDeviceRegistration | undefined;
+            let pushTokenStatus: PersistedRemoteDeviceRecord["pushTokenStatus"] = "none";
+            const deviceApnsMeta = apnsMeta[deviceId];
+            if (deviceApnsMeta) {
+              pushTokenStatus = deviceApnsMeta.status;
+              if (deviceApnsMeta.status === "registered") {
+                const apnsToken = await readRuntimeSecret(
+                  apnsDeviceKeyringAccount(environmentId, deviceId),
+                );
+                if (apnsToken) {
+                  apnsRegistration = {
+                    deviceId,
+                    apnsToken,
+                    apnsEnv: deviceApnsMeta.apnsEnv,
+                    bundleId: deviceApnsMeta.bundleId,
+                    registeredAt: deviceApnsMeta.registeredAt,
+                    status: "registered",
+                  };
+                } else {
+                  pushTokenStatus = "none";
+                }
+              }
+            }
+            records.push({
+              session,
+              access: meta.access,
+              lastSeen: meta.lastSeen,
+              commitState: meta.commitState ?? "committed",
+              ...(apnsRegistration ? { apnsRegistration } : {}),
+              pushTokenStatus,
+            });
+          }
+          return records;
+        }),
+    };
+  };
 
   const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
     const [devicesMeta, apnsMeta] = await Promise.all([
