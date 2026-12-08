@@ -17,6 +17,9 @@ import { stableStringify } from "./relaySigning.ts";
 
 export const AI_REVIEW_PROTOCOL_REVISION = "ai-review/v1";
 
+/** Max length for stored and parsed AI review verdict summaries. */
+export const REVIEW_VERDICT_SUMMARY_MAX_CHARS = 2_400;
+
 /**
  * Guardrail injected into reviewer prompts and policy instructions when specialist conditional
  * routes are active, preventing reviewers from overriding domain/aesthetic choices.
@@ -971,9 +974,9 @@ export function parseStructuredReviewVerdict(
     }
   }
 
-  const summary =
+  const rawSummary =
     typeof obj.summary === "string" && obj.summary.trim().length > 0
-      ? obj.summary.trim().slice(0, 600)
+      ? obj.summary.trim()
       : verdict === "pass"
         ? "Reviewer passed the submitted artifact against scoped criteria."
         : verdict === "needs_evidence"
@@ -983,6 +986,7 @@ export function parseStructuredReviewVerdict(
           : blockingFindings.length > 0
             ? `Changes required: ${blockingFindings[0]}`
             : "Reviewer requested changes before acceptance.";
+  const summary = rawSummary.slice(0, REVIEW_VERDICT_SUMMARY_MAX_CHARS);
 
   const echoedReviewId =
     typeof obj.review_id === "string" && obj.review_id.trim().length > 0

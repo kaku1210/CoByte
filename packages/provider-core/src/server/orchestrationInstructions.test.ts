@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   type ResolvedCoordinatorConfiguration,
 } from "@cobyte/contracts";
+import { evaluateAutoRoutingGuardrail } from "@cobyte/shared/coordinator";
 
 import {
   buildAiReviewPolicyInstructions,
@@ -305,43 +306,45 @@ describe("coordinator instructions", () => {
     );
   });
 
-  it("injects compact anti-fragmentation cost rules only for pay-as-you-go or premium L0 coordinators", () => {
+  it("injects compact anti-fragmentation cost rules only for pay-as-you-go L0 coordinators", () => {
     const base = makeCoordinatorConfig();
     const paygL0 = buildCoordinatorInstructions(base, {
       tierView: "L0",
       mainModelBillingMode: "pay_as_you_go",
       mainModelTierClass: "standard",
     });
-    assert.include(paygL0, "Cost discipline (pay-as-you-go/premium L0");
+    assert.include(paygL0, "Cost discipline (pay-as-you-go L0");
+    assert.notInclude(paygL0, "pay-as-you-go/premium");
     assert.include(paygL0, "1 L2 recon subtask");
-    assert.include(paygL0, "<=1500 chars");
+    assert.include(paygL0, "<=8000 chars");
+    assert.include(paygL0, "edge cases");
     assert.include(paygL0, "<=80 lines");
     assert.include(paygL0, "No L0 ops loops");
     assert.isAtMost(new TextEncoder().encode(paygL0).length, COORDINATOR_INSTRUCTIONS_MAX_BYTES);
 
-    const premiumL0 = buildCoordinatorInstructions(base, {
+    const subscriptionPremiumL0 = buildCoordinatorInstructions(base, {
       tierView: "L0",
       mainModelBillingMode: "subscription",
       mainModelTierClass: "premium",
     });
-    assert.include(premiumL0, "Cost discipline (pay-as-you-go/premium L0");
+    assert.notInclude(subscriptionPremiumL0, "Cost discipline (pay-as-you-go");
 
     const subscriptionStandardL0 = buildCoordinatorInstructions(base, {
       tierView: "L0",
       mainModelBillingMode: "subscription",
       mainModelTierClass: "standard",
     });
-    assert.notInclude(subscriptionStandardL0, "Cost discipline (pay-as-you-go/premium L0");
+    assert.notInclude(subscriptionStandardL0, "Cost discipline (pay-as-you-go");
 
     const paygL1 = buildCoordinatorInstructions(base, {
       tierView: "L1",
       mainModelBillingMode: "pay_as_you_go",
       mainModelTierClass: "premium",
     });
-    assert.notInclude(paygL1, "Cost discipline (pay-as-you-go/premium L0");
+    assert.notInclude(paygL1, "Cost discipline (pay-as-you-go");
   });
 
-  it("guides strategy=auto away from sticky direct inertia and reminds deferred-tool loading", () => {
+  it("guides strategy=auto with relaxed direct/review-fix rules and reminds deferred-tool loading", () => {
     const base = makeCoordinatorConfig();
     const autoDirect = buildCoordinatorInstructions(base, {
       tierView: "L0",
@@ -358,7 +361,24 @@ describe("coordinator instructions", () => {
     assert.include(autoDirect, "- Active strategy: `auto`. Decide the execution route up front");
     assert.notInclude(autoDirect, "(current route: `direct`)");
     assert.include(autoDirect, "do NOT stay in `direct` by inertia");
-    assert.include(autoDirect, "> 3 reads/searches");
+    assert.include(autoDirect, "fixing small/localized review findings directly in L0");
+    assert.include(autoDirect, "up to ~6 targeted reads/edits");
+    assert.include(autoDirect, "> 6 reads/searches");
+    assert.include(autoDirect, "substantial multi-file review rework");
+    // Keep non-PAYG guardrail boundary aligned with instruction copy: <= 6 silent, >= 7 triggers.
+    const guardrailBase = {
+      strategy: "auto" as const,
+      activeRoute: "direct" as const,
+      explicitDirectOverride: false,
+      outputTokens: 0,
+      payAsYouGoOrPremiumMainModel: false,
+    };
+    assert.isNull(evaluateAutoRoutingGuardrail({ ...guardrailBase, reconReads: 5 }));
+    assert.isNull(evaluateAutoRoutingGuardrail({ ...guardrailBase, reconReads: 6 }));
+    assert.include(
+      evaluateAutoRoutingGuardrail({ ...guardrailBase, reconReads: 7 }) ?? "",
+      "7 recon reads",
+    );
     assert.include(autoDirect, "`ToolSearch`");
     assert.include(autoDirect, "Prefer delegating recon and execution to L1/L2");
     assert.isAtMost(
@@ -457,6 +477,7 @@ describe("coordinator instructions", () => {
     });
 
     assert.include(rendered, "Conditional specialist routes");
+    assert.include(rendered, "<=8000 chars");
     assert.include(rendered, "UI layout, CSS polish, or game art styling");
     assert.include(
       rendered,

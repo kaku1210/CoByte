@@ -1,5 +1,5 @@
 // Relay JSON-RPC verbatim; native unref'd timers and AbortControllers prevent orphan bridge exits.
-// @effect-diagnostics globalJsonInEffect:off globalTimers:off globalTimersInEffect:off abortControllerInEffect:off
+// @effect-diagnostics globalJsonInEffect:off globalTimers:off globalTimersInEffect:off abortControllerInEffect:off nodeBuiltinImport:off
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -500,20 +500,57 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function resolveAcpMcpCliTarget(): Promise<
+  { readonly endpoint: string; readonly authorization: string } | undefined
+> {
+  const endpoint = process.env.COBYTE_ACP_MCP_ENDPOINT;
+  const authorization = process.env.COBYTE_ACP_MCP_AUTHORIZATION;
+  if (
+    endpoint !== undefined &&
+    endpoint.length > 0 &&
+    authorization !== undefined &&
+    authorization.length > 0
+  ) {
+    return { endpoint, authorization };
+  }
+  const configPath = process.env.COBYTE_ACP_MCP_CONFIG;
+  if (configPath === undefined || configPath.trim().length === 0) {
+    return undefined;
+  }
+  try {
+    const fs = await import("node:fs/promises");
+    const parsed = JSON.parse(await fs.readFile(configPath, "utf8")) as {
+      readonly endpoint?: unknown;
+      readonly authorization?: unknown;
+    };
+    if (
+      typeof parsed?.endpoint === "string" &&
+      parsed.endpoint.length > 0 &&
+      typeof parsed?.authorization === "string" &&
+      parsed.authorization.length > 0
+    ) {
+      return { endpoint: parsed.endpoint, authorization: parsed.authorization };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Avoid heavy imports on the ACP first-message path. */
 export async function runAcpMcpCliFastPath(
   command: "acp-mcp-bridge" | "acp-mcp-call",
   args: ReadonlyArray<string>,
 ): Promise<void> {
-  const endpoint = process.env.COBYTE_ACP_MCP_ENDPOINT;
-  const authorization = process.env.COBYTE_ACP_MCP_AUTHORIZATION;
-  if (endpoint === undefined || authorization === undefined) {
+  const target = await resolveAcpMcpCliTarget();
+  if (target === undefined) {
     process.stderr.write(
-      `${command} requires COBYTE_ACP_MCP_ENDPOINT and COBYTE_ACP_MCP_AUTHORIZATION.\n`,
+      `${command} requires COBYTE_ACP_MCP_ENDPOINT and COBYTE_ACP_MCP_AUTHORIZATION (or a valid COBYTE_ACP_MCP_CONFIG file).\n`,
     );
     process.exitCode = 2;
     return;
   }
+  const { endpoint, authorization } = target;
   if (command === "acp-mcp-bridge") {
     await Effect.runPromise(
       runAcpMcpStdioBridge({

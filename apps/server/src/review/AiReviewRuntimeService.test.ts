@@ -25,6 +25,7 @@ import {
   type ThreadCoordinatorMode,
 } from "@cobyte/contracts";
 import * as SecretResolver from "@cobyte/secret-provider-core/server/SecretResolver";
+import { REVIEW_VERDICT_SUMMARY_MAX_CHARS } from "@cobyte/shared/aiReview";
 import { createModelSelection } from "@cobyte/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -2440,6 +2441,203 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         expect(deepOutcome.record?.status).toBe("passed");
         expect(deepCalls).toEqual(["claude-reviewer/claude-opus-4-6"]);
         expect(deepOutcome.updatedMode.reviewSettings).toBeUndefined();
+      }),
+  );
+
+  effectIt.effect(
+    "preserves review verdict summaries up to REVIEW_VERDICT_SUMMARY_MAX_CHARS (2400) and truncates longer summaries",
+    () =>
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-12-08T02:00:00.000Z");
+        const settings = makeSettings();
+        const mode: ThreadCoordinatorMode = {
+          ...ENABLED_COORDINATOR_BASE,
+          reviewSettings: {
+            planReview: "single_turn",
+            deliveryReview: "single_turn",
+            singleTurnModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+          },
+        };
+        const preservedSummary = "R".repeat(2_000);
+        const preserved = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "summary-cap-preserved",
+          question: "Verify 2000-char summary is preserved",
+          manifestInputs: [{ ref: "src/summary.ts", content: "export const v = 1;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) =>
+              Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "pass",
+                  summary: preservedSummary,
+                  findings: [],
+                  missing_evidence: [],
+                }),
+                observedModel: req.model,
+                providerRequestId: "req-summary-preserved",
+                usage: null,
+                finishReason: "stop",
+              }),
+          },
+        });
+        expect(preserved.record?.verdictSummary).toBe(preservedSummary);
+        expect(preserved.record?.verdictSummary?.length).toBe(2_000);
+
+        const oversizedSummary = "S".repeat(3_000);
+        const truncated = recordFullIdentityReviewOutcome({
+          mode: preserved.updatedMode,
+          taskId: preserved.updatedMode.activeTaskId ?? "task:summary-cap-truncated",
+          stage: "delivery",
+          method: "single_turn",
+          artifactScope: "summary-cap-truncated",
+          contentFingerprint: "sha256:summary-cap",
+          status: "changes_requested",
+          verdict: "changes_required",
+          verdictSummary: oversizedSummary,
+          reviewerModelSelection: createModelSelection(FABLE_ID, "gpt-5.4-mini"),
+          reviewRunId: "rev-run:summary-cap-truncated",
+          hostVerifiedRun: true,
+          observedModel: "gpt-5.4-mini",
+          observedProviderCalls: 1,
+          interactionMode: "default",
+          now,
+        });
+        expect(truncated.record?.verdictSummary?.length).toBe(REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+        expect(truncated.record?.verdictSummary).toBe(
+          oversizedSummary.slice(0, REVIEW_VERDICT_SUMMARY_MAX_CHARS),
+        );
+
+        // Failover-notice-annotated summaries (single-pass & deep) must stay <= REVIEW_VERDICT_SUMMARY_MAX_CHARS.
+        const fallbackTextGenId = ProviderInstanceId.make("fallback-cap-gen");
+        const deepFallbackId = ProviderInstanceId.make("codex-fallback-cap");
+        const failoverSettings = makeSettings({
+          fallbackModelSelection: createModelSelection(fallbackTextGenId, "fallback-mini"),
+          textGenerators: {
+            ...settings.textGenerators,
+            [fallbackTextGenId]: {
+              kind: "openaiCompatible",
+              baseUrl: "https://api.fallback-cap.example/v1",
+              apiKey: "",
+              label: "Fallback Cap",
+              enabled: true,
+            },
+          } as ServerSettings["textGenerators"],
+        });
+        const failoverProviders: ReadonlyArray<ServerProvider> = [
+          ...PROVIDERS,
+          makeProvider(deepFallbackId, ["gpt-5.4-fallback"]),
+        ];
+
+        const singleFailoverMax = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings: failoverSettings,
+          providers: failoverProviders,
+          stage: "delivery",
+          artifactScope: "summary-cap-single-failover",
+          question: "Verify failover notice + max-length summary stays <= 2400 chars",
+          manifestInputs: [{ ref: "src/failover-cap.ts", content: "export const c = 1;" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) => {
+              if (req.instanceId === FABLE_ID) {
+                return Effect.fail(
+                  new TextGeneratorRequestError({
+                    detail: "HTTP 503 Service Unavailable: upstream overloaded",
+                    httpStatus: 503,
+                  }),
+                );
+              }
+              return Effect.succeed({
+                text: JSON.stringify({
+                  verdict: "needs_evidence",
+                  findings: [],
+                  missing_or_unverified: ["E".repeat(2_500)],
+                }),
+                observedModel: req.model,
+                providerRequestId: "req-failover-cap-single",
+                usage: null,
+                finishReason: "stop",
+              });
+            },
+          },
+        }).pipe(
+          Effect.provideService(RuntimeQuotaDepletionGuard, makeRuntimeQuotaDepletionStore()),
+        );
+        expect(singleFailoverMax.record?.fallbackUsed).toBe(true);
+        expect(singleFailoverMax.record?.verdictSummary).toContain("⚠️ Primary model");
+        expect(singleFailoverMax.record?.verdictSummary?.length).toBe(
+          REVIEW_VERDICT_SUMMARY_MAX_CHARS,
+        );
+
+        const deepFailoverSettings = makeSettings({
+          fallbackModelSelection: createModelSelection(deepFallbackId, "gpt-5.4-fallback"),
+        });
+        const deepFailoverMax = yield* dispatchAiReview({
+          thread: {
+            id: ROOT_THREAD_ID,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: {
+              ...mode,
+              reviewSettings: {
+                planReview: "deep",
+                deliveryReview: "deep",
+                deepReviewModelSelection: createModelSelection(DEEP_REVIEWER_ID, "claude-opus-4-6"),
+              },
+            },
+          },
+          settings: deepFailoverSettings,
+          providers: failoverProviders,
+          stage: "delivery",
+          artifactScope: "summary-cap-deep-failover",
+          question: "Verify deep failover notice + max-length summary stays <= 2400 chars",
+          manifestInputs: [{ ref: "src/deep-failover-cap.ts", content: "export const d = 1;" }],
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) => {
+              if (req.target.instanceId === DEEP_REVIEWER_ID) {
+                return Effect.fail({ message: "503 Service Unavailable: upstream overloaded" });
+              }
+              return Effect.succeed({
+                reviewRunId: "run:deep-failover-cap",
+                childThreadId: "thread:deep-failover-cap",
+                completedVerdictText: JSON.stringify({
+                  verdict: "pass",
+                  summary: "D".repeat(2_400),
+                  findings: [],
+                  missing_evidence: [],
+                }),
+                observedModel: req.target.model,
+                observedProviderCalls: 1,
+              });
+            },
+          },
+        });
+        expect(deepFailoverMax.record?.fallbackUsed).toBe(true);
+        expect(deepFailoverMax.record?.verdictSummary).toContain("⚠️ Primary model");
+        expect(deepFailoverMax.record?.verdictSummary?.length).toBe(
+          REVIEW_VERDICT_SUMMARY_MAX_CHARS,
+        );
       }),
   );
 });

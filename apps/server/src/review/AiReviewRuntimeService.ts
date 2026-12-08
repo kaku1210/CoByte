@@ -48,6 +48,7 @@ import {
   mapReviewStageToKind,
   mapReviewVerdictToStatus,
   parseStructuredReviewVerdict,
+  REVIEW_VERDICT_SUMMARY_MAX_CHARS,
   routeReviewFindingsToOwner,
   type ReviewHierarchyNode,
   type ReviewManifestInputEntry,
@@ -84,6 +85,10 @@ import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 
 const MAX_REVIEW_RECEIPTS = 48;
 const MAX_REVIEW_ATTEMPTS = 96;
+
+function capVerdictSummary(summary: string): string {
+  return summary.trim().slice(0, REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+}
 
 export interface ReviewPersistenceError {
   readonly message: string;
@@ -878,7 +883,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         artifactVersion: contentFingerprint,
         status: "blocked",
         verdict: null,
-        verdictSummary: blockedReason,
+        verdictSummary: capVerdictSummary(blockedReason),
         blockedReason,
         trigger,
         provenanceSource: "host_deep_review_dispatch",
@@ -927,7 +932,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         artifactVersion: contentFingerprint,
         status: "blocked",
         verdict: null,
-        verdictSummary: blockedReason,
+        verdictSummary: capVerdictSummary(blockedReason),
         blockedReason,
         trigger,
         provenanceSource: "host_deep_review_dispatch",
@@ -979,7 +984,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         artifactVersion: contentFingerprint,
         status: "blocked",
         verdict: null,
-        verdictSummary: blockedReason,
+        verdictSummary: capVerdictSummary(blockedReason),
         blockedReason,
         trigger,
         provenanceSource: "host_deep_review_dispatch",
@@ -1195,7 +1200,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       artifactVersion: contentFingerprint,
       status: "blocked",
       verdict: null,
-      verdictSummary: targetResolution.reason,
+      verdictSummary: capVerdictSummary(targetResolution.reason),
       blockedReason: targetResolution.reason,
       manualHandoffPacket: manualPacket,
       trigger,
@@ -1424,9 +1429,11 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       return null;
     };
     const annotateSummaryWithFailover = (summary: string): string =>
-      activeFailoverNotice && !summary.includes(activeFailoverNotice)
-        ? `${activeFailoverNotice}\n\n${summary}`
-        : summary;
+      capVerdictSummary(
+        activeFailoverNotice && !summary.includes(activeFailoverNotice)
+          ? `${activeFailoverNotice}\n\n${summary}`
+          : summary,
+      );
 
     const pendingRecord: CoordinatorReviewRecord = {
       reviewId,
@@ -1476,7 +1483,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           status: "blocked",
           verdict: null,
           blockedReason: reason,
-          verdictSummary: reason,
+          verdictSummary: capVerdictSummary(reason),
           manualHandoffPacket: packet,
           completedAt: nowIso,
         };
@@ -1920,7 +1927,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         status: "blocked",
         verdict: null,
         blockedReason: reason,
-        verdictSummary: reason,
+        verdictSummary: capVerdictSummary(reason),
         manualHandoffPacket: packet,
         completedAt: nowIso,
       };
@@ -2537,8 +2544,9 @@ export function recordFullIdentityReviewOutcome(
     identity,
     status: effectiveStatus,
     verdict: effectiveVerdict,
-    verdictSummary:
-      blockedReason !== undefined ? blockedReason : input.verdictSummary.trim().slice(0, 600),
+    verdictSummary: capVerdictSummary(
+      blockedReason !== undefined ? blockedReason : input.verdictSummary,
+    ),
     trigger,
     provenanceSource,
     // Manual handoffs and unverified callers NEVER claim provider-observed model or billing provenance.

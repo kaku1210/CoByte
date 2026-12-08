@@ -916,7 +916,7 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
     expect(overriddenLocale.preferredLocale).toBe("ja-JP");
   });
 
-  it("identifies pay-as-you-go/premium main models and renders compact anti-fragmentation rules", () => {
+  it("identifies pay-as-you-go main models only and renders compact anti-fragmentation rules", () => {
     expect(isPayAsYouGoOrPremiumMainModel(undefined)).toBe(false);
     expect(
       isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "standard" }),
@@ -925,16 +925,25 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
       isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "economy" }),
     ).toBe(false);
     expect(
+      isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "premium" }),
+    ).toBe(false);
+    expect(isPayAsYouGoOrPremiumMainModel({ billingMode: "hybrid", tierClass: "premium" })).toBe(
+      false,
+    );
+    expect(
       isPayAsYouGoOrPremiumMainModel({ billingMode: "pay_as_you_go", tierClass: "standard" }),
     ).toBe(true);
     expect(
-      isPayAsYouGoOrPremiumMainModel({ billingMode: "subscription", tierClass: "premium" }),
+      isPayAsYouGoOrPremiumMainModel({ billingMode: "pay_as_you_go", tierClass: "premium" }),
     ).toBe(true);
     expect(isPayAsYouGoOrPremiumMainModel({ billingMode: "pay_as_you_go" })).toBe(true);
 
     const codeRules = buildPayAsYouGoAntiFragmentationRules("code").join("\n");
+    expect(codeRules).toContain("Cost discipline (pay-as-you-go L0, minimize turns & context):");
+    expect(codeRules).not.toContain("pay-as-you-go/premium");
     expect(codeRules).toContain("1 L2 recon subtask");
-    expect(codeRules).toContain("<=1500 chars");
+    expect(codeRules).toContain("<=8000 chars");
+    expect(codeRules).toContain("edge cases");
     expect(codeRules).toContain("<=80 lines");
     expect(codeRules).toContain("parallel");
     expect(codeRules).toContain("No L0 ops loops");
@@ -943,12 +952,15 @@ describe("legacy coordinator mode compatibility & panel-aligned delegation targe
     expect(new TextEncoder().encode(codeRules).length).toBeLessThan(900);
 
     const generalRules = buildPayAsYouGoAntiFragmentationRules("general").join("\n");
+    expect(generalRules).toContain("Cost discipline (pay-as-you-go L0, minimize turns & context):");
     expect(generalRules).toContain("1 L2 recon subtask");
-    expect(generalRules).toContain("<=1500 chars");
+    expect(generalRules).toContain("<=8000 chars");
+    expect(generalRules).toContain("edge cases");
     expect(generalRules).toContain("<=80 lines");
     expect(generalRules).toContain("No L0 ops loops");
     expect(generalRules).not.toContain("test ");
     expect(generalRules).not.toContain("worktree");
+    expect(new TextEncoder().encode(generalRules).length).toBeLessThan(900);
   });
 
   it("guards omit-target delegation from inheriting a pay-as-you-go parent model when a subscription execute profile is available", () => {
@@ -1131,8 +1143,10 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
       outputTokens: 0,
     };
     expect(evaluateAutoRoutingGuardrail(base)).toBeNull();
-    expect(evaluateAutoRoutingGuardrail({ ...base, reconReads: 3 })).toMatchInlineSnapshot(
-      `"- Advisory: this turn is already heavy in direct mode (3 recon reads, 0k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly."`,
+    expect(evaluateAutoRoutingGuardrail({ ...base, reconReads: 5 })).toBeNull();
+    expect(evaluateAutoRoutingGuardrail({ ...base, reconReads: 6 })).toBeNull();
+    expect(evaluateAutoRoutingGuardrail({ ...base, reconReads: 7 })).toMatchInlineSnapshot(
+      `"- Advisory: this turn is already heavy in direct mode (7 recon reads, 0k output tokens). Consider \`background_split\` via \`delegate_task\` for the remaining work instead of continuing directly."`,
     );
     expect(
       evaluateAutoRoutingGuardrail({ ...base, reconReads: 2, outputTokens: 12_000 }),
@@ -1151,7 +1165,7 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
     expect(
       evaluateAutoRoutingGuardrail({ ...base, reconReads: 1, reconReadThreshold: 1 }),
     ).toContain("1 recon reads");
-    // Direct shell/edit execution ops count toward the guardrail budget too.
+    // Direct shell/edit execution ops count toward the guardrail budget too (> 6 combined ops, i.e. >= 7 for non-PAYG).
     expect(
       countDirectExecutionOps([
         { type: "command_execution" },
@@ -1160,9 +1174,15 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
       ]),
     ).toBe(2);
     expect(
-      evaluateAutoRoutingGuardrail({ ...base, reconReads: 1, directExecutionOps: 2 }),
-    ).toContain("2 direct shell/edit ops");
-    // Pay-as-you-go / premium L0 tightens the threshold to 2 direct tool ops with a firm stop directive.
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 2, directExecutionOps: 3 }),
+    ).toBeNull();
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 2, directExecutionOps: 4 }),
+    ).toBeNull();
+    expect(
+      evaluateAutoRoutingGuardrail({ ...base, reconReads: 3, directExecutionOps: 4 }),
+    ).toContain("4 direct shell/edit ops");
+    // Pay-as-you-go L0 tightens the threshold to 2 direct tool ops with a firm stop directive.
     expect(
       evaluateAutoRoutingGuardrail({
         ...base,
@@ -1177,7 +1197,8 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
       directExecutionOps: 1,
       payAsYouGoOrPremiumMainModel: true,
     });
-    expect(paygStop).toContain("STOP continuing in direct mode");
+    expect(paygStop).toContain("Advisory (pay-as-you-go L0): STOP continuing in direct mode");
+    expect(paygStop).not.toContain("pay-as-you-go/premium");
     expect(paygStop).toContain("1 recon reads, 1 direct shell/edit ops");
     // Newly created strategy="auto" threads omit activeRoute and default to direct.
     expect(
@@ -1188,14 +1209,21 @@ describe("auto routing guardrail (advisory auto-route nudge)", () => {
         directExecutionOps: 1,
         payAsYouGoOrPremiumMainModel: true,
       }),
-    ).toContain("STOP continuing in direct mode");
+    ).toContain("Advisory (pay-as-you-go L0): STOP continuing in direct mode");
     expect(
       evaluateAutoRoutingGuardrail({
         ...base,
         activeRoute: null,
-        reconReads: 3,
+        reconReads: 6,
       }),
-    ).toContain("3 recon reads");
+    ).toBeNull();
+    expect(
+      evaluateAutoRoutingGuardrail({
+        ...base,
+        activeRoute: null,
+        reconReads: 7,
+      }),
+    ).toContain("7 recon reads");
   });
 
   it("suppresses repeated advisories until reads increase, direct ops increase, or tokens reach 150% rounded up", () => {

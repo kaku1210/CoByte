@@ -254,8 +254,15 @@ export class ContextHandoffServiceV2 extends Context.Service<
 
 function compactText(text: string, maxLength = 240): string {
   const compacted = text.replace(/\s+/g, " ").trim();
+  if (maxLength <= 0) {
+    return "";
+  }
   if (compacted.length <= maxLength) {
     return compacted;
+  }
+  if (maxLength <= 3) {
+    const last = compacted.charCodeAt(maxLength - 1);
+    return compacted.slice(0, last >= 0xd800 && last <= 0xdbff ? maxLength - 1 : maxLength);
   }
   const end = maxLength - 3;
   const last = compacted.charCodeAt(end - 1);
@@ -420,6 +427,42 @@ function makeForkDeltaSummary(input: {
 }
 
 const MULTI_MERGE_BACK_MAX_CHARS = 12_000;
+const MULTI_MERGE_BACK_MAX_CONCLUSION_CHARS = 1_200;
+const MULTI_MERGE_BACK_TRAILER_MAX_RESERVE = 1_200;
+
+function buildOmittedSourcesTrailer(
+  omittedSourceIds: ReadonlyArray<ThreadId>,
+  maxChars: number,
+): string {
+  const count = omittedSourceIds.length;
+  if (count === 0 || maxChars <= 0) return "";
+  const prefix = `- Omitted ${count} additional child thread(s) due to shared merge-back budget (recover via cobyte_thread_read({ threadId, view: "activity" })): `;
+  const fallback = `- Omitted ${count} additional child thread(s) due to shared merge-back budget (use cobyte_thread_read).`;
+  if (prefix.length >= maxChars) {
+    return fallback.length <= maxChars ? fallback : compactText(fallback, maxChars);
+  }
+  const listed: Array<string> = [];
+  let used = prefix.length;
+  for (let i = 0; i < count; i++) {
+    const id = omittedSourceIds[i]!;
+    const remainingAfter = count - i - 1;
+    const sep = listed.length === 0 ? "" : ", ";
+    const moreSuffix = remainingAfter > 0 ? `, ... (+${remainingAfter} more)` : "";
+    if (used + sep.length + id.length + moreSuffix.length <= maxChars) {
+      listed.push(id);
+      used += sep.length + id.length;
+    } else {
+      break;
+    }
+  }
+  if (listed.length === 0) {
+    return fallback.length <= maxChars ? fallback : compactText(fallback, maxChars);
+  }
+  const unlisted = count - listed.length;
+  return unlisted > 0
+    ? `${prefix}${listed.join(", ")}, ... (+${unlisted} more)`
+    : `${prefix}${listed.join(", ")}`;
+}
 
 function makeMultiMergeBackSummary(input: {
   readonly targetThreadId: ThreadId;
@@ -431,89 +474,228 @@ function makeMultiMergeBackSummary(input: {
   }>;
 }): string {
   const header = `Merged context from ${input.sources.length} child threads into ${input.targetThreadId}:`;
+  if (input.sources.length === 0) {
+    return header.length <= MULTI_MERGE_BACK_MAX_CHARS
+      ? header
+      : compactText(header, MULTI_MERGE_BACK_MAX_CHARS);
+  }
+
   const omittedMarker = "- Earlier items omitted due to shared merge-back budget.";
+  const omittedMarkerCost = 1 + omittedMarker.length;
+
   const sections = input.sources.map((source) => {
     const allLines = source.deltaItems.flatMap((item) => {
       const line = summarizeDeltaItem(item);
       return line === null ? [] : [line];
     });
     const lastAssistant = source.deltaItems.findLast((item) => item.type === "assistant_message");
-    const floorLine =
-      lastAssistant?.type === "assistant_message"
-        ? `- Conclusion: ${compactText(lastAssistant.text, 320)}`
-        : (allLines.at(-1) ?? "- No user-visible delta items.");
-    const extraLines =
-      lastAssistant?.type === "assistant_message"
-        ? allLines.filter((line) => line !== `- Assistant: ${compactText(lastAssistant.text)}`)
-        : allLines.slice(0, -1);
+    const hasAssistantConclusion = lastAssistant?.type === "assistant_message";
+    const floorPrefix = hasAssistantConclusion ? "- Conclusion: " : "";
+    const rawFloorBody = hasAssistantConclusion
+      ? compactText(lastAssistant.text, MULTI_MERGE_BACK_MAX_CONCLUSION_CHARS)
+      : (allLines.at(-1) ?? "- No user-visible delta items.");
+    const fullFloorLine = `${floorPrefix}${rawFloorBody}`;
+    const extraLines = hasAssistantConclusion
+      ? allLines.filter((line) => line !== `- Assistant: ${compactText(lastAssistant.text)}`)
+      : allLines.slice(0, -1);
     const titleLine = `### ${compactText(source.sourceTitle, 120)} (${source.sourceThreadId}, runs ${source.coveredRunOrdinals.from}-${source.coveredRunOrdinals.to})`;
     const backRefLine = `Full history: cobyte_thread_read({ threadId: "${source.sourceThreadId}", view: "activity" })`;
     return {
+      sourceThreadId: source.sourceThreadId,
       titleLine,
-      floorLine,
       backRefLine,
+      skeletonChars: 3 + titleLine.length + backRefLine.length,
+      floorPrefix,
+      rawFloorBody,
+      fullFloorLine,
+      floorLine: null as string | null,
       extraLines,
       keptExtras: [] as Array<string>,
       omitted: false,
+      omittedMarkerReserved: false,
     };
   });
 
-  // Reserve guaranteed floor (header + each source's title, conclusion floor, back-ref, and omission slack).
-  const fixedChars =
-    header.length +
-    sections.reduce(
-      (sum, section) =>
-        sum +
-        2 +
-        section.titleLine.length +
-        1 +
-        section.floorLine.length +
-        1 +
-        section.backRefLine.length +
-        1 +
-        omittedMarker.length,
-      0,
-    );
-  let remaining = Math.max(0, MULTI_MERGE_BACK_MAX_CHARS - fixedChars);
+  // Step 1: Reserve header + minimal per-source skeletons (title + recovery pointer) first.
+  // If too many sources exceed the hard cap even as skeletons, keep the first N sources and
+  // append a concise recoverable omission trailer listing omitted source IDs/count.
+  const totalAllSkeletons = sections.reduce((sum, section) => sum + section.skeletonChars, 0);
+  let includedSections = sections;
+  let omittedTrailer = "";
 
-  // Distribute remaining shared budget fairly across sources (round-robin, newest lines first).
-  const cursors = sections.map((section) => section.extraLines.length - 1);
+  if (header.length + totalAllSkeletons > MULTI_MERGE_BACK_MAX_CHARS) {
+    let chosenN = 0;
+    let chosenTrailer = "";
+    let prefixSkeletonChars = 0;
+    for (let n = 0; n < sections.length; n++) {
+      if (n > 0) {
+        prefixSkeletonChars += sections[n - 1]!.skeletonChars;
+      }
+      const remainingForTrailer =
+        MULTI_MERGE_BACK_MAX_CHARS - header.length - prefixSkeletonChars - 2;
+      if (remainingForTrailer <= 0) break;
+      const omittedIds = sections.slice(n).map((section) => section.sourceThreadId);
+      const desiredTrailer = buildOmittedSourcesTrailer(
+        omittedIds,
+        MULTI_MERGE_BACK_TRAILER_MAX_RESERVE,
+      );
+      const minTrailer = buildOmittedSourcesTrailer(omittedIds, 180);
+      if (remainingForTrailer >= desiredTrailer.length) {
+        chosenN = n;
+        chosenTrailer = desiredTrailer;
+      } else if (remainingForTrailer >= minTrailer.length && chosenTrailer === "") {
+        chosenN = n;
+        chosenTrailer = buildOmittedSourcesTrailer(omittedIds, remainingForTrailer);
+      }
+    }
+    if (chosenTrailer === "") {
+      const omittedIds = sections.map((section) => section.sourceThreadId);
+      const available = Math.max(0, MULTI_MERGE_BACK_MAX_CHARS - header.length - 2);
+      chosenTrailer = buildOmittedSourcesTrailer(omittedIds, available);
+    }
+    includedSections = sections.slice(0, chosenN);
+    omittedTrailer = chosenTrailer;
+  }
+
+  const trailerChars = omittedTrailer.length > 0 ? 2 + omittedTrailer.length : 0;
+  const skeletonFixedChars =
+    header.length +
+    includedSections.reduce((sum, section) => sum + section.skeletonChars, 0) +
+    trailerChars;
+  let remaining = Math.max(0, MULTI_MERGE_BACK_MAX_CHARS - skeletonFixedChars);
+
+  // Step 2: Reserve per-section omission markers up front when doing so still leaves meaningful
+  // conclusion budget; otherwise conclusions take priority and markers only use leftover budget.
+  const sectionsWithExtras = includedSections.filter((section) => section.extraLines.length > 0);
+  const minConclusionReservePerSection = 48;
+  const reserveMarkersUpFront =
+    sectionsWithExtras.length > 0 &&
+    remaining >=
+      sectionsWithExtras.length * omittedMarkerCost +
+        includedSections.length * minConclusionReservePerSection;
+  if (reserveMarkersUpFront) {
+    for (const section of sectionsWithExtras) {
+      section.omittedMarkerReserved = true;
+      remaining -= omittedMarkerCost;
+    }
+  }
+
+  // Step 3: Allocate remaining budget fairly (max-min water-filling) across included conclusions.
+  if (includedSections.length > 0 && remaining > 0) {
+    const desiredCosts = includedSections.map((section) => 1 + section.fullFloorLine.length);
+    const alloc = new Array<number>(includedSections.length).fill(0);
+    let activeIndices = includedSections.map((_, idx) => idx);
+    let pool = remaining;
+    while (activeIndices.length > 0 && pool > 0) {
+      const share = Math.floor(pool / activeIndices.length);
+      if (share === 0) {
+        for (const idx of activeIndices) {
+          if (pool <= 0) break;
+          if (alloc[idx]! < desiredCosts[idx]!) {
+            alloc[idx]! += 1;
+            pool -= 1;
+          }
+        }
+        break;
+      }
+      const nextActive: Array<number> = [];
+      let distributed = 0;
+      for (const idx of activeIndices) {
+        const need = desiredCosts[idx]! - alloc[idx]!;
+        if (need <= share) {
+          alloc[idx]! += need;
+          distributed += need;
+        } else {
+          alloc[idx]! += share;
+          distributed += share;
+          nextActive.push(idx);
+        }
+      }
+      pool -= distributed;
+      activeIndices = nextActive;
+    }
+
+    for (let idx = 0; idx < includedSections.length; idx++) {
+      const section = includedSections[idx]!;
+      const budget = alloc[idx]!;
+      const minUsableCost = 1 + section.floorPrefix.length + 4;
+      if (budget < minUsableCost) continue;
+      const maxLineChars = budget - 1;
+      const rendered =
+        maxLineChars >= section.fullFloorLine.length
+          ? section.fullFloorLine
+          : `${section.floorPrefix}${compactText(section.rawFloorBody, maxLineChars - section.floorPrefix.length)}`;
+      const actualCost = 1 + rendered.length;
+      if (actualCost <= remaining) {
+        section.floorLine = rendered;
+        remaining -= actualCost;
+      }
+    }
+  }
+
+  // Reserve omission markers for any sections with extras that weren't reserved up front.
+  if (!reserveMarkersUpFront) {
+    for (const section of sectionsWithExtras) {
+      if (remaining >= omittedMarkerCost) {
+        section.omittedMarkerReserved = true;
+        remaining -= omittedMarkerCost;
+      }
+    }
+  }
+
+  // Step 4: Distribute remaining shared budget fairly across extra lines (round-robin, newest first).
+  const cursors = includedSections.map((section) => section.extraLines.length - 1);
   let progressed = true;
   while (progressed && remaining > 0) {
     progressed = false;
-    for (let index = 0; index < sections.length; index++) {
-      const section = sections[index]!;
+    for (let index = 0; index < includedSections.length; index++) {
+      const section = includedSections[index]!;
       const cursor = cursors[index]!;
       if (cursor < 0) continue;
       const line = section.extraLines[cursor]!;
-      cursors[index] = cursor - 1;
-      if (line.length + 1 <= remaining) {
+      const isLastRemainingExtra = cursor === 0;
+      const releaseBonus =
+        isLastRemainingExtra && section.omittedMarkerReserved ? omittedMarkerCost : 0;
+      const netCost = line.length + 1 - releaseBonus;
+      if (netCost <= remaining) {
         section.keptExtras.unshift(line);
-        remaining -= line.length + 1;
+        remaining -= netCost;
+        if (isLastRemainingExtra && section.omittedMarkerReserved) {
+          section.omittedMarkerReserved = false;
+        }
+        cursors[index] = cursor - 1;
         progressed = true;
       } else {
-        section.omitted = true;
+        if (section.omittedMarkerReserved) {
+          section.omitted = true;
+        }
         cursors[index] = -1;
       }
     }
   }
-  for (let index = 0; index < sections.length; index++) {
-    if (cursors[index]! >= 0) {
-      sections[index]!.omitted = true;
+  for (let index = 0; index < includedSections.length; index++) {
+    const section = includedSections[index]!;
+    if (cursors[index]! >= 0 && section.omittedMarkerReserved) {
+      section.omitted = true;
     }
   }
 
-  return [
+  const summary = [
     header,
-    ...sections.flatMap((section) => [
+    ...includedSections.flatMap((section) => [
       "",
       section.titleLine,
       ...(section.omitted ? [omittedMarker] : []),
       ...section.keptExtras,
-      section.floorLine,
+      ...(section.floorLine !== null ? [section.floorLine] : []),
       section.backRefLine,
     ]),
+    ...(omittedTrailer.length > 0 ? ["", omittedTrailer] : []),
   ].join("\n");
+
+  return summary.length <= MULTI_MERGE_BACK_MAX_CHARS
+    ? summary
+    : compactText(summary, MULTI_MERGE_BACK_MAX_CHARS);
 }
 
 const SIDE_CHAT_CONTEXT_MAX_CHARS = 8_000;
@@ -631,10 +813,10 @@ function buildSubtaskBaseMetadataLines(input: {
       : []),
     ...(cutoffParts.length > 0 ? [`Source cutoff: ${cutoffParts.join(", ")}`] : []),
     ...(input.parentGoal && input.parentGoal.trim().length > 0
-      ? [`Parent goal: ${compactText(input.parentGoal, 320)}`]
+      ? [`Parent goal: ${compactText(input.parentGoal, 600)}`]
       : []),
     ...(input.sourceAnchor?.excerpt
-      ? [`Selected excerpt: ${compactText(input.sourceAnchor.excerpt, 600)}`]
+      ? [`Selected excerpt: ${compactText(input.sourceAnchor.excerpt, 2_000)}`]
       : []),
   ];
 }

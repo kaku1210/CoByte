@@ -992,7 +992,7 @@ function legacyPullRequestLink(
   );
 }
 
-const DELEGATED_RESULT_INLINE_CHARS = 1_600;
+const DELEGATED_RESULT_INLINE_CHARS = 12_000;
 
 function delegatedResultRecoveryPointer(task: OrchestrationV2Subagent): string {
   if (task.childThreadId !== null) {
@@ -1022,7 +1022,7 @@ function delegatedCompletionWakeDetail(
         if (task.result.length <= DELEGATED_RESULT_INLINE_CHARS) {
           return `${label}:\n${task.result}`;
         }
-        // Bound the parent context: inline at most 1600 characters and point back at the child record.
+        // Bound the parent context: inline at most 12000 characters and point back at the child record.
         truncations.push({
           taskId,
           originalLength: task.result.length,

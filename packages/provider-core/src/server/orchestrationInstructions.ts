@@ -202,15 +202,15 @@ export function buildCoordinatorInstructions(
                 ? ` (current route: \`${coordinatorMode.activeRoute}\`)`
                 : ""
             }. Decide the execution route up front within this turn with zero extra routing calls:`,
-            "  1. `direct`: Complete in this main session (0 subagents) ONLY for genuinely small, single-step, or quick Q&A/ideation turns (e.g. <= 2-3 quick reads or tiny localized edits).",
+            "  1. `direct`: Complete in this main session (0 subagents) for quick Q&A/ideation, small localized single-module edits (up to ~6 targeted reads/edits), and fixing small/localized review findings directly in L0 without spawning a rework subagent.",
             sceneMode === "general"
               ? "  2. `background_split`: Delegate independent recon, analysis, drafting, specialist, or external-tool subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria and concise structured output budgets."
               : "  2. `background_split`: Delegate independent parallel or specialist subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
             ...(strategy === "auto"
               ? [
                   template.preferDelegation
-                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; delegate up front via `background_split` (`delegate_task`) whenever the task involves multi-file or cross-thread recon (> 3 reads/searches or large docs), heavy implementation/tests/builds/external loops, specialist routes, or independent branches. Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
-                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; pick `background_split` via `delegate_task` for multi-file/cross-thread recon (> 3 reads/searches), specialist tasks, independent branches, or heavy execution loops.",
+                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` for quick Q&A, small localized edits, or small review fixes; delegate via `background_split` (`delegate_task`) when recon exceeds > 6 reads/searches or involves multi-file changes, heavy test/build loops, substantial multi-file review rework, parallel branches, or specialist routes. Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
+                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` for quick Q&A, small localized edits, or small review fixes; pick `background_split` via `delegate_task` when recon exceeds > 6 reads/searches, or for multi-file changes, heavy test/build loops, substantial multi-file review rework, parallel branches, or specialist routes.",
                 ]
               : [
                   "- Strategy preference: prefer `background_split` via `delegate_task` for delegable work while keeping this main session as coordinator; verify every child result directly before final delivery.",
@@ -312,7 +312,7 @@ export function buildCoordinatorInstructions(
     tierView === "L0" && activeConditionalRoutes.length > 0
       ? (() => {
           const routesHeader =
-            "- Conditional specialist routes (match in order before default L1/L2; dispatch a concise brief <=1500 chars via `delegate_task` with the exact `target`):";
+            "- Conditional specialist routes (match in order before default L1/L2; dispatch a structured brief <=8000 chars preserving critical context, constraints, edge cases, exact `file:line`, no raw full-file dumps via `delegate_task` with the exact `target`):";
           const routeParts = activeConditionalRoutes.map((route, idx) =>
             formatConditionalRouteParts(idx, route),
           );

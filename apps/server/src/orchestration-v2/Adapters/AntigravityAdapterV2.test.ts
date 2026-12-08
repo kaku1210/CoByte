@@ -7,6 +7,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChatFileAttachment,
   CheckpointId,
+  EnvironmentId,
   MessageId,
   NodeId,
   ProjectId,
@@ -5232,5 +5233,175 @@ describe("AntigravityAdapterV2 command output tailing", () => {
       );
       assert.isAbove(completedCommandIdx, lastDeltaIdx);
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.live(
+    "claims a pre-warmed Antigravity ACP runtime, binds thread cwd + HTTP MCP, and skips duplicate init/auth",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const tempRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-prewarm-" });
+        const standbyCwd = path.join(tempRoot, "standby-idle");
+        const claimedCwd = path.join(tempRoot, "claimed-repo");
+        yield* fileSystem.makeDirectory(standbyCwd, { recursive: true });
+        yield* fileSystem.makeDirectory(claimedCwd, { recursive: true });
+        const requestLog = path.join(tempRoot, "requests.ndjson");
+
+        // Pre-warm a real ACP runtime before any thread claims it.
+        const prewarmed = yield* makeAntigravityAcpRuntime({
+          cwd: standbyCwd,
+          mcpServers: [],
+          clientFileReads: true,
+          clientCapabilities: {
+            fs: { readTextFile: true, writeTextFile: false },
+            terminal: false,
+            elicitation: { form: {} },
+          },
+          childProcessSpawner,
+          spawn: {
+            command: process.execPath,
+            args: [mockAgentPath],
+            cwd: standbyCwd,
+            env: {
+              COBYTE_ACP_ANTIGRAVITY: "1",
+              COBYTE_ACP_MCP_HTTP: "1",
+              COBYTE_ACP_AGENT_VERSION: "1.5.12",
+              COBYTE_ACP_REQUEST_LOG_PATH: requestLog,
+              COBYTE_ACP_PROMPT_RESPONSE_TEXT: "warm-standby-reply",
+            },
+          },
+        }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
+        yield* prewarmed.prewarm!();
+
+        const instanceId = ProviderInstanceId.make("antigravity-prewarm-adapter-test");
+        const threadId = ThreadId.make("thread-ag-prewarm-claimed");
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env-ag-prewarm"),
+          threadId,
+          providerSessionId: "mcp-ag-prewarm",
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43555/mcp",
+          authorizationHeader: "Bearer prewarm-claim-token",
+          browserToolsAvailable: false,
+        });
+
+        let makeRuntimeCalls = 0;
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            Effect.gen(function* () {
+              makeRuntimeCalls += 1;
+              yield* prewarmed.bindSessionOptions!({
+                cwd: input.cwd,
+                resumeSessionId: input.resumeSessionId,
+                extraRoots: input.extraRoots,
+                mcpServers: input.mcpServers,
+                acpMcpServers: input.acpMcpServers,
+                httpMcpServers: input.httpMcpServers,
+                requestLogger: input.requestLogger,
+                protocolLogging: input.protocolLogging,
+                onTermination: input.onTermination,
+                onIncomingRequest: input.onIncomingRequest,
+                onOutgoingResponse: input.onOutgoingResponse,
+                onOutgoingResponseFailure: input.onOutgoingResponseFailure,
+              });
+              return prewarmed;
+            }),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.succeed("gemini-test-low"),
+        });
+
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: claimedCwd,
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" };
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-ag-prewarm"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const turnFiber = yield* session
+          .startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              now: yield* DateTime.now,
+              messageText: "hello warm standby",
+              modelSelection,
+              runtimePolicy,
+            }),
+          )
+          .pipe(Effect.forkScoped);
+        const events = Array.from(
+          yield* session.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          ),
+        );
+        yield* Fiber.join(turnFiber);
+
+        assert.equal(makeRuntimeCalls, 1);
+        const messageEvents = events.filter(
+          (event) =>
+            event.type === "message.updated" &&
+            event.message.role === "assistant" &&
+            event.message.streaming === false,
+        );
+        assert.equal(messageEvents.length, 1);
+        assert.include(
+          messageEvents[0]?.type === "message.updated" ? messageEvents[0].message.text : "",
+          "warm-standby-reply",
+        );
+
+        const requests = (yield* fileSystem.readFileString(requestLog))
+          .split(/\r?\n/u)
+          .filter(Boolean)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                readonly method?: string;
+                readonly params?: Record<string, unknown>;
+              },
+          );
+        assert.deepEqual(
+          requests
+            .map((request) => request.method)
+            .filter(
+              (method) =>
+                method === "initialize" ||
+                method === "auth/login" ||
+                method === "session/new" ||
+                method === "session/prompt",
+            ),
+          ["initialize", "auth/login", "session/new", "session/prompt"],
+        );
+        const newSession = requests.find((request) => request.method === "session/new");
+        assert.equal(newSession?.params?.cwd, claimedCwd);
+        assert.deepEqual(newSession?.params?.mcpServers, [
+          {
+            type: "http",
+            name: "cobyte",
+            url: "http://127.0.0.1:43555/mcp",
+            headers: [{ name: "Authorization", value: "Bearer prewarm-claim-token" }],
+          },
+        ]);
+      }).pipe(Effect.provide(layerSession)),
   );
 });

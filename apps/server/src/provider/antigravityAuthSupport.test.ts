@@ -1,7 +1,7 @@
 import * as Sink from "effect/Sink";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
-import type * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -26,15 +26,19 @@ import {
   ANTIGRAVITY_AUTH_BROWSER_MARKER,
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
+  ANTIGRAVITY_STANDBY_MCP_CONFIG_FILENAME,
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  buildAntigravityStandbyEnvironment,
+  canRebindAntigravityThreadEnvironment,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  rebindAntigravityStandbyMcpTarget,
   resolveAntigravityInstanceDirectories,
 } from "./antigravityAuthSupport.ts";
 
@@ -1095,5 +1099,135 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.exists(profileDirectory)).toBe(false);
       }
     }),
+  );
+
+  it.effect(
+    "rebinds COBYTE_THREAD_ID and ACP MCP credentials through COBYTE_ACP_MCP_CONFIG in warm standby launchers",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = { command: process.execPath, entrypoint: "/app/index.mjs" };
+
+        // Standard adapter.ts processEnvironment (including COBYTE_THREAD_ID) is rebindable.
+        expect(
+          canRebindAntigravityThreadEnvironment(
+            {
+              COBYTE_THREAD_ID: "thread-rebind-1",
+              COBYTE_ACP_MCP_ENDPOINT: "http://127.0.0.1:44001/mcp",
+              COBYTE_ACP_MCP_AUTHORIZATION: "Bearer tok-1",
+              COBYTE_ACP_MCP_NODE: selfInvocation.command,
+              COBYTE_ACP_MCP_ENTRYPOINT: selfInvocation.entrypoint,
+              COBYTE_ACP_MCP_CALL: "C:\\tmp\\acp-mcp-call.cmd",
+              COBYTE_ACP_MCP_CALL_SCRIPT: "C:\\tmp\\acp-mcp-call.mjs",
+            },
+            selfInvocation,
+          ),
+        ).toBe(true);
+        expect(
+          canRebindAntigravityThreadEnvironment(
+            { COBYTE_THREAD_ID: "thread-rebind-1", CUSTOM_ENV: "force-cold" },
+            selfInvocation,
+          ),
+        ).toBe(false);
+        expect(
+          canRebindAntigravityThreadEnvironment(
+            { COBYTE_ACP_MCP_NODE: "/different/node" },
+            selfInvocation,
+          ),
+        ).toBe(false);
+
+        const runtimeTempDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: "ag-standby-env-",
+        });
+        const standbyEnv = buildAntigravityStandbyEnvironment({
+          baseEnv: {
+            PATH: (yield* HostProcess.Environment).PATH ?? "",
+            COBYTE_THREAD_ID: "ambient-thread",
+            COBYTE_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/ambient",
+            COBYTE_ACP_MCP_AUTHORIZATION: "Bearer ambient",
+          },
+          selfInvocation,
+          runtimeTempDirectory,
+          platform: "win32",
+          path,
+        });
+        expect(standbyEnv.COBYTE_THREAD_ID).toBeUndefined();
+        expect(standbyEnv.COBYTE_ACP_MCP_ENDPOINT).toBeUndefined();
+        expect(standbyEnv.COBYTE_ACP_MCP_AUTHORIZATION).toBeUndefined();
+        expect(standbyEnv.COBYTE_ACP_MCP_CONFIG).toBe(
+          path.join(runtimeTempDirectory, ANTIGRAVITY_STANDBY_MCP_CONFIG_FILENAME),
+        );
+
+        const targetScript = path.join(runtimeTempDirectory, "probe-target.mjs");
+        yield* fs.writeFileString(
+          targetScript,
+          "process.stdout.write(JSON.stringify({ threadId: process.env.COBYTE_THREAD_ID ?? null, endpoint: process.env.COBYTE_ACP_MCP_ENDPOINT ?? null, auth: process.env.COBYTE_ACP_MCP_AUTHORIZATION ?? null }));\n",
+        );
+        yield* rebindAntigravityStandbyMcpTarget({
+          runtimeTempDirectory,
+          platform: "win32",
+          threadEnvironment: {
+            COBYTE_THREAD_ID: "thread-rebind-1",
+            COBYTE_ACP_MCP_ENDPOINT: "http://127.0.0.1:44001/mcp",
+            COBYTE_ACP_MCP_AUTHORIZATION: "Bearer tok-1",
+            COBYTE_ACP_MCP_CALL_SCRIPT: targetScript,
+          },
+        });
+
+        const runWrapper = (extraEnv: NodeJS.ProcessEnv = {}) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* spawner.spawn(
+                ChildProcess.make(process.execPath, [standbyEnv.COBYTE_ACP_MCP_CALL_SCRIPT!], {
+                  env: {
+                    COBYTE_ACP_MCP_CONFIG: standbyEnv.COBYTE_ACP_MCP_CONFIG!,
+                    ...extraEnv,
+                  },
+                  extendEnv: false,
+                  shell: false,
+                }),
+              );
+              const stdout = yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString);
+              const exitCode = yield* handle.exitCode;
+              return { exitCode: Number(exitCode), stdout };
+            }),
+          );
+
+        const withThreadId = yield* runWrapper();
+        expect(withThreadId.exitCode).toBe(0);
+        expect(decodeJson(withThreadId.stdout)).toEqual({
+          threadId: "thread-rebind-1",
+          endpoint: "http://127.0.0.1:44001/mcp",
+          auth: "Bearer tok-1",
+        });
+
+        // Omitting threadId clears any ambient COBYTE_THREAD_ID instead of leaking it.
+        yield* rebindAntigravityStandbyMcpTarget({
+          runtimeTempDirectory,
+          platform: "win32",
+          threadEnvironment: {
+            COBYTE_ACP_MCP_ENDPOINT: "http://127.0.0.1:44002/mcp",
+            COBYTE_ACP_MCP_AUTHORIZATION: "Bearer tok-2",
+            COBYTE_ACP_MCP_CALL_SCRIPT: targetScript,
+          },
+        });
+        const withoutThreadId = yield* runWrapper({ COBYTE_THREAD_ID: "stale-ambient" });
+        expect(withoutThreadId.exitCode).toBe(0);
+        expect(decodeJson(withoutThreadId.stdout)).toEqual({
+          threadId: null,
+          endpoint: "http://127.0.0.1:44002/mcp",
+          auth: "Bearer tok-2",
+        });
+
+        // Missing MCP credentials deletes acp-mcp-target.json cleanly.
+        yield* rebindAntigravityStandbyMcpTarget({
+          runtimeTempDirectory,
+          platform: "win32",
+          threadEnvironment: undefined,
+        });
+        expect(yield* fs.exists(standbyEnv.COBYTE_ACP_MCP_CONFIG!)).toBe(false);
+      }),
   );
 });

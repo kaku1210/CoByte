@@ -220,12 +220,13 @@ export function makeAntigravityAcpAdapterFlavor(
             return update === undefined ? Effect.void : updates.withPermit(handler(update));
           });
         },
-        start: () =>
+        start: (overrides) =>
           runtime
-            .start()
+            .start(overrides)
             .pipe(
               Effect.tap(
-                (started) => options.onSessionStarted?.(started, input.cwd) ?? Effect.void,
+                (started) =>
+                  options.onSessionStarted?.(started, overrides?.cwd ?? input.cwd) ?? Effect.void,
               ),
             ),
       } satisfies typeof runtime;

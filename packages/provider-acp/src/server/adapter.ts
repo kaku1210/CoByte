@@ -81,6 +81,8 @@ import {
 import { isWorkspaceImagePreviewPath } from "@cobyte/shared/mediaPreview";
 import * as ProviderHost from "@cobyte/provider-core/server/ProviderHost";
 import { ACP_MCP_CALL_LAUNCHER, ACP_MCP_CALL_STANDALONE_SCRIPT } from "./acpMcpCallLauncher.ts";
+
+export { ACP_MCP_CALL_LAUNCHER };
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import { mcpToolPresentation } from "@cobyte/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@cobyte/provider-core/server/McpProviderSessions";
@@ -1216,10 +1218,8 @@ function acpMcpContext(
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     processEnvironment: {
-      // The thread id every process the agent starts inherits, so a tool run
-      // from its shell can find its CoByte thread. Claude and Codex sessions set
-      // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
-      // because this package cannot reach apps/server).
+      // Thread identity for PortScanner (POSIX-only) and ACP client terminals; warm standbys
+      // rebind it via COBYTE_ACP_MCP_CONFIG because ACP session/new has no per-session env.
       COBYTE_THREAD_ID: session.threadId,
       COBYTE_ACP_MCP_ENDPOINT: session.endpoint,
       COBYTE_ACP_MCP_AUTHORIZATION: session.authorizationHeader,

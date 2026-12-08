@@ -28,6 +28,7 @@ import {
   mapReviewStageToKind,
   mapReviewVerdictToStatus,
   parseStructuredReviewVerdict,
+  REVIEW_VERDICT_SUMMARY_MAX_CHARS,
   resolveReviewLocalizedString,
   routeReviewFindingsToOwner,
   supportsDeepReviewSandboxEnforcement,
@@ -526,6 +527,73 @@ describe("review packet, verdict parser, ownership routing, and locale fallback"
 
     const malformed = parseStructuredReviewVerdict("Looks mostly fine to me.");
     expect(malformed.ok).toBe(false);
+
+    expect(REVIEW_VERDICT_SUMMARY_MAX_CHARS).toBe(2_400);
+    const mediumSummary = "A".repeat(1_800);
+    const mediumParsed = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "pass",
+        summary: mediumSummary,
+        findings: [],
+        missing_evidence: [],
+      }),
+    );
+    expect(mediumParsed.ok).toBe(true);
+    if (mediumParsed.ok) {
+      expect(mediumParsed.parsed.summary).toBe(mediumSummary);
+      expect(mediumParsed.parsed.summary.length).toBe(1_800);
+    }
+
+    const longSummary = "B".repeat(3_000);
+    const longParsed = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        summary: longSummary,
+        findings: [],
+        missing_evidence: [],
+      }),
+    );
+    expect(longParsed.ok).toBe(true);
+    if (longParsed.ok) {
+      expect(longParsed.parsed.summary.length).toBe(REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+      expect(longParsed.parsed.summary).toBe(
+        longSummary.slice(0, REVIEW_VERDICT_SUMMARY_MAX_CHARS),
+      );
+    }
+
+    // Omitted summary synthesized from oversized missing_or_unverified must still be capped at 2,400 chars.
+    const longMissing = "M".repeat(2_500);
+    const synthesizedNeedsEvidence = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "needs_evidence",
+        findings: [],
+        missing_or_unverified: [longMissing],
+      }),
+    );
+    expect(synthesizedNeedsEvidence.ok).toBe(true);
+    if (synthesizedNeedsEvidence.ok) {
+      expect(synthesizedNeedsEvidence.parsed.summary.length).toBe(REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+      expect(
+        synthesizedNeedsEvidence.parsed.summary.startsWith("Reviewer needs additional evidence: "),
+      ).toBe(true);
+    }
+
+    // Omitted summary synthesized from oversized blocking finding must also be capped at 2,400 chars.
+    const longBlocking = "F".repeat(2_500);
+    const synthesizedChangesRequired = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        findings: [{ severity: "blocking", evidence: longBlocking }],
+        missing_evidence: [],
+      }),
+    );
+    expect(synthesizedChangesRequired.ok).toBe(true);
+    if (synthesizedChangesRequired.ok) {
+      expect(synthesizedChangesRequired.parsed.summary.length).toBe(
+        REVIEW_VERDICT_SUMMARY_MAX_CHARS,
+      );
+      expect(synthesizedChangesRequired.parsed.summary.startsWith("Changes required: ")).toBe(true);
+    }
   });
 
   it("falls back per-string to English for partial custom catalogs without breaking translated strings", () => {
