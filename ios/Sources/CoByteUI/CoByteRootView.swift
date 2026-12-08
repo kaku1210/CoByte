@@ -64,6 +64,16 @@ public struct CoByteRootView: View {
     @State private var workbenchInitialFilePath: String?
     @State private var workbenchInitialHtmlPayload: String?
 
+    // Native iOS Ecosystem State (Deep-Link Pairing, Share Inbox, Widget & Live Activity Sync)
+    @State private var incomingPairingRequest: IncomingPairingRequest?
+    @State private var pendingShareBatch: ShareInboxBatch?
+    @State private var stagedSharePayloadsForCleanup: [SharedInboxPayload] = []
+    @State private var isNewThreadFromSharePresented = false
+    @State private var pendingDeepLinkThreadId: String?
+    @State private var pendingShareInboxOpen = false
+    @State private var isConsumingShareInbox = false
+    @State private var ecosystemNoticeBanner: String?
+
     public init(
         hasActiveSession: Bool = true,
         startInMessageStream: Bool = false,
@@ -178,6 +188,23 @@ public struct CoByteRootView: View {
         )
     }
 
+    private var ecosystemSyncFingerprint: String {
+        let hostId = connectionManager.activeHost?.hostId ?? ""
+        let latestThread = shellStore.threads.first
+        return [
+            hostId,
+            connectionManager.status.shortLabel,
+            String(shellStore.lastShellSequence),
+            String(shellStore.threads.count),
+            String(shellStore.runningThreads.count),
+            String(shellStore.totalPendingAttentionCount),
+            latestThread?.id ?? "",
+            String(latestThread?.updatedAtMs ?? 0),
+            activeThread?.id ?? "",
+            String(isEffectiveSessionActive),
+        ].joined(separator: "|")
+    }
+
     public var body: some View {
         Group {
             if isEffectiveSessionActive {
@@ -196,14 +223,38 @@ public struct CoByteRootView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let statusBanner, !statusBanner.isEmpty {
-                Text(statusBanner)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+            VStack(spacing: 0) {
+                if let statusBanner, !statusBanner.isEmpty {
+                    Text(statusBanner)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.1))
+                }
+                if let ecosystemNoticeBanner, !ecosystemNoticeBanner.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tray.and.arrow.down.fill")
+                            .font(.caption.weight(.semibold))
+                        Text(ecosystemNoticeBanner)
+                            .font(.footnote)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Button {
+                            self.ecosystemNoticeBanner = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.1))
+                    .background(Color.accentColor.opacity(0.12))
+                }
             }
         }
         .sheet(isPresented: $isWorkbenchPresented) {
@@ -226,6 +277,96 @@ public struct CoByteRootView: View {
             .presentationBackgroundInteraction(.enabled(upThrough: .height(110)))
             .presentationDragIndicator(.visible)
         }
+        .sheet(item: $incomingPairingRequest) { request in
+            NavigationStack {
+                DeepLinkPairingSheet(
+                    initialLink: request.rawLink,
+                    sessionKeychain: sessionKeychain,
+                    connectionManager: connectionManager,
+                    isAddingAdditionalHost: isEffectiveSessionActive,
+                    onCompletePairing: onCompletePairing,
+                    onRelaySessionEstablished: { establishedConnector, session, link in
+                        onRelaySessionEstablished?(establishedConnector, session, link)
+                    },
+                    onDismiss: {
+                        incomingPairingRequest = nil
+                    }
+                )
+            }
+        }
+        .sheet(item: $pendingShareBatch, onDismiss: {
+            if !stagedSharePayloadsForCleanup.isEmpty {
+                ShareInboxQueue.shared.cleanupFiles(for: stagedSharePayloadsForCleanup)
+                stagedSharePayloadsForCleanup = []
+            }
+        }) { batch in
+            ShareInboxComposerSheet(
+                payloads: batch.payloads,
+                projects: shellStore.projects.isEmpty ? projects : shellStore.projects,
+                threads: (shellStore.threads.isEmpty ? threads : shellStore.threads)
+                    .filter { !$0.archived && !$0.isChildThread },
+                activeThreadId: activeThread?.id,
+                defaultProjectId: activeThread?.projectId ?? shellStore.activeProjectId ?? shellStore.projects.first?.id,
+                connector: effectiveConnector,
+                deviceAccess: shellStore.deviceAccess,
+                onInsertIntoDraft: { thread, text in
+                    draftStore.appendSnippet(text, to: thread.id)
+                    ShareInboxQueue.shared.cleanupFiles(for: batch.payloads)
+                    stagedSharePayloadsForCleanup = []
+                    pendingShareBatch = nil
+                    openThreadPreservingParentStack(thread)
+                    showEcosystemNotice("Shared content inserted into draft.")
+                },
+                onSentToThread: { thread in
+                    shellStore.mergeThreadUpdates(
+                        [thread],
+                        snapshotCache: snapshotCache,
+                        scope: resolvedCacheScope
+                    )
+                    ShareInboxQueue.shared.cleanupFiles(for: batch.payloads)
+                    stagedSharePayloadsForCleanup = []
+                    pendingShareBatch = nil
+                    openThreadPreservingParentStack(thread)
+                    showEcosystemNotice("Shared content sent to \(thread.title).")
+                },
+                onOpenFullNewThreadSheet: { combinedText in
+                    if !combinedText.isEmpty {
+                        CoByteClipboard.copy(combinedText)
+                    }
+                    ShareInboxQueue.shared.cleanupFiles(for: batch.payloads)
+                    stagedSharePayloadsForCleanup = []
+                    pendingShareBatch = nil
+                    isNewThreadFromSharePresented = true
+                },
+                onDiscard: {
+                    ShareInboxQueue.shared.cleanupFiles(for: batch.payloads)
+                    stagedSharePayloadsForCleanup = []
+                    pendingShareBatch = nil
+                }
+            )
+        }
+        .sheet(isPresented: $isNewThreadFromSharePresented) {
+            NewThreadSheetView(
+                projects: shellStore.projects.isEmpty ? projects : shellStore.projects,
+                defaultProjectId: shellStore.activeProjectId ?? shellStore.projects.first?.id,
+                availableModels: shellStore.availableModels,
+                deviceAccess: shellStore.deviceAccess,
+                connector: effectiveConnector,
+                shellStore: shellStore,
+                onThreadCreated: { created in
+                    isNewThreadFromSharePresented = false
+                    shellStore.mergeThreadUpdates(
+                        [created],
+                        snapshotCache: snapshotCache,
+                        scope: resolvedCacheScope
+                    )
+                    openThreadPreservingParentStack(created)
+                },
+                onCancel: {
+                    isNewThreadFromSharePresented = false
+                }
+            )
+        }
         .onChange(of: workbenchPresentationDetent) { _, nextDetent in
             let mapped = Self.detentLevel(for: nextDetent)
             if workbenchDetentLevel != mapped {
@@ -242,6 +383,19 @@ public struct CoByteRootView: View {
         .task {
             await bootstrapCockpit()
         }
+        .task {
+            // Defer WebCore WKWebView warm-up slightly so initial cockpit render remains 0-block.
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            PrewarmedWebCoreEngine.shared.prewarmIfNeeded()
+        }
+        .onOpenURL { url in
+            handleIncomingURL(url)
+        }
+        .onChange(of: ecosystemSyncFingerprint) { _, _ in
+            Task { @MainActor in
+                await syncEcosystemSurfaces()
+            }
+        }
         .onChange(of: hasActiveSession) { _, isActive in
             Task { @MainActor in
                 if isActive {
@@ -253,6 +407,8 @@ public struct CoByteRootView: View {
                     selectedSplitThread = nil
                     isWorkbenchPresented = false
                     connectionManager.setWatchTarget(.none)
+                    try? WidgetSnapshotStore.shared.clear()
+                    await CoByteLiveActivityController.shared.endActivity(dismissalPolicy: .immediate)
                 }
             }
         }
@@ -267,6 +423,7 @@ public struct CoByteRootView: View {
             Task { @MainActor in
                 switch newPhase {
                 case .background:
+                    await syncEcosystemSurfaces(isEnteringBackground: true)
                     await connectionManager.suspendForBackground()
                 case .active:
                     guard isEffectiveSessionActive else { return }
@@ -277,6 +434,8 @@ public struct CoByteRootView: View {
                         scope: resolvedCacheScope,
                         forceFull: false
                     )
+                    await syncEcosystemSurfaces()
+                    consumePendingShareInboxIfNeeded()
                 case .inactive:
                     break
                 @unknown default:
@@ -633,9 +792,12 @@ public struct CoByteRootView: View {
         await connectionManager.bootstrap()
         guard isEffectiveSessionActive else { return }
         await hydrateAndSyncActiveHost()
-        if startInMessageStream,
-           navigationPath.isEmpty,
-           let first = shellStore.threads.first(where: { !$0.isChildThread && !$0.archived }) ?? threads.first
+        if let pendingThreadId = pendingDeepLinkThreadId {
+            pendingDeepLinkThreadId = nil
+            await handleDeepLinkToThread(targetThreadId: pendingThreadId)
+        } else if startInMessageStream,
+                  navigationPath.isEmpty,
+                  let first = shellStore.threads.first(where: { !$0.isChildThread && !$0.archived }) ?? threads.first
         {
             if isCompactLayout {
                 navigationPath = [.messages(first)]
@@ -643,6 +805,10 @@ public struct CoByteRootView: View {
                 selectedSplitThread = first
             }
         }
+        if pendingShareInboxOpen {
+            pendingShareInboxOpen = false
+        }
+        consumePendingShareInboxIfNeeded()
     }
 
     @MainActor
@@ -658,12 +824,14 @@ public struct CoByteRootView: View {
         if activeThread == nil {
             connectionManager.setWatchTarget(.shell, afterSequence: shellStore.lastShellSequence)
         }
+        await syncEcosystemSurfaces()
         _ = await shellStore.refreshShell(
             connector: effectiveConnector,
             snapshotCache: snapshotCache,
             scope: scope,
             forceFull: false
         )
+        await syncEcosystemSurfaces()
     }
 
     private func openWorkbench(
@@ -757,5 +925,789 @@ public struct CoByteRootView: View {
             return .large
         }
         return .half
+    }
+
+    // MARK: - Native Ecosystem Deep Links, Share Inbox, Widget Snapshot & Live Activity Sync
+
+    @MainActor
+    private func handleIncomingURL(_ url: URL) {
+        let raw = url.absoluteString
+        let scheme = url.scheme?.lowercased() ?? ""
+
+        // 1. Pairing link (`cobyte-relay://...` or `#code=...` universal/web invite link)
+        if scheme == "cobyte-relay" || raw.contains("#code=") || (try? RelayPairingLink.parse(raw)) != nil {
+            isWorkbenchPresented = false
+            incomingPairingRequest = IncomingPairingRequest(rawLink: raw)
+            return
+        }
+
+        guard scheme == "cobyte" else { return }
+        let host = url.host?.lowercased() ?? ""
+        let pathSegments = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+
+        // 2. Widget / Live Activity deep link (`cobyte://thread/<threadId>`)
+        if host == "thread" || host == "threads" {
+            let queryId = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "id" || $0.name == "threadId" })?
+                .value
+            let rawThreadId = pathSegments.first ?? queryId
+            guard let rawThreadId, !rawThreadId.isEmpty else { return }
+            let targetThreadId = rawThreadId.removingPercentEncoding ?? rawThreadId
+
+            if isEffectiveSessionActive && connectionManager.isBootstrapped {
+                Task { @MainActor in
+                    await handleDeepLinkToThread(targetThreadId: targetThreadId)
+                }
+            } else {
+                pendingDeepLinkThreadId = targetThreadId
+            }
+            return
+        }
+
+        // 3. Share Extension handoff (`cobyte://share-inbox`)
+        if host == "share-inbox" || host == "share" {
+            if isEffectiveSessionActive {
+                consumePendingShareInboxIfNeeded()
+            } else {
+                pendingShareInboxOpen = true
+            }
+        }
+    }
+
+    @MainActor
+    private func consumePendingShareInboxIfNeeded() {
+        guard isEffectiveSessionActive, !isConsumingShareInbox, pendingShareBatch == nil else {
+            return
+        }
+        let queued = ShareInboxQueue.shared.peekAll()
+        guard !queued.isEmpty else { return }
+
+        isConsumingShareInbox = true
+        defer { isConsumingShareInbox = false }
+
+        guard let payloads = try? ShareInboxQueue.shared.dequeueAll(cleanupFiles: false),
+              !payloads.isEmpty
+        else {
+            return
+        }
+
+        let hasAttachments = payloads.contains { !$0.attachments.isEmpty }
+        let combinedText = payloads
+            .map(\.formattedPromptText)
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+
+        // If user is already inside a thread and shared text/URL only, populate the Super Composer directly.
+        if !hasAttachments, let currentThread = activeThread, !combinedText.isEmpty {
+            draftStore.appendSnippet(combinedText, to: currentThread.id)
+            ShareInboxQueue.shared.cleanupFiles(for: payloads)
+            CoByteHaptics.success()
+            showEcosystemNotice("Shared content added to composer draft.")
+            return
+        }
+
+        isWorkbenchPresented = false
+        stagedSharePayloadsForCleanup = payloads
+        pendingShareBatch = ShareInboxBatch(payloads: payloads)
+    }
+
+    @MainActor
+    private func showEcosystemNotice(_ message: String) {
+        ecosystemNoticeBanner = message
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if ecosystemNoticeBanner == message {
+                ecosystemNoticeBanner = nil
+            }
+        }
+    }
+
+    @MainActor
+    private func syncEcosystemSurfaces(isEnteringBackground: Bool = false) async {
+        guard isEffectiveSessionActive else { return }
+
+        let transportMode: String
+        switch connectionManager.status {
+        case .onlineLan:
+            transportMode = "LAN"
+        case .onlineRelay:
+            transportMode = "Relay"
+        case .backgroundPaused:
+            if case .lanDirect = connectionManager.activeRouteMode {
+                transportMode = "LAN"
+            } else if effectiveConnector != nil {
+                transportMode = "Relay"
+            } else {
+                transportMode = "Offline"
+            }
+        case .reconnecting, .offlineCached:
+            transportMode = "Offline"
+        }
+
+        let hostLabel = connectionManager.activeHost?.label
+            ?? connectionManager.cachedConnectionMetadata?.hostLabel
+        let projectById = Dictionary(
+            (shellStore.projects.isEmpty ? projects : shellStore.projects).map { ($0.id, $0.title) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let sourceThreads = shellStore.threads.isEmpty ? threads : shellStore.threads
+        let topLevelThreads = sourceThreads.filter { !$0.archived && !$0.isChildThread }
+
+        let recentWidgetEntries = topLevelThreads.prefix(5).map { thread in
+            WidgetThreadEntry(
+                id: thread.id,
+                title: thread.title,
+                projectTitle: projectById[thread.projectId] ?? "Workspace",
+                isRunning: thread.isRunning,
+                hasPendingDecision: thread.pendingApprovalCount > 0,
+                updatedAtMs: thread.updatedAtMs
+            )
+        }
+
+        let snapshot = WidgetCockpitSnapshot(
+            hostLabel: hostLabel,
+            transportMode: transportMode,
+            latencyMs: connectionManager.status.latencyMs,
+            pendingDecisionCount: shellStore.totalPendingAttentionCount,
+            runningThreadCount: shellStore.runningThreads.count,
+            recentThreads: Array(recentWidgetEntries)
+        )
+        try? WidgetSnapshotStore.shared.write(snapshot, triggerReload: true)
+        if isEnteringBackground {
+            WidgetSnapshotStore.shared.reloadTimelinesNow()
+        }
+
+        await syncLiveActivity(
+            sourceThreads: sourceThreads,
+            projectById: projectById,
+            hostLabel: hostLabel ?? "CoByte Host",
+            transportBadge: transportMode
+        )
+    }
+
+    @MainActor
+    private func syncLiveActivity(
+        sourceThreads: [ThreadSummary],
+        projectById: [String: String],
+        hostLabel: String,
+        transportBadge: String
+    ) async {
+        let activePendingThread: ThreadSummary? = {
+            if let current = activeThread, current.pendingApprovalCount > 0 {
+                return current
+            }
+            return sourceThreads.first(where: { !$0.archived && $0.pendingApprovalCount > 0 })
+        }()
+
+        let activeRunningThread: ThreadSummary? = {
+            if let current = activeThread, current.isRunning {
+                return current
+            }
+            return sourceThreads.first(where: { !$0.archived && $0.isRunning })
+        }()
+
+        let hostApprovalCount = shellStore.pendingHostApprovals.count
+        let primaryThread = activePendingThread
+            ?? activeRunningThread
+            ?? (hostApprovalCount > 0 ? (activeThread ?? sourceThreads.first(where: { !$0.archived })) : nil)
+
+        if let target = primaryThread {
+            let pendingCount = target.pendingApprovalCount + hostApprovalCount
+            let phase: String
+            let statusLine: String
+            if pendingCount > 0 {
+                phase = CoByteRunActivityPhase.waitingDecision.rawValue
+                statusLine = pendingCount == 1
+                    ? "Action required: 1 pending decision"
+                    : "Action required: \(pendingCount) pending decisions"
+            } else {
+                phase = CoByteRunActivityPhase.running.rawValue
+                let preview = target.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+                statusLine = preview.isEmpty ? "Agent running..." : preview
+            }
+
+            let children = ThreadSummary.childThreads(of: target.id, in: sourceThreads)
+            let totalSteps = children.count
+            let completedSteps = children.filter { !$0.isRunning }.count
+
+            let attributes = CoByteRunActivityAttributes(
+                threadId: target.id,
+                hostLabel: hostLabel,
+                projectTitle: projectById[target.projectId] ?? "Workspace"
+            )
+            let state = CoByteRunActivityAttributes.ContentState(
+                threadTitle: target.title,
+                phase: phase,
+                statusLine: statusLine,
+                completedSteps: completedSteps,
+                totalSteps: totalSteps,
+                pendingDecisions: pendingCount,
+                transportBadge: transportBadge
+            )
+            await CoByteLiveActivityController.shared.syncActivity(attributes: attributes, state: state)
+            return
+        }
+
+        if let trackedThreadId = CoByteLiveActivityController.shared.activeThreadId {
+            let finishedThread = sourceThreads.first(where: { $0.id == trackedThreadId })
+            let finalState = CoByteRunActivityAttributes.ContentState(
+                threadTitle: finishedThread?.title ?? "CoByte Run",
+                phase: CoByteRunActivityPhase.completed.rawValue,
+                statusLine: "Run completed",
+                completedSteps: 1,
+                totalSteps: 1,
+                pendingDecisions: 0,
+                transportBadge: transportBadge
+            )
+            await CoByteLiveActivityController.shared.endActivity(
+                threadId: trackedThreadId,
+                finalState: finalState,
+                dismissalPolicy: .after(90)
+            )
+        }
+    }
+}
+
+// MARK: - Ecosystem Support Models & Sheets
+
+private struct IncomingPairingRequest: Identifiable {
+    let id = UUID()
+    let rawLink: String
+}
+
+private struct ShareInboxBatch: Identifiable {
+    let id = UUID()
+    let payloads: [SharedInboxPayload]
+}
+
+/// Pre-filled pairing flow presented when the app is opened via a `cobyte-relay://` or `#code=` deep link.
+private struct DeepLinkPairingSheet: View {
+    let initialLink: String
+    let sessionKeychain: SessionKeychain
+    let connectionManager: AppConnectionManager
+    let isAddingAdditionalHost: Bool
+    let onCompletePairing: (RemoteSession, RemoteInvite) -> Void
+    let onRelaySessionEstablished: (RelayClientConnector, RemoteSession, RelayPairingLink) -> Void
+    let onDismiss: () -> Void
+
+    @State private var inviteLinkInput: String
+    @State private var parsedLink: RelayPairingLink?
+    @State private var activeConnector: RelayClientConnector?
+    @State private var pendingPair: KeyDerivation.PairResult?
+    @State private var isPairing = false
+    @State private var isConfirming = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+    @State private var showFullPairingView = false
+
+    init(
+        initialLink: String,
+        sessionKeychain: SessionKeychain,
+        connectionManager: AppConnectionManager,
+        isAddingAdditionalHost: Bool,
+        onCompletePairing: @escaping (RemoteSession, RemoteInvite) -> Void,
+        onRelaySessionEstablished: @escaping (RelayClientConnector, RemoteSession, RelayPairingLink) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.initialLink = initialLink
+        self.sessionKeychain = sessionKeychain
+        self.connectionManager = connectionManager
+        self.isAddingAdditionalHost = isAddingAdditionalHost
+        self.onCompletePairing = onCompletePairing
+        self.onRelaySessionEstablished = onRelaySessionEstablished
+        self.onDismiss = onDismiss
+        _inviteLinkInput = State(initialValue: initialLink)
+    }
+
+    var body: some View {
+        Group {
+            if showFullPairingView {
+                PairingView(
+                    sessionKeychain: sessionKeychain,
+                    connectionManager: connectionManager,
+                    isAddingAdditionalHost: isAddingAdditionalHost,
+                    onCompletePairing: onCompletePairing,
+                    onRelaySessionEstablished: onRelaySessionEstablished,
+                    onDismiss: onDismiss
+                )
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label("Incoming Pairing Link", systemImage: "link.badge.plus")
+                                    .font(.headline)
+                                Spacer()
+                                if let parsedLink {
+                                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                        let nowMs = UInt64(max(0, context.date.timeIntervalSince1970 * 1000.0))
+                                        Text(CoByteDateFormatters.shared.countdownString(untilMs: parsedLink.invite.expiresAt, nowMs: nowMs))
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+
+                            TextField("Pairing link", text: $inviteLinkInput)
+                                .textFieldStyle(.roundedBorder)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+
+                            if let parsedLink {
+                                if let hostLabel = parsedLink.hostLabel, !hostLabel.isEmpty {
+                                    Text("Host: \(hostLabel)")
+                                        .font(.caption.weight(.medium))
+                                }
+                                Text("Endpoint: \(parsedLink.endpointURL.absoluteString)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            HStack(spacing: 10) {
+                                Button("Reconnect Handshake") {
+                                    Task { await startHandshake() }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isPairing || isConfirming)
+
+                                Button("Open Full Pairing") {
+                                    showFullPairingView = true
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .padding(14)
+                        .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Verify 6-Digit SAS Code")
+                                .font(.subheadline.weight(.semibold))
+
+                            if let pendingPair {
+                                VStack(spacing: 6) {
+                                    Text(pendingPair.sas)
+                                        .font(.system(size: 34, weight: .bold, design: .monospaced))
+                                        .tracking(4)
+                                        .textSelection(.enabled)
+                                    Text("Base32: \(pendingPair.sasBase32)")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(CoByteTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: 10))
+                            } else if isPairing {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("Contacting host over E2EE relay...")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                            } else {
+                                Text("Tap Reconnect Handshake to derive the 6-digit SAS code.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Button {
+                                Task { await confirmSAS() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isConfirming {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text("Codes Match — Confirm Pairing")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(pendingPair == nil || activeConnector == nil || isPairing || isConfirming)
+                        }
+                        .padding(14)
+                        .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
+
+                        if let statusMessage {
+                            Text(statusMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                    .padding(16)
+                }
+                .navigationTitle(isAddingAdditionalHost ? "Add Paired Host" : "Pair Device")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", action: onDismiss)
+                    }
+                }
+                .task {
+                    await startHandshake()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func startHandshake() async {
+        isPairing = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isPairing = false }
+
+        do {
+            let link = try RelayPairingLink.parse(inviteLinkInput)
+            guard !link.isExpired() else {
+                throw RelayPairingLinkError.expiredInvite
+            }
+            let connector = try RelayClientConnector(configuration: link.makeConfiguration())
+            let result = try await connector.pair(invite: link.invite)
+            parsedLink = link
+            activeConnector = connector
+            pendingPair = result
+            CoByteHaptics.lightImpact()
+            let target = link.hostLabel ?? link.endpointURL.host ?? link.endpointURL.absoluteString
+            statusMessage = "PairHello accepted by \(target). Approve the matching SAS on the host, then confirm."
+        } catch {
+            parsedLink = nil
+            activeConnector = nil
+            pendingPair = nil
+            errorMessage = "Pairing failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+
+    @MainActor
+    private func confirmSAS() async {
+        guard let pendingPair, let connector = activeConnector, let parsedLink else { return }
+        isConfirming = true
+        errorMessage = nil
+        defer { isConfirming = false }
+
+        do {
+            try await connector.confirmPairing(sas: pendingPair.sas)
+            let hostId: String
+            if let envId = parsedLink.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !envId.isEmpty
+            {
+                hostId = envId
+            } else {
+                hostId = "host-\(pendingPair.session.deviceId)"
+            }
+            let hostLabel = parsedLink.hostLabel
+                ?? parsedLink.endpointURL.host
+                ?? "CoByte Host"
+
+            let record = VaultHostRecord(
+                hostId: hostId,
+                label: hostLabel,
+                environmentId: parsedLink.environmentId,
+                relayURL: parsedLink.endpointURL,
+                routeToken: parsedLink.routeToken,
+                deviceToken: parsedLink.deviceToken,
+                session: pendingPair.session
+            )
+            try await connectionManager.saveAndActivateHost(record, makeActive: true)
+            CoByteHaptics.success()
+            onRelaySessionEstablished(connector, pendingPair.session, parsedLink)
+            onCompletePairing(pendingPair.session, parsedLink.invite)
+            onDismiss()
+        } catch RelayClientConnectorError.conflict(_) {
+            errorMessage = "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again."
+            CoByteHaptics.warning()
+        } catch {
+            errorMessage = "Confirmation failed: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
+    }
+}
+
+/// Sheet consuming pending `ShareInboxQueue` items from the iOS Share Extension, uploading staged files over E2EE
+/// into either an existing thread or a newly created thread.
+private struct ShareInboxComposerSheet: View {
+    enum DestinationMode: String, CaseIterable, Identifiable {
+        case existingThread = "existing"
+        case newThread = "new"
+
+        var id: String { rawValue }
+    }
+
+    let payloads: [SharedInboxPayload]
+    let projects: [ProjectSummary]
+    let threads: [ThreadSummary]
+    let activeThreadId: String?
+    let defaultProjectId: String?
+    let connector: RelayClientConnector?
+    let deviceAccess: String?
+    let onInsertIntoDraft: (ThreadSummary, String) -> Void
+    let onSentToThread: (ThreadSummary) -> Void
+    let onOpenFullNewThreadSheet: (String) -> Void
+    let onDiscard: () -> Void
+
+    @State private var destinationMode: DestinationMode
+    @State private var selectedThreadId: String
+    @State private var selectedProjectId: String
+    @State private var newThreadTitle = ""
+    @State private var promptText: String
+    @State private var isSubmitting = false
+    @State private var uploadProgressText: String?
+    @State private var errorMessage: String?
+
+    private var allAttachments: [SharedInboxFile] {
+        payloads.flatMap(\.attachments)
+    }
+
+    init(
+        payloads: [SharedInboxPayload],
+        projects: [ProjectSummary],
+        threads: [ThreadSummary],
+        activeThreadId: String?,
+        defaultProjectId: String?,
+        connector: RelayClientConnector?,
+        deviceAccess: String?,
+        onInsertIntoDraft: @escaping (ThreadSummary, String) -> Void,
+        onSentToThread: @escaping (ThreadSummary) -> Void,
+        onOpenFullNewThreadSheet: @escaping (String) -> Void,
+        onDiscard: @escaping () -> Void
+    ) {
+        self.payloads = payloads
+        self.projects = projects
+        self.threads = threads
+        self.activeThreadId = activeThreadId
+        self.defaultProjectId = defaultProjectId
+        self.connector = connector
+        self.deviceAccess = deviceAccess
+        self.onInsertIntoDraft = onInsertIntoDraft
+        self.onSentToThread = onSentToThread
+        self.onOpenFullNewThreadSheet = onOpenFullNewThreadSheet
+        self.onDiscard = onDiscard
+
+        let combined = payloads
+            .map(\.formattedPromptText)
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+        _promptText = State(initialValue: combined)
+
+        let preferredThreadId = activeThreadId ?? threads.first?.id ?? ""
+        _selectedThreadId = State(initialValue: preferredThreadId)
+        _selectedProjectId = State(initialValue: defaultProjectId ?? projects.first?.id ?? "")
+        _destinationMode = State(initialValue: preferredThreadId.isEmpty ? .newThread : .existingThread)
+    }
+
+    private var selectedThread: ThreadSummary? {
+        threads.first(where: { $0.id == selectedThreadId })
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section("Destination") {
+                    Picker("Target", selection: $destinationMode) {
+                        Text("Existing Thread").tag(DestinationMode.existingThread)
+                        Text("New Thread").tag(DestinationMode.newThread)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(threads.isEmpty)
+
+                    if destinationMode == .existingThread, !threads.isEmpty {
+                        Picker("Thread", selection: $selectedThreadId) {
+                            ForEach(threads.prefix(20)) { thread in
+                                Text(thread.title).tag(thread.id)
+                            }
+                        }
+                    } else {
+                        if !projects.isEmpty {
+                            Picker("Project", selection: $selectedProjectId) {
+                                ForEach(projects) { project in
+                                    Text(project.title).tag(project.id)
+                                }
+                            }
+                        }
+                        TextField("Thread title (optional)", text: $newThreadTitle)
+                        Button {
+                            onOpenFullNewThreadSheet(promptText)
+                        } label: {
+                            Label("Configure Branch / Worktree in New Thread", systemImage: "arrow.triangle.branch")
+                                .font(.footnote)
+                        }
+                    }
+                }
+
+                Section("Shared Prompt") {
+                    TextField("Add instructions for CoByte...", text: $promptText, axis: .vertical)
+                        .lineLimit(3...8)
+                }
+
+                if !allAttachments.isEmpty {
+                    Section("Shared Attachments (\(allAttachments.count))") {
+                        ForEach(allAttachments) { file in
+                            HStack(spacing: 10) {
+                                Image(systemName: file.mimeType.hasPrefix("image/") ? "photo.fill" : "doc.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(file.fileName)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    Text(file.mimeType)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let uploadProgressText {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(uploadProgressText)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if destinationMode == .existingThread,
+                   allAttachments.isEmpty,
+                   let thread = selectedThread
+                {
+                    Section {
+                        Button {
+                            onInsertIntoDraft(thread, promptText)
+                        } label: {
+                            Label("Insert into Composer Draft Instead", systemImage: "square.and.pencil")
+                        }
+                        .disabled(isSubmitting || promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Shared to CoByte")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Discard", role: .destructive, action: onDiscard)
+                        .disabled(isSubmitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await submitSharedContent() }
+                    } label: {
+                        if isSubmitting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Send").fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(
+                        isSubmitting
+                            || connector == nil
+                            || deviceAccess == "read"
+                            || (promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && allAttachments.isEmpty)
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func submitSharedContent() async {
+        guard let connector, !isSubmitting else { return }
+        isSubmitting = true
+        errorMessage = nil
+        uploadProgressText = nil
+        defer {
+            isSubmitting = false
+            uploadProgressText = nil
+        }
+
+        do {
+            var attachmentIds: [String] = []
+            for (index, file) in allAttachments.enumerated() {
+                uploadProgressText = "Encrypting & uploading \(file.fileName) (\(index + 1)/\(allAttachments.count))..."
+                let data = try ShareInboxQueue.shared.readAttachmentData(for: file)
+                let result = try await connector.uploadAttachment(
+                    fileName: file.fileName,
+                    mimeType: file.mimeType,
+                    data: data
+                )
+                attachmentIds.append(result.attachmentId)
+            }
+
+            let trimmedPrompt = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalText = trimmedPrompt.isEmpty ? "Shared \(allAttachments.count) attachment(s)." : trimmedPrompt
+
+            if destinationMode == .existingThread, let thread = selectedThread {
+                uploadProgressText = "Sending message..."
+                _ = try await connector.sendMessage(
+                    threadId: thread.id,
+                    text: finalText,
+                    attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds
+                )
+                CoByteHaptics.success()
+                onSentToThread(thread)
+                return
+            }
+
+            uploadProgressText = "Creating thread..."
+            let trimmedTitle = newThreadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let createdReply = try await connector.createThread(
+                projectId: selectedProjectId.isEmpty ? nil : selectedProjectId,
+                title: trimmedTitle.isEmpty ? nil : trimmedTitle
+            )
+            _ = try await connector.sendMessage(
+                threadId: createdReply.threadId,
+                text: finalText,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds
+            )
+            let createdSummary = ThreadSummary(
+                id: createdReply.threadId,
+                projectId: createdReply.projectId ?? selectedProjectId,
+                title: createdReply.title ?? (trimmedTitle.isEmpty ? "Shared Thread" : trimmedTitle),
+                preview: finalText,
+                isRunning: true,
+                updatedAtMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)),
+                runtimeMode: createdReply.runtimeMode
+            )
+            CoByteHaptics.success()
+            onSentToThread(createdSummary)
+        } catch {
+            errorMessage = "Could not send shared content: \(error.localizedDescription)"
+            CoByteHaptics.rigidError()
+        }
     }
 }

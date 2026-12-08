@@ -1,4 +1,5 @@
 import CoByteCore
+import CoBytePluginUI
 import CoByteUI
 import Foundation
 import SwiftUI
@@ -390,6 +391,12 @@ struct CoByteiOSApp: App {
             .task(id: activeSession?.deviceId) {
                 await CoBytePushCoordinator.shared.updateConnector(connector)
             }
+            .task {
+                // Defer WebCore pre-warming past the first rendered frame so cold launch stays instant
+                // while ensuring the embedded workbench opens in 0ms on first tap.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                PrewarmedWebCoreEngine.shared.prewarmIfNeeded()
+            }
         }
     }
 
@@ -435,6 +442,10 @@ struct CoByteiOSApp: App {
             LocalSnapshotCache.shared.clear(scope: previousDeviceId)
         }
         LocalSnapshotCache.shared.clearAll()
+        try? WidgetSnapshotStore.shared.clear()
+        Task { @MainActor in
+            await CoByteLiveActivityController.shared.endActivity(dismissalPolicy: .immediate)
+        }
         do {
             try keychain.deleteCurrentSession()
             connector = nil

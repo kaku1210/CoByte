@@ -17966,26 +17966,24 @@ Error generating stack: ` +
                                   (0, L.jsx)(Je, { title: `Switch Branch` }),
                                   (0, L.jsx)(`div`, {
                                     className: `flex flex-wrap gap-1.5`,
-                                    children: a.branches
-                                      .slice(0, 12)
-                                      .map((e) =>
-                                        (0, L.jsx)(
-                                          z,
-                                          {
-                                            variant: e === r?.branch ? `primary` : `secondary`,
-                                            compact: !0,
-                                            disabled: f !== null,
-                                            onClick: () =>
-                                              void le(
-                                                `checkout`,
-                                                { action: `checkout`, branch: e },
-                                                () => C(!1),
-                                              ),
-                                            children: e,
-                                          },
-                                          e,
-                                        ),
+                                    children: a.branches.slice(0, 12).map((e) =>
+                                      (0, L.jsx)(
+                                        z,
+                                        {
+                                          variant: e === r?.branch ? `primary` : `secondary`,
+                                          compact: !0,
+                                          disabled: f !== null,
+                                          onClick: () =>
+                                            void le(
+                                              `checkout`,
+                                              { action: `checkout`, branch: e },
+                                              () => C(!1),
+                                            ),
+                                          children: e,
+                                        },
+                                        e,
                                       ),
+                                    ),
                                   }),
                                 ],
                               })
@@ -18868,21 +18866,19 @@ Error generating stack: ` +
                       : null,
                     (0, L.jsx)(`div`, {
                       className: `flex flex-wrap gap-1.5 pt-1`,
-                      children: e
-                        .slice(0, 6)
-                        .map((e) =>
-                          (0, L.jsx)(
-                            z,
-                            {
-                              variant: k.state?.name === e.name ? `primary` : `secondary`,
-                              compact: !0,
-                              disabled: D !== null,
-                              onClick: () => void se(e.name),
-                              children: e.name,
-                            },
-                            e.name,
-                          ),
+                      children: e.slice(0, 6).map((e) =>
+                        (0, L.jsx)(
+                          z,
+                          {
+                            variant: k.state?.name === e.name ? `primary` : `secondary`,
+                            compact: !0,
+                            disabled: D !== null,
+                            onClick: () => void se(e.name),
+                            children: e.name,
+                          },
+                          e.name,
                         ),
+                      ),
                     }),
                   ],
                 }),
