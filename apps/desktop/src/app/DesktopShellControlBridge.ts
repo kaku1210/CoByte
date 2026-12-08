@@ -5,6 +5,7 @@ import {
   DESKTOP_SHELL_BRIDGE_STATUS_FILE,
   DesktopShellBridgeRequest,
   DesktopShellBridgeStatus,
+  normalizeDesktopUpdateChannel,
   type ClientSettingsPatch,
   type DesktopShellBridgeLastResult,
   type DesktopShellSettingsPatch,
@@ -146,7 +147,12 @@ export const start = Effect.fn("desktop.shellControlBridge.start")(function* (
     let shouldReconcileWsl = false;
 
     if (patch.updateChannel !== undefined) {
-      yield* updates.setChannel(patch.updateChannel);
+      if (normalizeDesktopUpdateChannel(patch.updateChannel) === "stable") {
+        // Never pass an unverified "0.0.0" downgrade floor for Stable switches.
+        yield* updates.setChannel(patch.updateChannel);
+      } else {
+        yield* updates.setChannel(patch.updateChannel, { minimumVersion: "0.0.0" });
+      }
       appliedKeys.push("updateChannel");
     }
 

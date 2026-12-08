@@ -188,6 +188,10 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
       [
         { version: "0.0.42", note: "- Stable change" },
         { version: "0.0.42-beta.20260915.1710", note: "- Beta change" },
+        { version: "0.0.42-plus.20260915.1", note: "- Plus dev build" },
+        { version: "0.0.42-preview.20260915.1", note: "- Dated preview build" },
+        { version: "0.0.42-preview.3", note: "- Short preview build" },
+        { version: "0.0.42-internal.20260915.1", note: "- Internal build" },
       ],
       "0.0.42",
       "latest",

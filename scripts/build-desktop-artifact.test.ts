@@ -32,15 +32,22 @@ import {
   readWorkspaceConfig,
   createBuildConfig,
   InvalidDesktopUpdateFeedUrlError,
+  MissingDesktopUpdatePublishConfigError,
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
   UnsupportedDesktopBuildArchitectureError,
   MacPasskeySigningConfigurationResolutionError,
   MissingMacPasskeyProvisioningProfileError,
   packWindowsServerAsar,
+  preflightDesktopUpdatePublishConfig,
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
   resolveAppUpdateFeedUrls,
+  resolveDefaultUpdateRepository,
+  resolveDesktopPublishConfig,
+  resolveHeadDatabaseMigration,
+  injectDatabaseMigrationIntoUpdateManifestYaml,
+  injectDatabaseMigrationIntoUpdateManifests,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -614,6 +621,9 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         false,
         undefined,
         undefined,
+        false,
+        "x64",
+        "kaku1210/CoByte",
       );
 
       assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "dev.cobyte.desktop");
@@ -654,6 +664,9 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             false,
             undefined,
             undefined,
+            false,
+            "arm64",
+            "kaku1210/CoByte",
           );
           const mac = config.mac as { extendInfo: Record<string, unknown> };
           for (const key of [
@@ -1739,7 +1752,18 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
   it.effect("signs Windows builds with signtool on Windows and the jsign hook elsewhere", () =>
     Effect.gen(function* () {
       const signedWinConfig = (hostPlatform: string) =>
-        createBuildConfig("win", "nsis", "1.2.3", true, false, undefined, undefined).pipe(
+        createBuildConfig(
+          "win",
+          "nsis",
+          "1.2.3",
+          true,
+          false,
+          undefined,
+          undefined,
+          false,
+          "x64",
+          "kaku1210/CoByte",
+        ).pipe(
           Effect.map((config) => {
             // Running the final EXE before resource editing leaves it locked on Windows.
             assert.notProperty(config, "afterPack");
@@ -2090,6 +2114,25 @@ it.effect("resolves Beta and Internal app-update.yml feed URLs and omits them on
       betaUpdateFeedUrl:
         "https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json",
       internalUpdateFeedUrl: "https://relay.cobyte.internal/desktop/internal.json",
+      stableUpdateRepository: "kaku1210/CoByte",
+    });
+
+    const unifiedRelayFallback = yield* resolveAppUpdateFeedUrls("kaku1210/CoByte").pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+            },
+          }),
+        ),
+      ),
+    );
+    assert.deepStrictEqual(unifiedRelayFallback, {
+      betaUpdateFeedUrl:
+        "https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json",
+      internalUpdateFeedUrl: "https://updates-internal.example.com/internal.json",
+      stableUpdateRepository: "kaku1210/CoByte",
     });
 
     const explicit = yield* resolveAppUpdateFeedUrls("kaku1210/CoByte").pipe(
@@ -2109,6 +2152,7 @@ it.effect("resolves Beta and Internal app-update.yml feed URLs and omits them on
     assert.deepStrictEqual(explicit, {
       betaUpdateFeedUrl: "https://updates.example.com/channels/beta/beta.json",
       internalUpdateFeedUrl: "https://relay.cobyte.internal/update-feed/internal.json",
+      stableUpdateRepository: "kaku1210/CoByte",
     });
 
     const preview = yield* resolveAppUpdateFeedUrls("kaku1210/CoByte", true).pipe(
@@ -2126,6 +2170,7 @@ it.effect("resolves Beta and Internal app-update.yml feed URLs and omits them on
     assert.deepStrictEqual(preview, {
       betaUpdateFeedUrl: undefined,
       internalUpdateFeedUrl: undefined,
+      stableUpdateRepository: undefined,
     });
 
     const invalidExit = yield* Effect.exit(
@@ -2183,6 +2228,7 @@ it.effect("injects betaUpdateFeedUrl and internalUpdateFeedUrl into packaged app
         COBYTE_APP_UPDATE_BETA_FEED_URL:
           "https://github.com/kaku1210/CoByte/releases/download/update-feed/beta.json",
         COBYTE_APP_UPDATE_INTERNAL_FEED_URL: "https://relay.cobyte.internal/desktop/internal.json",
+        COBYTE_APP_UPDATE_STABLE_REPOSITORY: "kaku1210/CoByte",
       }),
     );
     const updated = yield* fs.readFileString(ymlPath);
@@ -2194,5 +2240,539 @@ it.effect("injects betaUpdateFeedUrl and internalUpdateFeedUrl into packaged app
       updated,
       "internalUpdateFeedUrl: https://relay.cobyte.internal/desktop/internal.json\n",
     );
+    assert.include(updated, "stableUpdateRepository: kaku1210/CoByte\n");
+
+    assert.throws(() =>
+      helper.injectAppUpdateFeedUrls(resourcesDir, {
+        COBYTE_APP_UPDATE_STABLE_REPOSITORY: "not a repo",
+      }),
+    );
+
+    // Non-GitHub app-update.yml (for example Internal generic provider) must fail fast if stableUpdateRepository is missing.
+    yield* fs.writeFileString(
+      ymlPath,
+      "provider: generic\nurl: https://updates-internal.example.com/\nchannel: internal\nupdaterCacheDirName: cobyte-updater\n",
+    );
+    assert.throws(() =>
+      helper.injectAppUpdateFeedUrls(resourcesDir, {
+        COBYTE_APP_UPDATE_INTERNAL_FEED_URL: "https://updates-internal.example.com/internal.json",
+      }),
+    );
+    assert.isTrue(
+      helper.injectAppUpdateFeedUrls(resourcesDir, {
+        COBYTE_APP_UPDATE_INTERNAL_FEED_URL: "https://updates-internal.example.com/internal.json",
+        COBYTE_APP_UPDATE_STABLE_REPOSITORY: "kaku1210/CoByte",
+      }),
+    );
+    const updatedInternal = yield* fs.readFileString(ymlPath);
+    assert.include(updatedInternal, "stableUpdateRepository: kaku1210/CoByte\n");
+    assert.include(
+      updatedInternal,
+      "internalUpdateFeedUrl: https://updates-internal.example.com/internal.json\n",
+    );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "resolves non-preview default update repositories and Internal generic publish fallbacks",
+  () =>
+    Effect.gen(function* () {
+      assert.equal(
+        resolveDefaultUpdateRepository("0.1.7-plus.20261208.1", "kaku1210/CoByte"),
+        "kaku1210/CoByte",
+      );
+      assert.equal(
+        resolveDefaultUpdateRepository("0.1.8-beta.20261208.1", "kaku1210/CoByte"),
+        "kaku1210/CoByte",
+      );
+      assert.isUndefined(resolveDefaultUpdateRepository("0.1.8-pr.42.1", "kaku1210/CoByte"));
+      assert.isUndefined(
+        resolveDefaultUpdateRepository("0.1.8-preview.20261208.1", "kaku1210/CoByte"),
+      );
+
+      const betaConfig = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.8-beta.20261208.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "x64",
+        "kaku1210/CoByte",
+        "beta",
+      ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+      assert.deepStrictEqual(betaConfig.publish, [
+        {
+          provider: "github",
+          owner: "kaku1210",
+          repo: "CoByte",
+          releaseType: "prerelease",
+          channel: "beta",
+        },
+      ]);
+
+      const fromUnifiedRelay = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.8-internal.20261208.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "x64",
+        "kaku1210/CoByte",
+        "internal",
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(fromUnifiedRelay.publish, [
+        {
+          provider: "generic",
+          url: "https://updates-internal.example.com/",
+          channel: "internal",
+        },
+      ]);
+
+      const fromFeedOnly = yield* resolveDesktopPublishConfig("internal").pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL:
+                  "https://updates-internal.example.com/channels/internal.json",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(fromFeedOnly, {
+        provider: "generic",
+        url: "https://updates-internal.example.com/channels/",
+        channel: "internal",
+      });
+
+      const explicitBaseWins = yield* resolveDesktopPublishConfig("internal").pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_DESKTOP_INTERNAL_UPDATE_URL: "https://explicit.example.com/desktop",
+                COBYTE_INTERNAL_RELEASE_URL: "https://fallback.example.com",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(explicitBaseWins, {
+        provider: "generic",
+        url: "https://explicit.example.com/desktop",
+        channel: "internal",
+      });
+
+      const previewStaysNull = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.8-preview.20261208.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "x64",
+        "kaku1210/CoByte",
+        "internal",
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.isNull(previewStaysNull.publish);
+
+      // Short preview version (0.1.0-preview.1) also succeeds without stableUpdateRepository or app-update.yml.
+      const shortPreviewPreflight = yield* preflightDesktopUpdatePublishConfig({
+        channel: "internal",
+        version: "0.1.0-preview.1",
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.isUndefined(shortPreviewPreflight.publishConfig);
+      assert.isUndefined(shortPreviewPreflight.feedUrls.stableUpdateRepository);
+      const shortPreviewConfig = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.0-preview.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "x64",
+        undefined,
+        "internal",
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.isNull(shortPreviewConfig.publish);
+
+      // Non-preview internal build with valid Relay URL AND valid stableUpdateRepository succeeds.
+      const validInternalPreflight = yield* preflightDesktopUpdatePublishConfig({
+        channel: "internal",
+        version: "0.1.8-internal.20261208.1",
+        defaultRepository: "kaku1210/CoByte",
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(validInternalPreflight.publishConfig, {
+        provider: "generic",
+        url: "https://updates-internal.example.com/",
+        channel: "internal",
+      });
+      assert.equal(validInternalPreflight.feedUrls.stableUpdateRepository, "kaku1210/CoByte");
+
+      // Non-preview internal build with valid Relay URL but missing/empty stableUpdateRepository fails fast.
+      const internalMissingStableRepoExit = yield* Effect.exit(
+        preflightDesktopUpdatePublishConfig({
+          channel: "internal",
+          version: "0.1.8-internal.20261208.1",
+          defaultRepository: "",
+        }).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: {
+                  COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      assert.isTrue(Exit.isFailure(internalMissingStableRepoExit));
+      if (Exit.isFailure(internalMissingStableRepoExit)) {
+        const reason = internalMissingStableRepoExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, MissingDesktopUpdatePublishConfigError);
+        }
+      }
+
+      const internalCreateConfigMissingRepoExit = yield* Effect.exit(
+        createBuildConfig(
+          "win",
+          "nsis",
+          "0.1.8-internal.20261208.1",
+          false,
+          false,
+          undefined,
+          undefined,
+          false,
+          "x64",
+          undefined,
+          "internal",
+        ).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: {
+                  COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      assert.isTrue(Exit.isFailure(internalCreateConfigMissingRepoExit));
+      if (Exit.isFailure(internalCreateConfigMissingRepoExit)) {
+        const reason = internalCreateConfigMissingRepoExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, MissingDesktopUpdatePublishConfigError);
+        }
+      }
+
+      const missingInternalUrlExit = yield* Effect.exit(
+        createBuildConfig(
+          "win",
+          "nsis",
+          "0.1.8-internal.20261208.1",
+          false,
+          false,
+          undefined,
+          undefined,
+          false,
+          "x64",
+          "kaku1210/CoByte",
+          "internal",
+        ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+      );
+      assert.isTrue(Exit.isFailure(missingInternalUrlExit));
+      if (Exit.isFailure(missingInternalUrlExit)) {
+        const reason = missingInternalUrlExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, MissingDesktopUpdatePublishConfigError);
+        }
+      }
+
+      const missingStableRepoExit = yield* Effect.exit(
+        createBuildConfig(
+          "win",
+          "nsis",
+          "0.1.8",
+          false,
+          false,
+          undefined,
+          undefined,
+          false,
+          "x64",
+          undefined,
+          "stable",
+        ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+      );
+      assert.isTrue(Exit.isFailure(missingStableRepoExit));
+      if (Exit.isFailure(missingStableRepoExit)) {
+        const reason = missingStableRepoExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, MissingDesktopUpdatePublishConfigError);
+        }
+      }
+
+      // Non-preview builds (stable, beta, internal) must STILL fail preflight when
+      // mockUpdates: true and either publishConfig or stableUpdateRepository is missing.
+      for (const testCase of [
+        {
+          channel: "stable" as const,
+          version: "0.1.8",
+          env: {} as Record<string, string>,
+          defaultRepository: undefined,
+        },
+        {
+          channel: "beta" as const,
+          version: "0.1.8-beta.20261208.1",
+          env: {} as Record<string, string>,
+          defaultRepository: undefined,
+        },
+        {
+          channel: "internal" as const,
+          version: "0.1.8-internal.20261208.1",
+          env: {} as Record<string, string>,
+          defaultRepository: "kaku1210/CoByte",
+        },
+        {
+          channel: "internal" as const,
+          version: "0.1.8-internal.20261208.1",
+          env: {
+            COBYTE_INTERNAL_RELEASE_URL: "https://updates-internal.example.com",
+          },
+          defaultRepository: undefined,
+        },
+      ]) {
+        const preflightExit = yield* Effect.exit(
+          preflightDesktopUpdatePublishConfig({
+            channel: testCase.channel,
+            version: testCase.version,
+            ...(testCase.defaultRepository !== undefined
+              ? { defaultRepository: testCase.defaultRepository }
+              : {}),
+            mockUpdates: true,
+          }).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: testCase.env }))),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(preflightExit),
+          `expected mockUpdates preflight failure for ${testCase.channel} (${testCase.version})`,
+        );
+        if (Exit.isFailure(preflightExit)) {
+          const reason = preflightExit.cause.reasons[0];
+          assert.equal(reason?._tag, "Fail");
+          if (reason?._tag === "Fail") {
+            assert.instanceOf(reason.error, MissingDesktopUpdatePublishConfigError);
+          }
+        }
+
+        const createConfigExit = yield* Effect.exit(
+          createBuildConfig(
+            "win",
+            "nsis",
+            testCase.version,
+            false,
+            true,
+            4141,
+            undefined,
+            false,
+            "x64",
+            testCase.defaultRepository,
+            testCase.channel,
+          ).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: testCase.env }))),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(createConfigExit),
+          `expected mockUpdates createBuildConfig failure for ${testCase.channel} (${testCase.version})`,
+        );
+        if (Exit.isFailure(createConfigExit)) {
+          const reason = createConfigExit.cause.reasons[0];
+          assert.equal(reason?._tag, "Fail");
+          if (reason?._tag === "Fail") {
+            assert.instanceOf(reason.error, MissingDesktopUpdatePublishConfigError);
+          }
+        }
+      }
+
+      // Preview builds remain exempt from publish/stableUpdateRepository preflight even with mockUpdates.
+      const previewWithMockUpdates = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.8-preview.20261208.1",
+        false,
+        true,
+        4141,
+        undefined,
+        false,
+        "x64",
+        undefined,
+        "stable",
+      ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+      assert.deepStrictEqual(previewWithMockUpdates.publish, [
+        {
+          provider: "generic",
+          url: "http://localhost:4141",
+        },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("resolves head databaseMigration from apps/server/src/persistence/Migrations.ts", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const head = yield* resolveHeadDatabaseMigration(repoRoot);
+    assert.isAbove(head, 0);
+
+    const migrationsSource = yield* fs.readFileString(
+      path.join(repoRoot, "apps/server/src/persistence/Migrations.ts"),
+    );
+    const ids = [
+      ...migrationsSource.matchAll(/\[\s*(\d+)\s*,\s*"[^"]+"\s*,\s*Migration\d+\s*\]/g),
+    ].map((match) => Number.parseInt(match[1] ?? "0", 10));
+    assert.equal(head, Math.max(...ids));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("injects databaseMigration into generated electron-builder YAML update manifests", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const outputDir = yield* fs.makeTempDirectoryScoped({
+      prefix: "cobyte-inject-manifest-migration-",
+    });
+    const baseYaml = (file: string) =>
+      [
+        "version: 0.1.9",
+        "files:",
+        `  - url: ${file}`,
+        "    sha512: abcdef",
+        "    size: 1234",
+        `path: ${file}`,
+        "sha512: abcdef",
+        "releaseDate: '2026-12-08T00:00:00.000Z'",
+        "",
+      ].join("\n");
+
+    yield* fs.writeFileString(path.join(outputDir, "latest.yml"), baseYaml("CoByte-0.1.9-x64.exe"));
+    yield* fs.writeFileString(
+      path.join(outputDir, "latest-win-x64.yml"),
+      baseYaml("CoByte-0.1.9-x64.exe"),
+    );
+    yield* fs.writeFileString(
+      path.join(outputDir, "latest-mac.yml"),
+      baseYaml("CoByte-0.1.9-arm64.zip"),
+    );
+    yield* fs.writeFileString(
+      path.join(outputDir, "latest-linux.yml"),
+      baseYaml("CoByte-0.1.9-x64.AppImage"),
+    );
+    yield* fs.writeFileString(
+      path.join(outputDir, "beta-win-x64.yml"),
+      baseYaml("CoByte-0.1.9-beta.1-x64.exe"),
+    );
+    yield* fs.writeFileString(
+      path.join(outputDir, "internal-mac.yml"),
+      baseYaml("CoByte-0.1.9-internal.1-arm64.zip"),
+    );
+    yield* fs.writeFileString(path.join(outputDir, "builder-debug.yml"), "electronVersion: 44\n");
+
+    const updated = yield* injectDatabaseMigrationIntoUpdateManifests(outputDir, 124);
+    assert.equal(updated.length, 6);
+
+    for (const fileName of [
+      "latest.yml",
+      "latest-win-x64.yml",
+      "latest-mac.yml",
+      "latest-linux.yml",
+      "beta-win-x64.yml",
+      "internal-mac.yml",
+    ]) {
+      const content = yield* fs.readFileString(path.join(outputDir, fileName));
+      assert.include(content, "databaseMigration: 124\n");
+    }
+
+    const debugYaml = yield* fs.readFileString(path.join(outputDir, "builder-debug.yml"));
+    assert.notInclude(debugYaml, "databaseMigration");
+
+    // Re-injecting updates the existing value in place without duplicating the key.
+    const reinjected = injectDatabaseMigrationIntoUpdateManifestYaml(
+      yield* fs.readFileString(path.join(outputDir, "latest.yml")),
+      130,
+    );
+    assert.equal(reinjected.match(/^databaseMigration:/gm)?.length, 1);
+    assert.include(reinjected, "databaseMigration: 130\n");
+
+    assert.throws(() => injectDatabaseMigrationIntoUpdateManifestYaml("version: 1.0.0\n", -1));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

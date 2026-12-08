@@ -16,6 +16,7 @@ export const DesktopBuildInfo = Schema.Struct({
   channel: Schema.optionalKey(DesktopBuildChannelSchema),
   channelVisibility: Schema.optionalKey(DesktopChannelVisibility),
   buildTimestamp: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  databaseMigration: Schema.optionalKey(Schema.Int),
   isReleaseBuild: Schema.optionalKey(Schema.Boolean),
   platform: Schema.String,
   arch: Schema.String,
@@ -191,7 +192,6 @@ export type DesktopUpdateCenterChange = typeof DesktopUpdateCenterChange.Type;
 /**
  * Non-secret metadata for a device registered on the protected Internal channel.
  * The bearer token stays outside this schema and is stored only as safeStorage ciphertext.
- * BLOCKED: Server-side registration issuance and revocation depend on the external Internal Release Relay.
  */
 export const InternalDeviceRegistrationMetadata = Schema.Struct({
   deviceId: Schema.NonEmptyString,
@@ -202,37 +202,55 @@ export const InternalDeviceRegistrationMetadata = Schema.Struct({
 });
 export type InternalDeviceRegistrationMetadata = typeof InternalDeviceRegistrationMetadata.Type;
 
-/**
- * Request contract for registering a desktop device with the external Internal Release Relay.
- * BLOCKED: Server-side relay endpoint, token issuance, and audit persistence are externally provisioned.
- */
-export interface InternalDeviceRegistrationRequest {
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly platform: "darwin" | "linux" | "win32";
-  readonly arch: "arm64" | "x64";
-  readonly appVersion: string;
-}
+/** Renderer enrollment payload sent over IPC to register this desktop device with an Internal Release Relay. */
+export const InternalDeviceEnrollmentInput = Schema.Struct({
+  relayUrl: Schema.optional(Schema.String),
+  enrollmentToken: Schema.String,
+  deviceName: Schema.optional(Schema.String),
+});
+export type InternalDeviceEnrollmentInput = typeof InternalDeviceEnrollmentInput.Type;
+
+/** Sanitized Internal device registration state returned to the renderer; never exposes plaintext tokens. */
+export const InternalDeviceRegistrationState = Schema.Struct({
+  configuredFeedUrl: Schema.NullOr(Schema.String),
+  defaultRelayOrigin: Schema.NullOr(Schema.String),
+  encryptionAvailable: Schema.Boolean,
+  registered: Schema.Boolean,
+  registration: Schema.NullOr(InternalDeviceRegistrationMetadata),
+});
+export type InternalDeviceRegistrationState = typeof InternalDeviceRegistrationState.Type;
+
+/** Request payload sent to `POST /v1/devices/register` on the Internal Release Relay. */
+export const InternalDeviceRegistrationRequest = Schema.Struct({
+  deviceId: Schema.NonEmptyString,
+  deviceName: Schema.NonEmptyString,
+  platform: Schema.Literals(["darwin", "linux", "win32"]),
+  arch: Schema.Literals(["arm64", "x64"]),
+  appVersion: Schema.NonEmptyString,
+});
+export type InternalDeviceRegistrationRequest = typeof InternalDeviceRegistrationRequest.Type;
 
 /**
- * Response contract returned by the external Internal Release Relay upon device registration.
+ * Response payload returned by `POST /v1/devices/register` on the Internal Release Relay.
  * Callers must encrypt `deviceToken` with Electron safeStorage and never log or persist plaintext.
  */
-export interface InternalDeviceRegistrationResponse {
-  readonly deviceId: string;
-  readonly deviceToken: string;
-  readonly registeredAt: string;
-  readonly expiresAt: string | null;
-  readonly relayOrigin: string;
-}
+export const InternalDeviceRegistrationResponse = Schema.Struct({
+  deviceId: Schema.NonEmptyString,
+  deviceToken: Schema.NonEmptyString,
+  registeredAt: Schema.NonEmptyString,
+  expiresAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  relayOrigin: Schema.NonEmptyString,
+});
+export type InternalDeviceRegistrationResponse = typeof InternalDeviceRegistrationResponse.Type;
 
 /**
- * Explicit boundary between the desktop client and the external Internal Release Relay service.
- * Server-side implementation is BLOCKED until external relay infrastructure, TLS, and GitHub Variables exist.
+ * Boundary between the desktop client and the Internal Release Relay service.
+ * Uses `POST /v1/devices/register` and `POST /v1/devices/revoke` with zero plaintext token persistence.
  */
 export interface InternalDeviceRegistrationBoundary {
-  readonly implementationStatus: "blocked";
-  readonly blockedReason: string;
+  readonly implementationStatus: "implemented";
+  readonly registerEndpoint: "POST /v1/devices/register";
+  readonly revokeEndpoint: "POST /v1/devices/revoke";
   registerDevice(
     request: InternalDeviceRegistrationRequest,
   ): Promise<InternalDeviceRegistrationResponse>;

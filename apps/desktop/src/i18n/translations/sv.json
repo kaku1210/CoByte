@@ -147,5 +147,9 @@
   "9c1b20fbc881de5d": "Skrivbordskonfiguration",
   "1b14230874f19eb9": "Bilder",
   "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Intern"
+  "4a743b4187d71938": "Intern",
+  "154e539eadd4d8d0": "Den här {channel}-versionen stöder databasschema {target}, som är äldre än den här datorns databas ({current}).",
+  "f7b7b0ae77a68bb2": "Den här {channel}-versionen anger inte sin databasschemaversion och kan inte nedgraderas från den här datorns databas ({current}).",
+  "75aa8c898af13989": "Uppdateringsflödet för Stable har inget konfigurerat GitHub-arkiv.",
+  "bd20b30235f6874b": "Det gick inte att verifiera den här datorns lokala databasschema innan nedgradering till {channel} ({reason})."
 }

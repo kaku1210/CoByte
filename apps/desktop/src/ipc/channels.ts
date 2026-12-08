@@ -30,6 +30,10 @@ export const UPDATE_SET_CHANNEL_CHANNEL = "desktop:update-set-channel";
 export const UPDATE_DOWNLOAD_CHANNEL = "desktop:update-download";
 export const UPDATE_INSTALL_CHANNEL = "desktop:update-install";
 export const UPDATE_CHECK_CHANNEL = "desktop:update-check";
+export const UPDATE_GET_INTERNAL_REGISTRATION_CHANNEL = "desktop:update-get-internal-registration";
+export const UPDATE_REGISTER_INTERNAL_DEVICE_CHANNEL = "desktop:update-register-internal-device";
+export const UPDATE_CLEAR_INTERNAL_REGISTRATION_CHANNEL =
+  "desktop:update-clear-internal-registration";
 export const UPDATE_CENTER_STATE_CHANNEL = "desktop:update-center-state";
 export const UPDATE_CENTER_GET_CHANNEL = "desktop:update-center-get";
 export const UPDATE_CENTER_CONFIGURE_CHANNEL = "desktop:update-center-configure";

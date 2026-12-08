@@ -97,6 +97,24 @@ describe("update source comparisons", () => {
       status,
     );
   });
+  it.each([
+    ["0.1.0-preview.20261208.1", "0.1.0-preview.20261208.2", "available"],
+    ["0.1.0-beta.1", "0.1.0-beta.2", "available"],
+    ["0.1.0-beta.1.1", "0.1.0-beta.1.2", "available"],
+    ["0.1.0-beta.20261208.1", "0.1.0-beta.20261208.2", "available"],
+    ["0.1.0-internal.1", "0.1.0-internal.2", "available"],
+    ["0.1.0-internal.1.1", "0.1.0-internal.1.2", "available"],
+    ["0.1.0-internal.20261208.1", "0.1.0-internal.20261208.2", "available"],
+  ] as const)(
+    "accepts beta, internal, and dated preview local build versions (%s -> %s)",
+    (installed, candidate, status) => {
+      const installedBuild = { ...build, artifactVersion: installed };
+      assert.equal(
+        compareLocalPackage(installedBuild, manifest({ artifactVersion: candidate })).status,
+        status,
+      );
+    },
+  );
   it("rejects inconsistent versions rather than reporting an available package", () => {
     assert.equal(
       compareLocalPackage(build, { ...manifest(), version: "0.1.7-plus.20261109.5" }).status,

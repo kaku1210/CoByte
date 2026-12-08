@@ -147,5 +147,9 @@
   "9c1b20fbc881de5d": "Configuración de escritorio",
   "1b14230874f19eb9": "Imágenes",
   "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Interna"
+  "4a743b4187d71938": "Interna",
+  "154e539eadd4d8d0": "Esta compilación de {channel} admite el esquema de base de datos {target}, que es anterior al de la base de datos de este equipo ({current}).",
+  "f7b7b0ae77a68bb2": "Esta compilación de {channel} no declara su versión de esquema de base de datos y no puede degradarse desde la base de datos de este equipo ({current}).",
+  "75aa8c898af13989": "El canal de actualización Estable no tiene configurado ningún repositorio de GitHub.",
+  "bd20b30235f6874b": "No se pudo verificar el esquema de la base de datos local de este equipo antes de cambiar a una versión anterior de {channel} ({reason})."
 }

@@ -1178,6 +1178,7 @@ export interface DesktopWslEnvironmentTestStub {
   readonly isAvailable?: boolean;
   readonly distros?: ReadonlyArray<WslDistro>;
   readonly distroListError?: DesktopWslDistroListError;
+  readonly probeDistros?: Effect.Effect<ReadonlyArray<WslDistro>, DesktopWslDistroListError>;
   readonly windowsToWslPath?: (distro: string | null, windowsPath: string) => Option.Option<string>;
   readonly getUserHome?: (distro: string | null) => Option.Option<string>;
   readonly getDistroIp?: (distro: string | null) => Option.Option<string>;
@@ -1201,7 +1202,8 @@ export interface DesktopWslEnvironmentTestStub {
 
 export const layerTest = (stub: DesktopWslEnvironmentTestStub = {}) => {
   const probeDistros: Effect.Effect<readonly WslDistro[], DesktopWslDistroListError> =
-    stub.distroListError ? Effect.fail(stub.distroListError) : Effect.succeed(stub.distros ?? []);
+    stub.probeDistros ??
+    (stub.distroListError ? Effect.fail(stub.distroListError) : Effect.succeed(stub.distros ?? []));
   return Layer.succeed(
     DesktopWslEnvironment,
     DesktopWslEnvironment.of({

@@ -147,5 +147,9 @@
   "9c1b20fbc881de5d": "Desktop-Konfiguration",
   "1b14230874f19eb9": "Bilder",
   "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Intern"
+  "4a743b4187d71938": "Intern",
+  "154e539eadd4d8d0": "Dieser {channel}-Build unterstützt Datenbankschema {target}, das älter ist als die Datenbank auf diesem Rechner ({current}).",
+  "f7b7b0ae77a68bb2": "Dieser {channel}-Build gibt keine Datenbankschema-Version an und kann nicht von der Datenbank auf diesem Rechner ({current}) heruntergestuft werden.",
+  "75aa8c898af13989": "Für den Stable-Update-Feed ist kein GitHub-Repository konfiguriert.",
+  "bd20b30235f6874b": "Das lokale Datenbankschema dieses Geräts konnte vor dem Downgrade auf {channel} nicht überprüft werden ({reason})."
 }
