@@ -47,6 +47,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -106,6 +107,13 @@ const testRelayKeyring = new Map<string, string>();
 
 type VaultDeviceSession = SerializedHostRemoteSession &
   Pick<PersistedRemoteDeviceRecord, "transactionId" | "bootstrapClaim">;
+
+function matchingTransactionId(stored: unknown, expected: string | undefined): boolean {
+  return (
+    stored === expected &&
+    (stored === undefined || (typeof stored === "string" && stored.trim().length > 0))
+  );
+}
 
 function verifyBootstrapProof(
   raw: unknown,
@@ -756,6 +764,9 @@ const routes = Effect.gen(function* () {
   let apnsClient: ApnsDirectClient | undefined;
   let apnsWatcherAbort: AbortController | undefined;
   let startupRestoreReady: Promise<void> | null = null;
+  const lifecycle = yield* Semaphore.make(1);
+  const withLifecycle = <T>(work: () => Promise<T>) =>
+    run(lifecycle.withPermit(Effect.promise(work)));
   let epoch = 0;
   let routeToken = "";
   let activeRelay: { readonly url: string; readonly hostToken: string } | null = null;
@@ -902,7 +913,8 @@ const routes = Effect.gen(function* () {
           meta.commitState !== "staged" &&
           meta.commitState !== "committed") ||
         (meta.sas !== undefined && typeof meta.sas !== "string") ||
-        (meta.transactionId !== undefined && typeof meta.transactionId !== "string") ||
+        (meta.transactionId !== undefined &&
+          (typeof meta.transactionId !== "string" || !meta.transactionId.trim())) ||
         (meta.commitToken !== undefined && typeof meta.commitToken !== "string")
       ) {
         throw new Error(`Corrupted remote devices metadata entry for ${deviceId}.`);
@@ -1054,7 +1066,8 @@ const routes = Effect.gen(function* () {
           const raw = await readSessionStrict(deviceId);
           const parsed = raw ? (JSON.parse(raw) as Partial<VaultDeviceSession>) : undefined;
           return (
-            parsed?.deviceId === deviceId && (parsed.transactionId ?? undefined) === transactionId
+            parsed?.deviceId === deviceId &&
+            matchingTransactionId(parsed.transactionId, transactionId)
           );
         } catch (error) {
           if (attempt === 3) throw error;
@@ -1489,7 +1502,7 @@ const routes = Effect.gen(function* () {
                 !parsed ||
                 typeof parsed !== "object" ||
                 parsed.deviceId !== deviceId ||
-                (parsed.transactionId ?? undefined) !== (meta.transactionId ?? undefined) ||
+                !matchingTransactionId(parsed.transactionId, meta.transactionId) ||
                 typeof parsed.signingKey !== "string" ||
                 typeof parsed.identitySpki !== "string" ||
                 !parsed.writeKeyJwk ||
@@ -2243,28 +2256,34 @@ const routes = Effect.gen(function* () {
     if (gateway) await gateway.shutdown();
   };
 
-  const pause = async () => {
-    epoch++;
-    const gateway = current;
-    const previousRelayUrl = activeRelay?.url ?? null;
-    current = undefined;
-    apnsWatcherAbort?.abort();
-    apnsWatcherAbort = undefined;
-    apnsClient?.invalidateJwtCache();
-    apnsClient = undefined;
-    routeToken = "";
-    activeRelay = null;
-    adapter.dispose();
-    if (gateway) await gateway.pause();
-    const host = await resolveHostInfo().catch(() => ({
-      environmentId: "local",
-      label: "CoByte Host",
-    }));
-    const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
-      url: undefined,
-    }));
-    await clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url);
-  };
+  const pause = (disablePlugin = false) =>
+    withLifecycle(async () => {
+      epoch++;
+      const gateway = current;
+      const previousRelayUrl = activeRelay?.url ?? null;
+      current = undefined;
+      apnsWatcherAbort?.abort();
+      apnsWatcherAbort = undefined;
+      apnsClient?.invalidateJwtCache();
+      apnsClient = undefined;
+      routeToken = "";
+      activeRelay = null;
+      adapter.dispose();
+      if (gateway) await gateway.pause();
+      const host = await resolveHostInfo().catch(() => ({
+        environmentId: "local",
+        label: "CoByte Host",
+      }));
+      const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
+        url: undefined,
+      }));
+      try {
+        await clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url);
+      } finally {
+        epoch++;
+      }
+      if (disablePlugin) await setPlugin(false);
+    });
   const id = "builtin.remote-gateway";
   const setPlugin = (enabled: boolean) =>
     run(
@@ -2278,7 +2297,6 @@ const routes = Effect.gen(function* () {
   type InactiveDeviceSnapshot = {
     readonly records: ReadonlyArray<PersistedRemoteDeviceRecord>;
     readonly cleanup: ReadonlyArray<() => Promise<void>>;
-    readonly generation: number;
   };
   const activateGateway = async (options: {
     readonly base: string;
@@ -2290,8 +2308,6 @@ const routes = Effect.gen(function* () {
       options.onLocalReady?.();
       return;
     }
-    if (options.deviceSnapshot && options.deviceSnapshot.generation !== epoch)
-      throw new Error("Superseded.");
     const generation = ++epoch;
     const { ApnsDirectClient, RemoteGateway } = await import("@cobyte/plugin-remote-gateway");
     if (generation !== epoch) throw new Error("Superseded.");
@@ -2456,11 +2472,13 @@ const routes = Effect.gen(function* () {
     startupRestoreReady = new Promise<void>((resolve) => {
       resolveLocalReady = resolve;
     });
-    void activateGateway({
-      base: "",
-      isAutoResume: true,
-      onLocalReady: () => resolveLocalReady(),
-    })
+    void withLifecycle(() =>
+      activateGateway({
+        base: "",
+        isAutoResume: true,
+        onLocalReady: () => resolveLocalReady(),
+      }),
+    )
       .catch((error: unknown) =>
         run(
           Effect.logError("Failed to auto-resume remote gateway on startup.", {
@@ -2475,29 +2493,6 @@ const routes = Effect.gen(function* () {
     if (startupRestoreReady) {
       await startupRestoreReady;
     }
-  };
-
-  let pendingPairActivation: Promise<void> | null = null;
-  const ensureGatewayEnabled = async (
-    base: string,
-    deviceSnapshot?: InactiveDeviceSnapshot,
-  ): Promise<RemoteGateway> => {
-    await waitForStartupRestore();
-    if (current) return current;
-    if (!pendingPairActivation) {
-      pendingPairActivation = activateGateway({
-        base,
-        isAutoResume: false,
-        ...(deviceSnapshot ? { deviceSnapshot } : {}),
-      }).finally(() => {
-        pendingPairActivation = null;
-      });
-    }
-    await pendingPairActivation;
-    if (!current) {
-      throw new Error("Remote gateway unavailable.");
-    }
-    return current;
   };
 
   const timingSafeStringEquals = (left: string, right: string): boolean => {
@@ -2745,12 +2740,11 @@ const routes = Effect.gen(function* () {
       return buildStatus();
     }
     if (body.action === "pause") {
-      await pause();
-      await setPlugin(false);
+      await pause(true);
       return buildStatus();
     }
     if (body.action === "enable") {
-      await activateGateway({ base, isAutoResume: false });
+      await withLifecycle(() => activateGateway({ base, isAutoResume: false }));
       return buildStatus(base);
     }
     const gateway = current;
@@ -3130,141 +3124,150 @@ const routes = Effect.gen(function* () {
           : undefined;
       const pairingCode = typeof payload.pairingCode === "string" ? payload.pairingCode.trim() : "";
 
-      const now = yield* DateTime.now;
-      const proof = verifyBootstrapProof(
-        payload.clientProof,
-        clientPublicKey,
-        clientSigningKey,
-        now.epochMilliseconds,
-      );
-      if (payload.clientProof !== undefined && !proof)
-        return json({ error: "Invalid bootstrap proof" }, 401);
       yield* Effect.promise(waitForStartupRestore);
-      const gateway = current;
-      const restore = yield* Effect.tryPromise({
-        try: async () => {
-          if (gateway) {
-            await gateway.ensurePersistedDevicesRestored();
-            return;
-          }
-          // A valid credential may enable a paused gateway. Read its snapshot before spending the code.
-          const generation = epoch;
-          const host = await resolveHostInfo();
-          const cleanup: Array<() => Promise<void>> = [];
-          const records = await makeSessionPersistenceAdapter(
-            host.environmentId,
-            cleanup,
-          ).loadDevices();
-          return { generation, records, cleanup };
-        },
-        catch: retryableRestoreError,
-      }).pipe(Effect.result);
-      if (restore._tag === "Failure") return restore.failure;
-      const recovery = yield* Effect.tryPromise({
-        try: async () => {
-          return gateway?.reclaimBootstrapPair(
+      return yield* lifecycle.withPermit(
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const proof = verifyBootstrapProof(
+            payload.clientProof,
             clientPublicKey,
             clientSigningKey,
-            proof,
             now.epochMilliseconds,
           );
-        },
-        catch: responseError,
-      }).pipe(Effect.result);
-      if (recovery._tag === "Failure") return recovery.failure;
-      if (recovery.success) {
-        const paired = recovery.success;
-        yield* Effect.promise(initializeLanDirectOnPairIfUnset);
-        return json(yield* Effect.promise(() => pairResponse(paired)));
-      }
-      let grantedScopes: ReadonlyArray<string>;
-      let mintedSessionId: AuthSessionId | undefined;
-      if (pairingCode.length > 0) {
-        if (isDesktopBootstrapCredential(pairingCode, now.epochMilliseconds)) {
-          return json({ error: "Invalid or expired pairing code." }, 401);
-        }
-        const metadata = deriveAuthClientMetadata({
-          request,
-          presented: {
-            ...(clientLabel ? { label: clientLabel } : {}),
-            deviceType: "mobile",
-          },
-        });
-        const exchanged = yield* auth
-          .exchangeBootstrapCredentialForAccessToken(pairingCode, undefined, metadata)
-          .pipe(Effect.option);
-        if (Option.isNone(exchanged)) {
-          return json({ error: "Invalid or expired pairing code." }, 401);
-        }
-        const mintedSession = yield* authenticateStrictBearer(exchanged.value.access_token);
-        if (Option.isNone(mintedSession)) {
-          return json({ error: "Invalid or expired pairing code." }, 401);
-        }
-        if (
-          mintedSession.value.method !== "bearer-access-token" ||
-          mintedSession.value.subject === "desktop-bootstrap" ||
-          mintedSession.value.subject === CLOUD_CONNECT_SUBJECT
-        ) {
-          yield* auth.revokeSession(mintedSession.value.sessionId).pipe(Effect.ignore);
-          return json({ error: "Invalid or expired pairing code." }, 401);
-        }
-        mintedSessionId = mintedSession.value.sessionId;
-        grantedScopes = mintedSession.value.scopes;
-      } else {
-        const bearerToken = parseBearerToken(request);
-        if (bearerToken === null) {
-          return json({ error: "Invalid or expired pairing code." }, 401);
-        }
-        const session = yield* authenticateStrictBearer(bearerToken);
-        if (
-          Option.isNone(session) ||
-          session.value.method !== "bearer-access-token" ||
-          session.value.subject === "desktop-bootstrap"
-        ) {
-          return json({ error: "Invalid or expired pairing code." }, 401);
-        }
-        grantedScopes = session.value.scopes;
-      }
-
-      const access = mapScopesToRemoteAccess(grantedScopes);
-      if (access === null) {
-        if (mintedSessionId !== undefined) {
-          yield* auth.revokeSession(mintedSessionId).pipe(Effect.ignore);
-        }
-        return json({ error: "Insufficient scopes for remote pairing." }, 403);
-      }
-      const reqUrl = requestUrl(request);
-      const baseOrigin = Option.isSome(reqUrl) ? reqUrl.value.origin : activeBaseOrigin;
-      if (baseOrigin && !activeBaseOrigin) {
-        activeBaseOrigin = baseOrigin;
-      }
-
-      return yield* Effect.tryPromise({
-        try: async () => {
-          try {
-            const gateway = await ensureGatewayEnabled(baseOrigin, restore.success);
-            await gateway.ensurePersistedDevicesRestored();
-            const paired = await gateway.bootstrapAuthenticatedPair({
-              clientPublicKey,
-              clientSigningKey,
-              proof,
-              access,
-            });
-            await initializeLanDirectOnPairIfUnset();
-            return pairResponse(paired);
-          } catch (error) {
-            if (mintedSessionId !== undefined) {
-              await run(auth.revokeSession(mintedSessionId).pipe(Effect.ignore)).catch(
-                () => undefined,
+          if (payload.clientProof !== undefined && !proof)
+            return json({ error: "Invalid bootstrap proof" }, 401);
+          const gateway = current;
+          const restore = yield* Effect.tryPromise({
+            try: async () => {
+              if (gateway) {
+                await gateway.ensurePersistedDevicesRestored();
+                return;
+              }
+              // Pause has finished clearing storage. Hold its permit through exchange and activation
+              // so this read stays current and a restore outage leaves the credential unspent.
+              const host = await resolveHostInfo();
+              const cleanup: Array<() => Promise<void>> = [];
+              const records = await makeSessionPersistenceAdapter(
+                host.environmentId,
+                cleanup,
+              ).loadDevices();
+              return { records, cleanup };
+            },
+            catch: retryableRestoreError,
+          }).pipe(Effect.result);
+          if (restore._tag === "Failure") return restore.failure;
+          const recovery = yield* Effect.tryPromise({
+            try: async () => {
+              return gateway?.reclaimBootstrapPair(
+                clientPublicKey,
+                clientSigningKey,
+                proof,
+                now.epochMilliseconds,
               );
-            }
-            throw error;
+            },
+            catch: responseError,
+          }).pipe(Effect.result);
+          if (recovery._tag === "Failure") return recovery.failure;
+          if (recovery.success) {
+            const paired = recovery.success;
+            yield* Effect.promise(initializeLanDirectOnPairIfUnset);
+            return json(yield* Effect.promise(() => pairResponse(paired)));
           }
-        },
-        catch: responseError,
-      }).pipe(
-        Effect.map((v) => json(v)),
-        Effect.catch((e) => Effect.succeed(e)),
+          let grantedScopes: ReadonlyArray<string>;
+          let mintedSessionId: AuthSessionId | undefined;
+          if (pairingCode.length > 0) {
+            if (isDesktopBootstrapCredential(pairingCode, now.epochMilliseconds)) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            const metadata = deriveAuthClientMetadata({
+              request,
+              presented: {
+                ...(clientLabel ? { label: clientLabel } : {}),
+                deviceType: "mobile",
+              },
+            });
+            const exchanged = yield* auth
+              .exchangeBootstrapCredentialForAccessToken(pairingCode, undefined, metadata)
+              .pipe(Effect.option);
+            if (Option.isNone(exchanged)) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            const mintedSession = yield* authenticateStrictBearer(exchanged.value.access_token);
+            if (Option.isNone(mintedSession)) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            if (
+              mintedSession.value.method !== "bearer-access-token" ||
+              mintedSession.value.subject === "desktop-bootstrap" ||
+              mintedSession.value.subject === CLOUD_CONNECT_SUBJECT
+            ) {
+              yield* auth.revokeSession(mintedSession.value.sessionId).pipe(Effect.ignore);
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            mintedSessionId = mintedSession.value.sessionId;
+            grantedScopes = mintedSession.value.scopes;
+          } else {
+            const bearerToken = parseBearerToken(request);
+            if (bearerToken === null) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            const session = yield* authenticateStrictBearer(bearerToken);
+            if (
+              Option.isNone(session) ||
+              session.value.method !== "bearer-access-token" ||
+              session.value.subject === "desktop-bootstrap"
+            ) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            grantedScopes = session.value.scopes;
+          }
+
+          const access = mapScopesToRemoteAccess(grantedScopes);
+          if (access === null) {
+            if (mintedSessionId !== undefined) {
+              yield* auth.revokeSession(mintedSessionId).pipe(Effect.ignore);
+            }
+            return json({ error: "Insufficient scopes for remote pairing." }, 403);
+          }
+          const reqUrl = requestUrl(request);
+          const baseOrigin = Option.isSome(reqUrl) ? reqUrl.value.origin : activeBaseOrigin;
+          if (baseOrigin && !activeBaseOrigin) {
+            activeBaseOrigin = baseOrigin;
+          }
+
+          return yield* Effect.tryPromise({
+            try: async () => {
+              try {
+                if (!current)
+                  await activateGateway({
+                    base: baseOrigin,
+                    ...(restore.success ? { deviceSnapshot: restore.success } : {}),
+                  });
+                const gateway = current;
+                if (!gateway) throw new Error("Remote gateway unavailable.");
+                const paired = await gateway.bootstrapAuthenticatedPair({
+                  clientPublicKey,
+                  clientSigningKey,
+                  proof,
+                  access,
+                });
+                await initializeLanDirectOnPairIfUnset();
+                return pairResponse(paired);
+              } catch (error) {
+                if (mintedSessionId !== undefined) {
+                  await run(auth.revokeSession(mintedSessionId).pipe(Effect.ignore)).catch(
+                    () => undefined,
+                  );
+                }
+                throw error;
+              }
+            },
+            catch: responseError,
+          }).pipe(
+            Effect.map((v) => json(v)),
+            Effect.catch((e) => Effect.succeed(e)),
+          );
+        }).pipe(Effect.uninterruptible),
       );
     }),
   );

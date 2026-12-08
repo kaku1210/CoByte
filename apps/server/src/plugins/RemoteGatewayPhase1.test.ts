@@ -4578,6 +4578,7 @@ it.effect(
       let controlAuthEnteredPromise: Promise<void> | undefined;
       const lanWriteHistory: string[] = [];
 
+      let pairRequestArrived: (() => void) | undefined;
       let pairedAuditCount = 0;
       let credentialExchangeCount = 0;
       let gateNextPairAudit = false;
@@ -4819,6 +4820,15 @@ it.effect(
           const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
             disableListenLog: true,
             disableLogger: true,
+            middleware: (handler) =>
+              Effect.gen(function* () {
+                const request = yield* HttpServerRequest.HttpServerRequest;
+                if (pairRequestArrived && request.url === "/v1/remote/pair") {
+                  yield* request.json;
+                  pairRequestArrived();
+                }
+                return yield* handler;
+              }),
           }).pipe(
             Layer.provideMerge(makePlaneLayer()),
             Layer.provideMerge(sharedLayer),
@@ -5414,6 +5424,56 @@ it.effect(
       expect(Option.isSome(lanAfterOrderB) ? decoder.decode(lanAfterOrderB.value) : "").toBe(
         "false",
       );
+
+      // A pairing request arrives while the previous gateway still owns its persisted devices.
+      const pauseEntered = Promise.withResolvers<void>();
+      const finishPause = Promise.withResolvers<void>();
+      const requestArrived = Promise.withResolvers<void>();
+      const pauseGateway = RemoteGateway.prototype.pause;
+      const paused = vi
+        .spyOn(RemoteGateway.prototype, "pause")
+        .mockImplementationOnce(async function (this: RemoteGateway) {
+          pauseEntered.resolve();
+          await finishPause.promise;
+          await pauseGateway.call(this);
+        });
+      const retryCode = yield* environmentAuth.issuePairingCredential({
+        label: "Pair after pause",
+      });
+      const beforePauseExchange = credentialExchangeCount;
+      yield* Effect.promise(async () => {
+        const { origin } = afterF2Restart;
+        const pauseRequest = postControl(origin, { action: "pause" });
+        try {
+          await pauseEntered.promise;
+          pairRequestArrived = requestArrived.resolve;
+          const request = () => post(origin, undefined, keys.clientPublicKey, retryCode.credential);
+          const pairing = request();
+          await requestArrived.promise;
+          finishPause.resolve();
+          expect((await pauseRequest).status).toBe(200);
+          const response = await pairing;
+          expect(response.status).toBe(200);
+          const paired = (await response.json()) as { deviceId: string };
+          expect(expectedCommittedIds).not.toContain(paired.deviceId);
+          const status = (await (await postControl(origin, { action: "status" })).json()) as {
+            devices: Array<{ deviceId: string }>;
+          };
+          expect(status.devices.map((device) => device.deviceId)).toEqual([paired.deviceId]);
+          expect(credentialExchangeCount).toBe(beforePauseExchange + 1);
+
+          await postControl(origin, { action: "pause" });
+          const unspent = () => post(origin, undefined, keys.clientPublicKey, spareCode.credential);
+          failMetaReadsRemaining = 1;
+          expect((await unspent()).status).toBe(503);
+          expect(credentialExchangeCount).toBe(beforePauseExchange + 1);
+          expect((await unspent()).status).toBe(200);
+        } finally {
+          pairRequestArrived = undefined;
+          finishPause.resolve();
+          paused.mockRestore();
+        }
+      });
 
       yield* Scope.close(afterF2Restart.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
@@ -6628,5 +6688,25 @@ it.effect(
       );
       expect(mixedStatus.devices.map((d) => d.deviceId)).toEqual([expectedLegacy]);
       yield* Scope.close(mixed.scope, Exit.void);
+
+      const legacyAccount = Object.keys(entries).find(
+        (key) =>
+          key.startsWith("device-session:") &&
+          JSON.parse(entries[key]!).deviceId === expectedLegacy,
+      )!;
+      entries[legacyAccount] = JSON.stringify({
+        ...JSON.parse(entries[legacyAccount]!),
+        transactionId: null,
+      });
+      yield* writeVaultEntries(entries);
+      const invalidOwner = yield* bootInstance();
+      const rejected = yield* Effect.promise(
+        async () =>
+          (await postControl(invalidOwner.origin, { action: "status" })).json() as Promise<{
+            devices: unknown[];
+          }>,
+      );
+      expect(rejected.devices).toEqual([]);
+      yield* Scope.close(invalidOwner.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

@@ -793,7 +793,7 @@ struct PendingServerPair: Sendable {
     let id = UUID()
 }
 
-struct PendingServerPairs: Sendable {
+struct ServerPairAttempts: Sendable {
     private var entries: [PendingServerPair.Key: PendingServerPair] = [:]
     private var recency: [PendingServerPair.Key] = []
     // A late reply must not replace the active connector selected by a newer request.
@@ -834,6 +834,30 @@ struct PendingServerPairs: Sendable {
         recency.removeAll { $0 == attempt.key }
         if latestID == attempt.id { latestID = nil }
         return true
+    }
+}
+
+/// Retains retry keys across pairing screens until the local session has been saved.
+public actor PendingServerPairs {
+    public static let shared = PendingServerPairs()
+    private var attempts = ServerPairAttempts()
+
+    public init() {}
+
+    func prepare(url: URL, code: String) throws -> PendingServerPair {
+        try attempts.prepare(url: url, code: code)
+    }
+
+    func finish<T: Sendable>(
+        _ attempt: PendingServerPair, requireLatest: Bool = false,
+        saving: @Sendable () throws -> T
+    ) throws -> T {
+        guard !requireLatest || attempts.latestID == attempt.id else { throw RelayClientConnectorError.cancelled }
+        var completed = attempts
+        guard completed.finish(attempt) else { throw RelayClientConnectorError.cancelled }
+        let result = try saving()
+        attempts = completed
+        return result
     }
 }
 
@@ -911,23 +935,7 @@ public actor RelayClientConnector {
         let ok: Bool
     }
 
-    private actor FactoryPairKeys {
-        private var pending = PendingServerPairs()
-
-        func prepare(url: URL, code: String) throws -> PendingServerPair {
-            try pending.prepare(url: url, code: code)
-        }
-
-        func finish(_ attempt: PendingServerPair, saving: @Sendable () throws -> Void) throws {
-            var completed = pending
-            guard completed.finish(attempt) else { throw RelayClientConnectorError.cancelled }
-            try saving()
-            pending = completed
-        }
-    }
-
-    private static let factoryKeys = FactoryPairKeys()
-    private var pendingServerPairs = PendingServerPairs()
+    private var pendingServerPairs = ServerPairAttempts()
 
     private struct ClientProof: Encodable {
         let timestamp: UInt64
@@ -1329,6 +1337,7 @@ public actor RelayClientConnector {
         lanController: LanDirectController? = nil,
         exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
         identityKey: P256.Signing.PrivateKey? = nil,
+        pendingPairs: PendingServerPairs = .shared,
         makeConnector: (@Sendable (RelayClientConfiguration) throws -> RelayClientConnector)? = nil,
         save: @Sendable (ServerCodePairResult) throws -> Void = { _ in }
     ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
@@ -1343,7 +1352,7 @@ public actor RelayClientConnector {
         }
         let attempt: PendingServerPair?
         if exchangeKey == nil && identityKey == nil {
-            attempt = try await factoryKeys.prepare(url: serverURL, code: pairingCode)
+            attempt = try await pendingPairs.prepare(url: serverURL, code: pairingCode)
         } else {
             attempt = nil
         }
@@ -1364,7 +1373,7 @@ public actor RelayClientConnector {
             identityKey: identityKey ?? attempt?.identityKey
         )
         if let attempt {
-            try await factoryKeys.finish(attempt) { try save(result) }
+            try await pendingPairs.finish(attempt) { try save(result) }
         } else {
             try save(result)
         }

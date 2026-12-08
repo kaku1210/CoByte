@@ -110,7 +110,7 @@ public final class AppConnectionManager: ObservableObject {
     private let resumeCoalesceWindow: TimeInterval
 
     private var activeRecord: VaultHostRecord?
-    private var pendingServerPairs = PendingServerPairs()
+    private let pendingServerPairs: PendingServerPairs
     private var activeConnector: RelayClientConnector?
     private var activeLanController: LanDirectController?
     private var activeTransport: (any RelayTransport)?
@@ -143,12 +143,14 @@ public final class AppConnectionManager: ObservableObject {
             )
         },
         lanDirectEnabled: Bool = true,
+        pendingServerPairs: PendingServerPairs = .shared,
         resumeCoalesceWindow: TimeInterval = 0.25
     ) {
         self.keychain = keychain
         self.outbox = outbox
         self.snapshotCache = snapshotCache
         self.pathMonitor = pathMonitor
+        self.pendingServerPairs = pendingServerPairs
         self.transportFactory = transportFactory
         self.lanProbeHandlerFactory = lanProbeHandlerFactory
         self.lanDirectEnabled = lanDirectEnabled
@@ -289,6 +291,12 @@ public final class AppConnectionManager: ObservableObject {
         let summary = try await Task.detached(priority: .userInitiated) {
             try keychainRef.saveHost(record, makeActive: makeActive)
         }.value
+        await activateSavedHost(record, makeActive: makeActive)
+        return summary
+    }
+
+    private func activateSavedHost(_ record: VaultHostRecord, makeActive: Bool) async {
+        let keychainRef = self.keychain
         let updatedList = await Task.detached(priority: .userInitiated) {
             (try? keychainRef.listHosts()) ?? []
         }.value
@@ -301,7 +309,6 @@ public final class AppConnectionManager: ObservableObject {
                 restartActiveWatchIfNeeded()
             }
         }
-        return summary
     }
 
     /// Completes 1-step Cloud Server URL + Pairing Code pairing via `POST /v1/remote/pair`,
@@ -318,7 +325,7 @@ public final class AppConnectionManager: ObservableObject {
         summary: VaultHostSummary,
         initialShell: RelayShellSnapshotReply?
     ) {
-        let attempt = try pendingServerPairs.prepare(url: serverURL, code: pairingCode)
+        let attempt = try await pendingServerPairs.prepare(url: serverURL, code: pairingCode)
         let transport = transportFactory()
         let (pairedConnector, pairResult) = try await RelayClientConnector.pairWithServerCode(
             serverURL: attempt.key.url,
@@ -328,7 +335,6 @@ public final class AppConnectionManager: ObservableObject {
             exchangeKey: attempt.exchangeKey,
             identityKey: attempt.identityKey
         )
-        guard pendingServerPairs.latestID == attempt.id else { throw RelayClientConnectorError.cancelled }
 
         let trimmedEnvId = pairResult.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hostId: String
@@ -354,8 +360,10 @@ public final class AppConnectionManager: ObservableObject {
 
         lanDirectEnabled = true
         startNetworkPathMonitoring()
-        let summary = try await saveAndActivateHost(record, makeActive: true)
-        pendingServerPairs.finish(attempt)
+        let summary = try await pendingServerPairs.finish(attempt, requireLatest: true) { [keychain] in
+            try keychain.saveHost(record, makeActive: true)
+        }
+        await activateSavedHost(record, makeActive: true)
 
         if activeWatchTarget == .none {
             setWatchTarget(.shell)

@@ -6,10 +6,21 @@ import XCTest
 private final class PairingMemoryKeychainStorage: KeychainStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var store: [String: Data] = [:]
+    private var failNextSave: Bool
+
+    enum SaveFailure: Error { case unavailable }
+
+    init(failNextSave: Bool = false) {
+        self.failNextSave = failNextSave
+    }
 
     func save(data: Data, service: String, account: String, accessible: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        if failNextSave {
+            failNextSave = false
+            throw SaveFailure.unavailable
+        }
         store["\(service)::\(account)"] = data
     }
 
@@ -130,7 +141,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private let hostSigningKeySPKI: String
     private let hostSigningFingerprint: String
     private let inviteCode: String
-    private let deviceId: String
+    let deviceId: String
     private let environmentId: String
     private let hostLabel: String
     private var lanCandidateAddresses: [String]
@@ -762,7 +773,7 @@ final class ServerCodePairingTests: XCTestCase {
     }
 
     func testPendingPairsEvictLeastRecentlyUsedKeysAndIgnoreStaleCompletions() throws {
-        var pending = PendingServerPairs()
+        var pending = ServerPairAttempts()
         let url = URL(string: "https://pair.example")!
         let otherURL = URL(string: "https://other.example")!
         let original = try pending.prepare(url: url, code: "code")
@@ -871,6 +882,70 @@ final class ServerCodePairingTests: XCTestCase {
                 return
             }
             XCTAssertTrue(detail.contains("Invalid or expired pairing code"))
+        }
+    }
+
+    @MainActor
+    func testPairingRetriesAcrossManagerAndStandalone() async throws {
+        let url = URL(string: "https://pair.example")!
+        let otherURL = URL(string: "https://other.example")!
+        for managerFirst in [true, false] {
+            let code = UUID().uuidString
+            let transport = MockCloudServerTransport(validCode: code, loseFirstPairReply: true)
+            let keychain = SessionKeychain(
+                service: code, storage: PairingMemoryKeychainStorage(failNextSave: managerFirst)
+            )
+            let manager = AppConnectionManager(
+                keychain: keychain,
+                pathMonitor: PairingMockPathMonitor(initial: .init(isSatisfied: false, interfaceKind: .wifi)),
+                transportFactory: { transport }
+            )
+            defer { manager.shutdown() }
+            do {
+                if managerFirst {
+                    _ = try await manager.pairWithServerCode(serverURL: url, pairingCode: code)
+                } else {
+                    _ = try await RelayClientConnector.pairWithServerCode(serverURL: url, pairingCode: code, transport: transport)
+                }
+                XCTFail("Expected a lost pairing reply")
+            } catch let error as URLError { XCTAssertEqual(error.code, .networkConnectionLost) }
+
+            _ = try await RelayClientConnector.pairWithServerCode(
+                serverURL: otherURL, pairingCode: code, transport: MockCloudServerTransport(validCode: code)
+            )
+            do {
+                if managerFirst {
+                    _ = try await manager.pairWithServerCode(serverURL: url, pairingCode: code)
+                } else {
+                    _ = try await RelayClientConnector.pairWithServerCode(serverURL: url, pairingCode: code, transport: transport) { result in
+                        XCTAssertEqual(result.deviceId, transport.deviceId)
+                        throw PairingMemoryKeychainStorage.SaveFailure.unavailable
+                    }
+                }
+                XCTFail("Expected local save failure")
+            } catch PairingMemoryKeychainStorage.SaveFailure.unavailable {}
+
+            let id: String
+            if managerFirst {
+                let (_, result) = try await RelayClientConnector.pairWithServerCode(serverURL: url, pairingCode: code, transport: transport) { result in
+                    try keychain.saveHost(VaultHostRecord(
+                        hostId: code, label: "Test", relayURL: url, routeToken: "", session: result.session
+                    ))
+                }
+                id = result.deviceId
+            } else {
+                id = try await manager.pairWithServerCode(serverURL: url, pairingCode: code).result.deviceId
+            }
+            XCTAssertEqual(try keychain.loadActiveHost()?.session.deviceId, id)
+            XCTAssertEqual(id, transport.deviceId)
+            let pairs = try transport.recordedRequests.filter { $0.url.path == "/v1/remote/pair" }.map {
+                try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any])
+            }
+            XCTAssertEqual(pairs.count, 3)
+            for field in ["clientPublicKey", "clientSigningKey"] {
+                let keys = try pairs.map { try XCTUnwrap($0[field] as? String) }
+                XCTAssertEqual(Set(keys).count, 1)
+            }
         }
     }
 
