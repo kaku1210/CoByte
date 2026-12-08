@@ -27,6 +27,7 @@ import {
   TurnItemId,
   type SecretRequestAnswerInput,
 } from "@cobyte/contracts";
+import * as HostProcess from "@cobyte/shared/HostProcess";
 import { makePluginKernel } from "@cobyte/plugin-kernel";
 import {
   ApnsDirectClient,
@@ -49,6 +50,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Auth from "../auth/EnvironmentAuth.ts";
@@ -114,11 +117,74 @@ it.effect(
   "enforces read/chat/full access levels across Phase 1A operations and rejects unauthorized devices with 403",
   () =>
     Effect.gen(function* () {
+      const repoDir = yield* Effect.promise(() => createTempGitProject("cobyte-phase1-rbac-"));
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true })),
+      );
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const projectId = ProjectId.make("project:phase1-rbac");
+      const nowIso = IsoDateTime.make("2026-12-08T00:00:00.000Z");
+      yield* projects.apply({
+        sequence: 1,
+        eventId: EventId.make("proj:create:phase1-rbac"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        type: "project.created",
+        occurredAt: nowIso,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId,
+          title: "RBAC Repo",
+          workspaceRoot: repoDir,
+          defaultModelSelection: { instanceId, model: "gpt-5.1-codex" },
+          scripts: [
+            {
+              id: "script-rbac",
+              name: "Secret Script",
+              command: "echo host-script",
+              icon: "play",
+              runOnWorktreeCreate: false,
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+
       const { orchestrator, threadId } = yield* createThread("thread:phase1-rbac");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("rbac:q-1"),
+        threadId,
+        messageId: MessageId.make("rbac-msg-1"),
+        text: "Active prompt",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("rbac:q-2"),
+        threadId,
+        messageId: MessageId.make("rbac-msg-2"),
+        text: "Queued prompt",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const initialShell = yield* orchestrator.getThreadShell(threadId);
+      const initialRuns = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      const queuedRunId = initialRuns.runs.find((r) => r.status === "queued")!.id;
+
       const remote = makeRemoteOrchestration(
         orchestrator,
         yield* ApplicationEvents.OrchestrationEventStore,
-        yield* ProjectStore.ProjectStoreV2,
+        projects,
         "unused-attachments",
       );
       yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
@@ -142,15 +208,69 @@ it.effect(
         "rpc.http",
       ]) {
         yield* Effect.promise(() =>
-          expect(readClient.send(op, { threadId })).rejects.toMatchObject({ status: 403 }),
+          expect(readClient.send(op, { threadId, projectId })).rejects.toMatchObject({
+            status: 403,
+          }),
         );
       }
 
-      for (const op of ["terminal.session", "git.ops", "fs.ops", "rpc.call", "rpc.http"]) {
+      // Chat devices must also be rejected with 403 for thread.manage, thread.queue, project.detail, and full-only ops.
+      const fullOnlyCases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+        ["thread.manage", { threadId, action: "rename", title: "Unauthorized Rename" }],
+        ["thread.manage", { threadId, action: "delete" }],
+        ["thread.queue", { threadId, action: "list" }],
+        ["thread.queue", { threadId, action: "cancel", queuedRunId }],
+        ["project.detail", { projectId }],
+        ["terminal.session", { action: "open", projectId }],
+        ["git.ops", { projectId, action: "status" }],
+        ["fs.ops", { projectId, action: "list" }],
+        ["rpc.call", { method: "server.probe" }],
+        ["rpc.http", { method: "GET", path: "/api/test" }],
+      ];
+      for (const [op, params] of fullOnlyCases) {
         yield* Effect.promise(() =>
-          expect(chatClient.send(op, { threadId })).rejects.toMatchObject({ status: 403 }),
+          expect(chatClient.send(op, params)).rejects.toMatchObject({ status: 403 }),
         );
       }
+
+      // Defense-in-depth: direct orchestration dispatch also enforces full access on thread.manage, thread.queue, project.detail.
+      for (const [op, params] of fullOnlyCases.slice(0, 5)) {
+        yield* Effect.promise((signal) =>
+          expect(
+            remote.dispatch(op, params, {
+              deviceId: "chat-direct",
+              access: "chat",
+              signal,
+            }),
+          ).rejects.toMatchObject({ status: 403 }),
+        );
+      }
+
+      // Verify zero state mutation from rejected read/chat calls.
+      const afterRejectedShell = yield* orchestrator.getThreadShell(threadId);
+      expect(afterRejectedShell?.title).toBe(initialShell?.title);
+      const afterRejectedRuns = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      expect(
+        afterRejectedRuns.runs.some((r) => r.id === queuedRunId && r.status === "queued"),
+      ).toBe(true);
+
+      // Full device succeeds on project.detail, thread.queue, thread.manage, and rpc.call.
+      const detail = (yield* Effect.promise(() =>
+        fullClient.send("project.detail", { projectId }),
+      )) as { projectId: string; scripts: Array<{ id: string }> };
+      expect(detail.projectId).toBe(projectId);
+      expect(detail.scripts).toEqual([expect.objectContaining({ id: "script-rbac" })]);
+
+      const queueList = (yield* Effect.promise(() =>
+        fullClient.send("thread.queue", { threadId, action: "list" }),
+      )) as { queued: Array<{ runId: string }> };
+      expect(queueList.queued).toEqual([expect.objectContaining({ runId: queuedRunId })]);
+
+      yield* Effect.promise(() =>
+        fullClient.send("thread.manage", { threadId, action: "rename", title: "Full Renamed" }),
+      );
+      const afterFullShell = yield* orchestrator.getThreadShell(threadId);
+      expect(afterFullShell?.title).toBe("Full Renamed");
 
       const probe = (yield* Effect.promise(() =>
         fullClient.send("rpc.call", { method: "server.probe" }),
@@ -1077,7 +1197,79 @@ it.effect(
         ).rejects.toMatchObject({ status: 400 }),
       );
 
-      // 6. terminal.session open + Quick Command + poll + close + cwd boundary check.
+      // 5b. createWorktree rejects pre-existing junction/symlink inside worktreesDir pointing outside managed root.
+      const escapeParentDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-phase1-escparent-")),
+      );
+      const escapeOutsideDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-phase1-escout-")),
+      );
+      const escapeRepoDir = NodePath.join(escapeParentDir, "escape-link");
+      const hostPlatform = yield* HostProcess.Platform;
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(escapeRepoDir, { recursive: true });
+        execGitSync(escapeRepoDir, ["init"]);
+        execGitSync(escapeRepoDir, ["config", "user.email", "test@cobyte.local"]);
+        execGitSync(escapeRepoDir, ["config", "user.name", "CoByte Test"]);
+        await NodeFSP.writeFile(
+          NodePath.join(escapeRepoDir, "README.md"),
+          "# Escape Test\n",
+          "utf8",
+        );
+        execGitSync(escapeRepoDir, ["add", "-A"]);
+        execGitSync(escapeRepoDir, ["commit", "-m", "init escape repo"]);
+        await NodeFSP.symlink(
+          escapeOutsideDir,
+          NodePath.join(worktreesDir, "escape-link"),
+          hostPlatform === "win32" ? "junction" : "dir",
+        );
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          await NodeFSP.unlink(NodePath.join(worktreesDir, "escape-link")).catch(() => undefined);
+          await NodeFSP.rm(escapeParentDir, { recursive: true, force: true }).catch(
+            () => undefined,
+          );
+          await NodeFSP.rm(escapeOutsideDir, { recursive: true, force: true }).catch(
+            () => undefined,
+          );
+        }),
+      );
+      const escapeProjectId = ProjectId.make("project:phase1-escape-wt");
+      yield* projects.apply({
+        sequence: 2,
+        eventId: EventId.make("proj:create:phase1-escape-wt"),
+        aggregateKind: "project",
+        aggregateId: escapeProjectId,
+        type: "project.created",
+        occurredAt: nowIso,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId: escapeProjectId,
+          title: "Escape Link Repo",
+          workspaceRoot: escapeRepoDir,
+          defaultModelSelection: { instanceId, model: "gpt-5.1-codex" },
+          scripts: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+      yield* Effect.promise(() =>
+        expect(
+          client.send("git.ops", {
+            projectId: escapeProjectId,
+            action: "createWorktree",
+            branch: "pwned",
+          }),
+        ).rejects.toMatchObject({ status: 403 }),
+      );
+      const escapeOutsideEntries = yield* Effect.promise(() => NodeFSP.readdir(escapeOutsideDir));
+      expect(escapeOutsideEntries).toEqual([]);
+
+      // 6. terminal.session real PTY open (cols: 92, rows: 31) + live TTY/dimensions check + resize (120x40) + close.
       yield* Effect.promise(() =>
         expect(
           client.send("terminal.session", {
@@ -1087,19 +1279,32 @@ it.effect(
           }),
         ).rejects.toMatchObject({ status: 403 }),
       );
+      const nodeBin = `"${process.execPath}"`;
       const opened = (yield* Effect.promise(() =>
         client.send("terminal.session", {
           action: "open",
           projectId,
-          command: "echo COBYTE_TERM_MARKER",
+          cols: 92,
+          rows: 31,
+          command: `${nodeBin} -e "console.log('PTY_DIM_1:' + process.stdout.isTTY + ':' + process.stdout.columns + 'x' + process.stdout.rows)"`,
         }),
-      )) as { sessionId: string; nextCursor: number; outputChunk: string };
+      )) as {
+        sessionId: string;
+        nextCursor: number;
+        outputChunk: string;
+        cols: number;
+        rows: number;
+        isPty: boolean;
+      };
       expect(opened.sessionId).toBeTruthy();
+      expect(opened.isPty).toBe(true);
+      expect(opened.cols).toBe(92);
+      expect(opened.rows).toBe(31);
 
       let combined = opened.outputChunk;
       let cursor = opened.nextCursor;
-      yield* Effect.promise(() =>
-        expect
+      const pollUntil = async (needle: string) => {
+        await expect
           .poll(
             async () => {
               const polled = (await client.send("terminal.session", {
@@ -1111,10 +1316,35 @@ it.effect(
               cursor = polled.nextCursor;
               return combined;
             },
-            { timeout: 4000, interval: 40 },
+            { timeout: 6000, interval: 50 },
           )
-          .toContain("COBYTE_TERM_MARKER"),
+          .toContain(needle);
+      };
+      yield* Effect.promise(() => pollUntil("PTY_DIM_1:true:92x31"));
+
+      const resized = (yield* Effect.promise(() =>
+        client.send("terminal.session", {
+          action: "resize",
+          sessionId: opened.sessionId,
+          cols: 120,
+          rows: 40,
+          cursor,
+        }),
+      )) as { cols: number; rows: number; nextCursor: number; outputChunk: string };
+      expect(resized.cols).toBe(120);
+      expect(resized.rows).toBe(40);
+      combined += resized.outputChunk;
+      cursor = resized.nextCursor;
+
+      yield* Effect.promise(() =>
+        client.send("terminal.session", {
+          action: "write",
+          sessionId: opened.sessionId,
+          command: `${nodeBin} -e "console.log('PTY_DIM_2:' + process.stdout.isTTY + ':' + process.stdout.columns + 'x' + process.stdout.rows)"`,
+          cursor,
+        }),
       );
+      yield* Effect.promise(() => pollUntil("PTY_DIM_2:true:120x40"));
 
       const closed = (yield* Effect.promise(() =>
         client.send("terminal.session", {
@@ -1157,7 +1387,6 @@ it.effect(
       );
       const addr = loopbackServer.address();
       if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
-      const loopbackOrigin = `http://127.0.0.1:${addr.port}`;
 
       const { orchestrator } = yield* createThread("thread:phase1-rpc-http");
       const remote = makeRemoteOrchestration(
@@ -1167,7 +1396,7 @@ it.effect(
         "unused-attachments",
         undefined,
         {
-          getLoopbackOrigin: () => loopbackOrigin,
+          getTrustedLoopbackPort: () => addr.port,
           getLoopbackAuthToken: async () => "internal-loopback-token",
         },
       );
@@ -1442,5 +1671,214 @@ it.effect(
       )) as { completed: boolean; sizeBytes: number };
       expect(largeReply.completed).toBe(true);
       expect(largeReply.sizeBytes).toBe(largeBytes.byteLength);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
+
+it.effect(
+  "pins rpc.http to the trusted bound server port and ignores spoofed Host headers on unauthenticated ingress",
+  () =>
+    Effect.gen(function* () {
+      let decoyHits = 0;
+      const decoyServer = NodeHttp.createServer((_req, res) => {
+        decoyHits += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ decoy: true }));
+      });
+      yield* Effect.promise(
+        () => new Promise<void>((resolve) => decoyServer.listen(0, "127.0.0.1", () => resolve())),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => new Promise<void>((resolve) => decoyServer.close(() => resolve()))),
+      );
+      const decoyAddr = decoyServer.address();
+      if (!decoyAddr || typeof decoyAddr === "string") throw new Error("Expected decoy TCP port");
+
+      const config = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig("phase1-loopback-pin");
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+      const plane = Layer.effect(
+        PluginControlPlane,
+        Effect.gen(function* () {
+          const env = yield* ServerConfig;
+          return yield* makePluginControlPlane({
+            kernel: yield* makePluginKernel(),
+            stateDir: env.stateDir,
+            logsDir: env.logsDir,
+            pluginConfigPath: env.pluginConfigPath,
+            pluginsDir: env.pluginsDir,
+            autoStartChannels: false,
+            watchFiles: false,
+          });
+        }),
+      );
+      const auth = Auth.layer.pipe(
+        Layer.provideMerge(SecretStore.layer),
+        Layer.provide(ServerEnvironment.layerIdentity),
+      );
+      const services = Layer.mergeAll(plane, auth, layer).pipe(
+        Layer.provideMerge(config),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const echoRoute = HttpRouter.add(
+        "GET",
+        "/api/test-loopback-pin",
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest;
+          return HttpServerResponse.jsonUnsafe(
+            {
+              ok: true,
+              hasBearer: (req.headers.authorization ?? "").startsWith("Bearer "),
+              host: req.headers.host ?? "",
+            },
+            { status: 200 },
+          );
+        }),
+      );
+      const server = HttpRouter.serve(Layer.merge(GatewayHttp.routeLayer, echoRoute), {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.provideMerge(services), Layer.provideMerge(NodeHttpServer.layerTest));
+
+      const ctx = yield* Layer.build(server);
+      const address = Context.get(ctx, HttpServer.HttpServer).address;
+      if (!("port" in address)) throw new Error("Expected loopback TCP listener");
+      const realPort = address.port;
+      const origin = `http://127.0.0.1:${realPort}`;
+      const sessions = Context.get(ctx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+
+      const sendRawSpoofedHost = (spoofedHost: string) =>
+        new Promise<number>((resolve, reject) => {
+          const req = NodeHttp.request(
+            {
+              hostname: "127.0.0.1",
+              port: realPort,
+              path: "/v1/remote/exchange",
+              method: "POST",
+              headers: {
+                Host: spoofedHost,
+                "Content-Type": "application/json",
+              },
+            },
+            (res) => {
+              res.resume();
+              res.on("end", () => resolve(res.statusCode ?? 0));
+            },
+          );
+          req.on("error", reject);
+          req.end(JSON.stringify({ kind: "unauth" }));
+        });
+
+      const post = (route: string, body: unknown, token?: string) =>
+        fetch(origin + route, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        });
+
+      // Enable gateway and pair a full-control device.
+      const fullPair = yield* Effect.promise(async () => {
+        expect((await post("/api/remote/control", { action: "enable" }, owner.token)).status).toBe(
+          200,
+        );
+        // Send unauthenticated ingress requests with spoofed localhost and LAN Host headers.
+        expect(await sendRawSpoofedHost("127.0.0.1:65432")).toBe(401);
+        expect(await sendRawSpoofedHost(`127.0.0.1:${decoyAddr.port}`)).toBe(401);
+        expect(await sendRawSpoofedHost("192.168.1.50:5733")).toBe(401);
+
+        const inv = (await (
+          await post("/api/remote/control", { action: "invite" }, owner.token)
+        ).json()) as { fragment: string };
+        const parts = new URLSearchParams(inv.fragment);
+        const invite: RemoteInvite = {
+          code: parts.get("code")!,
+          hostKey: parts.get("hostKey")!,
+          signingKey: parts.get("signingKey")!,
+          expiresAt: Number(parts.get("expiresAt")),
+        };
+        const pair = await beginPair(invite);
+        expect((await post("/v1/remote/exchange", pair.hello)).status).toBe(200);
+        expect(
+          (
+            await post(
+              "/api/remote/control",
+              { action: "confirm", deviceId: pair.session.deviceId, sas: pair.sas, access: "full" },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        const cWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        expect((await post("/v1/remote/exchange", cWire)).status).toBe(200);
+        return pair;
+      });
+
+      // Even if a request arrives with a spoofed Host header carrying a valid encrypted rpc.http payload,
+      // rpc.http must strictly target 127.0.0.1:<realPort> and never contact decoyAddr or 127.0.0.1:65432.
+      const rpcWire = yield* Effect.promise(() =>
+        sealRequest(fullPair.session, "rpc.http", {
+          method: "GET",
+          path: "/api/test-loopback-pin",
+        }),
+      );
+      const rpcResp = yield* Effect.promise(
+        () =>
+          new Promise<{ status: number; body: string }>((resolve, reject) => {
+            const req = NodeHttp.request(
+              {
+                hostname: "127.0.0.1",
+                port: realPort,
+                path: "/v1/remote/exchange",
+                method: "POST",
+                headers: {
+                  Host: "192.168.1.50:5733",
+                  "Content-Type": "application/json",
+                },
+              },
+              (res) => {
+                const chunks: Buffer[] = [];
+                res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                res.on("end", () =>
+                  resolve({
+                    status: res.statusCode ?? 0,
+                    body: Buffer.concat(chunks).toString("utf8"),
+                  }),
+                );
+              },
+            );
+            req.on("error", reject);
+            req.end(JSON.stringify(rpcWire));
+          }),
+      );
+      expect(rpcResp.status).toBe(200);
+      const reply = (yield* Effect.promise(() =>
+        openReply(fullPair.session, rpcWire, JSON.parse(rpcResp.body)),
+      )) as { status: number; bodyBase64: string };
+      expect(reply.status).toBe(200);
+      const parsedBody = JSON.parse(Buffer.from(reply.bodyBase64, "base64").toString("utf8")) as {
+        ok: boolean;
+        hasBearer: boolean;
+        host: string;
+      };
+      expect(parsedBody).toEqual({
+        ok: true,
+        hasBearer: true,
+        host: `127.0.0.1:${realPort}`,
+      });
+      expect(decoyHits).toBe(0);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

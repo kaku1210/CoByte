@@ -226,4 +226,211 @@ final class WebCoreBridgeProtocolTests: XCTestCase {
             "diagram.png"
         )
     }
+
+    func testTrustedBridgeFrameGate() {
+        let trustedEntry = URL(fileURLWithPath: "/Bundle/Resources/WebCore/ios-embed.html")
+        let equivalentEntry = URL(fileURLWithPath: "/Bundle/Resources/WebCore/./ios-embed.html")
+        let siblingEntry = URL(fileURLWithPath: "/Bundle/Resources/WebCore/other.html")
+        let traversalEntry = URL(fileURLWithPath: "/Bundle/Resources/WebCore/../ios-embed.html")
+        let srcdocURL = URL(string: "about:srcdoc")!
+        let blankURL = URL(string: "about:blank")!
+        let httpsURL = URL(string: "https://example.com/ios-embed.html")!
+
+        XCTAssertTrue(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "file",
+                frameURL: trustedEntry,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertTrue(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: nil,
+                frameURL: equivalentEntry,
+                trustedEntryURL: trustedEntry
+            )
+        )
+
+        // Reject child frames even if they somehow report the same file URL.
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: false,
+                frameSecurityOriginProtocol: "file",
+                frameURL: trustedEntry,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        // Reject sandboxed artifact iframes (`about:srcdoc`) and `about:blank`.
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: false,
+                frameSecurityOriginProtocol: "",
+                frameURL: srcdocURL,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "about",
+                frameURL: srcdocURL,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "about",
+                frameURL: blankURL,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        // Reject mismatched local file paths and remote origins.
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "file",
+                frameURL: siblingEntry,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "file",
+                frameURL: traversalEntry,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "https",
+                frameURL: httpsURL,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "https",
+                frameURL: trustedEntry,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "file",
+                frameURL: nil,
+                trustedEntryURL: trustedEntry
+            )
+        )
+        XCTAssertFalse(
+            PrewarmedWebCoreEngine.isTrustedBridgeFrame(
+                isMainFrame: true,
+                frameSecurityOriginProtocol: "file",
+                frameURL: trustedEntry,
+                trustedEntryURL: nil
+            )
+        )
+    }
+
+    func testRejectOutOfRangeAndInvalidNumericBridgePayloads() throws {
+        let outOfRangeAfterSequences: [Any] = [
+            1e30,
+            -1e30,
+            Double(UInt64.max) * 2.0,
+            -5,
+            -5.0,
+            12.5,
+        ]
+        for invalidValue in outOfRangeAfterSequences {
+            let body: [String: Any] = [
+                "type": "gateway.op",
+                "requestId": "req-oob",
+                "op": "events.delta",
+                "afterSequence": invalidValue,
+            ]
+            XCTAssertThrowsError(try WebCoreBridgeProtocol.parseInboundMessage(from: body)) { error in
+                guard case WebCoreBridgeProtocolError.invalidPayload = error else {
+                    XCTFail("Expected invalidPayload for afterSequence \(invalidValue), got \(error)")
+                    return
+                }
+            }
+        }
+
+        // Also validate JSON Data decoding path with 1e30 and negative afterSequence.
+        XCTAssertThrowsError(
+            try WebCoreBridgeProtocol.parseInboundMessage(
+                from: Data("{\"type\":\"gateway.op\",\"requestId\":\"req-1\",\"op\":\"events.delta\",\"params\":{\"afterSequence\":1e30}}".utf8)
+            )
+        ) { error in
+            guard case WebCoreBridgeProtocolError.invalidPayload = error else {
+                XCTFail("Expected invalidPayload for nested 1e30 afterSequence, got \(error)")
+                return
+            }
+        }
+
+        let invalidLineNumbers: [Any] = [
+            1e30,
+            -1e30,
+            Double(UInt64.max) * 2.0,
+            -1,
+            0,
+            3.5,
+        ]
+        for invalidLine in invalidLineNumbers {
+            let startBody: [String: Any] = [
+                "type": "workbench.cite",
+                "filePath": "ios/Package.swift",
+                "startLine": invalidLine,
+            ]
+            XCTAssertThrowsError(try WebCoreBridgeProtocol.parseInboundMessage(from: startBody)) { error in
+                guard case WebCoreBridgeProtocolError.invalidPayload = error else {
+                    XCTFail("Expected invalidPayload for startLine \(invalidLine), got \(error)")
+                    return
+                }
+            }
+
+            let endBody: [String: Any] = [
+                "type": "workbench.cite",
+                "filePath": "ios/Package.swift",
+                "startLine": 1,
+                "endLine": invalidLine,
+            ]
+            XCTAssertThrowsError(try WebCoreBridgeProtocol.parseInboundMessage(from: endBody)) { error in
+                guard case WebCoreBridgeProtocolError.invalidPayload = error else {
+                    XCTFail("Expected invalidPayload for endLine \(invalidLine), got \(error)")
+                    return
+                }
+            }
+        }
+
+        // Valid exact Double values continue to decode cleanly.
+        let validOp = try WebCoreBridgeProtocol.parseInboundMessage(from: [
+            "type": "gateway.op",
+            "requestId": "req-ok",
+            "op": "events.delta",
+            "afterSequence": 42.0,
+        ])
+        guard case .gatewayOp(let request) = validOp else {
+            XCTFail("Expected .gatewayOp")
+            return
+        }
+        XCTAssertEqual(request.afterSequence, 42)
+
+        let validCite = try WebCoreBridgeProtocol.parseInboundMessage(from: [
+            "type": "workbench.cite",
+            "filePath": "ios/Package.swift",
+            "startLine": 1.0,
+            "endLine": 10.0,
+        ])
+        XCTAssertEqual(
+            validCite,
+            .cite(CoByteWorkbenchCitation(filePath: "ios/Package.swift", startLine: 1, endLine: 10))
+        )
+    }
 }

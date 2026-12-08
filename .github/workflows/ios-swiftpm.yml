@@ -52,7 +52,10 @@ jobs:
       - name: Build and verify iOS WebCore bundle
         shell: bash
         run: |
+          node scripts/build-ios-webcore.ts --verify
           node scripts/build-ios-webcore.ts
+          node scripts/build-ios-webcore.ts --verify
+          git diff --exit-code ios/Sources/CoBytePluginUI/Resources/WebCore/
           test -s ios/Sources/CoBytePluginUI/Resources/WebCore/ios-embed.html
           test -s ios/Sources/CoBytePluginUI/Resources/WebCore/manifest.json
 

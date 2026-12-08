@@ -8,6 +8,7 @@ import CoreFoundation
 /// Errors produced while parsing or encoding `cobyteBridge` WebCore messages.
 public enum WebCoreBridgeProtocolError: Swift.Error, Equatable, Sendable, LocalizedError {
     case invalidEnvelope(String)
+    case invalidPayload(String)
     case unsupportedMessageType(String)
     case missingField(String)
     case invalidDetentLevel(String)
@@ -17,6 +18,8 @@ public enum WebCoreBridgeProtocolError: Swift.Error, Equatable, Sendable, Locali
         switch self {
         case .invalidEnvelope(let detail):
             return "Invalid cobyteBridge message envelope: \(detail)"
+        case .invalidPayload(let detail):
+            return "Invalid cobyteBridge payload: \(detail)"
         case .unsupportedMessageType(let type):
             return "Unsupported cobyteBridge message type: \(type)"
         case .missingField(let field):
@@ -251,9 +254,25 @@ public enum WebCoreBridgeProtocol {
                 resolvedCommandId = nil
             }
 
-            var resolvedAfterSequence = uint64Value(object["afterSequence"])
-            if resolvedAfterSequence == nil, let nested = uint64Value(params["afterSequence"]) {
-                resolvedAfterSequence = nested
+            var resolvedAfterSequence: UInt64?
+            if let rawAfterSequence = object["afterSequence"] {
+                if rawAfterSequence != .null {
+                    guard let parsed = uint64Value(rawAfterSequence) else {
+                        throw WebCoreBridgeProtocolError.invalidPayload(
+                            "gateway.op afterSequence must be an exact non-negative UInt64."
+                        )
+                    }
+                    resolvedAfterSequence = parsed
+                }
+            } else if let rawNestedAfterSequence = params["afterSequence"] {
+                if rawNestedAfterSequence != .null {
+                    guard let parsed = uint64Value(rawNestedAfterSequence) else {
+                        throw WebCoreBridgeProtocolError.invalidPayload(
+                            "gateway.op afterSequence must be an exact non-negative UInt64."
+                        )
+                    }
+                    resolvedAfterSequence = parsed
+                }
                 params.removeValue(forKey: "afterSequence")
             }
 
@@ -271,8 +290,28 @@ public enum WebCoreBridgeProtocol {
             guard let filePath = stringValue(object["filePath"]), !filePath.isEmpty else {
                 throw WebCoreBridgeProtocolError.missingField("filePath")
             }
-            let startLine = intValue(object["startLine"])
-            let endLine = intValue(object["endLine"])
+            let startLine: Int?
+            if let rawStartLine = object["startLine"], rawStartLine != .null {
+                guard let parsed = intValue(rawStartLine), parsed >= 1 else {
+                    throw WebCoreBridgeProtocolError.invalidPayload(
+                        "workbench.cite startLine must be an exact integer >= 1."
+                    )
+                }
+                startLine = parsed
+            } else {
+                startLine = nil
+            }
+            let endLine: Int?
+            if let rawEndLine = object["endLine"], rawEndLine != .null {
+                guard let parsed = intValue(rawEndLine), parsed >= 1 else {
+                    throw WebCoreBridgeProtocolError.invalidPayload(
+                        "workbench.cite endLine must be an exact integer >= 1."
+                    )
+                }
+                endLine = parsed
+            } else {
+                endLine = nil
+            }
             let snippet = stringValue(object["snippet"])
             return .cite(
                 CoByteWorkbenchCitation(
@@ -462,11 +501,11 @@ public enum WebCoreBridgeProtocol {
     private static func intValue(_ value: RelayJSONValue?) -> Int? {
         switch value {
         case .int(let n):
-            return Int(n)
+            return Int(exactly: n)
         case .uint(let n):
-            return n <= UInt64(Int.max) ? Int(n) : nil
-        case .double(let d) where d.isFinite && d.rounded() == d:
-            return Int(d)
+            return Int(exactly: n)
+        case .double(let d):
+            return Int(exactly: d)
         default:
             return nil
         }
@@ -476,10 +515,10 @@ public enum WebCoreBridgeProtocol {
         switch value {
         case .uint(let n):
             return n
-        case .int(let n) where n >= 0:
-            return UInt64(n)
-        case .double(let d) where d.isFinite && d >= 0 && d.rounded() == d:
-            return UInt64(d)
+        case .int(let n):
+            return UInt64(exactly: n)
+        case .double(let d):
+            return UInt64(exactly: d)
         default:
             return nil
         }

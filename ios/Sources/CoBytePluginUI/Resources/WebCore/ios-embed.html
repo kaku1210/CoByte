@@ -18222,8 +18222,9 @@ Error generating stack: ` +
           });
         }
         var ut = 280,
-          dt = 4e3;
-        function ft(e, t) {
+          dt = 4e3,
+          ft = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;" /><script>(function(){try{delete window.webkit;}catch(_){}try{Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false});}catch(_){try{if(window.webkit&&window.webkit.messageHandlers){Object.defineProperty(window.webkit,"messageHandlers",{value:undefined,writable:false,configurable:false});}}catch(__){}}})();<\/script>`;
+        function pt(e, t) {
           let n = `<script>
 (function() {
   var nonce = ${JSON.stringify(t)};
@@ -18242,11 +18243,20 @@ Error generating stack: ` +
   setTimeout(report, 300);
 })();
 <\/script>`;
-          return e.includes(`</body>`)
-            ? e.replace(`</body>`, () => `${n}</body>`)
-            : `<!doctype html><html class="dark"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><style>html,body{margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style></head><body>${e}${n}</body></html>`;
+          if (/<\/body>/iu.test(e)) {
+            let t = e;
+            return (
+              (t = /<head\b[^>]*>/iu.test(t)
+                ? t.replace(/<head\b[^>]*>/iu, (e) => `${e}${ft}`)
+                : /<html\b[^>]*>/iu.test(t)
+                  ? t.replace(/<html\b[^>]*>/iu, (e) => `${e}<head>${ft}</head>`)
+                  : `${ft}${t}`),
+              t.replace(/<\/body>/iu, (e) => `${n}${e}`)
+            );
+          }
+          return `<!doctype html><html class="dark"><head><meta charset="utf-8" />${ft}<meta name="viewport" content="width=device-width,initial-scale=1" /><style>html,body{margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style></head><body>${e}${n}</body></html>`;
         }
-        function pt(e) {
+        function mt(e) {
           let t = (0, Te.c)(28),
             { context: n } = e,
             r = (0, l.useId)(),
@@ -18302,7 +18312,7 @@ Error generating stack: ` +
                   (f = e));
                 break bb0;
               }
-              d = ft(e, r);
+              d = pt(e, r);
             }
             ((t[3] = n.initialHtmlPayload), (t[4] = r), (t[5] = d), (t[6] = f));
           } else ((d = t[5]), (f = t[6]));
@@ -18328,7 +18338,7 @@ Error generating stack: ` +
           let _ = o ? `primary` : `secondary`,
             v;
           t[11] === Symbol.for(`react.memo_cache_sentinel`)
-            ? ((v = () => s(mt)), (t[11] = v))
+            ? ((v = () => s(ht)), (t[11] = v))
             : (v = t[11]);
           let y;
           t[12] === o
@@ -18388,13 +18398,13 @@ Error generating stack: ` +
             w
           );
         }
-        function mt(e) {
+        function ht(e) {
           return !e;
         }
-        function ht(e) {
+        function gt(e) {
           return Array.isArray(e) ? e : [];
         }
-        function gt(e) {
+        function _t(e) {
           switch (e) {
             case `success`:
             case `passing`:
@@ -18409,7 +18419,7 @@ Error generating stack: ` +
               return `neutral`;
           }
         }
-        function _t({ bridge: e, context: t, onUpdatePeek: n }) {
+        function vt({ bridge: e, context: t, onUpdatePeek: n }) {
           let [r, i] = (0, l.useState)(`prs`),
             [a, o] = (0, l.useState)(`open`),
             [s, c] = (0, l.useState)([]),
@@ -18433,7 +18443,7 @@ Error generating stack: ` +
                       state: t,
                       limit: 30,
                     }),
-                    i = ht(r?.pullRequests ?? r?.items ?? r);
+                    i = gt(r?.pullRequests ?? r?.items ?? r);
                   (c(i),
                     t === `open` &&
                       n((e) => (e.openPrCount === i.length ? e : { ...e, openPrCount: i.length })));
@@ -18453,7 +18463,7 @@ Error generating stack: ` +
                     state: `open`,
                     limit: 30,
                   });
-                  d(ht(t?.issues ?? t?.items ?? t));
+                  d(gt(t?.issues ?? t?.items ?? t));
                 } catch (e) {
                   h(e instanceof Error ? e.message : String(e));
                 } finally {
@@ -18474,7 +18484,7 @@ Error generating stack: ` +
                       limit: 30,
                     });
                     if (i) return;
-                    let r = ht(t?.pullRequests ?? t?.items ?? t);
+                    let r = gt(t?.pullRequests ?? t?.items ?? t);
                     (c(r),
                       a === `open` &&
                         n((e) =>
@@ -18488,7 +18498,7 @@ Error generating stack: ` +
                       limit: 30,
                     });
                     if (i) return;
-                    (d(ht(t?.issues ?? t?.items ?? t)), h(null));
+                    (d(gt(t?.issues ?? t?.items ?? t)), h(null));
                   }
                 } catch (e) {
                   i || h(e instanceof Error ? e.message : String(e));
@@ -18512,7 +18522,7 @@ Error generating stack: ` +
                   e.rpcCall(`pullRequests.detail`, n).catch(() => null),
                   e.rpcCall(`pullRequests.checks`, n).catch(() => null),
                 ]);
-                (r && y({ ...t, ...r }), i && x(ht(i.checks ?? i)));
+                (r && y({ ...t, ...r }), i && x(gt(i.checks ?? i)));
               } catch (e) {
                 h(e instanceof Error ? e.message : String(e));
               }
@@ -18735,7 +18745,7 @@ Error generating stack: ` +
                                   (0, L.jsxs)(`div`, {
                                     className: `flex shrink-0 items-center gap-1.5`,
                                     children: [
-                                      (0, L.jsx)(R, { tone: gt(e.status), children: e.status }),
+                                      (0, L.jsx)(R, { tone: _t(e.status), children: e.status }),
                                       e.status === `failure` || e.status === `action-required`
                                         ? (0, L.jsx)(z, {
                                             variant: `secondary`,
@@ -18972,7 +18982,7 @@ Error generating stack: ` +
                                   }),
                                   e.checksState
                                     ? (0, L.jsx)(R, {
-                                        tone: gt(e.checksState),
+                                        tone: _t(e.checksState),
                                         children: e.checksState,
                                       })
                                     : null,
@@ -19046,7 +19056,7 @@ Error generating stack: ` +
             ],
           });
         }
-        var vt = [
+        var yt = [
           {
             id: `providers`,
             title: `Providers & Custom Endpoints`,
@@ -19078,7 +19088,7 @@ Error generating stack: ` +
             subtitle: `Worktree cleanup, log retention, database telemetry`,
           },
         ];
-        function yt({ bridge: e, context: t }) {
+        function bt({ bridge: e, context: t }) {
           let [n, r] = (0, l.useState)(null),
             [i, a] = (0, l.useState)(null),
             [o, s] = (0, l.useState)([]),
@@ -19187,7 +19197,7 @@ Error generating stack: ` +
                 _ ? (0, L.jsx)(Ke, { message: _, onRetry: () => void x() }) : null,
                 (0, L.jsx)(`div`, {
                   className: `overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border`,
-                  children: vt.map((e) =>
+                  children: yt.map((e) =>
                     (0, L.jsxs)(
                       `button`,
                       {
@@ -19230,7 +19240,7 @@ Error generating stack: ` +
                 }),
               ],
             });
-          let E = vt.find((e) => e.id === n),
+          let E = yt.find((e) => e.id === n),
             D = i ?? {};
           return (0, L.jsxs)(`div`, {
             className: `flex flex-col gap-3 p-3.5 pb-10`,
@@ -19813,7 +19823,7 @@ Error generating stack: ` +
             ],
           });
         }
-        function bt(e) {
+        function xt(e) {
           let t = (0, Te.c)(70),
             { bridge: n } = e,
             r = n === void 0 ? Be : n,
@@ -19862,15 +19872,15 @@ Error generating stack: ` +
                   case `files`:
                     return (0, L.jsx)(ct, { bridge: r, context: s, onUpdatePeek: d });
                   case `pullRequests`:
-                    return (0, L.jsx)(_t, { bridge: r, context: s, onUpdatePeek: d });
+                    return (0, L.jsx)(vt, { bridge: r, context: s, onUpdatePeek: d });
                   case `browserPreview`:
                     return (0, L.jsx)(Qe, { bridge: r, context: s, onUpdatePeek: d });
                   case `controlCenter`:
                     return (0, L.jsx)(nt, { bridge: r, context: s, onUpdatePeek: d });
                   case `serverSettings`:
-                    return (0, L.jsx)(yt, { bridge: r, context: s });
+                    return (0, L.jsx)(bt, { bridge: r, context: s });
                   case `htmlArtifact`:
-                    return (0, L.jsx)(pt, { context: s });
+                    return (0, L.jsx)(mt, { context: s });
                   case `terminal`:
                     return (0, L.jsx)(`div`, {
                       className: `p-4`,
@@ -20070,9 +20080,9 @@ Error generating stack: ` +
             pe
           );
         }
-        var xt = document.getElementById(`cobyte-ios-workbench-root`);
-        xt &&
-          (0, u.createRoot)(xt).render((0, L.jsx)(l.StrictMode, { children: (0, L.jsx)(bt, {}) }));
+        var St = document.getElementById(`cobyte-ios-workbench-root`);
+        St &&
+          (0, u.createRoot)(St).render((0, L.jsx)(l.StrictMode, { children: (0, L.jsx)(xt, {}) }));
       })();
     </script>
   </body>

@@ -6,8 +6,11 @@ import { EmptyState, PillBadge, TouchButton } from "../components/UiPrimitives";
 
 const MIN_ARTIFACT_HEIGHT = 280;
 const MAX_ARTIFACT_HEIGHT = 4000;
+const ARTIFACT_SANDBOX_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;";
+const ARTIFACT_SANDBOX_HEAD_GUARD = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_SANDBOX_CSP}" /><script>(function(){try{delete window.webkit;}catch(_){}try{Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false});}catch(_){try{if(window.webkit&&window.webkit.messageHandlers){Object.defineProperty(window.webkit,"messageHandlers",{value:undefined,writable:false,configurable:false});}}catch(__){}}})();</script>`;
 
-function buildSandboxedHtml(rawHtml: string, nonce: string): string {
+export function buildSandboxedHtml(rawHtml: string, nonce: string): string {
   const heightReporter = `<script>
 (function() {
   var nonce = ${JSON.stringify(nonce)};
@@ -26,10 +29,24 @@ function buildSandboxedHtml(rawHtml: string, nonce: string): string {
   setTimeout(report, 300);
 })();
 </script>`;
-  if (rawHtml.includes("</body>")) {
-    return rawHtml.replace("</body>", () => `${heightReporter}</body>`);
+  if (/<\/body>/iu.test(rawHtml)) {
+    let hardened = rawHtml;
+    if (/<head\b[^>]*>/iu.test(hardened)) {
+      hardened = hardened.replace(
+        /<head\b[^>]*>/iu,
+        (match) => `${match}${ARTIFACT_SANDBOX_HEAD_GUARD}`,
+      );
+    } else if (/<html\b[^>]*>/iu.test(hardened)) {
+      hardened = hardened.replace(
+        /<html\b[^>]*>/iu,
+        (match) => `${match}<head>${ARTIFACT_SANDBOX_HEAD_GUARD}</head>`,
+      );
+    } else {
+      hardened = `${ARTIFACT_SANDBOX_HEAD_GUARD}${hardened}`;
+    }
+    return hardened.replace(/<\/body>/iu, (match) => `${heightReporter}${match}`);
   }
-  return `<!doctype html><html class="dark"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><style>html,body{margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style></head><body>${rawHtml}${heightReporter}</body></html>`;
+  return `<!doctype html><html class="dark"><head><meta charset="utf-8" />${ARTIFACT_SANDBOX_HEAD_GUARD}<meta name="viewport" content="width=device-width,initial-scale=1" /><style>html,body{margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style></head><body>${rawHtml}${heightReporter}</body></html>`;
 }
 
 export function HtmlArtifactSurface({ context }: { readonly context: WorkbenchContextState }) {

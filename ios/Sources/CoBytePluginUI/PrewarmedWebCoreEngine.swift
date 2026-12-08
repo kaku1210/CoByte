@@ -71,6 +71,7 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
     @Published public private(set) var loadError: String?
 
     private var cachedWebView: WKWebView?
+    private var loadedEntryURL: URL?
     private var allowedReadAccessRoot: URL?
     private var lastContextPayload: WebCoreContextUpdatePayload?
     private var activeOwnerId: UUID?
@@ -89,16 +90,18 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
         return cachedWebView!
     }
 
-    /// Resolves `ios-embed.html` from `Bundle.module`, checking both `subdirectory: "WebCore"` and root fallback
-    /// so SwiftPM `.process("Resources")` and XcodeGen bundle layouts both resolve cleanly.
-    public static func resolveBundleEntryURL(
-        in bundle: Bundle = .module
+    /// Resolves `ios-embed.html` from `Bundle.module` (when `bundle` is `nil`), checking both
+    /// `subdirectory: "WebCore"` and root fallback so SwiftPM `.process("Resources")` and XcodeGen
+    /// bundle layouts both resolve cleanly.
+    nonisolated public static func resolveBundleEntryURL(
+        in bundle: Bundle? = nil
     ) -> (entryURL: URL, readAccessURL: URL)? {
-        let candidateURL = bundle.url(
+        let targetBundle = bundle ?? .module
+        let candidateURL = targetBundle.url(
             forResource: "ios-embed",
             withExtension: "html",
             subdirectory: "WebCore"
-        ) ?? bundle.url(
+        ) ?? targetBundle.url(
             forResource: "ios-embed",
             withExtension: "html"
         )
@@ -109,7 +112,7 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
 
         let standardizedEntry = entryURL.standardizedFileURL
         let parentDirectory = standardizedEntry.deletingLastPathComponent()
-        if let resourceRoot = bundle.resourceURL?.standardizedFileURL {
+        if let resourceRoot = targetBundle.resourceURL?.standardizedFileURL {
             let rootPrefix = resourceRoot.path.hasSuffix("/") ? resourceRoot.path : resourceRoot.path + "/"
             if standardizedEntry.path.hasPrefix(rootPrefix) {
                 return (standardizedEntry, resourceRoot)
@@ -206,10 +209,12 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
     private func loadLocalEntryBundle() {
         guard let webView = cachedWebView else { return }
         if let resolved = Self.resolveBundleEntryURL() {
+            loadedEntryURL = resolved.entryURL
             allowedReadAccessRoot = resolved.readAccessURL
             loadError = nil
             webView.loadFileURL(resolved.entryURL, allowingReadAccessTo: resolved.readAccessURL)
         } else {
+            loadedEntryURL = nil
             allowedReadAccessRoot = nil
             loadError = "Bundled WebCore asset (ios-embed.html) was not found in CoBytePluginUI resources."
             let fallbackHTML = """
@@ -233,6 +238,16 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
         didReceive message: WKScriptMessage
     ) {
         guard message.name == WebCoreBridgeProtocol.messageHandlerName else { return }
+        guard let activeWebView = cachedWebView, message.webView === activeWebView else { return }
+        let frameURL = message.frameInfo.request.url ?? (message.frameInfo.isMainFrame ? message.webView?.url : nil)
+        guard Self.isTrustedBridgeFrame(
+            isMainFrame: message.frameInfo.isMainFrame,
+            frameSecurityOriginProtocol: message.frameInfo.securityOrigin.protocol,
+            frameURL: frameURL,
+            trustedEntryURL: loadedEntryURL
+        ) else {
+            return
+        }
         do {
             let parsed = try WebCoreBridgeProtocol.parseInboundMessage(from: message.body)
             if case .bridgeReady = parsed {
@@ -344,3 +359,29 @@ public final class PrewarmedWebCoreEngine: ObservableObject {
 }
 
 #endif
+
+extension PrewarmedWebCoreEngine {
+    /// Authoritative frame-origin gate for `cobyteBridge` script messages.
+    /// Accepts only top-level messages originating from the exact bundled `file://` entry document,
+    /// dropping sandboxed `about:srcdoc` child iframes and any untrusted URLs or origins.
+    nonisolated public static func isTrustedBridgeFrame(
+        isMainFrame: Bool,
+        frameSecurityOriginProtocol: String?,
+        frameURL: URL?,
+        trustedEntryURL: URL?
+    ) -> Bool {
+        guard isMainFrame else { return false }
+        if let rawProtocol = frameSecurityOriginProtocol?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawProtocol.isEmpty,
+           rawProtocol != "file"
+        {
+            return false
+        }
+        guard let trustedEntryURL, trustedEntryURL.isFileURL,
+              let frameURL, frameURL.isFileURL
+        else {
+            return false
+        }
+        return frameURL.standardizedFileURL.path == trustedEntryURL.standardizedFileURL.path
+    }
+}

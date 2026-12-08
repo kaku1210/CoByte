@@ -7,6 +7,7 @@ import {
   type InboundBridgeMessage,
   type OutboundBridgeMessage,
 } from "./protocol";
+import { buildSandboxedHtml } from "./surfaces/HtmlArtifactSurface";
 
 function createMockTransport() {
   const sent: OutboundBridgeMessage[] = [];
@@ -261,5 +262,47 @@ describe("detectQuickLookFile", () => {
       shouldUseQuickLook: false,
       fileName: "App.tsx",
     });
+  });
+});
+
+describe("buildSandboxedHtml", () => {
+  const expectedCsp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;" />`;
+
+  it("injects CSP and non-configurable window.webkit neutralization before untrusted fragment scripts", () => {
+    const untrusted = `<div>Chart</div><script>window.webkit.messageHandlers.cobyteBridge.postMessage({type:"gateway.op"})</script>`;
+    const srcDoc = buildSandboxedHtml(untrusted, "nonce-1");
+
+    expect(srcDoc).toContain(expectedCsp);
+    expect(srcDoc).toContain("delete window.webkit;");
+    expect(srcDoc).toContain(
+      'Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false})',
+    );
+    expect(srcDoc.indexOf(expectedCsp)).toBeLessThan(srcDoc.indexOf("cobyteBridge"));
+    expect(srcDoc.indexOf("delete window.webkit;")).toBeLessThan(srcDoc.indexOf("cobyteBridge"));
+    expect(srcDoc).toContain('"nonce-1"');
+  });
+
+  it("hardens full HTML documents with and without a <head> tag before any untrusted script runs", () => {
+    const withHead = `<!doctype html><html><head><script>window.webkit.messageHandlers.cobyteBridge.postMessage({})</script></head><body><p>Hi</p></body></html>`;
+    const hardenedWithHead = buildSandboxedHtml(withHead, "nonce-2");
+
+    expect(hardenedWithHead).toContain(expectedCsp);
+    expect(hardenedWithHead.indexOf(expectedCsp)).toBeLessThan(
+      hardenedWithHead.indexOf("cobyteBridge"),
+    );
+    expect(hardenedWithHead.indexOf("delete window.webkit;")).toBeLessThan(
+      hardenedWithHead.indexOf("cobyteBridge"),
+    );
+
+    const withoutHead = `<!doctype html><html><body><script>window.webkit.messageHandlers.cobyteBridge.postMessage({})</script></body></html>`;
+    const hardenedWithoutHead = buildSandboxedHtml(withoutHead, "nonce-3");
+
+    expect(hardenedWithoutHead).toContain(expectedCsp);
+    expect(hardenedWithoutHead.indexOf(expectedCsp)).toBeLessThan(
+      hardenedWithoutHead.indexOf("cobyteBridge"),
+    );
+    expect(hardenedWithoutHead.indexOf("delete window.webkit;")).toBeLessThan(
+      hardenedWithoutHead.indexOf("cobyteBridge"),
+    );
   });
 });

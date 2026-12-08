@@ -43,6 +43,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Response from "effect/http/HttpServerResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -344,6 +345,7 @@ const routes = Effect.gen(function* () {
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const secretRequests = yield* Effect.serviceOption(SecretRequests.SecretRequests);
   const sessionStore = yield* Effect.serviceOption(SessionStore);
+  const httpServer = yield* Effect.serviceOption(HttpServer.HttpServer);
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
 
   const readSecretString = async (name: string): Promise<string | undefined> => {
@@ -580,6 +582,26 @@ const routes = Effect.gen(function* () {
 
   const orchestrator = yield* OrchestratorV2;
   let activeBaseOrigin = "";
+  const getTrustedLoopbackPort = (): number | null => {
+    if (Option.isSome(httpServer)) {
+      const address = httpServer.value.address;
+      if (
+        typeof address === "object" &&
+        address !== null &&
+        "port" in address &&
+        typeof address.port === "number" &&
+        Number.isInteger(address.port) &&
+        address.port > 0 &&
+        address.port <= 65_535
+      ) {
+        return address.port;
+      }
+    }
+    if (Number.isInteger(config.port) && config.port > 0 && config.port <= 65_535) {
+      return config.port;
+    }
+    return null;
+  };
   let cachedLoopbackToken: string | null = null;
   const getLoopbackAuthToken = async (): Promise<string | null> => {
     if (cachedLoopbackToken) return cachedLoopbackToken;
@@ -622,7 +644,7 @@ const routes = Effect.gen(function* () {
       getProviders: Option.isSome(providerRegistry)
         ? () => run(providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => [])))
         : undefined,
-      getLoopbackOrigin: () => activeBaseOrigin || `http://127.0.0.1:${config.port}`,
+      getTrustedLoopbackPort,
       getLoopbackAuthToken,
     },
   );
@@ -2259,10 +2281,6 @@ const routes = Effect.gen(function* () {
     const gateway = current;
     if (!gateway) return json({}, 403);
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const reqUrl = requestUrl(request);
-    if (!activeBaseOrigin && Option.isSome(reqUrl)) {
-      activeBaseOrigin = reqUrl.value.origin;
-    }
     if (
       !["application/octet-stream", "application/json"].includes(
         request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() ?? "",

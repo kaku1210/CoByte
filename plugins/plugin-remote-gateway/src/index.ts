@@ -155,11 +155,11 @@ const READ_BLOCKED_OPERATIONS: ReadonlySet<string> = new Set([
   "push.action.consume",
   "media.upload",
   "secret.respond",
+]);
+const FULL_ONLY_OPERATIONS: ReadonlySet<string> = new Set([
   "thread.manage",
   "thread.queue",
   "project.detail",
-]);
-const FULL_ONLY_OPERATIONS: ReadonlySet<string> = new Set([
   "terminal.session",
   "git.ops",
   "fs.ops",

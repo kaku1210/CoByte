@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
@@ -736,6 +738,92 @@ async function validateGitRelativePaths(
   return out;
 }
 
+async function prepareManagedWorktreeTarget(
+  managedRoot: string,
+  relativeSegments: ReadonlyArray<string>,
+): Promise<string> {
+  await NodeFSP.mkdir(managedRoot, { recursive: true });
+  const realManagedRoot = await NodeFSP.realpath(managedRoot);
+  if (relativeSegments.length < 2) {
+    throw new RemoteError(403, "Invalid worktree path.");
+  }
+  for (const segment of relativeSegments) {
+    if (
+      !segment ||
+      segment === "." ||
+      segment === ".." ||
+      segment.includes("/") ||
+      segment.includes("\\") ||
+      segment.includes("\0")
+    ) {
+      throw new RemoteError(403, "Invalid worktree path segment.");
+    }
+  }
+  const lexicalTarget = NodePath.resolve(realManagedRoot, ...relativeSegments);
+  if (
+    !isSubPath(realManagedRoot, lexicalTarget) ||
+    normalizePathForCompare(lexicalTarget) === normalizePathForCompare(realManagedRoot)
+  ) {
+    throw new RemoteError(403, "Worktree path escapes managed worktrees root.");
+  }
+  const relParts = NodePath.relative(realManagedRoot, lexicalTarget)
+    .split(/[\\/]+/u)
+    .filter((part) => part.length > 0);
+  if (relParts.length === 0 || relParts.some((part) => part === "." || part === "..")) {
+    throw new RemoteError(403, "Worktree path contains unsafe segments.");
+  }
+
+  // Walk up from lexicalTarget to verify the deepest existing ancestor stays inside realManagedRoot.
+  let probe = lexicalTarget;
+  let deepestExisting: string | null = null;
+  while (true) {
+    const exists = await NodeFSP.lstat(probe)
+      .then(() => true)
+      .catch(() => false);
+    if (exists) {
+      deepestExisting = probe;
+      break;
+    }
+    const parent = NodePath.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (!deepestExisting) {
+    throw new RemoteError(403, "Managed worktrees root is unavailable.");
+  }
+  let realAncestor: string;
+  try {
+    realAncestor = await NodeFSP.realpath(deepestExisting);
+  } catch {
+    throw new RemoteError(403, "Worktree ancestor path cannot be resolved.");
+  }
+  if (!isSubPath(realManagedRoot, realAncestor)) {
+    throw new RemoteError(403, "Worktree path escapes managed worktrees root via symlink.");
+  }
+
+  // Create parent directory and re-verify its realpath strictly inside realManagedRoot before git runs.
+  const parentDir = NodePath.dirname(lexicalTarget);
+  await NodeFSP.mkdir(parentDir, { recursive: true });
+  let realParent: string;
+  try {
+    realParent = await NodeFSP.realpath(parentDir);
+  } catch {
+    throw new RemoteError(403, "Worktree parent directory cannot be resolved.");
+  }
+  if (
+    !isSubPath(realManagedRoot, realParent) ||
+    normalizePathForCompare(realParent) === normalizePathForCompare(realManagedRoot)
+  ) {
+    throw new RemoteError(403, "Worktree parent directory escaped managed worktrees root.");
+  }
+  const finalTarget = NodePath.join(realParent, NodePath.basename(lexicalTarget));
+  const existingTarget = await NodeFSP.lstat(finalTarget).catch(() => null);
+  if (existingTarget) {
+    throw new RemoteError(409, "Worktree target path already exists.");
+  }
+  return finalTarget;
+}
+
 export async function handleGitOps(input: {
   readonly params: Record<string, unknown>;
   readonly projects: ProjectStoreV2["Service"];
@@ -859,14 +947,15 @@ export async function handleGitOps(input: {
       typeof params.baseRef === "string" && params.baseRef.trim().length > 0
         ? validateGitRef(params.baseRef, "baseRef")
         : undefined;
+    const rawRepoSlug = NodePath.basename(project.workspaceRoot)
+      .replace(/[^A-Za-z0-9._-]+/gu, "-")
+      .replace(/^-+|-+$/gu, "");
     const repoSlug =
-      NodePath.basename(project.workspaceRoot)
-        .replace(/[^A-Za-z0-9._-]+/gu, "-")
-        .replace(/^-+|-+$/gu, "") || "repo";
-    const branchSlug = `${branch.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "") || "wt"}-${NodeCrypto.randomBytes(4).toString("hex")}`;
+      rawRepoSlug && rawRepoSlug !== "." && rawRepoSlug !== ".." ? rawRepoSlug : "repo";
+    const rawBranchSlug = branch.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
+    const branchSlug = `${rawBranchSlug && rawBranchSlug !== "." && rawBranchSlug !== ".." ? rawBranchSlug : "wt"}-${NodeCrypto.randomBytes(4).toString("hex")}`;
     const baseDir = input.worktreesDir ?? NodePath.join(NodePath.dirname(cwd), ".cobyte-worktrees");
-    const targetDir = NodePath.resolve(baseDir, repoSlug, branchSlug);
-    await NodeFSP.mkdir(NodePath.dirname(targetDir), { recursive: true });
+    const targetDir = await prepareManagedWorktreeTarget(baseDir, [repoSlug, branchSlug]);
     const branchExists = await execGit(cwd, [
       "show-ref",
       "--verify",
@@ -1081,10 +1170,155 @@ export async function handleFsOps(input: {
   throw new RemoteError(400, `Unsupported fs action: ${action}`);
 }
 
+const TERMINAL_ENV_BLOCKLIST = new Set([
+  "PORT",
+  "ELECTRON_RENDERER_PORT",
+  "ELECTRON_RUN_AS_NODE",
+  "TMUX",
+  "TMUX_PANE",
+  "STY",
+  "WINDOW",
+  "ZELLIJ",
+  "ZELLIJ_SESSION_NAME",
+  "ZELLIJ_PANE_ID",
+]);
+
+// node-pty's native addon stays external; resolve via createRequire like NodePtyAdapter.
+const requireForNodePty = NodeModule.createRequire(import.meta.url);
+let cachedNodePty: typeof import("node-pty") | null | undefined;
+let didEnsureNodePtySpawnHelper = false;
+
+function loadNodePtyModule(): typeof import("node-pty") | null {
+  if (cachedNodePty !== undefined) return cachedNodePty;
+  try {
+    cachedNodePty = requireForNodePty("node-pty") as typeof import("node-pty");
+  } catch {
+    cachedNodePty = null;
+  }
+  return cachedNodePty;
+}
+
+async function ensureNodePtySpawnHelperExecutable(
+  platform: NodeJS.Platform,
+  architecture: string,
+): Promise<void> {
+  if (platform === "win32" || didEnsureNodePtySpawnHelper) return;
+  didEnsureNodePtySpawnHelper = true;
+  try {
+    const packageJsonPath = requireForNodePty.resolve("node-pty/package.json");
+    const packageDir = NodePath.dirname(packageJsonPath);
+    const candidates = [
+      NodePath.join(packageDir, "build", "Release", "spawn-helper"),
+      NodePath.join(packageDir, "build", "Debug", "spawn-helper"),
+      NodePath.join(packageDir, "prebuilds", `${platform}-${architecture}`, "spawn-helper"),
+    ];
+    for (const candidate of candidates) {
+      const exists = await NodeFSP.stat(candidate)
+        .then(() => true)
+        .catch(() => false);
+      if (exists) {
+        await NodeFSP.chmod(candidate, 0o755).catch(() => undefined);
+        return;
+      }
+    }
+  } catch {
+    // Ignore when spawn-helper is not present on this platform.
+  }
+}
+
+function buildTerminalEnv(cols: number, rows: number): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined || TERMINAL_ENV_BLOCKLIST.has(key)) continue;
+    env[key] = value;
+  }
+  env.TERM = "xterm-256color";
+  env.COLUMNS = String(cols);
+  env.LINES = String(rows);
+  return env;
+}
+
+function killStartingWindowsPty(nativePty: import("node-pty").IPty): void {
+  try {
+    if (
+      "_agent" in nativePty &&
+      typeof nativePty._agent === "object" &&
+      nativePty._agent !== null &&
+      "kill" in nativePty._agent &&
+      typeof nativePty._agent.kill === "function"
+    ) {
+      nativePty._agent.kill();
+    } else {
+      nativePty.kill();
+    }
+  } catch {
+    // Ignore cancellation race during Windows ConPTY startup.
+  }
+}
+
+function waitForWindowsPtyPid(
+  nativePty: import("node-pty").IPty,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const hasPid = () => Number.isInteger(nativePty.pid) && nativePty.pid > 0;
+  if (hasPid()) return Promise.resolve();
+  if (!("_socket" in nativePty) || !(nativePty._socket instanceof NodeNet.Socket)) {
+    return Promise.reject(new Error("Windows PTY readiness socket is unavailable."));
+  }
+  const socket = nativePty._socket;
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killStartingWindowsPty(nativePty);
+      reject(err);
+    };
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onReady = () => {
+      if (hasPid()) succeed();
+      else fail(new Error("Windows PTY became ready without a valid PID."));
+    };
+    const onError = (err: Error) => fail(err);
+    const onClose = () => fail(new Error("Windows PTY closed before its PID was available."));
+    const exitDisp = nativePty.onExit(({ exitCode }) => {
+      fail(new Error(`Windows PTY exited before its PID was available (exit code ${exitCode}).`));
+    });
+    const timer = setTimeout(() => {
+      fail(new Error("Timed out waiting for Windows PTY startup."));
+    }, timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off("ready_datapipe", onReady);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+      exitDisp.dispose();
+    };
+    socket.once("ready_datapipe", onReady);
+    socket.once("error", onError);
+    socket.once("close", onClose);
+  });
+}
+
+interface RemoteTerminalBackend {
+  readonly isPty: boolean;
+  readonly canWrite: () => boolean;
+  readonly write: (data: string) => void;
+  readonly resize: (cols: number, rows: number) => void;
+  readonly signal: (sig: "SIGINT" | "SIGTERM" | "SIGKILL") => void;
+  readonly dispose: () => void;
+}
+
 interface TerminalSessionState {
   readonly sessionId: string;
   readonly cwd: string;
-  readonly child: NodeChildProcess.ChildProcess;
+  readonly backend: RemoteTerminalBackend;
   buffer: string;
   baseCursor: number;
   totalChars: number;
@@ -1124,24 +1358,169 @@ export class RemoteTerminalManager {
       running: session.running,
       exitCode: session.exitCode,
       cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      isPty: session.backend.isPty,
     };
   }
 
-  private killChildOnly(child: NodeChildProcess.ChildProcess, signal: NodeJS.Signals = "SIGTERM") {
-    // Only signal the exact spawned ChildProcess instance we own, never by pattern.
-    if (child.exitCode === null && !child.killed) {
+  private async spawnBackend(input: {
+    readonly platform: NodeJS.Platform;
+    readonly architecture: string;
+    readonly shellBin: string;
+    readonly shellArgs: ReadonlyArray<string>;
+    readonly cwd: string;
+    readonly cols: number;
+    readonly rows: number;
+    readonly onData: (chunk: string) => void;
+    readonly onExit: (code: number) => void;
+    readonly onError: (message: string) => void;
+  }): Promise<RemoteTerminalBackend> {
+    const env = buildTerminalEnv(input.cols, input.rows);
+    const isWin32 = input.platform === "win32";
+    const nodePty = loadNodePtyModule();
+    if (nodePty) {
+      await ensureNodePtySpawnHelperExecutable(input.platform, input.architecture);
+      let nativePty: import("node-pty").IPty;
       try {
-        child.kill(signal);
-      } catch {
-        // Ignore already-exited child race.
+        nativePty = nodePty.spawn(input.shellBin, [...input.shellArgs], {
+          cwd: input.cwd,
+          cols: input.cols,
+          rows: input.rows,
+          env,
+          name: "xterm-256color",
+        });
+      } catch (error) {
+        throw new RemoteError(
+          500,
+          error instanceof Error && error.message
+            ? `Failed to start PTY session: ${error.message}`
+            : "Failed to start PTY session.",
+        );
       }
+
+      let exited = false;
+      const dataDisp = nativePty.onData((chunk) => input.onData(chunk));
+      const exitDisp = nativePty.onExit((event) => {
+        if (exited) return;
+        exited = true;
+        dataDisp.dispose();
+        exitDisp.dispose();
+        input.onExit(event.exitCode ?? 0);
+      });
+
+      if (isWin32) {
+        try {
+          await waitForWindowsPtyPid(nativePty);
+        } catch (error) {
+          exited = true;
+          dataDisp.dispose();
+          exitDisp.dispose();
+          throw new RemoteError(
+            500,
+            error instanceof Error && error.message
+              ? error.message
+              : "Failed to initialize Windows PTY session.",
+          );
+        }
+      }
+
+      const killNativePty = (sig?: NodeJS.Signals) => {
+        if (exited) return;
+        try {
+          // node-pty terminates the Windows ConPTY process tree without a POSIX signal.
+          nativePty.kill(isWin32 ? undefined : sig);
+        } catch {
+          // Ignore already-exited PTY race.
+        }
+      };
+
+      return {
+        isPty: true,
+        canWrite: () => !exited,
+        write: (data) => {
+          if (!exited) nativePty.write(data);
+        },
+        resize: (cols, rows) => {
+          if (exited) return;
+          try {
+            nativePty.resize(cols, rows);
+          } catch {
+            // Ignore resize race if PTY exited concurrently.
+          }
+        },
+        signal: (sig) => {
+          if (exited) return;
+          if (sig === "SIGINT") {
+            nativePty.write("\x03");
+          } else {
+            killNativePty(sig);
+          }
+        },
+        dispose: () => {
+          const wasExited = exited;
+          exited = true;
+          dataDisp.dispose();
+          exitDisp.dispose();
+          if (!wasExited) {
+            try {
+              nativePty.kill(isWin32 ? undefined : "SIGTERM");
+            } catch {
+              // Ignore already-exited PTY race.
+            }
+          }
+        },
+      };
     }
+
+    // Fallback strictly when the native node-pty binary is unavailable in the runtime.
+    const child = NodeChildProcess.spawn(input.shellBin, [...input.shellArgs], {
+      cwd: input.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env,
+    });
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => input.onData(chunk));
+    child.stderr?.on("data", (chunk: string) => input.onData(chunk));
+    child.on("exit", (code) => input.onExit(code ?? 0));
+    child.on("error", (err) => input.onError(err.message));
+
+    const killChild = (sig: NodeJS.Signals = "SIGTERM") => {
+      if (child.exitCode === null && !child.killed) {
+        try {
+          child.kill(sig);
+        } catch {
+          // Ignore already-exited child race.
+        }
+      }
+    };
+
+    return {
+      isPty: false,
+      canWrite: () => Boolean(child.stdin && !child.stdin.destroyed && child.exitCode === null),
+      write: (data) => {
+        child.stdin?.write(data);
+      },
+      resize: () => undefined,
+      signal: (sig) => {
+        if (sig === "SIGINT" && isWin32) {
+          child.stdin?.write("\x03");
+        } else {
+          killChild(sig);
+        }
+      },
+      dispose: () => {
+        killChild("SIGTERM");
+      },
+    };
   }
 
   sweep(nowMs = Date.now()) {
     for (const [id, session] of this.sessions) {
       if (nowMs - session.lastActivityMs > TERMINAL_IDLE_TTL_MS) {
-        this.killChildOnly(session.child);
+        session.backend.dispose();
         this.sessions.delete(id);
       }
     }
@@ -1149,7 +1528,7 @@ export class RemoteTerminalManager {
 
   dispose() {
     for (const session of this.sessions.values()) {
-      this.killChildOnly(session.child);
+      session.backend.dispose();
     }
     this.sessions.clear();
   }
@@ -1209,53 +1588,74 @@ export class RemoteTerminalManager {
         typeof params.rows === "number" && Number.isFinite(params.rows)
           ? Math.min(200, Math.max(5, Math.trunc(params.rows)))
           : 32;
-      const isWin32 = (await input.run(HostProcess.Platform)) === "win32";
+      const platform = await input.run(HostProcess.Platform);
+      const architecture = await input.run(HostProcess.Architecture);
+      const isWin32 = platform === "win32";
       const shellBin = isWin32 ? process.env.ComSpec || "cmd.exe" : process.env.SHELL || "/bin/sh";
       const shellArgs = isWin32 ? ["/Q"] : [];
-      const child = NodeChildProcess.spawn(shellBin, shellArgs, {
+      const sessionId = NodeCrypto.randomUUID();
+
+      let stateRef: TerminalSessionState | null = null;
+      const earlyChunks: string[] = [];
+      let earlyExitCode: number | null = null;
+      const backend = await this.spawnBackend({
+        platform,
+        architecture,
+        shellBin,
+        shellArgs,
         cwd,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        env: {
-          ...process.env,
-          TERM: "xterm-256color",
-          COLUMNS: String(cols),
-          LINES: String(rows),
+        cols,
+        rows,
+        onData: (chunk) => {
+          if (stateRef) this.appendOutput(stateRef, chunk);
+          else earlyChunks.push(chunk);
+        },
+        onExit: (code) => {
+          if (stateRef) {
+            stateRef.running = false;
+            stateRef.exitCode = code;
+            stateRef.lastActivityMs = Date.now();
+          } else {
+            earlyExitCode = code;
+          }
+        },
+        onError: (message) => {
+          if (stateRef) {
+            stateRef.running = false;
+            stateRef.exitCode = 1;
+            this.appendOutput(stateRef, `\n[terminal error: ${message}]\n`);
+          } else {
+            earlyExitCode = 1;
+            earlyChunks.push(`\n[terminal error: ${message}]\n`);
+          }
         },
       });
-      const sessionId = NodeCrypto.randomUUID();
+
       const state: TerminalSessionState = {
         sessionId,
         cwd,
-        child,
+        backend,
         buffer: "",
         baseCursor: 0,
         totalChars: 0,
-        running: true,
-        exitCode: null,
+        running: earlyExitCode === null,
+        exitCode: earlyExitCode,
         cols,
         rows,
         lastActivityMs: Date.now(),
       };
-      child.stdout?.setEncoding("utf8");
-      child.stderr?.setEncoding("utf8");
-      child.stdout?.on("data", (chunk: string) => this.appendOutput(state, chunk));
-      child.stderr?.on("data", (chunk: string) => this.appendOutput(state, chunk));
-      child.on("exit", (code) => {
-        state.running = false;
-        state.exitCode = code ?? 0;
-        state.lastActivityMs = Date.now();
-      });
-      child.on("error", (err) => {
-        state.running = false;
-        state.exitCode = 1;
-        this.appendOutput(state, `\n[terminal error: ${err.message}]\n`);
-      });
+      stateRef = state;
+      for (const chunk of earlyChunks) {
+        this.appendOutput(state, chunk);
+      }
       this.sessions.set(sessionId, state);
 
       if (typeof params.command === "string" && params.command.length > 0) {
         if (params.command.length > 8192) throw new RemoteError(400, "Command too large.");
-        child.stdin?.write(`${params.command}${NodeOS.EOL}`);
+        const lineEnding = backend.isPty ? "\r" : NodeOS.EOL;
+        backend.write(
+          `${params.command}${params.command.endsWith("\r") || params.command.endsWith("\n") ? "" : lineEnding}`,
+        );
       }
       return this.snapshot(state, 0);
     }
@@ -1272,7 +1672,7 @@ export class RemoteTerminalManager {
       return this.snapshot(session, cursor);
     }
     if (action === "write") {
-      if (!session.running || !session.child.stdin || session.child.stdin.destroyed) {
+      if (!session.running || !session.backend.canWrite()) {
         throw new RemoteError(409, "Terminal session is not running.");
       }
       const data = typeof params.data === "string" ? params.data : undefined;
@@ -1280,12 +1680,15 @@ export class RemoteTerminalManager {
       if (data === undefined && command === undefined) {
         throw new RemoteError(400, "Terminal write requires data or command.");
       }
+      const lineEnding = session.backend.isPty ? "\r" : NodeOS.EOL;
       const payload =
-        command !== undefined ? `${command}${command.endsWith("\n") ? "" : NodeOS.EOL}` : data!;
+        command !== undefined
+          ? `${command}${command.endsWith("\r") || command.endsWith("\n") ? "" : lineEnding}`
+          : data!;
       if (payload.length > 65_536) {
         throw new RemoteError(413, "Terminal input chunk too large.");
       }
-      session.child.stdin.write(payload);
+      session.backend.write(payload);
       return this.snapshot(session, cursor);
     }
     if (action === "resize") {
@@ -1294,6 +1697,9 @@ export class RemoteTerminalManager {
       }
       if (typeof params.rows === "number" && Number.isFinite(params.rows)) {
         session.rows = Math.min(200, Math.max(5, Math.trunc(params.rows)));
+      }
+      if (session.running) {
+        session.backend.resize(session.cols, session.rows);
       }
       return this.snapshot(session, cursor);
     }
@@ -1305,15 +1711,13 @@ export class RemoteTerminalManager {
       if (!["SIGINT", "SIGTERM", "SIGKILL"].includes(sigName)) {
         throw new RemoteError(400, "Unsupported terminal signal.");
       }
-      if (sigName === "SIGINT" && (await input.run(HostProcess.Platform)) === "win32") {
-        session.child.stdin?.write("\x03");
-      } else {
-        this.killChildOnly(session.child, sigName as NodeJS.Signals);
+      if (session.running) {
+        session.backend.signal(sigName as "SIGINT" | "SIGTERM" | "SIGKILL");
       }
       return this.snapshot(session, cursor);
     }
     if (action === "close") {
-      this.killChildOnly(session.child, "SIGTERM");
+      session.backend.dispose();
       session.running = false;
       const out = this.snapshot(session, cursor);
       this.sessions.delete(sessionId);
@@ -1350,7 +1754,7 @@ function validateLoopbackApiPath(rawPath: unknown): string {
 
 export async function handleRpcHttp(input: {
   readonly params: Record<string, unknown>;
-  readonly getLoopbackOrigin?: (() => string | null) | undefined;
+  readonly getTrustedLoopbackPort?: (() => number | null) | undefined;
   readonly getLoopbackAuthToken?: (() => Promise<string | null>) | undefined;
   readonly signal: AbortSignal;
 }): Promise<{
@@ -1364,22 +1768,17 @@ export async function handleRpcHttp(input: {
     throw new RemoteError(400, "Unsupported HTTP method.");
   }
   const apiPath = validateLoopbackApiPath(params.path);
-  const originRaw = input.getLoopbackOrigin?.();
-  if (!originRaw) {
+  const trustedPort = input.getTrustedLoopbackPort?.();
+  if (
+    typeof trustedPort !== "number" ||
+    !Number.isInteger(trustedPort) ||
+    trustedPort < 1 ||
+    trustedPort > 65_535
+  ) {
     throw new RemoteError(503, "Loopback HTTP bridge is unavailable.");
   }
-  let baseUrl: URL;
-  try {
-    baseUrl = new URL(originRaw);
-  } catch {
-    throw new RemoteError(503, "Invalid loopback origin.");
-  }
-  if (
-    baseUrl.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(baseUrl.hostname)
-  ) {
-    throw new RemoteError(403, "Loopback origin must target localhost.");
-  }
+  const expectedPort = String(trustedPort);
+  const baseUrl = new URL(`http://127.0.0.1:${expectedPort}`);
 
   const targetUrl = new URL(apiPath, baseUrl.origin);
   if (params.query !== undefined && params.query !== null) {
@@ -1391,6 +1790,9 @@ export async function handleRpcHttp(input: {
     }
   }
   if (
+    targetUrl.protocol !== "http:" ||
+    targetUrl.hostname !== "127.0.0.1" ||
+    (targetUrl.port || "80") !== expectedPort ||
     targetUrl.origin !== baseUrl.origin ||
     !targetUrl.pathname.startsWith("/api/") ||
     targetUrl.pathname === "/api/remote/control" ||
@@ -1406,6 +1808,7 @@ export async function handleRpcHttp(input: {
       if (typeof value !== "string") continue;
       const lower = name.toLowerCase();
       if (
+        lower === "authorization" ||
         lower === "host" ||
         lower === "connection" ||
         lower === "content-length" ||

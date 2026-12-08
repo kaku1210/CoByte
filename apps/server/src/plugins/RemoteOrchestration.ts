@@ -106,7 +106,7 @@ export interface RemoteOrchestrationExtras {
     | ((patch: Readonly<Record<string, unknown>>) => Promise<ServerSettings | null>)
     | undefined;
   readonly getProviders?: (() => Promise<ReadonlyArray<ServerProvider>>) | undefined;
-  readonly getLoopbackOrigin?: (() => string | null) | undefined;
+  readonly getTrustedLoopbackPort?: (() => number | null) | undefined;
   readonly getLoopbackAuthToken?: (() => Promise<string | null>) | undefined;
   readonly invokeRpc?: ((method: string, params: unknown) => Promise<unknown>) | undefined;
 }
@@ -1179,8 +1179,8 @@ export function makeRemoteOrchestration(
     }
 
     if (op === "project.detail") {
-      if (deviceAccess === "read") {
-        throw new RemoteError(403, "Read-only device");
+      if (deviceAccess !== "full") {
+        throw new RemoteError(403, "Full control access required.");
       }
       const projectId = ProjectId.make(field(params.projectId));
       const projectOpt = await run(projects.getShell(projectId));
@@ -1243,7 +1243,7 @@ export function makeRemoteOrchestration(
       if (op === "rpc.http") {
         return handleRpcHttp({
           params,
-          getLoopbackOrigin: extras?.getLoopbackOrigin,
+          getTrustedLoopbackPort: extras?.getTrustedLoopbackPort,
           getLoopbackAuthToken: extras?.getLoopbackAuthToken,
           signal: context.signal,
         });
@@ -1572,8 +1572,8 @@ export function makeRemoteOrchestration(
     }
 
     if (op === "thread.manage") {
-      if (deviceAccess === "read") {
-        throw new RemoteError(403, "Read-only device");
+      if (deviceAccess !== "full") {
+        throw new RemoteError(403, "Full control access required.");
       }
       const action = field(params.action, 32);
       const { commandId } = resolveCommandId(params.commandId, true);
@@ -1631,8 +1631,8 @@ export function makeRemoteOrchestration(
     }
 
     if (op === "thread.queue") {
-      if (deviceAccess === "read") {
-        throw new RemoteError(403, "Read-only device");
+      if (deviceAccess !== "full") {
+        throw new RemoteError(403, "Full control access required.");
       }
       const action = field(params.action, 32);
       if (action === "list") {
