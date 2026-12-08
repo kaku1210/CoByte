@@ -118,7 +118,8 @@ public final class AppConnectionManager: ObservableObject {
     private var isPathMonitorStarted: Bool = false
     private var activeStreamTask: Task<Void, Never>?
     private var streamGeneration: UInt64 = 0
-    private var lanProbeTask: Task<Void, Never>?
+    private var lanProbeTask: Task<TransportRouteMode, Never>?
+    private var lanAttemptGeneration: UInt64 = 0
     private var outboxObserverTask: Task<Void, Never>?
     private var resumeTask: Task<Void, Never>?
     private var lastResumeStartedAt: Date?
@@ -386,8 +387,7 @@ public final class AppConnectionManager: ObservableObject {
         let wasActive = activeHost?.hostId == hostId
         if wasActive {
             cancelActiveStream()
-            lanProbeTask?.cancel()
-            lanProbeTask = nil
+            cancelLanProbe()
         }
         try? await outbox.clear(hostId: hostId)
         let keychainRef = self.keychain
@@ -430,8 +430,7 @@ public final class AppConnectionManager: ObservableObject {
             activeRouteMode = await lanController.activeRoute()
         }
         if !enabled {
-            lanProbeTask?.cancel()
-            lanProbeTask = nil
+            cancelLanProbe()
             if case .onlineLan(let ms) = status {
                 updateStatus(.onlineRelay(latencyMs: ms))
             }
@@ -533,8 +532,7 @@ public final class AppConnectionManager: ObservableObject {
         isBackgrounded = true
         resumeTask?.cancel()
         resumeTask = nil
-        lanProbeTask?.cancel()
-        lanProbeTask = nil
+        cancelLanProbe()
         cancelActiveStream()
         updateStatus(.backgroundPaused)
         await snapshotCache.flushNow()
@@ -580,8 +578,7 @@ public final class AppConnectionManager: ObservableObject {
         isPathMonitorStarted = false
         pathMonitor.stop()
         cancelActiveStream()
-        lanProbeTask?.cancel()
-        lanProbeTask = nil
+        cancelLanProbe()
         outboxObserverTask?.cancel()
         outboxObserverTask = nil
         resumeTask?.cancel()
@@ -590,7 +587,14 @@ public final class AppConnectionManager: ObservableObject {
 
     // MARK: - LAN Direct Probing & Network Transitions
 
-    /// Fetches bounded 60s `lan.candidates` over the active E2EE channel and probes private LAN peers.
+    private func cancelLanProbe() {
+        lanAttemptGeneration &+= 1
+        lanProbeTask?.cancel()
+        lanProbeTask = nil
+    }
+
+    /// Fetches bounded 60s `lan.candidates` over the active E2EE channel and probes private LAN peers
+    /// under a single monotonic 1.5s `ContinuousClock` deadline across fetch + all candidate probes.
     @discardableResult
     public func probeLanDirectIfEligible() async -> TransportRouteMode {
         guard lanDirectEnabled,
@@ -603,34 +607,102 @@ public final class AppConnectionManager: ObservableObject {
             return .relay
         }
 
+        cancelLanProbe()
+        let generation = lanAttemptGeneration
+
         await lanController.setEnabled(true)
-        do {
-            let offer = try await connector.fetchLanCandidates()
-            let route = await lanController.acceptOffer(
-                offer,
-                expectedSigningKey: record.session.signingKey
-            )
-            activeRouteMode = route
-            if case .lanDirect(let origin, _) = route {
-                let latency = await lanController.lastLatencyMs() ?? 2
-                updateStatus(.onlineLan(latencyMs: latency))
-                let keychainRef = self.keychain
-                let hostId = record.hostId
-                let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
-                Task.detached(priority: .utility) {
-                    _ = try? keychainRef.updateHostMetadata(
-                        hostId: hostId,
-                        lastKnownLanURL: Optional<URL?>(origin),
-                        lastConnectedAtMs: nowMs
-                    )
+        guard lanAttemptGeneration == generation,
+              lanDirectEnabled,
+              !isBackgrounded,
+              activeLanController === lanController
+        else {
+            return .relay
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + LanDirectController.totalFallbackBudget
+
+        let probeTask = Task<TransportRouteMode, Never> {
+            do {
+                let offer = try await connector.fetchLanCandidates()
+                guard !Task.isCancelled, clock.now < deadline else {
+                    _ = await lanController.fallbackToRelay(reason: "lan_probe_budget_exceeded")
+                    return .relay
                 }
+                return await lanController.evaluateOffer(
+                    offer,
+                    expectedSigningKey: record.session.signingKey,
+                    deadline: deadline
+                )
+            } catch {
+                let reason = (Task.isCancelled || clock.now >= deadline)
+                    ? "lan_probe_budget_exceeded"
+                    : "lan_candidates_failed"
+                _ = await lanController.fallbackToRelay(reason: reason)
+                return .relay
             }
-            return route
-        } catch {
-            _ = await lanController.fallbackToRelay(reason: "lan_candidates_failed")
+        }
+        lanProbeTask = probeTask
+
+        let outcome: (timedOut: Bool, route: TransportRouteMode) = await withTaskCancellationHandler {
+            await withTaskGroup(of: (Bool, TransportRouteMode).self) { group in
+                group.addTask {
+                    let resolved = await probeTask.value
+                    return (false, resolved)
+                }
+                group.addTask {
+                    do {
+                        try await clock.sleep(until: deadline)
+                        return (true, .relay)
+                    } catch {
+                        return (false, .relay)
+                    }
+                }
+                let first = await group.next() ?? (true, .relay)
+                if first.0 || Task.isCancelled {
+                    probeTask.cancel()
+                }
+                group.cancelAll()
+                return first
+            }
+        } onCancel: {
+            probeTask.cancel()
+        }
+
+        if lanProbeTask == probeTask {
+            lanProbeTask = nil
+        }
+
+        guard lanAttemptGeneration == generation,
+              lanDirectEnabled,
+              !isBackgrounded,
+              activeLanController === lanController
+        else {
+            return .relay
+        }
+
+        if outcome.timedOut {
+            _ = await lanController.fallbackToRelay(reason: "lan_probe_budget_exceeded")
             activeRouteMode = .relay
             return .relay
         }
+
+        activeRouteMode = outcome.route
+        if case .lanDirect(let origin, _) = outcome.route {
+            let latency = await lanController.lastLatencyMs() ?? 2
+            updateStatus(.onlineLan(latencyMs: latency))
+            let keychainRef = self.keychain
+            let hostId = record.hostId
+            let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+            Task.detached(priority: .utility) {
+                _ = try? keychainRef.updateHostMetadata(
+                    hostId: hostId,
+                    lastKnownLanURL: Optional<URL?>(origin),
+                    lastConnectedAtMs: nowMs
+                )
+            }
+        }
+        return outcome.route
     }
 
     private func startNetworkPathMonitoring() {
@@ -651,8 +723,7 @@ public final class AppConnectionManager: ObservableObject {
 
         if !next.isSatisfied {
             cancelActiveStream()
-            lanProbeTask?.cancel()
-            lanProbeTask = nil
+            cancelLanProbe()
             if let lanController = activeLanController {
                 _ = await lanController.fallbackToRelay(reason: "network_unsatisfied")
                 activeRouteMode = .relay
@@ -682,8 +753,7 @@ public final class AppConnectionManager: ObservableObject {
 
     private func installActiveHostRecord(_ record: VaultHostRecord) async {
         cancelActiveStream()
-        lanProbeTask?.cancel()
-        lanProbeTask = nil
+        cancelLanProbe()
         lastSequenceByTarget.removeAll()
 
         let transport = transportFactory()

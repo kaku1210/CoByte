@@ -39,6 +39,8 @@ public struct PairingView: View {
     @State private var selectedMode: PairingMode = .cloudURLAndCode
     @State private var serverURLInput = ""
     @State private var pairingCodeInput = ""
+    @State private var boundCodeOrigin: URL?
+    @State private var boundCodeValue: String?
     @State private var inviteLinkInput = ""
     @State private var manualSASInput = ""
     @State private var parsedLink: RelayPairingLink?
@@ -194,7 +196,8 @@ public struct PairingView: View {
                     .textInputAutocapitalization(.never)
                     #endif
                     .onChange(of: serverURLInput) { _, next in
-                        autoSplitIfFullLinkPasted(next)
+                        autoSplitIfFullLinkPasted(next, fromServerURLField: true)
+                        refreshBoundOriginWarning(for: next)
                     }
             }
 
@@ -213,7 +216,16 @@ public struct PairingView: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .onChange(of: pairingCodeInput) { _, next in
-                    autoSplitIfFullLinkPasted(next)
+                    autoSplitIfFullLinkPasted(next, fromServerURLField: false)
+                    if let boundValue = boundCodeValue,
+                       next.trimmingCharacters(in: .whitespacesAndNewlines) != boundValue
+                    {
+                        boundCodeOrigin = nil
+                        boundCodeValue = nil
+                        if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+                            errorMessage = nil
+                        }
+                    }
                 }
             }
 
@@ -457,13 +469,17 @@ public struct PairingView: View {
             case .relayInvite:
                 selectedMode = .qrOrRelayInvite
                 inviteLinkInput = raw
+                boundCodeOrigin = nil
+                boundCodeValue = nil
                 Task {
                     await startPairing()
                 }
                 return
-            case .serverURLAndCode(let serverURL, let pairingCode):
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
                 serverURLInput = serverURL.absoluteString
                 pairingCodeInput = pairingCode
+                boundCodeOrigin = origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL
+                boundCodeValue = pairingCode
                 statusMessage = "Filled Server URL and Pairing Code from clipboard."
                 return
             }
@@ -473,12 +489,15 @@ public struct PairingView: View {
            raw.contains(".") || raw.lowercased().hasPrefix("http") || raw.lowercased().hasPrefix("localhost")
         {
             serverURLInput = normalizedURL.absoluteString
+            refreshBoundOriginWarning(for: serverURLInput)
         } else {
+            boundCodeOrigin = nil
+            boundCodeValue = nil
             pairingCodeInput = raw
         }
     }
 
-    private func autoSplitIfFullLinkPasted(_ raw: String) {
+    private func autoSplitIfFullLinkPasted(_ raw: String, fromServerURLField: Bool) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains("://") || trimmed.contains("hostKey=") else { return }
         guard let detected = ServerURLAndCodeParser.inspectPastedText(trimmed) else { return }
@@ -486,14 +505,52 @@ public struct PairingView: View {
         case .relayInvite:
             selectedMode = .qrOrRelayInvite
             inviteLinkInput = trimmed
-        case .serverURLAndCode(let serverURL, let pairingCode):
+            boundCodeOrigin = nil
+            boundCodeValue = nil
+        case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+            let resolvedOrigin = origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL
+            if !fromServerURLField {
+                let existingServerText = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !existingServerText.isEmpty,
+                   let existingURL = try? ServerURLAndCodeParser.normalizeServerURL(existingServerText),
+                   !ServerURLAndCodeParser.originsMatch(resolvedOrigin, existingURL)
+                {
+                    errorMessage = "Pairing code belongs to \(resolvedOrigin.absoluteString). Paste a matching code for the new Server URL."
+                    return
+                }
+            }
             let urlText = serverURL.absoluteString
+            boundCodeOrigin = resolvedOrigin
+            boundCodeValue = pairingCode
             if serverURLInput != urlText {
                 serverURLInput = urlText
             }
             if pairingCodeInput != pairingCode {
                 pairingCodeInput = pairingCode
             }
+            if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+                errorMessage = nil
+            }
+        }
+    }
+
+    private func refreshBoundOriginWarning(for nextServerURL: String) {
+        guard let boundOrigin = boundCodeOrigin,
+              let boundValue = boundCodeValue,
+              pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines) == boundValue
+        else {
+            return
+        }
+        let trimmedURL = nextServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty else {
+            return
+        }
+        if let currentURL = try? ServerURLAndCodeParser.normalizeServerURL(trimmedURL),
+           !ServerURLAndCodeParser.originsMatch(boundOrigin, currentURL)
+        {
+            errorMessage = "Pairing code belongs to \(boundOrigin.absoluteString). Paste a matching code for the new Server URL."
+        } else if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+            errorMessage = nil
         }
     }
 
@@ -517,7 +574,13 @@ public struct PairingView: View {
                 await startPairing()
                 return
 
-            case .serverURLAndCode(let serverURL, let pairingCode):
+            case .serverURLAndCode(let serverURL, let pairingCode, _):
+                try ServerURLAndCodeParser.validateBoundOrigin(
+                    serverURL: serverURL,
+                    pairingCode: pairingCode,
+                    boundOrigin: boundCodeOrigin,
+                    boundCode: boundCodeValue
+                )
                 let establishedConnector: RelayClientConnector
                 let pairResult: ServerCodePairResult
 
@@ -529,13 +592,10 @@ public struct PairingView: View {
                     establishedConnector = outcome.connector
                     pairResult = outcome.result
                 } else {
-                    let isPrivateLanHTTP =
-                        serverURL.scheme?.lowercased() == "http"
-                        && LanDirectController.isPrivateLanAddress(serverURL.host ?? "")
                     let config = RelayClientConfiguration(
                         baseURL: serverURL,
                         routeToken: "",
-                        allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
+                        allowVerifiedPrivateLanHTTP: false
                     )
                     let connector = try makeConnector(config)
                     let result = try await connector.pairWithServerCode(pairingCode: pairingCode)

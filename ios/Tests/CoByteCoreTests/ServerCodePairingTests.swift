@@ -73,8 +73,10 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private let deviceId: String
     private let environmentId: String
     private let hostLabel: String
-    private let lanCandidateAddress: String
+    private let lanCandidateAddresses: [String]
     private let lanProbeSucceeds: Bool
+    private let lanCandidatesDelayNs: UInt64
+    private let lanProbeDelayNs: UInt64
 
     private var codeConsumed = false
     private var derivedToHostKey: SymmetricKey?
@@ -86,7 +88,10 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     init(
         validCode: String = "PAIR-TEST-CODE-99",
         lanCandidateAddress: String = "100.64.10.20",
-        lanProbeSucceeds: Bool = false
+        lanCandidateAddresses: [String]? = nil,
+        lanProbeSucceeds: Bool = false,
+        lanCandidatesDelayNs: UInt64 = 0,
+        lanProbeDelayNs: UInt64 = 0
     ) {
         self.validCode = validCode
         self.hostExchangePrivate = P256.KeyAgreement.PrivateKey()
@@ -98,8 +103,10 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         self.deviceId = DeviceUUID().rawValue
         self.environmentId = "env-cloud-01"
         self.hostLabel = "Studio Mac"
-        self.lanCandidateAddress = lanCandidateAddress
+        self.lanCandidateAddresses = lanCandidateAddresses ?? [lanCandidateAddress]
         self.lanProbeSucceeds = lanProbeSucceeds
+        self.lanCandidatesDelayNs = lanCandidatesDelayNs
+        self.lanProbeDelayNs = lanProbeDelayNs
     }
 
     var recordedRequests: [RelayHTTPRequest] {
@@ -117,7 +124,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
             return try handlePair(request)
         }
         if request.url.path.hasSuffix("/v1/remote/exchange") {
-            return try handleExchange(request)
+            return try await handleExchange(request)
         }
         return RelayHTTPResponse(statusCode: 404, body: Data())
     }
@@ -195,7 +202,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         )
     }
 
-    private func handleExchange(_ request: RelayHTTPRequest) throws -> RelayHTTPResponse {
+    private func handleExchange(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
         lock.lock()
         let toHostKey = derivedToHostKey
         let toClientKey = derivedToClientKey
@@ -233,6 +240,9 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
                 #"{"seq":7,"projects":[{"id":"proj-cloud","title":"CoByte Cloud"}],"threads":[{"id":"thr-cloud","projectId":"proj-cloud","title":"Main","running":false}]}"#.utf8
             )
         case "lan.candidates":
+            if lanCandidatesDelayNs > 0 {
+                try await Task.sleep(nanoseconds: lanCandidatesDelayNs)
+            }
             let nowMs = UInt64(Date().timeIntervalSince1970 * 1000.0)
             let nonce = "lan-nonce-cloud-test-1"
             lock.lock()
@@ -246,21 +256,24 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
                 expiresAt: nowMs + 60_000,
                 nonce: nonce,
                 fingerprint: hostSigningFingerprint,
-                candidates: [
+                candidates: lanCandidateAddresses.map { address in
                     LanCandidateEndpoint(
                         hostId: environmentId,
                         family: .ipv4,
-                        address: lanCandidateAddress,
+                        address: address,
                         port: 3773,
                         scheme: .http,
                         fingerprint: hostSigningFingerprint,
                         nonce: nonce,
                         expiresAt: nowMs + 60_000
-                    ),
-                ]
+                    )
+                }
             )
             replyData = try JSONEncoder().encode(offer)
         case "lan.probe":
+            if lanProbeDelayNs > 0 {
+                try await Task.sleep(nanoseconds: lanProbeDelayNs)
+            }
             guard lanProbeSucceeds else {
                 throw URLError(.cannotConnectToHost)
             }
@@ -292,8 +305,10 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
 }
 
 final class ServerCodePairingTests: XCTestCase {
-    func testServerURLAndCodeParserHandlesLinksBareDomainsLocalIPsAndRelayInvites() throws {
-        // 1. Full PC pairing link pasted into Pairing Code field.
+    func testServerURLAndCodeParserHandlesLinksBareDomainsLoopbackRejectsPlaintextPrivateHTTPAndDetectsRelayInvites() throws {
+        let t3Origin = URL(string: "https://t3.didyou.eat")!
+
+        // 1. Full PC pairing link pasted into Pairing Code field records extractedFromFullLinkOrigin.
         let fromCodeField = try ServerURLAndCodeParser.parse(
             serverURLInput: "",
             pairingCodeInput: "https://t3.didyou.eat/pair#token=XYZ123"
@@ -301,8 +316,9 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(
             fromCodeField,
             .serverURLAndCode(
-                serverURL: URL(string: "https://t3.didyou.eat")!,
-                pairingCode: "XYZ123"
+                serverURL: t3Origin,
+                pairingCode: "XYZ123",
+                extractedFromFullLinkOrigin: t3Origin
             )
         )
 
@@ -314,8 +330,9 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(
             queryToken,
             .serverURLAndCode(
-                serverURL: URL(string: "https://t3.didyou.eat")!,
-                pairingCode: "QUERY456"
+                serverURL: t3Origin,
+                pairingCode: "QUERY456",
+                extractedFromFullLinkOrigin: t3Origin
             )
         )
 
@@ -326,8 +343,9 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(
             fragmentCode,
             .serverURLAndCode(
-                serverURL: URL(string: "https://t3.didyou.eat")!,
-                pairingCode: "FRAG789"
+                serverURL: t3Origin,
+                pairingCode: "FRAG789",
+                extractedFromFullLinkOrigin: t3Origin
             )
         )
 
@@ -339,12 +357,13 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(
             customScheme,
             .serverURLAndCode(
-                serverURL: URL(string: "https://t3.didyou.eat")!,
-                pairingCode: "DEEP999"
+                serverURL: t3Origin,
+                pairingCode: "DEEP999",
+                extractedFromFullLinkOrigin: t3Origin
             )
         )
 
-        // 4. Bare domain and bare domain with port default to https://.
+        // 4. Bare domain and bare domain with port default to https:// (manual code -> nil bound origin).
         let bareDomain = try ServerURLAndCodeParser.parse(
             serverURLInput: "t3.didyou.eat",
             pairingCodeInput: "CODE-1"
@@ -352,8 +371,9 @@ final class ServerCodePairingTests: XCTestCase {
         XCTAssertEqual(
             bareDomain,
             .serverURLAndCode(
-                serverURL: URL(string: "https://t3.didyou.eat")!,
-                pairingCode: "CODE-1"
+                serverURL: t3Origin,
+                pairingCode: "CODE-1",
+                extractedFromFullLinkOrigin: nil
             )
         )
 
@@ -365,26 +385,96 @@ final class ServerCodePairingTests: XCTestCase {
             bareDomainWithPort,
             .serverURLAndCode(
                 serverURL: URL(string: "https://t3.didyou.eat:8443")!,
-                pairingCode: "CODE-2"
+                pairingCode: "CODE-2",
+                extractedFromFullLinkOrigin: nil
             )
         )
 
-        // 5. Bare localhost / RFC1918 / Tailscale CGNAT IPs default to http://.
+        // 5. Strict local loopback allows http:// for simulator testing; bare & http:// private LAN/Tailscale IPs MUST be rejected!
         XCTAssertEqual(
             try ServerURLAndCodeParser.normalizeServerURL("localhost:3773").absoluteString,
             "http://localhost:3773"
         )
         XCTAssertEqual(
-            try ServerURLAndCodeParser.normalizeServerURL("192.168.1.42:3773").absoluteString,
-            "http://192.168.1.42:3773"
+            try ServerURLAndCodeParser.normalizeServerURL("http://127.0.0.1:3773").absoluteString,
+            "http://127.0.0.1:3773"
         )
         XCTAssertEqual(
-            try ServerURLAndCodeParser.normalizeServerURL("100.64.10.20:3773").absoluteString,
-            "http://100.64.10.20:3773"
+            try ServerURLAndCodeParser.normalizeServerURL("http://[::1]:3773").absoluteString,
+            "http://[::1]:3773"
         )
+        for rejected in [
+            "192.168.1.10:3773",
+            "10.0.0.5",
+            "100.64.1.2",
+            "http://192.168.1.10:3773",
+            "http://100.64.1.2",
+            "http://t3.didyou.eat",
+        ] {
+            XCTAssertThrowsError(
+                try ServerURLAndCodeParser.normalizeServerURL(rejected),
+                "Expected \(rejected) to be rejected for pairing"
+            )
+        }
 
-        // 6. Public cleartext HTTP is rejected.
-        XCTAssertThrowsError(try ServerURLAndCodeParser.normalizeServerURL("http://t3.didyou.eat"))
+        // 6. Origin binding: conflicting serverURLInput + full-link pairingCodeInput throws RelayPairingLinkError.conflictingServerOrigin.
+        XCTAssertThrowsError(
+            try ServerURLAndCodeParser.parse(
+                serverURLInput: "https://evil.example.com",
+                pairingCodeInput: "https://t3.didyou.eat/pair#token=SECRET123"
+            )
+        ) { error in
+            guard case RelayPairingLinkError.conflictingServerOrigin = error else {
+                XCTFail("Expected .conflictingServerOrigin, got \(error)")
+                return
+            }
+        }
+        XCTAssertThrowsError(
+            try ServerURLAndCodeParser.parse(
+                serverURLInput: "https://t3.didyou.eat:8443",
+                pairingCodeInput: "https://t3.didyou.eat/pair#token=SECRET123"
+            )
+        ) { error in
+            guard case RelayPairingLinkError.conflictingServerOrigin = error else {
+                XCTFail("Expected .conflictingServerOrigin on port mismatch, got \(error)")
+                return
+            }
+        }
+        // Same normalized origin (explicit default :443 vs implicit 443) succeeds.
+        let matchingDefaultPort = try ServerURLAndCodeParser.parse(
+            serverURLInput: "https://t3.didyou.eat:443",
+            pairingCodeInput: "https://t3.didyou.eat/pair#token=SECRET123"
+        )
+        guard case .serverURLAndCode(_, let matchedCode, let matchedOrigin) = matchingDefaultPort else {
+            XCTFail("Expected .serverURLAndCode for matching default port origin")
+            return
+        }
+        XCTAssertEqual(matchedCode, "SECRET123")
+        XCTAssertEqual(matchedOrigin, t3Origin)
+
+        // Modifying Server URL after auto-split extraction is blocked by validateBoundOrigin.
+        XCTAssertThrowsError(
+            try ServerURLAndCodeParser.validateBoundOrigin(
+                serverURL: URL(string: "https://attacker.example.com")!,
+                pairingCode: "SECRET123",
+                boundOrigin: t3Origin,
+                boundCode: "SECRET123"
+            )
+        ) { error in
+            guard case RelayPairingLinkError.conflictingServerOrigin = error else {
+                XCTFail("Expected .conflictingServerOrigin, got \(error)")
+                return
+            }
+        }
+        // Replacing the code with a freshly typed manual code clears the origin conflict.
+        XCTAssertNoThrow(
+            try ServerURLAndCodeParser.validateBoundOrigin(
+                serverURL: URL(string: "https://other.example.com")!,
+                pairingCode: "NEW-MANUAL-CODE",
+                boundOrigin: t3Origin,
+                boundCode: "SECRET123"
+            )
+        )
 
         // 7. 4-param cobyte-relay:// E2EE invite is seamlessly detected.
         let relayInviteRaw =
@@ -404,6 +494,58 @@ final class ServerCodePairingTests: XCTestCase {
         }
         XCTAssertEqual(parsedInvite.endpointURL.absoluteString, "https://relay.cobyte.test")
         XCTAssertEqual(parsedInvite.invite, GoldenVector.invite)
+    }
+
+    func testPairWithServerCodeRejectsPlaintextPrivateHTTPAndAllowsStrictLoopback() async throws {
+        let transport = MockCloudServerTransport(validCode: "NEVER-SENT")
+
+        for forbidden in [
+            "http://192.168.1.10:3773",
+            "http://10.0.0.5:3773",
+            "http://100.64.1.2:3773",
+        ] {
+            let url = URL(string: forbidden)!
+            do {
+                _ = try await RelayClientConnector.pairWithServerCode(
+                    serverURL: url,
+                    pairingCode: "NEVER-SENT",
+                    transport: transport
+                )
+                XCTFail("Expected static pairWithServerCode to reject \(forbidden)")
+            } catch let error as RelayClientConnectorError {
+                guard case .invalidConfiguration = error else {
+                    XCTFail("Expected .invalidConfiguration for \(forbidden), got \(error)")
+                    return
+                }
+            }
+
+            // Even an instance connector explicitly configured with allowVerifiedPrivateLanHTTP: true MUST refuse pairWithServerCode.
+            let lanConfig = RelayClientConfiguration(
+                baseURL: url,
+                routeToken: "",
+                allowVerifiedPrivateLanHTTP: true
+            )
+            let lanConnector = try RelayClientConnector(configuration: lanConfig, transport: transport)
+            do {
+                _ = try await lanConnector.pairWithServerCode(pairingCode: "NEVER-SENT")
+                XCTFail("Expected instance pairWithServerCode to reject \(forbidden)")
+            } catch let error as RelayClientConnectorError {
+                guard case .invalidConfiguration = error else {
+                    XCTFail("Expected .invalidConfiguration on instance pairWithServerCode, got \(error)")
+                    return
+                }
+            }
+        }
+        XCTAssertTrue(transport.recordedRequests.isEmpty, "Pairing code must never be sent over cleartext private HTTP")
+
+        // Strict local loopback http://127.0.0.1 is allowed for simulator/local dev testing.
+        let loopbackTransport = MockCloudServerTransport(validCode: "LOCAL-SIM-CODE")
+        let (_, loopbackResult) = try await RelayClientConnector.pairWithServerCode(
+            serverURL: URL(string: "http://127.0.0.1:3773")!,
+            pairingCode: "LOCAL-SIM-CODE",
+            transport: loopbackTransport
+        )
+        XCTAssertEqual(loopbackResult.access, "full")
     }
 
     func testEmptyRouteTokenConfigurationAndHeaderOmission() throws {
@@ -551,5 +693,118 @@ final class ServerCodePairingTests: XCTestCase {
             .lanDirect(origin: URL(string: "http://100.64.10.20:3773")!, hostId: "env-cloud-01")
         )
         XCTAssertTrue(manager2.transportStatusLabel.hasPrefix("LAN Direct "))
+    }
+
+    @MainActor
+    func testAppConnectionManagerLanUpgradeEnforcesSingle1500msTotalBudget() async throws {
+        let clock = ContinuousClock()
+
+        // 1. Slow lan.candidates (sleeping 3s) -> falls back to Cloud within <= 1.7s.
+        let slowCandidatesTransport = MockCloudServerTransport(
+            validCode: "SLOW-CANDIDATES-CODE",
+            lanCandidateAddress: "192.168.1.50",
+            lanProbeSucceeds: true,
+            lanCandidatesDelayNs: 3_000_000_000
+        )
+        let managerSlowCandidates = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.lan-budget-slow-candidates",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-slow-cand-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { slowCandidatesTransport },
+            lanDirectEnabled: true
+        )
+        defer { managerSlowCandidates.shutdown() }
+
+        let slowStart = clock.now
+        _ = try await managerSlowCandidates.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "SLOW-CANDIDATES-CODE"
+        )
+        let slowElapsed = slowStart.duration(to: clock.now)
+        let slowSeconds = Double(slowElapsed.components.seconds) + Double(slowElapsed.components.attoseconds) / 1e18
+        XCTAssertEqual(managerSlowCandidates.activeRouteMode, .relay)
+        XCTAssertLessThanOrEqual(slowSeconds, 1.7, "Slow lan.candidates must fall back within <= 1.7s, took \(slowSeconds)s")
+
+        // 2. 3 unresponsive LAN candidates (each sleeping 1.5s) -> falls back to Cloud within <= 1.7s (not ~4.5s).
+        let threeSlowProbesTransport = MockCloudServerTransport(
+            validCode: "THREE-SLOW-PROBES-CODE",
+            lanCandidateAddresses: ["192.168.1.51", "192.168.1.52", "192.168.1.53"],
+            lanProbeSucceeds: false,
+            lanProbeDelayNs: 1_500_000_000
+        )
+        let managerThreeSlow = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.lan-budget-three-slow",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-3slow-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { threeSlowProbesTransport },
+            lanDirectEnabled: true
+        )
+        defer { managerThreeSlow.shutdown() }
+
+        let threeSlowStart = clock.now
+        _ = try await managerThreeSlow.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "THREE-SLOW-PROBES-CODE"
+        )
+        let threeSlowElapsed = threeSlowStart.duration(to: clock.now)
+        let threeSlowSeconds = Double(threeSlowElapsed.components.seconds) + Double(threeSlowElapsed.components.attoseconds) / 1e18
+        XCTAssertEqual(managerThreeSlow.activeRouteMode, .relay)
+        XCTAssertLessThanOrEqual(threeSlowSeconds, 1.7, "3 slow LAN candidates must fall back within <= 1.7s, took \(threeSlowSeconds)s")
+
+        // 3. Reachable same-Wi-Fi candidate responding in 30ms -> upgrades to .lanDirect cleanly.
+        let fastWifiTransport = MockCloudServerTransport(
+            validCode: "FAST-WIFI-CODE",
+            lanCandidateAddress: "192.168.1.60",
+            lanProbeSucceeds: true,
+            lanProbeDelayNs: 30_000_000
+        )
+        let managerFastWifi = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.lan-budget-fast-wifi",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-fast-wifi-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { fastWifiTransport },
+            lanDirectEnabled: true
+        )
+        defer { managerFastWifi.shutdown() }
+
+        _ = try await managerFastWifi.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "FAST-WIFI-CODE"
+        )
+        XCTAssertEqual(
+            managerFastWifi.activeRouteMode,
+            .lanDirect(origin: URL(string: "http://192.168.1.60:3773")!, hostId: "env-cloud-01")
+        )
+        XCTAssertTrue(managerFastWifi.transportStatusLabel.hasPrefix("LAN Direct "))
     }
 }

@@ -9,6 +9,7 @@ public enum RelayPairingLinkError: Swift.Error, Equatable, Sendable, LocalizedEr
     case missingRouteToken
     case incompleteInvite
     case expiredInvite
+    case conflictingServerOrigin(expectedOrigin: String, actualOrigin: String)
 
     public var errorDescription: String? {
         switch self {
@@ -26,6 +27,8 @@ public enum RelayPairingLinkError: Swift.Error, Equatable, Sendable, LocalizedEr
             return "Pairing link is missing required invite fields (code, hostKey, signingKey, expiresAt)."
         case .expiredInvite:
             return "Pairing link has expired. Generate a new link on the host."
+        case .conflictingServerOrigin(let expectedOrigin, let actualOrigin):
+            return "Pairing code belongs to \(expectedOrigin). Paste a matching code for \(actualOrigin)."
         }
     }
 }
@@ -281,12 +284,82 @@ public enum ServerURLAndCodeError: Swift.Error, Equatable, Sendable, LocalizedEr
 /// Parsed result produced by `ServerURLAndCodeParser`, supporting both 1-step Cloud URL + Code
 /// pairing and seamless detection of 4-parameter `cobyte-relay://` E2EE invites.
 public enum ServerPairingInputKind: Equatable, Sendable {
-    case serverURLAndCode(serverURL: URL, pairingCode: String)
+    case serverURLAndCode(
+        serverURL: URL,
+        pairingCode: String,
+        extractedFromFullLinkOrigin: URL?
+    )
     case relayInvite(RelayPairingLink)
 }
 
-/// Flexible parser for Cloud Server URL + Pairing Code links, bare hosts/IPs, and pasted invites.
+/// Flexible parser for Cloud Server URL + Pairing Code links, bare hosts, and pasted invites.
 public enum ServerURLAndCodeParser {
+    /// Returns true only for local loopback hosts (`localhost`, `127.0.0.1`, `::1`, `[::1]`).
+    public static func isStrictLoopbackHost(_ raw: String) -> Bool {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1"
+    }
+
+    /// Computes a canonical origin URL (`scheme://host[:nonDefaultPort]`) for origin binding checks.
+    public static func normalizedOrigin(of url: URL) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return nil
+        }
+        let defaultPort = scheme == "https" ? 443 : 80
+        components.scheme = scheme
+        components.host = host
+        if components.port == defaultPort {
+            components.port = nil
+        }
+        components.user = nil
+        components.password = nil
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
+
+    /// Compares two URLs by their normalized `scheme + host + effectivePort` origin.
+    public static func originsMatch(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let leftOrigin = normalizedOrigin(of: lhs),
+              let rightOrigin = normalizedOrigin(of: rhs)
+        else {
+            return false
+        }
+        return leftOrigin == rightOrigin
+    }
+
+    /// Rejects submission when a full-link-extracted pairing code is sent to a different server origin.
+    public static func validateBoundOrigin(
+        serverURL: URL,
+        pairingCode: String,
+        boundOrigin: URL?,
+        boundCode: String?
+    ) throws {
+        guard let boundOrigin,
+              let boundCode,
+              pairingCode.trimmingCharacters(in: .whitespacesAndNewlines) == boundCode
+        else {
+            return
+        }
+        guard originsMatch(boundOrigin, serverURL) else {
+            let expected = (normalizedOrigin(of: boundOrigin) ?? boundOrigin).absoluteString
+            let actual = (normalizedOrigin(of: serverURL) ?? serverURL).absoluteString
+            throw RelayPairingLinkError.conflictingServerOrigin(
+                expectedOrigin: expected,
+                actualOrigin: actual
+            )
+        }
+    }
+
     /// Parses separate Server URL and Pairing Code inputs (either of which may contain a full link).
     public static func parse(
         serverURLInput: String,
@@ -295,30 +368,57 @@ public enum ServerURLAndCodeParser {
         let trimmedURL = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCode = pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let invite = tryDetectRelayInvite(trimmedURL) ?? tryDetectRelayInvite(trimmedCode) {
-            return .relayInvite(invite)
+        if let inviteFromCode = tryDetectRelayInvite(trimmedCode) {
+            if !trimmedURL.isEmpty, tryDetectRelayInvite(trimmedURL) == nil {
+                let explicitURL = try parseServerURLField(trimmedURL).serverURL
+                if !originsMatch(inviteFromCode.endpointURL, explicitURL) {
+                    let expected = (normalizedOrigin(of: inviteFromCode.endpointURL) ?? inviteFromCode.endpointURL).absoluteString
+                    let actual = (normalizedOrigin(of: explicitURL) ?? explicitURL).absoluteString
+                    throw RelayPairingLinkError.conflictingServerOrigin(
+                        expectedOrigin: expected,
+                        actualOrigin: actual
+                    )
+                }
+            }
+            return .relayInvite(inviteFromCode)
+        }
+        if let inviteFromURL = tryDetectRelayInvite(trimmedURL) {
+            return .relayInvite(inviteFromURL)
         }
 
         var resolvedURL: URL?
         var resolvedCode: String?
+        var extractedFromFullLinkOrigin: URL?
 
-        if !trimmedCode.isEmpty, let extractedFromCode = try? extractFromPairingLink(trimmedCode) {
-            resolvedURL = extractedFromCode.serverURL
+        if !trimmedCode.isEmpty, trimmedCode.contains("://") {
+            let extractedFromCode = try extractFromPairingLink(trimmedCode)
+            let codeOrigin = normalizedOrigin(of: extractedFromCode.serverURL) ?? extractedFromCode.serverURL
+            extractedFromFullLinkOrigin = codeOrigin
             resolvedCode = extractedFromCode.pairingCode
-        }
 
-        if !trimmedURL.isEmpty {
-            if let extractedFromURL = try? extractFromPairingLink(trimmedURL) {
-                resolvedURL = extractedFromURL.serverURL
-                if resolvedCode == nil || resolvedCode?.isEmpty == true {
-                    resolvedCode = extractedFromURL.pairingCode
+            if !trimmedURL.isEmpty {
+                let explicitURL = try parseServerURLField(trimmedURL).serverURL
+                guard originsMatch(codeOrigin, explicitURL) else {
+                    let actual = (normalizedOrigin(of: explicitURL) ?? explicitURL).absoluteString
+                    throw RelayPairingLinkError.conflictingServerOrigin(
+                        expectedOrigin: codeOrigin.absoluteString,
+                        actualOrigin: actual
+                    )
                 }
+                resolvedURL = explicitURL
             } else {
-                resolvedURL = try normalizeServerURL(trimmedURL)
+                resolvedURL = extractedFromCode.serverURL
             }
-        }
-
-        if resolvedCode == nil, !trimmedCode.isEmpty {
+        } else if !trimmedURL.isEmpty {
+            let parsedURLField = try parseServerURLField(trimmedURL)
+            resolvedURL = parsedURLField.serverURL
+            if trimmedCode.isEmpty, let embeddedCode = parsedURLField.embeddedCode {
+                resolvedCode = embeddedCode
+                extractedFromFullLinkOrigin = normalizedOrigin(of: parsedURLField.serverURL) ?? parsedURLField.serverURL
+            } else if !trimmedCode.isEmpty {
+                resolvedCode = trimmedCode
+            }
+        } else if !trimmedCode.isEmpty {
             resolvedCode = trimmedCode
         }
 
@@ -333,7 +433,11 @@ public enum ServerURLAndCodeParser {
         guard !finalCode.contains("\r"), !finalCode.contains("\n") else {
             throw ServerURLAndCodeError.invalidPairingCode
         }
-        return .serverURLAndCode(serverURL: finalURL, pairingCode: finalCode)
+        return .serverURLAndCode(
+            serverURL: finalURL,
+            pairingCode: finalCode,
+            extractedFromFullLinkOrigin: extractedFromFullLinkOrigin
+        )
     }
 
     /// Inspects a single pasted clipboard string to detect a 4-param E2EE relay invite,
@@ -345,9 +449,11 @@ public enum ServerURLAndCodeParser {
             return .relayInvite(invite)
         }
         if let extracted = try? extractFromPairingLink(trimmed) {
+            let origin = normalizedOrigin(of: extracted.serverURL) ?? extracted.serverURL
             return .serverURLAndCode(
                 serverURL: extracted.serverURL,
-                pairingCode: extracted.pairingCode
+                pairingCode: extracted.pairingCode,
+                extractedFromFullLinkOrigin: origin
             )
         }
         return nil
@@ -398,8 +504,10 @@ public enum ServerURLAndCodeParser {
         return (normalized, pairingCode)
     }
 
-    /// Normalizes a server URL or bare host/domain (`t3.didyou.eat`, `t3.didyou.eat:8443`,
-    /// `192.168.1.50:3773`, `100.64.10.20:3773`, `https://t3.didyou.eat/pair`) into a clean base URL.
+    /// Normalizes a server URL or bare host (`t3.didyou.eat`, `t3.didyou.eat:8443`,
+    /// `https://t3.didyou.eat/pair`, or local loopback `localhost:3773`) into a clean base URL.
+    /// Rejects plaintext `http://` and bare private LAN/Tailscale IPs so pairing codes are never
+    /// transmitted over unauthenticated cleartext HTTP.
     public static func normalizeServerURL(_ rawInput: String) throws -> URL {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -414,8 +522,15 @@ public enum ServerURLAndCodeParser {
             candidateString = trimmed
         } else {
             let inferredHost = extractBareHost(from: trimmed)
-            let defaultScheme = LanDirectController.isPrivateLanAddress(inferredHost) ? "http" : "https"
-            candidateString = "\(defaultScheme)://\(trimmed)"
+            if isStrictLoopbackHost(inferredHost) {
+                candidateString = "http://\(trimmed)"
+            } else if LanDirectController.isPrivateLanAddress(inferredHost) {
+                throw ServerURLAndCodeError.invalidServerURL(
+                    "Use https:// for non-loopback servers. Plaintext private IP pairing is not allowed."
+                )
+            } else {
+                candidateString = "https://\(trimmed)"
+            }
         }
 
         guard var components = URLComponents(string: candidateString),
@@ -428,10 +543,10 @@ public enum ServerURLAndCodeParser {
         guard components.user == nil, components.password == nil else {
             throw ServerURLAndCodeError.invalidServerURL("Server URL must not embed credentials.")
         }
-        let isPrivateLocal = LanDirectController.isPrivateLanAddress(host)
-        guard scheme == "https" || (scheme == "http" && isPrivateLocal) else {
+        let isLoopback = isStrictLoopbackHost(host)
+        guard scheme == "https" || (scheme == "http" && isLoopback) else {
             throw ServerURLAndCodeError.invalidServerURL(
-                "Use https:// (http:// is only allowed for localhost or private LAN/Tailscale IPs)."
+                "Use https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
             )
         }
 
@@ -450,6 +565,20 @@ public enum ServerURLAndCodeParser {
             throw ServerURLAndCodeError.invalidServerURL("Failed to construct normalized server URL.")
         }
         return normalized
+    }
+
+    private static func parseServerURLField(
+        _ rawInput: String
+    ) throws -> (serverURL: URL, embeddedCode: String?) {
+        if rawInput.contains("://") {
+            do {
+                let extracted = try extractFromPairingLink(rawInput)
+                return (extracted.serverURL, extracted.pairingCode)
+            } catch ServerURLAndCodeError.emptyPairingCode {
+                return (try normalizeServerURL(rawInput), nil)
+            }
+        }
+        return (try normalizeServerURL(rawInput), nil)
     }
 
     /// Returns a parsed `RelayPairingLink` only when the input looks like a 4-param E2EE relay invite.

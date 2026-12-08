@@ -1113,6 +1113,15 @@ public actor RelayClientConnector {
         exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
         identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
     ) async throws -> ServerCodePairResult {
+        let baseScheme = configuration.baseURL.scheme?.lowercased()
+        let baseHost = configuration.baseURL.host ?? ""
+        guard baseScheme == "https"
+            || (baseScheme == "http" && ServerURLAndCodeParser.isStrictLoopbackHost(baseHost))
+        else {
+            throw RelayClientConnectorError.invalidConfiguration(
+                "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
+            )
+        }
         let trimmedCode = pairingCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedCode.isEmpty else {
             throw RelayClientConnectorError.pairingRejected("Pairing code is required.")
@@ -1229,13 +1238,19 @@ public actor RelayClientConnector {
         exchangeKey: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(),
         identityKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
     ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
-        let isPrivateLanHTTP =
-            serverURL.scheme?.lowercased() == "http"
-            && LanDirectController.isPrivateLanAddress(serverURL.host ?? "")
+        let scheme = serverURL.scheme?.lowercased()
+        let host = serverURL.host ?? ""
+        guard scheme == "https"
+            || (scheme == "http" && ServerURLAndCodeParser.isStrictLoopbackHost(host))
+        else {
+            throw RelayClientConnectorError.invalidConfiguration(
+                "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
+            )
+        }
         let config = RelayClientConfiguration(
             baseURL: serverURL,
             routeToken: "",
-            allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
+            allowVerifiedPrivateLanHTTP: false
         )
         let connector = try RelayClientConnector(
             configuration: config,

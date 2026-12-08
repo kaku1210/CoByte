@@ -622,22 +622,35 @@ export class RemoteGateway {
       activeStreams: 0,
       pushTokenStatus: "none",
     };
-    this.devices.set(deviceId, device);
-    await this.options.audit("remote.device.paired", deviceId);
+    let persisted = false;
     if (this.options.sessions) {
-      try {
-        const serialized = await exportHostRemoteSession(device.session);
-        device.session = await importHostRemoteSession(serialized, { extractable: false });
-        await this.options.sessions.saveDevice({
-          session: serialized,
-          access: device.access,
-          lastSeen: device.lastSeen,
-          pushTokenStatus: device.pushTokenStatus,
-        });
-      } catch {
-        await this.options.audit("remote.persistence.failed", deviceId).catch(() => undefined);
-      }
+      const serialized = await exportHostRemoteSession(device.session);
+      device.session = await importHostRemoteSession(serialized, { extractable: false });
+      await this.options.sessions.saveDevice({
+        session: serialized,
+        access: device.access,
+        lastSeen: device.lastSeen,
+        pushTokenStatus: device.pushTokenStatus,
+      });
+      persisted = true;
     }
+    try {
+      signal.throwIfAborted();
+      if (this.devices.has(deviceId) || this.devices.size >= 64) {
+        return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
+      }
+      await this.options.audit("remote.device.paired", deviceId);
+      signal.throwIfAborted();
+      if (this.devices.has(deviceId) || this.devices.size >= 64) {
+        return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
+      }
+    } catch (error) {
+      if (persisted && this.options.sessions) {
+        await this.options.sessions.deleteDevice(deviceId).catch(() => undefined);
+      }
+      throw error;
+    }
+    this.devices.set(deviceId, device);
     return {
       deviceId,
       hostKey: invite.hostKey,

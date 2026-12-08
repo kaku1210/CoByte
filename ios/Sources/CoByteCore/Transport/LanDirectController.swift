@@ -107,12 +107,13 @@ public enum TransportRouteMode: Equatable, Sendable {
 }
 
 /// Manages bounded 60s LAN direct candidate validation, SHA-256 fingerprint pinning,
-/// max-3 probe attempts, automatic <=5s fallback to Relay, and immediate cleanup on disable.
+/// max-3 probe attempts, a single monotonic 1.5s total fallback budget, and immediate cleanup on disable.
 public actor LanDirectController {
     public static let exchangeWindowSeconds: Int = 60
     public static let exchangeWindowMs: UInt64 = 60_000
     public static let maxProbeRetries: Int = 3
     public static let fallbackBudgetMs: UInt64 = 1_500
+    public static let totalFallbackBudget: Duration = .milliseconds(1_500)
     public static let defaultProbeTimeout: TimeInterval = 1.5
 
     public typealias ProbeHandler = @Sendable (
@@ -128,6 +129,7 @@ public actor LanDirectController {
     private var probeAttemptCount: Int = 0
     private var fallbackReason: String?
     private var lastMeasuredLatencyMs: Int?
+    private var attemptGeneration: UInt64 = 0
 
     public init(
         probeTimeout: TimeInterval = LanDirectController.defaultProbeTimeout,
@@ -165,6 +167,7 @@ public actor LanDirectController {
     public func setEnabled(_ isEnabled: Bool) {
         enabled = isEnabled
         if !isEnabled {
+            attemptGeneration &+= 1
             route = .relay
             cachedOffer = nil
             probeAttemptCount = 0
@@ -224,29 +227,35 @@ public actor LanDirectController {
     }
 
     /// Validates a bounded 60s LAN candidate offer, pins the host signing-key SHA-256 fingerprint,
-    /// probes at most `maxProbeRetries` (3) endpoints, and falls back cleanly to Relay on any failure.
-    public func acceptOffer(
+    /// probes at most `maxProbeRetries` (3) endpoints under a single monotonic `ContinuousClock` deadline,
+    /// and falls back cleanly to Relay on any failure or budget exhaustion.
+    public func evaluateOffer(
         _ offer: LanCandidateExchangePayload,
         expectedSigningKey: String,
-        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)
+        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000),
+        deadline: ContinuousClock.Instant? = nil
     ) async -> TransportRouteMode {
+        attemptGeneration &+= 1
+        let generation = attemptGeneration
+        let clock = ContinuousClock()
+        let effectiveDeadline = deadline ?? (clock.now + Self.totalFallbackBudget)
         probeAttemptCount = 0
         guard enabled else {
-            return fallbackToRelay(reason: "lan_direct_disabled")
+            return finishFallbackIfCurrent(generation: generation, reason: "lan_direct_disabled")
         }
         guard offer.enabled else {
-            return fallbackToRelay(reason: "offer_disabled")
+            return finishFallbackIfCurrent(generation: generation, reason: "offer_disabled")
         }
         guard offer.expiresAt > nowMs else {
-            return fallbackToRelay(reason: "offer_expired")
+            return finishFallbackIfCurrent(generation: generation, reason: "offer_expired")
         }
         guard offer.expiresAt <= offer.issuedAt &+ Self.exchangeWindowMs else {
-            return fallbackToRelay(reason: "offer_window_exceeded")
+            return finishFallbackIfCurrent(generation: generation, reason: "offer_window_exceeded")
         }
 
         let expectedFingerprint = Self.deriveHostKeyFingerprint(signingKeyBase64URL: expectedSigningKey)
         guard offer.fingerprint == expectedFingerprint else {
-            return fallbackToRelay(reason: "fingerprint_mismatch")
+            return finishFallbackIfCurrent(generation: generation, reason: "fingerprint_mismatch")
         }
 
         let validCandidates = offer.candidates.filter { candidate in
@@ -257,48 +266,107 @@ public actor LanDirectController {
                 && Self.candidateOriginURL(candidate) != nil
         }
         guard !validCandidates.isEmpty else {
-            return fallbackToRelay(reason: "no_valid_private_candidates")
+            return finishFallbackIfCurrent(generation: generation, reason: "no_valid_private_candidates")
         }
 
         cachedOffer = offer
+        var budgetExhausted = false
         for candidate in validCandidates.prefix(Self.maxProbeRetries) {
-            guard enabled else {
-                return fallbackToRelay(reason: "lan_direct_disabled")
+            guard !Task.isCancelled, enabled, attemptGeneration == generation else {
+                return finishFallbackIfCurrent(
+                    generation: generation,
+                    reason: enabled ? "lan_probe_budget_exceeded" : "lan_direct_disabled"
+                )
             }
+            let loopNow = clock.now
+            guard loopNow < effectiveDeadline else {
+                budgetExhausted = true
+                break
+            }
+            let remainingSeconds = Self.seconds(from: loopNow.duration(to: effectiveDeadline))
+            guard remainingSeconds > 0 else {
+                budgetExhausted = true
+                break
+            }
+            let perProbeSeconds = min(probeTimeout, remainingSeconds)
+            let probeDeadline = min(effectiveDeadline, loopNow + Self.duration(fromSeconds: perProbeSeconds))
+
             guard let origin = Self.candidateOriginURL(candidate) else {
                 continue
             }
             probeAttemptCount += 1
-            let start = Date()
+            let start = clock.now
             do {
-                let reply = try await Self.runWithTimeout(seconds: probeTimeout) { [probeHandler] in
+                let reply = try await Self.runWithDeadline(until: probeDeadline) { [probeHandler] in
                     try await probeHandler(candidate, origin)
                 }
-                guard enabled else {
-                    return fallbackToRelay(reason: "lan_direct_disabled")
+                guard !Task.isCancelled, enabled, attemptGeneration == generation else {
+                    return finishFallbackIfCurrent(
+                        generation: generation,
+                        reason: enabled ? "lan_probe_budget_exceeded" : "lan_direct_disabled"
+                    )
+                }
+                guard clock.now <= effectiveDeadline else {
+                    budgetExhausted = true
+                    break
                 }
                 if reply.ok
                     && reply.hostId == offer.hostId
                     && reply.fingerprint == expectedFingerprint
                     && reply.nonce == offer.nonce
                 {
-                    let elapsedMs = max(1, Int((Date().timeIntervalSince(start) * 1000.0).rounded()))
+                    let elapsedSeconds = Self.seconds(from: start.duration(to: clock.now))
+                    let elapsedMs = max(1, Int((elapsedSeconds * 1000.0).rounded()))
                     route = .lanDirect(origin: origin, hostId: offer.hostId)
                     lastMeasuredLatencyMs = elapsedMs
                     fallbackReason = nil
                     return route
                 }
             } catch {
+                if Task.isCancelled || clock.now >= effectiveDeadline {
+                    budgetExhausted = true
+                    break
+                }
                 // Probe failure falls through to next candidate or Relay fallback.
             }
         }
 
-        return fallbackToRelay(reason: "probe_failed")
+        return finishFallbackIfCurrent(
+            generation: generation,
+            reason: budgetExhausted ? "lan_probe_budget_exceeded" : "probe_failed"
+        )
+    }
+
+    /// Alias for `evaluateOffer(_:expectedSigningKey:nowMs:deadline:)` kept for existing callers.
+    public func acceptOffer(
+        _ offer: LanCandidateExchangePayload,
+        expectedSigningKey: String,
+        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000),
+        deadline: ContinuousClock.Instant? = nil
+    ) async -> TransportRouteMode {
+        await evaluateOffer(
+            offer,
+            expectedSigningKey: expectedSigningKey,
+            nowMs: nowMs,
+            deadline: deadline
+        )
     }
 
     /// Immediately switches transport routing back to Relay without resetting Outbox or `afterSequence`.
     @discardableResult
     public func fallbackToRelay(reason: String) -> TransportRouteMode {
+        attemptGeneration &+= 1
+        route = .relay
+        cachedOffer = nil
+        lastMeasuredLatencyMs = nil
+        fallbackReason = reason
+        return .relay
+    }
+
+    private func finishFallbackIfCurrent(generation: UInt64, reason: String) -> TransportRouteMode {
+        guard attemptGeneration == generation else {
+            return route
+        }
         route = .relay
         cachedOffer = nil
         lastMeasuredLatencyMs = nil
@@ -383,17 +451,20 @@ public actor LanDirectController {
         }
     }
 
-    private static func runWithTimeout<T: Sendable>(
-        seconds: TimeInterval,
+    private static func runWithDeadline<T: Sendable>(
+        until deadline: ContinuousClock.Instant,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        let timeoutNs = UInt64(max(0.05, seconds) * 1_000_000_000.0)
+        let clock = ContinuousClock()
+        guard clock.now < deadline else {
+            throw URLError(.timedOut)
+        }
         return try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask {
                 try await operation()
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: timeoutNs)
+                try await clock.sleep(until: deadline)
                 throw URLError(.timedOut)
             }
             guard let first = try await group.next() else {
@@ -402,6 +473,17 @@ public actor LanDirectController {
             group.cancelAll()
             return first
         }
+    }
+
+    private static func seconds(from duration: Duration) -> TimeInterval {
+        let (seconds, attoseconds) = duration.components
+        return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
+    }
+
+    private static func duration(fromSeconds seconds: TimeInterval) -> Duration {
+        let clamped = max(0.0, seconds)
+        let ms = Int64((clamped * 1_000.0).rounded(.down))
+        return .milliseconds(max(1, ms))
     }
 
     private static func parseIPv4Octets(_ octets: [Substring]) -> [Int]? {

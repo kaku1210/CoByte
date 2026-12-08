@@ -13,7 +13,9 @@ import { it } from "@effect/vitest";
 import { expect, vi } from "vite-plus/test";
 import {
   AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthStandardClientScopes,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
@@ -54,7 +56,9 @@ import {
 } from "@cobyte/surface-bridge/remote";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -65,6 +69,7 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
 import * as Auth from "../auth/EnvironmentAuth.ts";
 import * as SecretStore from "../auth/ServerSecretStore.ts";
 import { SessionStore } from "../auth/SessionStore.ts";
@@ -2783,9 +2788,10 @@ async function deriveClientSessionFromServerPair(input: {
 }
 
 it.effect(
-  "completes 1-step POST /v1/remote/pair with EnvironmentAuth pairing codes, zero routeToken/SAS, replay rejection, and read-only scope enforcement",
+  "completes 1-step POST /v1/remote/pair with strict scope mapping, one-time/cookie-proof auth, and replay/desktop-bootstrap rejection",
   () =>
     Effect.gen(function* () {
+      const desktopBootstrapToken = "desktop-bootstrap-secret-reusable-token-0123456789";
       const serverConfigLayer = Layer.effect(
         ServerConfig,
         Effect.gen(function* () {
@@ -2794,7 +2800,7 @@ it.effect(
           const fs = yield* FileSystem.FileSystem;
           const staticDir = path.join(env.baseDir, "client");
           yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
-          return { ...env, staticDir };
+          return { ...env, staticDir, desktopBootstrapToken };
         }),
       );
       const planeLayer = Layer.effect(
@@ -2836,31 +2842,105 @@ it.effect(
       }
       const origin = `http://127.0.0.1:${server.address.port}`;
       const environmentAuth = Context.get(ctx, Auth.EnvironmentAuth);
+      const sessionStore = Context.get(ctx, SessionStore);
 
+      const desktopOwner = yield* sessionStore.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [...AuthStandardClientScopes],
+      });
+      const browserCookieSession = yield* sessionStore.issue({
+        subject: "browser-user",
+        method: "browser-session-cookie",
+        scopes: [...AuthStandardClientScopes],
+      });
       const fullPairing = yield* environmentAuth.issuePairingCredential({ label: "iPhone Full" });
+      const chatPairing = yield* environmentAuth.issuePairingCredential({
+        label: "iPhone Chat",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
       const readOnlyPairing = yield* environmentAuth.issuePairingCredential({
         label: "iPhone ReadOnly",
         scopes: [AuthOrchestrationReadScope],
       });
-      const bearerSession = yield* environmentAuth.issueSession({
-        subject: "cloud-bearer-test",
+      const accessWriteOnlyPairing = yield* environmentAuth.issuePairingCredential({
+        label: "AccessWrite Only",
         scopes: [AuthAccessWriteScope],
+      });
+      const expiredPairing = yield* environmentAuth.createPairingLink({
+        label: "Expired Link",
+        ttl: Duration.zero,
+        scopes: [...AuthStandardClientScopes],
+      });
+      const accessWriteOnlyBearer = yield* environmentAuth.issueSession({
+        subject: "cloud-bearer-access-write-only",
+        scopes: [AuthAccessWriteScope],
+      });
+      const fullBearerSession = yield* environmentAuth.issueSession({
+        subject: "cloud-bearer-full",
+        scopes: [...AuthStandardClientScopes],
+      });
+      const chatBearerSession = yield* environmentAuth.issueSession({
+        subject: "cloud-bearer-chat",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
+
+      const makeClientKeys = async () => {
+        const exchange = await exchangeKeys();
+        const identity = await identityKeys();
+        return {
+          exchange,
+          identity,
+          clientPublicKey: await publicKey(exchange.publicKey),
+          clientSigningKey: await publicKey(identity.publicKey),
+        };
+      };
+
+      const sendEncrypted = async (
+        session: RemoteSession,
+        op: string,
+        params: Record<string, unknown> = {},
+      ) => {
+        const wire = await sealRequest(session, op, params);
+        const res = await fetch(`${origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(wire),
+        });
+        if (!res.ok) {
+          return { status: res.status, reply: await res.json() };
+        }
+        const reply = await openReply(session, wire, await res.json());
+        return { status: res.status, reply };
+      };
+
+      // Pre-pairing desktop status MUST report lanDirect.enabled === false while unset.
+      yield* Effect.promise(async () => {
+        const preStatusRes = await fetch(`${origin}/api/remote/control`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${desktopOwner.token}`,
+          },
+          body: JSON.stringify({ action: "status" }),
+        });
+        expect(preStatusRes.status).toBe(200);
+        expect(await preStatusRes.json()).toMatchObject({
+          enabled: false,
+          lanDirect: { enabled: false },
+        });
       });
 
       yield* Effect.promise(async () => {
-        // 1. Pair with full-access one-time pairing code (no routeToken, no SAS, gateway auto-enables).
-        const fullExchange = await exchangeKeys();
-        const fullIdentity = await identityKeys();
-        const fullClientPublicKey = await publicKey(fullExchange.publicKey);
-        const fullClientSigningKey = await publicKey(fullIdentity.publicKey);
-
+        // 1. Pair with full-access one-time pairing code (no routeToken, no SAS, gateway auto-enables + LAN auto-enables from unset).
+        const fullKeys = await makeClientKeys();
         const pairRes = await fetch(`${origin}/v1/remote/pair`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             pairingCode: fullPairing.credential,
-            clientPublicKey: fullClientPublicKey,
-            clientSigningKey: fullClientSigningKey,
+            clientPublicKey: fullKeys.clientPublicKey,
+            clientSigningKey: fullKeys.clientSigningKey,
             clientLabel: "iPhone 16 Pro",
           }),
         });
@@ -2888,32 +2968,14 @@ it.effect(
           code: pairBody.code,
           hostKey: pairBody.hostKey,
           signingKey: pairBody.signingKey,
-          clientPublicKey: fullClientPublicKey,
-          clientSigningKey: fullClientSigningKey,
+          clientPublicKey: fullKeys.clientPublicKey,
+          clientSigningKey: fullKeys.clientSigningKey,
           deviceId: pairBody.deviceId,
-          clientExchangePrivateKey: fullExchange.privateKey,
-          clientIdentityPrivateKey: fullIdentity.privateKey,
+          clientExchangePrivateKey: fullKeys.exchange.privateKey,
+          clientIdentityPrivateKey: fullKeys.identity.privateKey,
         });
 
-        const sendEncrypted = async (
-          session: RemoteSession,
-          op: string,
-          params: Record<string, unknown> = {},
-        ) => {
-          const wire = await sealRequest(session, op, params);
-          const res = await fetch(`${origin}/v1/remote/exchange`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(wire),
-          });
-          if (!res.ok) {
-            return { status: res.status, reply: await res.json() };
-          }
-          const reply = await openReply(session, wire, await res.json());
-          return { status: res.status, reply };
-        };
-
-        // 2. Immediately call sync.shell + lan.candidates with ZERO routeToken and ZERO SAS step.
+        // 2. Full access can call sync.shell, lan.candidates (auto-enabled from unset), and privileged full-only ops (not 403).
         const shellRes = await sendEncrypted(fullSession, "sync.shell", {});
         expect(shellRes.status).toBe(200);
         expect(shellRes.reply).toMatchObject({
@@ -2930,32 +2992,98 @@ it.effect(
           candidates: expect.any(Array),
         });
 
-        // 3. Replaying the consumed one-time pairing code returns 401.
+        expect((await sendEncrypted(fullSession, "terminal.session", {})).status).not.toBe(403);
+        expect((await sendEncrypted(fullSession, "git.ops", {})).status).not.toBe(403);
+        expect((await sendEncrypted(fullSession, "fs.ops", {})).status).not.toBe(403);
+
+        // 3. Replaying the consumed one-time pairing code and expired pairing code both return 401.
         const replayRes = await fetch(`${origin}/v1/remote/pair`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             pairingCode: fullPairing.credential,
-            clientPublicKey: fullClientPublicKey,
-            clientSigningKey: fullClientSigningKey,
+            clientPublicKey: fullKeys.clientPublicKey,
+            clientSigningKey: fullKeys.clientSigningKey,
           }),
         });
         expect(replayRes.status).toBe(401);
         expect(await replayRes.json()).toEqual({ error: "Invalid or expired pairing code." });
 
-        // 4. Read-only pairing credential receives access="read" and gets 403 on privileged operations.
-        const roExchange = await exchangeKeys();
-        const roIdentity = await identityKeys();
-        const roClientPublicKey = await publicKey(roExchange.publicKey);
-        const roClientSigningKey = await publicKey(roIdentity.publicKey);
+        const expiredKeys = await makeClientKeys();
+        const expiredRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: expiredPairing.credential,
+            clientPublicKey: expiredKeys.clientPublicKey,
+            clientSigningKey: expiredKeys.clientSigningKey,
+          }),
+        });
+        expect(expiredRes.status).toBe(401);
 
+        // 4. Reusable desktop-bootstrap credential (as pairingCode OR Bearer) MUST return 401 and preserve desktopOwner session.
+        const desktopCodeKeys = await makeClientKeys();
+        const desktopCodeRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: desktopBootstrapToken,
+            clientPublicKey: desktopCodeKeys.clientPublicKey,
+            clientSigningKey: desktopCodeKeys.clientSigningKey,
+          }),
+        });
+        expect(desktopCodeRes.status).toBe(401);
+
+        const desktopBearerKeys = await makeClientKeys();
+        const desktopBearerRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${desktopOwner.token}`,
+          },
+          body: JSON.stringify({
+            clientPublicKey: desktopBearerKeys.clientPublicKey,
+            clientSigningKey: desktopBearerKeys.clientSigningKey,
+          }),
+        });
+        expect(desktopBearerRes.status).toBe(401);
+
+        // Desktop owner session remains intact after rejected desktop-bootstrap attempts.
+        const postDesktopStatus = await fetch(`${origin}/api/remote/control`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${desktopOwner.token}`,
+          },
+          body: JSON.stringify({ action: "status" }),
+        });
+        expect(postDesktopStatus.status).toBe(200);
+
+        // 5. Invalid Bearer + valid browser session Cookie MUST return 401 (never fall back to Cookie!).
+        const cookieFallbackKeys = await makeClientKeys();
+        const cookieFallbackRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer definitely-invalid-token",
+            Cookie: `${sessionStore.cookieName}=${browserCookieSession.token}`,
+          },
+          body: JSON.stringify({
+            clientPublicKey: cookieFallbackKeys.clientPublicKey,
+            clientSigningKey: cookieFallbackKeys.clientSigningKey,
+          }),
+        });
+        expect(cookieFallbackRes.status).toBe(401);
+
+        // 6. Read-only pairing credential receives access="read" (allowed sync.shell, 403 on message.send/terminal.session/git.ops).
+        const roKeys = await makeClientKeys();
         const roPairRes = await fetch(`${origin}/v1/remote/pair`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             pairingCode: readOnlyPairing.credential,
-            clientPublicKey: roClientPublicKey,
-            clientSigningKey: roClientSigningKey,
+            clientPublicKey: roKeys.clientPublicKey,
+            clientSigningKey: roKeys.clientSigningKey,
           }),
         });
         expect(roPairRes.status).toBe(200);
@@ -2966,35 +3094,449 @@ it.effect(
           code: roBody.code,
           hostKey: roBody.hostKey,
           signingKey: roBody.signingKey,
-          clientPublicKey: roClientPublicKey,
-          clientSigningKey: roClientSigningKey,
+          clientPublicKey: roKeys.clientPublicKey,
+          clientSigningKey: roKeys.clientSigningKey,
           deviceId: roBody.deviceId,
-          clientExchangePrivateKey: roExchange.privateKey,
-          clientIdentityPrivateKey: roIdentity.privateKey,
+          clientExchangePrivateKey: roKeys.exchange.privateKey,
+          clientIdentityPrivateKey: roKeys.identity.privateKey,
         });
         expect((await sendEncrypted(roSession, "sync.shell", {})).status).toBe(200);
         expect(
           (await sendEncrypted(roSession, "message.send", { threadId: "t-1", text: "nope" }))
             .status,
         ).toBe(403);
+        expect((await sendEncrypted(roSession, "terminal.session", {})).status).toBe(403);
         expect((await sendEncrypted(roSession, "git.ops", { action: "status" })).status).toBe(403);
 
-        // 5. Bearer access token authentication also works on POST /v1/remote/pair.
-        const bearerExchange = await exchangeKeys();
-        const bearerIdentity = await identityKeys();
-        const bearerPairRes = await fetch(`${origin}/v1/remote/pair`, {
+        // 7. Chat-scoped pairing credential receives access="chat" (allowed message.send path, 403 on terminal.session/git.ops/fs.ops).
+        const chatKeys = await makeClientKeys();
+        const chatPairRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: chatPairing.credential,
+            clientPublicKey: chatKeys.clientPublicKey,
+            clientSigningKey: chatKeys.clientSigningKey,
+          }),
+        });
+        expect(chatPairRes.status).toBe(200);
+        const chatBody = (await chatPairRes.json()) as typeof pairBody;
+        expect(chatBody.access).toBe("chat");
+
+        const chatSession = await deriveClientSessionFromServerPair({
+          code: chatBody.code,
+          hostKey: chatBody.hostKey,
+          signingKey: chatBody.signingKey,
+          clientPublicKey: chatKeys.clientPublicKey,
+          clientSigningKey: chatKeys.clientSigningKey,
+          deviceId: chatBody.deviceId,
+          clientExchangePrivateKey: chatKeys.exchange.privateKey,
+          clientIdentityPrivateKey: chatKeys.identity.privateKey,
+        });
+        expect((await sendEncrypted(chatSession, "sync.shell", {})).status).toBe(200);
+        expect((await sendEncrypted(chatSession, "message.send", {})).status).not.toBe(403);
+        expect((await sendEncrypted(chatSession, "terminal.session", {})).status).toBe(403);
+        expect((await sendEncrypted(chatSession, "git.ops", { action: "status" })).status).toBe(
+          403,
+        );
+        expect((await sendEncrypted(chatSession, "fs.ops", { action: "list" })).status).toBe(403);
+
+        // 8. [AuthAccessWriteScope] alone is REJECTED with 403 (both Bearer and pairingCode) and leaves no orphaned session.
+        const badBearerKeys = await makeClientKeys();
+        const badBearerRes = await fetch(`${origin}/v1/remote/pair`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${bearerSession.token}`,
+            Authorization: `Bearer ${accessWriteOnlyBearer.token}`,
           },
           body: JSON.stringify({
-            clientPublicKey: await publicKey(bearerExchange.publicKey),
-            clientSigningKey: await publicKey(bearerIdentity.publicKey),
+            clientPublicKey: badBearerKeys.clientPublicKey,
+            clientSigningKey: badBearerKeys.clientSigningKey,
           }),
         });
-        expect(bearerPairRes.status).toBe(200);
-        expect(await bearerPairRes.json()).toMatchObject({ ok: true, access: "full" });
+        expect(badBearerRes.status).toBe(403);
+        expect(await badBearerRes.json()).toEqual({
+          error: "Insufficient scopes for remote pairing.",
+        });
+
+        const badCodeKeys = await makeClientKeys();
+        const badCodeRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: accessWriteOnlyPairing.credential,
+            clientPublicKey: badCodeKeys.clientPublicKey,
+            clientSigningKey: badCodeKeys.clientSigningKey,
+          }),
+        });
+        expect(badCodeRes.status).toBe(403);
+        expect(await badCodeRes.json()).toEqual({
+          error: "Insufficient scopes for remote pairing.",
+        });
+
+        // 9. Bearer tokens with full and chat scopes pair cleanly with exact mapped access.
+        const fullBearerKeys = await makeClientKeys();
+        const fullBearerRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${fullBearerSession.token}`,
+          },
+          body: JSON.stringify({
+            clientPublicKey: fullBearerKeys.clientPublicKey,
+            clientSigningKey: fullBearerKeys.clientSigningKey,
+          }),
+        });
+        expect(fullBearerRes.status).toBe(200);
+        expect(await fullBearerRes.json()).toMatchObject({ ok: true, access: "full" });
+
+        const chatBearerKeys = await makeClientKeys();
+        const chatBearerRes = await fetch(`${origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${chatBearerSession.token}`,
+          },
+          body: JSON.stringify({
+            clientPublicKey: chatBearerKeys.clientPublicKey,
+            clientSigningKey: chatBearerKeys.clientSigningKey,
+          }),
+        });
+        expect(chatBearerRes.status).toBe(200);
+        expect(await chatBearerRes.json()).toMatchObject({ ok: true, access: "chat" });
       });
+
+      // Verify the rejected [AuthAccessWriteScope]-only pairing code did NOT leave an orphaned session behind.
+      const activeSessions = yield* environmentAuth.listSessions();
+      expect(activeSessions.some((s) => s.client.label === "AccessWrite Only")).toBe(false);
     }),
+);
+
+it.effect(
+  "rolls back vault, metadata, and in-memory devices on audit/storage failures, preserves access across restart, and respects tri-state LAN direct config",
+  () =>
+    Effect.gen(function* () {
+      let failVaultWrite = false;
+      let failMetaWrite = false;
+      let failLanRead = false;
+      let failPairAudit = false;
+
+      const serverConfigLayer = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig("remote-atomic-lan");
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+
+      const injectableSecretStoreLayer = Layer.effect(
+        SecretStore.ServerSecretStore,
+        Effect.gen(function* () {
+          const inner = yield* SecretStore.ServerSecretStore;
+          return SecretStore.ServerSecretStore.of({
+            ...(inner.directory ? { directory: inner.directory } : {}),
+            get: (name) =>
+              failLanRead && name === "remote-gateway-lan-direct-enabled"
+                ? Effect.fail(
+                    new SecretStore.SecretStoreReadError({
+                      resource: name,
+                      cause: new Error("injected lan read error"),
+                    }),
+                  )
+                : inner.get(name),
+            set: (name, value) => {
+              if (failVaultWrite && name === "remote-gateway-vault") {
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("injected vault write failure"),
+                  }),
+                );
+              }
+              if (failMetaWrite && name === "remote-gateway-devices-meta") {
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("injected metadata write failure"),
+                  }),
+                );
+              }
+              return inner.set(name, value);
+            },
+            create: inner.create,
+            getOrCreateRandom: inner.getOrCreateRandom,
+            remove: inner.remove,
+          });
+        }),
+      ).pipe(Layer.provide(SecretStore.layer));
+
+      const makePlaneLayer = () =>
+        Layer.effect(
+          PluginControlPlane,
+          Effect.gen(function* () {
+            const env = yield* ServerConfig;
+            const realPlane = yield* makePluginControlPlane({
+              kernel: yield* makePluginKernel(),
+              stateDir: env.stateDir,
+              logsDir: env.logsDir,
+              pluginConfigPath: env.pluginConfigPath,
+              pluginsDir: env.pluginsDir,
+              autoStartChannels: false,
+              watchFiles: false,
+            });
+            const originalRecordAudit = realPlane.approvals.recordAudit.bind(realPlane.approvals);
+            const wrappedApprovals: typeof realPlane.approvals = {
+              ...realPlane.approvals,
+              recordAudit: (entry) =>
+                failPairAudit && entry.event === "remote.device.paired"
+                  ? Effect.die(new Error("injected audit failure"))
+                  : originalRecordAudit(entry),
+            };
+            return {
+              ...realPlane,
+              approvals: wrappedApprovals,
+            };
+          }),
+        );
+
+      const sharedServices = Layer.mergeAll(
+        Auth.layer.pipe(Layer.provide(ServerEnvironment.layerIdentity)),
+        layer,
+      ).pipe(
+        Layer.provideMerge(injectableSecretStoreLayer),
+        Layer.provideMerge(serverConfigLayer),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const sharedCtx = yield* Layer.build(sharedServices);
+      const sharedLayer = Layer.succeedContext(sharedCtx);
+      const environmentAuth = Context.get(sharedCtx, Auth.EnvironmentAuth);
+      const sessionStore = Context.get(sharedCtx, SessionStore);
+      const secretStore = Context.get(sharedCtx, SecretStore.ServerSecretStore);
+
+      const owner = yield* sessionStore.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [...AuthStandardClientScopes],
+      });
+
+      const bootInstance = () =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(
+            Layer.provideMerge(makePlaneLayer()),
+            Layer.provideMerge(sharedLayer),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
+          );
+          const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
+          const address = Context.get(ctx, HttpServer.HttpServer).address;
+          if (!("port" in address)) throw new Error("Expected TCP address");
+          return { scope, origin: `http://127.0.0.1:${address.port}` };
+        });
+
+      const first = yield* bootInstance();
+      const postControl = (origin: string, body: unknown) =>
+        fetch(`${origin}/api/remote/control`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${owner.token}`,
+          },
+          body: JSON.stringify(body),
+        });
+      const makeKeys = async () => {
+        const exchange = await exchangeKeys();
+        const identity = await identityKeys();
+        return {
+          exchange,
+          identity,
+          clientPublicKey: await publicKey(exchange.publicKey),
+          clientSigningKey: await publicKey(identity.publicKey),
+        };
+      };
+
+      // Pre-issue pairing codes for all injected failure + success paths.
+      const codeFailVault = yield* environmentAuth.issuePairingCredential({ label: "Fail Vault" });
+      const codeFailMeta = yield* environmentAuth.issuePairingCredential({ label: "Fail Meta" });
+      const codeFailAudit = yield* environmentAuth.issuePairingCredential({ label: "Fail Audit" });
+      const codeChatWithLanError = yield* environmentAuth.issuePairingCredential({
+        label: "Chat Under LAN Error",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
+      const codeFullWithLanFalse = yield* environmentAuth.issuePairingCredential({
+        label: "Full Under LAN False",
+        scopes: [...AuthStandardClientScopes],
+      });
+
+      const persistedChatPair = yield* Effect.promise(async () => {
+        // 1. Vault key write failure -> non-2xx, 0 devices in memory, 0 metadata on disk.
+        failVaultWrite = true;
+        const vaultFailKeys = await makeKeys();
+        const vaultFailRes = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeFailVault.credential,
+            clientPublicKey: vaultFailKeys.clientPublicKey,
+            clientSigningKey: vaultFailKeys.clientSigningKey,
+          }),
+        });
+        expect(vaultFailRes.ok).toBe(false);
+        failVaultWrite = false;
+
+        // 2. Metadata write failure -> non-2xx, vault compensated, 0 devices in memory.
+        failMetaWrite = true;
+        const metaFailKeys = await makeKeys();
+        const metaFailRes = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeFailMeta.credential,
+            clientPublicKey: metaFailKeys.clientPublicKey,
+            clientSigningKey: metaFailKeys.clientSigningKey,
+          }),
+        });
+        expect(metaFailRes.ok).toBe(false);
+        failMetaWrite = false;
+
+        // 3. Audit write failure -> non-2xx, both vault & metadata rolled back, 0 devices in memory.
+        failPairAudit = true;
+        const auditFailKeys = await makeKeys();
+        const auditFailRes = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeFailAudit.credential,
+            clientPublicKey: auditFailKeys.clientPublicKey,
+            clientSigningKey: auditFailKeys.clientSigningKey,
+          }),
+        });
+        expect(auditFailRes.ok).toBe(false);
+        failPairAudit = false;
+
+        const afterFailures = (await (
+          await postControl(first.origin, { action: "status" })
+        ).json()) as {
+          devices: Array<unknown>;
+          lanDirect: { enabled: boolean };
+        };
+        expect(afterFailures.devices).toHaveLength(0);
+        expect(afterFailures.lanDirect.enabled).toBe(false);
+
+        // 4. Storage read failure on LAN flag -> NEVER treated as "unset"; stays false after successful pair!
+        failLanRead = true;
+        const chatKeys = await makeKeys();
+        const chatPairRes = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeChatWithLanError.credential,
+            clientPublicKey: chatKeys.clientPublicKey,
+            clientSigningKey: chatKeys.clientSigningKey,
+          }),
+        });
+        expect(chatPairRes.status).toBe(200);
+        const chatBody = (await chatPairRes.json()) as {
+          deviceId: string;
+          hostKey: string;
+          signingKey: string;
+          code: string;
+          access: string;
+        };
+        expect(chatBody.access).toBe("chat");
+        const statusUnderLanError = (await (
+          await postControl(first.origin, { action: "status" })
+        ).json()) as { lanDirect: { enabled: boolean } };
+        expect(statusUnderLanError.lanDirect.enabled).toBe(false);
+        failLanRead = false;
+
+        // Because the read error was NOT treated as "unset", LAN flag is STILL unset (so status is still false).
+        const statusAfterLanRecovers = (await (
+          await postControl(first.origin, { action: "status" })
+        ).json()) as { lanDirect: { enabled: boolean } };
+        expect(statusAfterLanRecovers.lanDirect.enabled).toBe(false);
+
+        // 5. Explicit "false" stays false even after another successful POST /v1/remote/pair.
+        expect(
+          (await postControl(first.origin, { action: "configure-lan-direct", enabled: false }))
+            .status,
+        ).toBe(200);
+        const fullKeys = await makeKeys();
+        const fullPairRes = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeFullWithLanFalse.credential,
+            clientPublicKey: fullKeys.clientPublicKey,
+            clientSigningKey: fullKeys.clientSigningKey,
+          }),
+        });
+        expect(fullPairRes.status).toBe(200);
+        const statusStillFalse = (await (
+          await postControl(first.origin, { action: "status" })
+        ).json()) as { lanDirect: { enabled: boolean } };
+        expect(statusStillFalse.lanDirect.enabled).toBe(false);
+
+        const chatSession = await deriveClientSessionFromServerPair({
+          code: chatBody.code,
+          hostKey: chatBody.hostKey,
+          signingKey: chatBody.signingKey,
+          clientPublicKey: chatKeys.clientPublicKey,
+          clientSigningKey: chatKeys.clientSigningKey,
+          deviceId: chatBody.deviceId,
+          clientExchangePrivateKey: chatKeys.exchange.privateKey,
+          clientIdentityPrivateKey: chatKeys.identity.privateKey,
+        });
+        return { chatBody, chatSession };
+      });
+
+      // Verify disk metadata contains ONLY the 2 succeeded devices (zero leaked failed devices).
+      const metaRaw = yield* secretStore.get("remote-gateway-devices-meta");
+      expect(Option.isSome(metaRaw)).toBe(true);
+      if (Option.isSome(metaRaw)) {
+        const parsedMeta = JSON.parse(new TextDecoder().decode(metaRaw.value)) as Record<
+          string,
+          { access: string }
+        >;
+        expect(Object.keys(parsedMeta)).toHaveLength(2);
+        expect(parsedMeta[persistedChatPair.chatBody.deviceId]?.access).toBe("chat");
+      }
+
+      // 6. Restart server instance and verify the paired "chat" device survives with its exact access level.
+      yield* Scope.close(first.scope, Exit.void);
+      const second = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const wire = await sealRequest(persistedChatPair.chatSession, "host.info", {});
+        const infoRes = await fetch(`${second.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(wire),
+        });
+        expect(infoRes.status).toBe(200);
+        expect(
+          await openReply(persistedChatPair.chatSession, wire, await infoRes.json()),
+        ).toMatchObject({
+          access: "chat",
+        });
+
+        // Chat access still denied on full-only op after restart.
+        const gitWire = await sealRequest(persistedChatPair.chatSession, "git.ops", {
+          action: "status",
+        });
+        const gitRes = await fetch(`${second.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(gitWire),
+        });
+        expect(gitRes.status).toBe(403);
+      });
+      yield* Scope.close(second.scope, Exit.void);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

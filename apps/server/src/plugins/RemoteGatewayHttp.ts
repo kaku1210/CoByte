@@ -11,9 +11,10 @@ import {
   AuthOrchestrationReadScope,
   AuthStandardClientScopes,
   isListedThreadLineage,
+  type AuthSessionId,
   type ServerSettingsPatch,
 } from "@cobyte/contracts";
-import { parseOAuthScope } from "@cobyte/shared/oauthScope";
+import { DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS } from "@cobyte/shared/desktopBootstrapToken";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
   ApnsDeviceRegistration,
@@ -38,6 +39,7 @@ import {
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
 import { buildTailscaleHttpsBaseUrl, readTailscaleStatus } from "@cobyte/tailscale";
 import * as ByteSize from "effect/ByteSize";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -51,7 +53,11 @@ import * as Response from "effect/http/HttpServerResponse";
 import * as NetAddress from "effect/net/NetAddress";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
-import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import {
+  CLOUD_CONNECT_SUBJECT,
+  EnvironmentAuth,
+  parseBearerToken,
+} from "../auth/EnvironmentAuth.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { SessionStore } from "../auth/SessionStore.ts";
 import { deriveAuthClientMetadata } from "../auth/utils.ts";
@@ -681,10 +687,25 @@ const routes = Effect.gen(function* () {
       }),
     );
 
-  const readLanDirectEnabled = async (): Promise<boolean> => {
-    const raw = await readSecretString(LAN_DIRECT_ENABLED_SECRET_NAME);
-    return raw !== "false";
+  type LanDirectConfigState = "true" | "false" | "unset" | "error";
+
+  const readLanDirectState = async (): Promise<LanDirectConfigState> => {
+    if (Option.isNone(secretStore)) return "error";
+    try {
+      const raw = await run(secretStore.value.get(LAN_DIRECT_ENABLED_SECRET_NAME));
+      if (Option.isNone(raw) || raw.value.byteLength === 0) return "unset";
+      const decoded = textDecoder.decode(raw.value).trim();
+      if (decoded.length === 0) return "unset";
+      if (decoded === "true") return "true";
+      if (decoded === "false") return "false";
+      return "error";
+    } catch {
+      return "error";
+    }
   };
+
+  const readLanDirectEnabled = async (): Promise<boolean> =>
+    (await readLanDirectState()) === "true";
 
   const readApnsConfigMeta = async (): Promise<StoredApnsConfigMeta> => {
     const raw = await readSecretString(APNS_CONFIG_SECRET_NAME);
@@ -860,11 +881,11 @@ const routes = Effect.gen(function* () {
     environmentId: string,
   ): GatewaySessionPersistenceAdapter => ({
     saveDevice: async (record) => {
+      const account = deviceSessionKeyringAccount(environmentId, record.session.deviceId);
+      let wroteSessionSecret = false;
       try {
-        await writeRuntimeSecret(
-          deviceSessionKeyringAccount(environmentId, record.session.deviceId),
-          JSON.stringify(record.session),
-        );
+        await writeRuntimeSecret(account, JSON.stringify(record.session));
+        wroteSessionSecret = true;
         await updateDevicesMeta((devicesMeta) => {
           devicesMeta[record.session.deviceId] = {
             access: record.access,
@@ -873,6 +894,9 @@ const routes = Effect.gen(function* () {
           return true;
         });
       } catch (error) {
+        if (wroteSessionSecret) {
+          await writeRuntimeSecret(account, null).catch(() => undefined);
+        }
         await run(
           Effect.logError("Failed to persist paired remote device session.", {
             deviceId: record.session.deviceId,
@@ -1911,17 +1935,57 @@ const routes = Effect.gen(function* () {
     return current;
   };
 
-  const mapScopesToRemoteAccess = (scopes: ReadonlyArray<string>): RemoteDeviceAccess => {
+  const timingSafeStringEquals = (left: string, right: string): boolean => {
+    const leftBuf = textEncoder.encode(left);
+    const rightBuf = textEncoder.encode(right);
+    if (leftBuf.byteLength !== rightBuf.byteLength) return false;
+    return NodeCrypto.timingSafeEqual(leftBuf, rightBuf);
+  };
+
+  const isDesktopBootstrapCredential = (credential: string, nowMs: number): boolean => {
     if (
-      scopes.includes(AuthAccessWriteScope) ||
-      AuthStandardClientScopes.every((scope) => scopes.includes(scope))
+      config.desktopBootstrapToken &&
+      config.desktopBootstrapSecret === undefined &&
+      timingSafeStringEquals(config.desktopBootstrapToken, credential)
     ) {
+      return true;
+    }
+    if (config.desktopBootstrapSecret !== undefined) {
+      const currentWindow = Math.floor(nowMs / DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS);
+      for (const window of [currentWindow - 1, currentWindow, currentWindow + 1]) {
+        const derived = NodeCrypto.createHmac("sha256", config.desktopBootstrapSecret)
+          .update(`t3-desktop-bootstrap:${window}`)
+          .digest("hex");
+        if (timingSafeStringEquals(derived, credential)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const authenticateStrictBearer = (token: string) => {
+    const bearerOnlyRequest = HttpServerRequest.fromWeb(
+      new Request("http://127.0.0.1/v1/remote/pair", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    );
+    return auth.authenticateHttpRequest(bearerOnlyRequest).pipe(Effect.option);
+  };
+
+  const mapScopesToRemoteAccess = (scopes: ReadonlyArray<string>): RemoteDeviceAccess | null => {
+    const scopeSet = new Set(scopes);
+    if (AuthStandardClientScopes.every((scope) => scopeSet.has(scope))) {
       return "full";
     }
-    if (scopes.includes(AuthOrchestrationOperateScope)) {
+    if (scopeSet.has(AuthOrchestrationReadScope) && scopeSet.has(AuthOrchestrationOperateScope)) {
       return "chat";
     }
-    return "read";
+    if (scopeSet.has(AuthOrchestrationReadScope)) {
+      return "read";
+    }
+    return null;
   };
 
   async function control(body: unknown, base: string) {
@@ -2481,7 +2545,12 @@ const routes = Effect.gen(function* () {
       const pairingCode = typeof payload.pairingCode === "string" ? payload.pairingCode.trim() : "";
 
       let grantedScopes: ReadonlyArray<string>;
+      let mintedSessionId: AuthSessionId | undefined;
       if (pairingCode.length > 0) {
+        const now = yield* DateTime.now;
+        if (isDesktopBootstrapCredential(pairingCode, now.epochMilliseconds)) {
+          return json({ error: "Invalid or expired pairing code." }, 401);
+        }
         const metadata = deriveAuthClientMetadata({
           request,
           presented: {
@@ -2495,18 +2564,43 @@ const routes = Effect.gen(function* () {
         if (Option.isNone(exchanged)) {
           return json({ error: "Invalid or expired pairing code." }, 401);
         }
-        grantedScopes = parseOAuthScope(exchanged.value.scope) ?? [];
-      } else if (/^Bearer /iu.test(request.headers.authorization ?? "")) {
-        const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
-        if (Option.isNone(session)) {
+        const mintedSession = yield* authenticateStrictBearer(exchanged.value.access_token);
+        if (Option.isNone(mintedSession)) {
+          return json({ error: "Invalid or expired pairing code." }, 401);
+        }
+        if (
+          mintedSession.value.method !== "bearer-access-token" ||
+          mintedSession.value.subject === "desktop-bootstrap" ||
+          mintedSession.value.subject === CLOUD_CONNECT_SUBJECT
+        ) {
+          yield* auth.revokeSession(mintedSession.value.sessionId).pipe(Effect.ignore);
+          return json({ error: "Invalid or expired pairing code." }, 401);
+        }
+        mintedSessionId = mintedSession.value.sessionId;
+        grantedScopes = mintedSession.value.scopes;
+      } else {
+        const bearerToken = parseBearerToken(request);
+        if (bearerToken === null) {
+          return json({ error: "Invalid or expired pairing code." }, 401);
+        }
+        const session = yield* authenticateStrictBearer(bearerToken);
+        if (
+          Option.isNone(session) ||
+          session.value.method !== "bearer-access-token" ||
+          session.value.subject === "desktop-bootstrap"
+        ) {
           return json({ error: "Invalid or expired pairing code." }, 401);
         }
         grantedScopes = session.value.scopes;
-      } else {
-        return json({ error: "Invalid or expired pairing code." }, 401);
       }
 
       const access = mapScopesToRemoteAccess(grantedScopes);
+      if (access === null) {
+        if (mintedSessionId !== undefined) {
+          yield* auth.revokeSession(mintedSessionId).pipe(Effect.ignore);
+        }
+        return json({ error: "Insufficient scopes for remote pairing." }, 403);
+      }
       const reqUrl = requestUrl(request);
       const baseOrigin = Option.isSome(reqUrl) ? reqUrl.value.origin : activeBaseOrigin;
       if (baseOrigin && !activeBaseOrigin) {
@@ -2515,26 +2609,41 @@ const routes = Effect.gen(function* () {
 
       return yield* Effect.tryPromise({
         try: async () => {
-          const gateway = await ensureGatewayEnabled(baseOrigin);
-          const paired = await gateway.bootstrapAuthenticatedPair({
-            clientPublicKey,
-            clientSigningKey,
-            access,
-          });
-          const host = await resolveHostInfo().catch(() => ({
-            environmentId: "local",
-            label: "CoByte Host",
-          }));
-          return {
-            ok: true,
-            deviceId: paired.deviceId,
-            hostKey: paired.hostKey,
-            signingKey: paired.signingKey,
-            code: paired.code,
-            access: paired.access,
-            environmentId: host.environmentId,
-            hostLabel: host.label,
-          };
+          try {
+            const gateway = await ensureGatewayEnabled(baseOrigin);
+            const paired = await gateway.bootstrapAuthenticatedPair({
+              clientPublicKey,
+              clientSigningKey,
+              access,
+            });
+            const lanState = await readLanDirectState();
+            if (lanState === "unset") {
+              await writeSecretString(LAN_DIRECT_ENABLED_SECRET_NAME, "true").catch(
+                () => undefined,
+              );
+            }
+            const host = await resolveHostInfo().catch(() => ({
+              environmentId: "local",
+              label: "CoByte Host",
+            }));
+            return {
+              ok: true,
+              deviceId: paired.deviceId,
+              hostKey: paired.hostKey,
+              signingKey: paired.signingKey,
+              code: paired.code,
+              access: paired.access,
+              environmentId: host.environmentId,
+              hostLabel: host.label,
+            };
+          } catch (error) {
+            if (mintedSessionId !== undefined) {
+              await run(auth.revokeSession(mintedSessionId).pipe(Effect.ignore)).catch(
+                () => undefined,
+              );
+            }
+            throw error;
+          }
         },
         catch: responseError,
       }).pipe(

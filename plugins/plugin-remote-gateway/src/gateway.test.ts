@@ -2,6 +2,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   beginPair,
+  exchangeKeys,
   exportModuleSigningKeys,
   fromBase64url,
   identityKeys,
@@ -421,5 +422,89 @@ describe("consented remote sessions", () => {
     await expect(afterPause.handle(await sealRequest(session, "hb", {}))).rejects.toMatchObject({
       status: 401,
     });
+  });
+
+  it("keeps bootstrapAuthenticatedPair atomic when saveDevice or audit fails", async () => {
+    const persisted = new Map<string, PersistedRemoteDeviceRecord>();
+    let failSave = false;
+    let failAudit = false;
+    const deleteSpy = vi.fn(async (deviceId: string) => {
+      persisted.delete(deviceId);
+    });
+    const sessions: GatewaySessionPersistenceAdapter = {
+      saveDevice: async (record) => {
+        if (failSave) throw new Error("vault write failed");
+        persisted.set(record.session.deviceId, record);
+      },
+      deleteDevice: deleteSpy,
+      clearAllDevices: async () => {
+        persisted.clear();
+      },
+      loadDevices: async () => [...persisted.values()],
+    };
+    const { gateway } = host({
+      sessions,
+      audit: async (event) => {
+        if (failAudit && event === "remote.device.paired") {
+          throw new Error("audit log write failed");
+        }
+      },
+    });
+    gateway.enable();
+
+    const pairKeys = async () => {
+      const [ex, id] = await Promise.all([exchangeKeys(), identityKeys()]);
+      return {
+        clientPublicKey: await publicKey(ex.publicKey),
+        clientSigningKey: await publicKey(id.publicKey),
+      };
+    };
+
+    // 1. saveDevice failure propagates and leaves 0 devices in memory and storage.
+    failSave = true;
+    await expect(
+      gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+      }),
+    ).rejects.toThrow("vault write failed");
+    expect(gateway.status().devices).toHaveLength(0);
+    expect(persisted.size).toBe(0);
+
+    // 2. audit failure rolls back persisted record via deleteDevice and leaves 0 devices everywhere.
+    failSave = false;
+    failAudit = true;
+    await expect(
+      gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "chat",
+      }),
+    ).rejects.toThrow("audit log write failed");
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(gateway.status().devices).toHaveLength(0);
+    expect(persisted.size).toBe(0);
+
+    // 3. Successful bootstrap persists cleanly and survives gateway restart with exact access preserved.
+    failAudit = false;
+    const okReply = await gateway.bootstrapAuthenticatedPair({
+      ...(await pairKeys()),
+      access: "chat",
+    });
+    expect(okReply.access).toBe("chat");
+    expect(gateway.status().devices).toHaveLength(1);
+    expect(persisted.size).toBe(1);
+    expect(persisted.get(okReply.deviceId)?.access).toBe("chat");
+
+    await gateway.shutdown();
+    const { gateway: restarted } = host({ sessions });
+    restarted.enable();
+    expect(await restarted.restorePersistedDevices()).toBe(1);
+    expect(restarted.status().devices).toEqual([
+      expect.objectContaining({
+        deviceId: okReply.deviceId,
+        state: "paired",
+        access: "chat",
+      }),
+    ]);
   });
 });

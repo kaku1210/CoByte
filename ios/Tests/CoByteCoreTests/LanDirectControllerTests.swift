@@ -392,4 +392,66 @@ final class LanDirectControllerTests: XCTestCase {
         let routeAfterFailure = await lanController.activeRoute()
         XCTAssertEqual(routeAfterFailure, .relay)
     }
+
+    func testEvaluateOfferEnforcesSingle1500msMonotonicDeadlineAcrossThreeSlowCandidates() async {
+        let now: UInt64 = 1_800_000_000_000
+        let clock = ContinuousClock()
+        let controller = LanDirectController(probeTimeout: 1.5) { _, _ in
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            throw URLError(.timedOut)
+        }
+        await controller.setEnabled(true)
+
+        let offer = LanCandidateExchangePayload(
+            enabled: true,
+            hostId: "host-1",
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            nonce: "offer-nonce-budget",
+            fingerprint: Self.tsGoldenFingerprint,
+            candidates: [
+                makeCandidate(address: "192.168.1.101", nonce: "offer-nonce-budget", expiresAt: now + 60_000),
+                makeCandidate(address: "192.168.1.102", nonce: "offer-nonce-budget", expiresAt: now + 60_000),
+                makeCandidate(address: "192.168.1.103", nonce: "offer-nonce-budget", expiresAt: now + 60_000),
+            ]
+        )
+
+        let start = clock.now
+        let route = await controller.evaluateOffer(
+            offer,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            deadline: start + LanDirectController.totalFallbackBudget
+        )
+        let elapsed = start.duration(to: clock.now)
+        let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        let reason = await controller.lastFallbackReason()
+
+        XCTAssertEqual(route, .relay)
+        XCTAssertEqual(reason, "lan_probe_budget_exceeded")
+        XCTAssertLessThanOrEqual(elapsedSeconds, 1.7, "Expected 3 slow probes to cap within <= 1.7s, took \(elapsedSeconds)s")
+
+        // Fast candidate responding in 30ms upgrades cleanly to .lanDirect.
+        let fastController = LanDirectController(probeTimeout: 1.5) { candidate, _ in
+            try await Task.sleep(nanoseconds: 30_000_000)
+            return LanProbeReply(
+                ok: true,
+                hostId: candidate.hostId,
+                fingerprint: candidate.fingerprint,
+                nonce: candidate.nonce,
+                echoedAt: now
+            )
+        }
+        await fastController.setEnabled(true)
+        let fastRoute = await fastController.evaluateOffer(
+            offer,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            deadline: clock.now + LanDirectController.totalFallbackBudget
+        )
+        XCTAssertEqual(
+            fastRoute,
+            .lanDirect(origin: URL(string: "http://192.168.1.101:3773")!, hostId: "host-1")
+        )
+    }
 }
