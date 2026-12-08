@@ -960,4 +960,260 @@ describe("consented remote sessions", () => {
     );
     await restarted.shutdown();
   });
+
+  it("retains and drains unfinished rollback transactions after exhausted rollback failures for both bootstrap pair and pair.confirm", async () => {
+    const persisted = new Map<string, PersistedRemoteDeviceRecord>();
+    const vaultKeys = new Map<string, { transactionId?: string | undefined; deviceId: string }>();
+    let failNextAudit = false;
+    let failNextRollbacksRemaining = 0;
+    let failNextCommitAfterWrite = false;
+    const rollbackLog: Array<{ deviceId: string; transactionId: string }> = [];
+
+    const sessions: GatewaySessionPersistenceAdapter = {
+      saveDevice: async (record) => {
+        const existing = persisted.get(record.session.deviceId);
+        if (
+          record.commitState === "staged" &&
+          existing &&
+          (existing.commitState !== "staged" ||
+            (existing.transactionId !== undefined &&
+              existing.transactionId !== record.transactionId))
+        ) {
+          throw new Error(
+            `Cannot stage over already-committed or active remote device ${record.session.deviceId}.`,
+          );
+        }
+        vaultKeys.set(record.session.deviceId, {
+          deviceId: record.session.deviceId,
+          transactionId: record.transactionId,
+        });
+        persisted.set(record.session.deviceId, record);
+      },
+      commitDevice: async (deviceId, transactionId) => {
+        const existing = persisted.get(deviceId);
+        if (!existing) throw new Error(`Missing staged device ${deviceId}`);
+        if (transactionId && existing.transactionId && existing.transactionId !== transactionId) {
+          throw new Error("Transaction mismatch");
+        }
+        persisted.set(deviceId, { ...existing, commitState: "committed" });
+        if (failNextCommitAfterWrite) {
+          failNextCommitAfterWrite = false;
+          throw new Error("EPERM: simulated post-rename commit error");
+        }
+      },
+      rollbackStagedDevice: async (deviceId, transactionId) => {
+        rollbackLog.push({ deviceId, transactionId });
+        if (failNextRollbacksRemaining > 0) {
+          failNextRollbacksRemaining -= 1;
+          throw new Error("EIO: simulated exhausted rollback read failure");
+        }
+        const existing = persisted.get(deviceId);
+        if (!existing) {
+          const vault = vaultKeys.get(deviceId);
+          if (vault && vault.transactionId === transactionId) {
+            vaultKeys.delete(deviceId);
+          }
+          return "rolled_back";
+        }
+        if (existing.commitState === "committed" && existing.transactionId === transactionId) {
+          return "already_committed";
+        }
+        if (existing.commitState !== "staged" || existing.transactionId !== transactionId) {
+          return "rolled_back";
+        }
+        vaultKeys.delete(deviceId);
+        persisted.delete(deviceId);
+        return "rolled_back";
+      },
+      deleteDevice: async (deviceId) => {
+        persisted.delete(deviceId);
+        vaultKeys.delete(deviceId);
+      },
+      clearAllDevices: async () => {
+        persisted.clear();
+        vaultKeys.clear();
+      },
+      loadDevices: async () => [...persisted.values()],
+    };
+
+    const pairKeys = async () => {
+      const [ex, id] = await Promise.all([exchangeKeys(), identityKeys()]);
+      return {
+        clientPublicKey: await publicKey(ex.publicKey),
+        clientSigningKey: await publicKey(id.publicKey),
+      };
+    };
+
+    const { gateway } = host({
+      sessions,
+      audit: async (event) => {
+        if (event === "remote.device.paired" && failNextAudit) {
+          failNextAudit = false;
+          throw new Error("simulated audit failure");
+        }
+      },
+    });
+    gateway.enable();
+
+    // Seed pre-existing committed Device A and an unrelated active staged transaction.
+    const deviceA = await gateway.bootstrapAuthenticatedPair({
+      ...(await pairKeys()),
+      access: "chat",
+    });
+    const unrelatedStagedId = "unrelated-staged-device";
+    persisted.set(unrelatedStagedId, {
+      ...persisted.get(deviceA.deviceId)!,
+      session: {
+        ...persisted.get(deviceA.deviceId)!.session,
+        deviceId: unrelatedStagedId,
+      },
+      commitState: "staged",
+      transactionId: "unrelated-tx-id",
+    });
+    vaultKeys.set(unrelatedStagedId, {
+      deviceId: unrelatedStagedId,
+      transactionId: "unrelated-tx-id",
+    });
+
+    // 1. pair.confirm: audit fails AND rollback throws (exhausted retries) -> AggregateError, staged entry remains.
+    const retryPair = await pending(gateway);
+    await gateway.confirm(retryPair.session.deviceId, retryPair.sas, "full");
+    failNextAudit = true;
+    failNextRollbacksRemaining = 1;
+    await expect(
+      gateway.handle(await sealRequest(retryPair.session, "pair.confirm", { sas: retryPair.sas })),
+    ).rejects.toThrow(AggregateError);
+    const failedConfirmTxId = persisted.get(retryPair.session.deviceId)?.transactionId;
+    expect(failedConfirmTxId).toBeTruthy();
+    expect(persisted.get(retryPair.session.deviceId)?.commitState).toBe("staged");
+    expect(vaultKeys.has(retryPair.session.deviceId)).toBe(true);
+
+    // If storage is STILL broken on retry, drain fails and retains the pending rollback entry.
+    failNextRollbacksRemaining = 1;
+    await expect(
+      gateway.handle(await sealRequest(retryPair.session, "pair.confirm", { sas: retryPair.sas })),
+    ).rejects.toThrow("simulated exhausted rollback read failure");
+    expect(persisted.get(retryPair.session.deviceId)?.transactionId).toBe(failedConfirmTxId);
+
+    // Storage recovers: retrying pair.confirm on the SAME deviceId drains the old transactionId and succeeds!
+    rollbackLog.length = 0;
+    const retryConfirmWire = await sealRequest(retryPair.session, "pair.confirm", {
+      sas: retryPair.sas,
+    });
+    expect(
+      await openReply(retryPair.session, retryConfirmWire, await gateway.handle(retryConfirmWire)),
+    ).toEqual({ ok: true });
+    expect(rollbackLog).toEqual([
+      { deviceId: retryPair.session.deviceId, transactionId: failedConfirmTxId! },
+    ]);
+    expect(persisted.get(retryPair.session.deviceId)?.commitState).toBe("committed");
+    expect(persisted.get(retryPair.session.deviceId)?.transactionId).not.toBe(failedConfirmTxId);
+    expect(persisted.get(deviceA.deviceId)?.commitState).toBe("committed");
+    expect(persisted.get(unrelatedStagedId)).toMatchObject({
+      commitState: "staged",
+      transactionId: "unrelated-tx-id",
+    });
+    expect(vaultKeys.has(unrelatedStagedId)).toBe(true);
+
+    // 2. pair.confirm: commitDevice threw post-rename AND rollback threw -> retry drains "already_committed" without re-staging.
+    const alreadyCommittedPair = await pending(gateway);
+    await gateway.confirm(alreadyCommittedPair.session.deviceId, alreadyCommittedPair.sas, "full");
+    failNextCommitAfterWrite = true;
+    failNextRollbacksRemaining = 1;
+    await expect(
+      gateway.handle(
+        await sealRequest(alreadyCommittedPair.session, "pair.confirm", {
+          sas: alreadyCommittedPair.sas,
+        }),
+      ),
+    ).rejects.toThrow(AggregateError);
+    const alreadyCommittedTxId = persisted.get(
+      alreadyCommittedPair.session.deviceId,
+    )?.transactionId;
+    expect(persisted.get(alreadyCommittedPair.session.deviceId)?.commitState).toBe("committed");
+
+    const reconcileWire = await sealRequest(alreadyCommittedPair.session, "pair.confirm", {
+      sas: alreadyCommittedPair.sas,
+    });
+    expect(
+      await openReply(
+        alreadyCommittedPair.session,
+        reconcileWire,
+        await gateway.handle(reconcileWire),
+      ),
+    ).toEqual({ ok: true });
+    expect(persisted.get(alreadyCommittedPair.session.deviceId)?.transactionId).toBe(
+      alreadyCommittedTxId,
+    );
+
+    // 3. bootstrapAuthenticatedPair: audit fails AND rollback throws -> AggregateError leaves orphaned staged entry;
+    // subsequent bootstrapAuthenticatedPair drains the orphaned staged entry & vault key once storage recovers.
+    failNextAudit = true;
+    failNextRollbacksRemaining = 1;
+    await expect(
+      gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+      }),
+    ).rejects.toThrow(AggregateError);
+    const orphanedBootstrapId = [...persisted.keys()].find(
+      (id) =>
+        id !== deviceA.deviceId &&
+        id !== retryPair.session.deviceId &&
+        id !== alreadyCommittedPair.session.deviceId &&
+        id !== unrelatedStagedId,
+    );
+    expect(orphanedBootstrapId).toBeTruthy();
+    expect(persisted.get(orphanedBootstrapId!)?.commitState).toBe("staged");
+    expect(vaultKeys.has(orphanedBootstrapId!)).toBe(true);
+
+    const healthyBootstrap = await gateway.bootstrapAuthenticatedPair({
+      ...(await pairKeys()),
+      access: "full",
+    });
+    expect(persisted.has(orphanedBootstrapId!)).toBe(false);
+    expect(vaultKeys.has(orphanedBootstrapId!)).toBe(false);
+    expect([...persisted.keys()].sort()).toEqual(
+      [
+        deviceA.deviceId,
+        retryPair.session.deviceId,
+        alreadyCommittedPair.session.deviceId,
+        healthyBootstrap.deviceId,
+        unrelatedStagedId,
+      ].sort(),
+    );
+    expect([...vaultKeys.keys()].sort()).toEqual(
+      [
+        deviceA.deviceId,
+        retryPair.session.deviceId,
+        alreadyCommittedPair.session.deviceId,
+        healthyBootstrap.deviceId,
+        unrelatedStagedId,
+      ].sort(),
+    );
+
+    // Restart recovers ONLY the 4 committed devices and all work cleanly.
+    await gateway.shutdown();
+    const { gateway: restarted } = host({ sessions });
+    restarted.enable();
+    expect(await restarted.restorePersistedDevices()).toBe(4);
+    expect(
+      restarted
+        .status()
+        .devices.map((d) => d.deviceId)
+        .sort(),
+    ).toEqual(
+      [
+        deviceA.deviceId,
+        retryPair.session.deviceId,
+        alreadyCommittedPair.session.deviceId,
+        healthyBootstrap.deviceId,
+      ].sort(),
+    );
+    for (const sess of [retryPair.session, alreadyCommittedPair.session]) {
+      const hbWire = await sealRequest(sess, "hb", {});
+      expect(await openReply(sess, hbWire, await restarted.handle(hbWire))).toEqual({ op: "hb" });
+    }
+    await restarted.shutdown();
+  });
 });

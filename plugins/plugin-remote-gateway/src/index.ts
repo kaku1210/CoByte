@@ -322,6 +322,10 @@ export class RemoteGateway {
   private readonly devices = new Map<string, Device>();
   private readonly pendingCommitReservations = new Set<string>();
   private readonly inFlightConfirmations = new Map<string, Promise<void>>();
+  private readonly pendingRollbacks = new Map<
+    string,
+    Array<{ transactionId: string; commitAttempted: boolean }>
+  >();
   private readonly actionTokens = new OneTimeActionTokenStore();
   private lanOffer: LanCandidateExchangePayload | undefined;
   private tunnel: AbortController | undefined;
@@ -396,6 +400,7 @@ export class RemoteGateway {
       device.abort.abort();
     }
     this.devices.clear();
+    this.pendingRollbacks.clear();
     await this.options.audit("remote.shutdown").catch(() => undefined);
   }
   async pause() {
@@ -420,6 +425,7 @@ export class RemoteGateway {
       }
     }
     this.devices.clear();
+    this.pendingRollbacks.clear();
     await this.options.sessions?.clearAllDevices().catch(() => undefined);
     await this.options.audit("remote.paused");
   }
@@ -571,6 +577,73 @@ export class RemoteGateway {
     this.offer = { invite, privateKey: host.privateKey };
     return invite;
   }
+  private recordPendingRollback(
+    deviceId: string,
+    transactionId: string,
+    commitAttempted: boolean,
+  ): void {
+    const queue = this.pendingRollbacks.get(deviceId);
+    if (queue) {
+      if (!queue.some((entry) => entry.transactionId === transactionId)) {
+        queue.push({ transactionId, commitAttempted });
+      }
+      return;
+    }
+    this.pendingRollbacks.set(deviceId, [{ transactionId, commitAttempted }]);
+  }
+  private removePendingRollback(deviceId: string, transactionId: string): void {
+    const queue = this.pendingRollbacks.get(deviceId);
+    if (!queue) return;
+    const idx = queue.findIndex((entry) => entry.transactionId === transactionId);
+    if (idx !== -1) queue.splice(idx, 1);
+    if (queue.length === 0) {
+      this.pendingRollbacks.delete(deviceId);
+    }
+  }
+  private async drainPendingRollbacks(
+    targetDeviceId?: string,
+  ): Promise<"already_committed" | undefined> {
+    const sessions = this.options.sessions;
+    if (!sessions || this.pendingRollbacks.size === 0) return undefined;
+
+    let targetOutcome: "already_committed" | undefined;
+    if (targetDeviceId !== undefined) {
+      const targetQueue = this.pendingRollbacks.get(targetDeviceId);
+      if (targetQueue && targetQueue.length > 0) {
+        const snapshot = targetQueue.slice();
+        for (const entry of snapshot) {
+          const res: RemoteDeviceRollbackResult = sessions.rollbackStagedDevice
+            ? await sessions.rollbackStagedDevice(targetDeviceId, entry.transactionId)
+            : (await sessions.deleteDevice(targetDeviceId), "rolled_back");
+          this.removePendingRollback(targetDeviceId, entry.transactionId);
+          if (entry.commitAttempted && res === "already_committed") {
+            targetOutcome = "already_committed";
+          }
+        }
+      }
+    }
+
+    const otherEntries = Array.from(this.pendingRollbacks.entries());
+    for (const [deviceId, queue] of otherEntries) {
+      if (deviceId === targetDeviceId) continue;
+      const snapshot = queue.slice();
+      for (const entry of snapshot) {
+        try {
+          if (sessions.rollbackStagedDevice) {
+            await sessions.rollbackStagedDevice(deviceId, entry.transactionId);
+          } else {
+            await sessions.deleteDevice(deviceId);
+          }
+          this.removePendingRollback(deviceId, entry.transactionId);
+        } catch {
+          // Storage is still unavailable; keep remaining entries queued for the next drain.
+          break;
+        }
+      }
+    }
+
+    return targetOutcome;
+  }
   /**
    * Complete an already-authenticated 1-step pairing (`POST /v1/remote/pair`) using the exact same
    * `cobyte.pair.v1` ECDH/ECDSA key validation, HKDF-SHA256 derivation, persistence, and audit trail.
@@ -621,6 +694,8 @@ export class RemoteGateway {
     // Reserve capacity before staging/committing so commitDevice is the final point of no return.
     this.pendingCommitReservations.add(deviceId);
     try {
+      await this.drainPendingRollbacks(deviceId);
+      signal.throwIfAborted();
       const [host, identity] = await Promise.all([exchangeKeys(), signing]);
       const invite: RemoteInvite = {
         code: base64url(crypto.getRandomValues(new Uint8Array(32))),
@@ -709,6 +784,7 @@ export class RemoteGateway {
               await this.options.sessions.deleteDevice(deviceId);
             }
           } catch (rollbackError) {
+            this.recordPendingRollback(deviceId, transactionId, commitAttempted);
             throw new AggregateError(
               [error, rollbackError],
               `Remote pairing failed and rollback cleanup for device ${deviceId} also failed`,
@@ -957,6 +1033,22 @@ export class RemoteGateway {
         let inFlight = this.inFlightConfirmations.get(wire.deviceId);
         if (!inFlight) {
           const confirmTx = (async () => {
+            const drained = await this.drainPendingRollbacks(wire.deviceId);
+            if (drained === "already_committed") {
+              if (this.options.sessions) {
+                try {
+                  const serialized = await exportHostRemoteSession(device.session);
+                  device.session = await importHostRemoteSession(serialized, {
+                    extractable: false,
+                  });
+                } catch {
+                  // Session is already non-extractable.
+                }
+              }
+              device.state = "paired";
+              device.expiresAt = Number.POSITIVE_INFINITY;
+              return;
+            }
             const transactionId = generateDeviceUuidV4();
             let staged = false;
             let commitAttempted = false;
@@ -1035,6 +1127,7 @@ export class RemoteGateway {
                     await this.options.sessions.deleteDevice(wire.deviceId);
                   }
                 } catch (rollbackError) {
+                  this.recordPendingRollback(wire.deviceId, transactionId, commitAttempted);
                   throw new AggregateError(
                     [error, rollbackError],
                     `Remote pairing confirmation failed and rollback cleanup for device ${wire.deviceId} also failed`,

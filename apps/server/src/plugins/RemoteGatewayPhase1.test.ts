@@ -5012,9 +5012,9 @@ it.effect(
         }
       });
 
-      // Finding 1 Unconfirmable Outcome: all 4 read-backs fail -> error propagated, session secret kept intact.
+      // Finding 1 Unconfirmable Outcome: all 6 read-backs fail (3 in commitDevice + 3 in rollbackStagedDevice) -> error propagated, session secret kept intact.
       postRenameErrorOnNextCommit = true;
-      failMetaReadsAfterNextPostRenameCommit = 4;
+      failMetaReadsAfterNextPostRenameCommit = 6;
       const unconfirmableRes = yield* pairBootstrap(afterF1Restart.origin, "F1 All Reads Fail");
       expect(unconfirmableRes.ok).toBe(false);
       expect(failMetaReadsRemaining).toBe(0);
@@ -5836,5 +5836,528 @@ it.effect(
       expect(yield* readVaultDeviceSessionIds()).toEqual({ vaultExists: false, deviceIds: [] });
 
       yield* Scope.close(afterFm2Restart.scope, Exit.void);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
+
+it.effect(
+  "retries transient DEVICES_META reads inside rollbackStagedDevice and drains exhausted rollback transactions on storage recovery for both POST /v1/remote/pair and pair.confirm",
+  () =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
+      const VAULT_AAD = encoder.encode("cobyte.remote-vault.v1");
+
+      let failNextPairAudit = false;
+      let failMetaReadsAfterNextAuditFailure = 0;
+      let failMetaReadsRemaining = 0;
+
+      const serverConfigLayer = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig(
+            "remote-c2-rollback-read-retry",
+          );
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+
+      const injectableSecretStoreLayer = Layer.effect(
+        SecretStore.ServerSecretStore,
+        Effect.gen(function* () {
+          const inner = yield* SecretStore.ServerSecretStore;
+          return SecretStore.ServerSecretStore.of({
+            ...(inner.directory ? { directory: inner.directory } : {}),
+            get: (name) => {
+              if (name === "remote-gateway-devices-meta" && failMetaReadsRemaining > 0) {
+                failMetaReadsRemaining -= 1;
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("EIO: simulated transient DEVICES_META read failure"),
+                  }),
+                );
+              }
+              return inner.get(name);
+            },
+            set: inner.set,
+            create: inner.create,
+            getOrCreateRandom: inner.getOrCreateRandom,
+            remove: inner.remove,
+          });
+        }),
+      ).pipe(Layer.provide(SecretStore.layer));
+
+      const makePlaneLayer = () =>
+        Layer.effect(
+          PluginControlPlane,
+          Effect.gen(function* () {
+            const env = yield* ServerConfig;
+            const realPlane = yield* makePluginControlPlane({
+              kernel: yield* makePluginKernel(),
+              stateDir: env.stateDir,
+              logsDir: env.logsDir,
+              pluginConfigPath: env.pluginConfigPath,
+              pluginsDir: env.pluginsDir,
+              autoStartChannels: false,
+              watchFiles: false,
+            });
+            const originalRecordAudit = realPlane.approvals.recordAudit.bind(realPlane.approvals);
+            return {
+              ...realPlane,
+              approvals: {
+                ...realPlane.approvals,
+                recordAudit: (entry) =>
+                  entry.event === "remote.device.paired" && failNextPairAudit
+                    ? Effect.gen(function* () {
+                        failNextPairAudit = false;
+                        if (failMetaReadsAfterNextAuditFailure > 0) {
+                          failMetaReadsRemaining = failMetaReadsAfterNextAuditFailure;
+                          failMetaReadsAfterNextAuditFailure = 0;
+                        }
+                        return yield* Effect.promise(() =>
+                          Promise.reject(new Error("simulated remote.device.paired audit failure")),
+                        );
+                      })
+                    : originalRecordAudit(entry),
+              },
+            };
+          }),
+        );
+
+      const sharedServices = Layer.mergeAll(
+        Auth.layer.pipe(Layer.provide(ServerEnvironment.layerIdentity)),
+        layer,
+      ).pipe(
+        Layer.provideMerge(injectableSecretStoreLayer),
+        Layer.provideMerge(serverConfigLayer),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const sharedCtx = yield* Layer.build(sharedServices);
+      const sharedLayer = Layer.succeedContext(sharedCtx);
+      const environmentAuth = Context.get(sharedCtx, Auth.EnvironmentAuth);
+      const sessionStore = Context.get(sharedCtx, SessionStore);
+      const secretStore = Context.get(sharedCtx, SecretStore.ServerSecretStore);
+
+      const owner = yield* sessionStore.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [...AuthStandardClientScopes],
+      });
+
+      const bootInstance = () =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(
+            Layer.provideMerge(makePlaneLayer()),
+            Layer.provideMerge(sharedLayer),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
+          );
+          const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
+          const address = Context.get(ctx, HttpServer.HttpServer).address;
+          if (!("port" in address)) throw new Error("Expected TCP address");
+          return { scope, origin: `http://127.0.0.1:${address.port}` };
+        });
+
+      const postControl = (origin: string, body: unknown) =>
+        fetch(`${origin}/api/remote/control`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${owner.token}`,
+          },
+          body: JSON.stringify(body),
+        });
+
+      const makeKeys = async () => {
+        const exchange = await exchangeKeys();
+        const identity = await identityKeys();
+        return {
+          exchange,
+          identity,
+          clientPublicKey: await publicKey(exchange.publicKey),
+          clientSigningKey: await publicKey(identity.publicKey),
+        };
+      };
+
+      const pairBootstrap = (origin: string, label: string) =>
+        Effect.gen(function* () {
+          const cred = yield* environmentAuth.issuePairingCredential({ label });
+          return yield* Effect.promise(async () => {
+            const keys = await makeKeys();
+            const res = await fetch(`${origin}/v1/remote/pair`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                pairingCode: cred.credential,
+                clientPublicKey: keys.clientPublicKey,
+                clientSigningKey: keys.clientSigningKey,
+              }),
+            });
+            if (!res.ok) return { ok: false as const, status: res.status };
+            const body = (await res.json()) as {
+              deviceId: string;
+              hostKey: string;
+              signingKey: string;
+              code: string;
+              access: string;
+            };
+            const session = await deriveClientSessionFromServerPair({
+              code: body.code,
+              hostKey: body.hostKey,
+              signingKey: body.signingKey,
+              clientPublicKey: keys.clientPublicKey,
+              clientSigningKey: keys.clientSigningKey,
+              deviceId: body.deviceId,
+              clientExchangePrivateKey: keys.exchange.privateKey,
+              clientIdentityPrivateKey: keys.identity.privateKey,
+            });
+            return { ok: true as const, status: res.status, body, session };
+          });
+        });
+
+      const prepareInteractivePair = async (origin: string) => {
+        const inv = (await (await postControl(origin, { action: "invite" })).json()) as {
+          fragment: string;
+        };
+        const parts = new URLSearchParams(inv.fragment);
+        const invite: RemoteInvite = {
+          code: parts.get("code")!,
+          hostKey: parts.get("hostKey")!,
+          signingKey: parts.get("signingKey")!,
+          expiresAt: Number(parts.get("expiresAt")),
+        };
+        const pair = await beginPair(invite);
+        expect(
+          (
+            await fetch(`${origin}/v1/remote/exchange`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(pair.hello),
+            })
+          ).status,
+        ).toBe(200);
+        expect(
+          (
+            await postControl(origin, {
+              action: "confirm",
+              deviceId: pair.session.deviceId,
+              sas: pair.sas,
+              access: "full",
+            })
+          ).status,
+        ).toBe(200);
+        return pair;
+      };
+
+      const readMetaJson = () =>
+        Effect.gen(function* () {
+          const raw = yield* secretStore.get("remote-gateway-devices-meta");
+          if (Option.isNone(raw)) {
+            return {} as Record<
+              string,
+              { access?: string; lastSeen?: number; commitState?: string; transactionId?: string }
+            >;
+          }
+          return JSON.parse(decoder.decode(raw.value)) as Record<
+            string,
+            { access?: string; lastSeen?: number; commitState?: string; transactionId?: string }
+          >;
+        });
+
+      const readVaultEntries = () =>
+        Effect.gen(function* () {
+          const rawVault = yield* secretStore.get("remote-gateway-vault");
+          if (Option.isNone(rawVault)) {
+            return { vaultExists: false, entries: {} as Record<string, string> };
+          }
+          const rawKey = yield* secretStore.get("remote-gateway-vault-key");
+          if (Option.isNone(rawKey) || rawKey.value.byteLength !== 32) {
+            throw new Error("Expected 32-byte remote-gateway-vault-key");
+          }
+          const bytes = rawVault.value;
+          const ivStart = VAULT_MAGIC.byteLength;
+          const tagStart = ivStart + 12;
+          const bodyStart = tagStart + 16;
+          const decipher = NodeCrypto.createDecipheriv(
+            "aes-256-gcm",
+            rawKey.value,
+            bytes.subarray(ivStart, tagStart),
+          );
+          decipher.setAAD(VAULT_AAD);
+          decipher.setAuthTag(bytes.subarray(tagStart, bodyStart));
+          const plaintext = Buffer.concat([
+            decipher.update(bytes.subarray(bodyStart)),
+            decipher.final(),
+          ]);
+          return {
+            vaultExists: true,
+            entries: JSON.parse(decoder.decode(plaintext)) as Record<string, string>,
+          };
+        });
+
+      const writeVaultEntries = (entries: Record<string, string>) =>
+        Effect.gen(function* () {
+          const rawKey = yield* secretStore.get("remote-gateway-vault-key");
+          if (Option.isNone(rawKey) || rawKey.value.byteLength !== 32) {
+            throw new Error("Expected 32-byte remote-gateway-vault-key");
+          }
+          const iv = NodeCrypto.randomBytes(12);
+          const cipher = NodeCrypto.createCipheriv("aes-256-gcm", rawKey.value, iv);
+          cipher.setAAD(VAULT_AAD);
+          const encrypted = Buffer.concat([
+            cipher.update(encoder.encode(JSON.stringify(entries))),
+            cipher.final(),
+          ]);
+          const tag = cipher.getAuthTag();
+          const out = new Uint8Array(
+            VAULT_MAGIC.byteLength + iv.byteLength + tag.byteLength + encrypted.byteLength,
+          );
+          let offset = 0;
+          out.set(VAULT_MAGIC, offset);
+          offset += VAULT_MAGIC.byteLength;
+          out.set(iv, offset);
+          offset += iv.byteLength;
+          out.set(tag, offset);
+          offset += tag.byteLength;
+          out.set(encrypted, offset);
+          yield* secretStore.set("remote-gateway-vault", out);
+        });
+
+      const readVaultDeviceSessionIds = () =>
+        Effect.gen(function* () {
+          const { vaultExists, entries } = yield* readVaultEntries();
+          const deviceIds: string[] = [];
+          for (const [key, value] of Object.entries(entries)) {
+            if (!key.startsWith("device-session:")) continue;
+            const parsed = JSON.parse(value) as { deviceId?: string };
+            if (typeof parsed.deviceId === "string") {
+              deviceIds.push(parsed.deviceId);
+            }
+          }
+          return { vaultExists, deviceIds: deviceIds.sort() };
+        });
+
+      const first = yield* bootInstance();
+
+      // Pre-pair committed Device A and seed an unrelated active staged transaction (both meta + vault).
+      const deviceA = yield* pairBootstrap(first.origin, "Committed Device A");
+      expect(deviceA.ok).toBe(true);
+      if (!deviceA.ok) throw new Error("Expected Device A pairing to succeed");
+      const deviceAId = deviceA.body.deviceId;
+
+      const unrelatedStagedId = "unrelated-staged-device";
+      const seededMeta = yield* readMetaJson();
+      seededMeta[unrelatedStagedId] = {
+        access: "read",
+        lastSeen: 1_700_000_000_000,
+        commitState: "staged",
+        transactionId: "unrelated-tx-id",
+      };
+      yield* secretStore.set(
+        "remote-gateway-devices-meta",
+        encoder.encode(JSON.stringify(seededMeta)),
+      );
+      const seededVault = yield* readVaultEntries();
+      seededVault.entries["device-session:unrelated-staged-slot"] = JSON.stringify({
+        deviceId: unrelatedStagedId,
+        transactionId: "unrelated-tx-id",
+      });
+      yield* writeVaultEntries(seededVault.entries);
+
+      const assertPersistedDevicesAndUsable = (
+        origin: string,
+        expectedCommittedSessions: ReadonlyArray<{ deviceId: string; session: RemoteSession }>,
+        options?: { readonly extraExpectedStagedIds?: ReadonlyArray<string> },
+      ) =>
+        Effect.gen(function* () {
+          const expectedCommittedIds = expectedCommittedSessions.map((d) => d.deviceId).sort();
+          const expectedAllMetaIds = [
+            ...expectedCommittedIds,
+            unrelatedStagedId,
+            ...(options?.extraExpectedStagedIds ?? []),
+          ].sort();
+
+          const meta = yield* readMetaJson();
+          expect(Object.keys(meta).sort()).toEqual(expectedAllMetaIds);
+          for (const id of expectedCommittedIds) {
+            expect(meta[id]?.commitState).toBe("committed");
+          }
+          expect(meta[unrelatedStagedId]).toMatchObject({
+            commitState: "staged",
+            transactionId: "unrelated-tx-id",
+          });
+
+          const vault = yield* readVaultDeviceSessionIds();
+          expect(vault.vaultExists).toBe(true);
+          expect(vault.deviceIds).toEqual(expectedAllMetaIds);
+
+          yield* Effect.promise(async () => {
+            for (const { session } of expectedCommittedSessions) {
+              const wire = await sealRequest(session, "host.info", {});
+              const res = await fetch(`${origin}/v1/remote/exchange`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(wire),
+              });
+              expect(res.status).toBe(200);
+            }
+          });
+        });
+
+      const committedSessions: Array<{ deviceId: string; session: RemoteSession }> = [
+        { deviceId: deviceAId, session: deviceA.session },
+      ];
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions);
+
+      // Scenario 1a (POST /v1/remote/pair): audit fails -> outer rollbackStagedDevice hits 1 transient
+      // DEVICES_META read error, retries and clears BOTH vault key and staged DEVICES_META immediately.
+      failNextPairAudit = true;
+      failMetaReadsAfterNextAuditFailure = 1;
+      const transientBootstrapRes = yield* pairBootstrap(
+        first.origin,
+        "S1a Transient Rollback Read Retry Bootstrap",
+      );
+      expect(transientBootstrapRes.ok).toBe(false);
+      expect(failNextPairAudit).toBe(false);
+      expect(failMetaReadsRemaining).toBe(0);
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions);
+
+      // Scenario 1b (pair.confirm): audit fails -> outer rollbackStagedDevice hits 1 transient
+      // DEVICES_META read error, retries and clears BOTH vault key and staged DEVICES_META immediately.
+      // Immediate retry of pair.confirm on the SAME deviceId succeeds and survives restart!
+      const s1bPair = yield* Effect.promise(async () => {
+        const pair = await prepareInteractivePair(first.origin);
+        failNextPairAudit = true;
+        failMetaReadsAfterNextAuditFailure = 1;
+        const failedWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        const failedRes = await fetch(`${first.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(failedWire),
+        });
+        expect(failedRes.ok).toBe(false);
+        return pair;
+      });
+      expect(failNextPairAudit).toBe(false);
+      expect(failMetaReadsRemaining).toBe(0);
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions);
+
+      yield* Effect.promise(async () => {
+        const retryWire = await sealRequest(s1bPair.session, "pair.confirm", { sas: s1bPair.sas });
+        const retryRes = await fetch(`${first.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(retryWire),
+        });
+        expect(retryRes.status).toBe(200);
+        expect(await openReply(s1bPair.session, retryWire, await retryRes.json())).toEqual({
+          ok: true,
+        });
+      });
+      committedSessions.push({ deviceId: s1bPair.session.deviceId, session: s1bPair.session });
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions);
+
+      // Scenario 2a (pair.confirm): audit fails -> ALL 3 DEVICES_META reads in rollbackStagedDevice fail;
+      // staged record + vault key stay on disk, then after storage recovers retrying pair.confirm on the
+      // SAME deviceId drains the old transactionId and completes cleanly!
+      const s2aPair = yield* Effect.promise(async () => {
+        const pair = await prepareInteractivePair(first.origin);
+        failNextPairAudit = true;
+        failMetaReadsAfterNextAuditFailure = 3;
+        const failedWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        const failedRes = await fetch(`${first.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(failedWire),
+        });
+        expect(failedRes.ok).toBe(false);
+        return pair;
+      });
+      expect(failNextPairAudit).toBe(false);
+      expect(failMetaReadsRemaining).toBe(0);
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions, {
+        extraExpectedStagedIds: [s2aPair.session.deviceId],
+      });
+      const s2aMetaBeforeRetry = yield* readMetaJson();
+      const s2aOldTxId = s2aMetaBeforeRetry[s2aPair.session.deviceId]?.transactionId;
+      expect(s2aOldTxId).toBeTruthy();
+
+      yield* Effect.promise(async () => {
+        const retryWire = await sealRequest(s2aPair.session, "pair.confirm", { sas: s2aPair.sas });
+        const retryRes = await fetch(`${first.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(retryWire),
+        });
+        expect(retryRes.status).toBe(200);
+        expect(await openReply(s2aPair.session, retryWire, await retryRes.json())).toEqual({
+          ok: true,
+        });
+      });
+      const s2aMetaAfterRetry = yield* readMetaJson();
+      expect(s2aMetaAfterRetry[s2aPair.session.deviceId]?.commitState).toBe("committed");
+      expect(s2aMetaAfterRetry[s2aPair.session.deviceId]?.transactionId).not.toBe(s2aOldTxId);
+      committedSessions.push({ deviceId: s2aPair.session.deviceId, session: s2aPair.session });
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions);
+
+      // Scenario 2b (POST /v1/remote/pair): audit fails -> ALL 3 DEVICES_META reads in rollbackStagedDevice fail;
+      // orphaned staged record + vault key stay on disk until storage recovers and a subsequent pairing drains them!
+      failNextPairAudit = true;
+      failMetaReadsAfterNextAuditFailure = 3;
+      const s2bFailedRes = yield* pairBootstrap(
+        first.origin,
+        "S2b Exhausted Rollback Read Retry Bootstrap",
+      );
+      expect(s2bFailedRes.ok).toBe(false);
+      expect(failNextPairAudit).toBe(false);
+      expect(failMetaReadsRemaining).toBe(0);
+      const metaAfterS2bFail = yield* readMetaJson();
+      const s2bOrphanDeviceId = Object.keys(metaAfterS2bFail).find(
+        (id) =>
+          id !== unrelatedStagedId && !committedSessions.some((entry) => entry.deviceId === id),
+      );
+      expect(s2bOrphanDeviceId).toBeTruthy();
+      expect(metaAfterS2bFail[s2bOrphanDeviceId!]?.commitState).toBe("staged");
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions, {
+        extraExpectedStagedIds: [s2bOrphanDeviceId!],
+      });
+
+      const s2bSubsequent = yield* pairBootstrap(
+        first.origin,
+        "S2b Subsequent Healthy Pairing Drains Orphan",
+      );
+      expect(s2bSubsequent.ok).toBe(true);
+      if (!s2bSubsequent.ok) throw new Error("Expected subsequent pairing to succeed");
+      committedSessions.push({
+        deviceId: s2bSubsequent.body.deviceId,
+        session: s2bSubsequent.session,
+      });
+      // Orphaned staged record + vault key are completely removed; committed devices + unrelated staged stay intact.
+      yield* assertPersistedDevicesAndUsable(first.origin, committedSessions);
+
+      // Restart verifies ONLY the 4 committed devices restore and authenticate cleanly (never staged orphans).
+      yield* Scope.close(first.scope, Exit.void);
+      const restarted = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const status = (await (
+          await postControl(restarted.origin, { action: "status" })
+        ).json()) as { devices: Array<{ deviceId: string; state: string }> };
+        expect(status.devices.map((d) => d.deviceId).sort()).toEqual(
+          committedSessions.map((d) => d.deviceId).sort(),
+        );
+        expect(status.devices.every((d) => d.state === "paired")).toBe(true);
+      });
+      yield* assertPersistedDevicesAndUsable(restarted.origin, committedSessions);
+
+      yield* Scope.close(restarted.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );

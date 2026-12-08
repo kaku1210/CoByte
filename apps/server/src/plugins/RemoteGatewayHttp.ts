@@ -977,17 +977,28 @@ const routes = Effect.gen(function* () {
       return next;
     };
 
-    const verifyDevicesMetaStrict = async (
+    const readDevicesMetaStrictWithRetry = async (
       maxAttempts = 3,
-    ): Promise<Record<string, StoredRemoteDeviceMeta> | undefined> => {
+    ): Promise<Record<string, StoredRemoteDeviceMeta>> => {
+      let lastError: unknown;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
           return await readDevicesMetaStrict();
-        } catch {
-          // Retry transient read-back failures inside the storage lock.
+        } catch (error) {
+          lastError = error;
         }
       }
-      return undefined;
+      throw lastError ?? new Error("Failed to read remote device metadata.");
+    };
+
+    const verifyDevicesMetaStrict = async (
+      maxAttempts = 3,
+    ): Promise<Record<string, StoredRemoteDeviceMeta> | undefined> => {
+      try {
+        return await readDevicesMetaStrictWithRetry(maxAttempts);
+      } catch {
+        return undefined;
+      }
     };
 
     const clearTransactionSessionSecretUnlocked = async (
@@ -1000,12 +1011,8 @@ const routes = Effect.gen(function* () {
       if (verifiedMetaEntry !== undefined) {
         metaEntry = verifiedMetaEntry ?? undefined;
       } else {
-        try {
-          const currentMeta = await readDevicesMetaStrict();
-          metaEntry = currentMeta[deviceId];
-        } catch {
-          metaEntry = undefined;
-        }
+        const currentMeta = await readDevicesMetaStrictWithRetry(3);
+        metaEntry = currentMeta[deviceId];
       }
       if (metaEntry) {
         // Never touch a committed device or a staged entry owned by another transaction.
@@ -1086,32 +1093,37 @@ const routes = Effect.gen(function* () {
     ): Promise<void> => {
       // Delete and verify the transaction's vault secret FIRST so staged metadata stays retryable on failure.
       await clearTransactionSessionSecretUnlocked(deviceId, transactionId, verifiedMetaEntry);
-      try {
-        await updateDevicesMeta((currentMeta) => {
-          const currentEntry = currentMeta[deviceId];
-          if (
-            currentEntry?.commitState !== "staged" ||
-            currentEntry.transactionId !== transactionId
-          ) {
-            return false;
-          }
-          delete currentMeta[deviceId];
-          return true;
-        });
-      } catch (metaError) {
-        const verifiedMeta = await verifyDevicesMetaStrict();
-        if (verifiedMeta !== undefined) {
-          const currentEntry = verifiedMeta[deviceId];
-          if (
-            !currentEntry ||
-            currentEntry.commitState !== "staged" ||
-            currentEntry.transactionId !== transactionId
-          ) {
-            return;
+      let lastMetaError: unknown;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          await updateDevicesMeta((currentMeta) => {
+            const currentEntry = currentMeta[deviceId];
+            if (
+              currentEntry?.commitState !== "staged" ||
+              currentEntry.transactionId !== transactionId
+            ) {
+              return false;
+            }
+            delete currentMeta[deviceId];
+            return true;
+          });
+          return;
+        } catch (metaError) {
+          lastMetaError = metaError;
+          const verifiedMeta = await verifyDevicesMetaStrict(attempt === 2 ? 3 : 1);
+          if (verifiedMeta !== undefined) {
+            const currentEntry = verifiedMeta[deviceId];
+            if (
+              !currentEntry ||
+              currentEntry.commitState !== "staged" ||
+              currentEntry.transactionId !== transactionId
+            ) {
+              return;
+            }
           }
         }
-        throw metaError;
       }
+      throw lastMetaError;
     };
 
     return {
@@ -1286,7 +1298,7 @@ const routes = Effect.gen(function* () {
         }),
       rollbackStagedDevice: (deviceId, transactionId): Promise<RemoteDeviceRollbackResult> =>
         withStorageLock(async () => {
-          const devicesMeta = await readDevicesMetaStrict();
+          const devicesMeta = await readDevicesMetaStrictWithRetry(3);
           const existing = devicesMeta[deviceId];
           if (!existing) {
             await clearTransactionSessionSecretUnlocked(deviceId, transactionId, null);
