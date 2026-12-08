@@ -70,7 +70,7 @@ import * as ApplicationEvents from "../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import type { SecretRequests } from "../secrets/SecretRequests.ts";
 import { PluginControlPlane, makePluginControlPlane } from "./PluginControlPlane.ts";
-import { RemoteTerminalManager } from "./RemoteBridgeServices.ts";
+import { handleRpcHttp, RemoteTerminalManager } from "./RemoteBridgeServices.ts";
 import * as GatewayHttp from "./RemoteGatewayHttp.ts";
 import { makeRemoteOrchestration, type RemoteOrchestrationExtras } from "./RemoteOrchestration.ts";
 import { createThread, instanceId, layer } from "./testkit/remoteSync.ts";
@@ -2605,4 +2605,108 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect(
+  "forwards rpc.http on default port 80 and non-default loopback ports while rejecting untrusted listeners before token minting",
+  () =>
+    Effect.gen(function* () {
+      const mkInet = (ip: string, port: number) =>
+        Result.getOrThrow(NetAddress.inetAddressFromIpString(ip, port));
+
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("127.0.0.1", 80))).toEqual({
+        hostname: "127.0.0.1",
+        port: 80,
+        origin: "http://127.0.0.1",
+      });
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::1", 80))).toEqual({
+        hostname: "[::1]",
+        port: 80,
+        origin: "http://[::1]",
+      });
+
+      const observedRequests: Array<{ readonly url: string; readonly auth: string | null }> = [];
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        observedRequests.push({ url, auth: headers.get("authorization") });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => fetchSpy.mockRestore()));
+
+      let tokenMints = 0;
+      const validListeners = [
+        { ip: "127.0.0.1", port: 80, expectedUrl: "http://127.0.0.1/api/health?probe=1" },
+        { ip: "::1", port: 80, expectedUrl: "http://[::1]/api/health?probe=1" },
+        { ip: "127.0.0.1", port: 3773, expectedUrl: "http://127.0.0.1:3773/api/health?probe=1" },
+        { ip: "::1", port: 4123, expectedUrl: "http://[::1]:4123/api/health?probe=1" },
+      ] as const;
+
+      for (const listener of validListeners) {
+        const res = yield* Effect.promise(() =>
+          handleRpcHttp({
+            params: {
+              method: "GET",
+              path: "/api/health",
+              query: { probe: "1" },
+            },
+            getTrustedLoopbackTarget: async () =>
+              GatewayHttp.resolveTrustedLoopbackTarget(mkInet(listener.ip, listener.port)),
+            getLoopbackAuthToken: async () => {
+              tokenMints += 1;
+              return `loopback-token-${tokenMints}`;
+            },
+            signal: new AbortController().signal,
+          }),
+        );
+        expect(res.status).toBe(200);
+        expect(JSON.parse(Buffer.from(res.bodyBase64, "base64").toString("utf8"))).toEqual({
+          ok: true,
+        });
+      }
+
+      expect(tokenMints).toBe(4);
+      expect(observedRequests).toEqual([
+        { url: "http://127.0.0.1/api/health?probe=1", auth: "Bearer loopback-token-1" },
+        { url: "http://[::1]/api/health?probe=1", auth: "Bearer loopback-token-2" },
+        { url: "http://127.0.0.1:3773/api/health?probe=1", auth: "Bearer loopback-token-3" },
+        { url: "http://[::1]:4123/api/health?probe=1", auth: "Bearer loopback-token-4" },
+      ]);
+
+      // Untrusted listener addresses on port 80 and non-default ports still fail with 503 before token minting or fetch().
+      let untrustedTokenMints = 0;
+      fetchSpy.mockClear();
+      const untrustedAddresses = [
+        mkInet("0.0.0.0", 80),
+        mkInet("::", 80),
+        mkInet("::ffff:127.0.0.1", 80),
+        mkInet("192.168.1.50", 80),
+        mkInet("2001:db8::1", 80),
+        undefined,
+      ] as const;
+
+      for (const addr of untrustedAddresses) {
+        yield* Effect.promise(() =>
+          expect(
+            handleRpcHttp({
+              params: { method: "GET", path: "/api/health" },
+              getTrustedLoopbackTarget: async () => GatewayHttp.resolveTrustedLoopbackTarget(addr),
+              getLoopbackAuthToken: async () => {
+                untrustedTokenMints += 1;
+                return "must-not-mint";
+              },
+              signal: new AbortController().signal,
+            }),
+          ).rejects.toMatchObject({
+            status: 503,
+          }),
+        );
+      }
+      expect(untrustedTokenMints).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }),
 );

@@ -1825,12 +1825,28 @@ export async function handleRpcHttp(input: {
     throw new RemoteError(503, "Trusted loopback HTTP listener is unavailable for rpc.http.");
   }
   const expectedPort = String(target.port);
-  const expectedOrigin = `http://${target.hostname}:${expectedPort}`;
-  if (target.origin !== expectedOrigin) {
+  let providedOriginUrl: URL;
+  try {
+    providedOriginUrl = new URL(target.origin);
+  } catch {
+    throw new RemoteError(503, "Trusted loopback HTTP listener is unavailable for rpc.http.");
+  }
+  const expectedBaseUrl = new URL(`http://${target.hostname}:${expectedPort}`);
+  if (
+    providedOriginUrl.protocol !== "http:" ||
+    providedOriginUrl.username !== "" ||
+    providedOriginUrl.password !== "" ||
+    providedOriginUrl.hostname !== target.hostname ||
+    (providedOriginUrl.port || "80") !== expectedPort ||
+    providedOriginUrl.pathname !== "/" ||
+    providedOriginUrl.search !== "" ||
+    providedOriginUrl.hash !== "" ||
+    providedOriginUrl.origin !== expectedBaseUrl.origin
+  ) {
     throw new RemoteError(503, "Trusted loopback HTTP listener is unavailable for rpc.http.");
   }
 
-  const targetUrl = new URL(apiPath, target.origin);
+  const targetUrl = new URL(apiPath, expectedBaseUrl.origin);
   if (params.query !== undefined && params.query !== null) {
     const queryObj = asRecord(params.query);
     for (const [k, v] of Object.entries(queryObj)) {
@@ -1841,9 +1857,11 @@ export async function handleRpcHttp(input: {
   }
   if (
     targetUrl.protocol !== "http:" ||
+    targetUrl.username !== "" ||
+    targetUrl.password !== "" ||
     targetUrl.hostname !== target.hostname ||
     (targetUrl.port || "80") !== expectedPort ||
-    targetUrl.origin !== target.origin ||
+    targetUrl.origin !== expectedBaseUrl.origin ||
     !targetUrl.pathname.startsWith("/api/") ||
     targetUrl.pathname === "/api/remote/control" ||
     targetUrl.pathname.startsWith("/api/remote/control/")
