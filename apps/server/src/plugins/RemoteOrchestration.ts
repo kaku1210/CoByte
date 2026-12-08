@@ -76,6 +76,7 @@ import {
   listGitProjectDetails,
   RemoteMediaUploadStore,
   RemoteTerminalManager,
+  type TrustedLoopbackTarget,
 } from "./RemoteBridgeServices.ts";
 
 function record(input: unknown): Record<string, unknown> {
@@ -106,9 +107,12 @@ export interface RemoteOrchestrationExtras {
     | ((patch: Readonly<Record<string, unknown>>) => Promise<ServerSettings | null>)
     | undefined;
   readonly getProviders?: (() => Promise<ReadonlyArray<ServerProvider>>) | undefined;
-  readonly getTrustedLoopbackPort?: (() => number | null) | undefined;
+  readonly getTrustedLoopbackTarget?:
+    | (() => Promise<TrustedLoopbackTarget | undefined>)
+    | undefined;
   readonly getLoopbackAuthToken?: (() => Promise<string | null>) | undefined;
   readonly invokeRpc?: ((method: string, params: unknown) => Promise<unknown>) | undefined;
+  readonly loadNodePty?: (() => typeof import("node-pty") | null) | undefined;
 }
 
 function resolveProviderLabel(
@@ -843,7 +847,9 @@ export function makeRemoteOrchestration(
   extras?: RemoteOrchestrationExtras,
 ) {
   const mediaUploads = new RemoteMediaUploadStore({ attachmentsDir });
-  const terminalManager = new RemoteTerminalManager();
+  const terminalManager = new RemoteTerminalManager(
+    extras?.loadNodePty ? { loadNodePty: extras.loadNodePty } : undefined,
+  );
   const resolveCommandId = (
     raw: unknown,
     allowGenerated = false,
@@ -1243,7 +1249,7 @@ export function makeRemoteOrchestration(
       if (op === "rpc.http") {
         return handleRpcHttp({
           params,
-          getTrustedLoopbackPort: extras?.getTrustedLoopbackPort,
+          getTrustedLoopbackTarget: extras?.getTrustedLoopbackTarget,
           getLoopbackAuthToken: extras?.getLoopbackAuthToken,
           signal: context.signal,
         });

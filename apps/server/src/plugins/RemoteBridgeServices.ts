@@ -4,7 +4,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   ChatAttachmentId,
@@ -1331,6 +1330,13 @@ interface TerminalSessionState {
 
 export class RemoteTerminalManager {
   private readonly sessions = new Map<string, TerminalSessionState>();
+  private readonly loadNodePty: () => typeof import("node-pty") | null;
+
+  constructor(options?: {
+    readonly loadNodePty?: (() => typeof import("node-pty") | null) | undefined;
+  }) {
+    this.loadNodePty = options?.loadNodePty ?? loadNodePtyModule;
+  }
 
   private appendOutput(session: TerminalSessionState, chunk: string) {
     if (!chunk) return;
@@ -1374,145 +1380,108 @@ export class RemoteTerminalManager {
     readonly rows: number;
     readonly onData: (chunk: string) => void;
     readonly onExit: (code: number) => void;
-    readonly onError: (message: string) => void;
   }): Promise<RemoteTerminalBackend> {
     const env = buildTerminalEnv(input.cols, input.rows);
     const isWin32 = input.platform === "win32";
-    const nodePty = loadNodePtyModule();
-    if (nodePty) {
-      await ensureNodePtySpawnHelperExecutable(input.platform, input.architecture);
-      let nativePty: import("node-pty").IPty;
-      try {
-        nativePty = nodePty.spawn(input.shellBin, [...input.shellArgs], {
-          cwd: input.cwd,
-          cols: input.cols,
-          rows: input.rows,
-          env,
-          name: "xterm-256color",
-        });
-      } catch (error) {
-        throw new RemoteError(
-          500,
-          error instanceof Error && error.message
-            ? `Failed to start PTY session: ${error.message}`
-            : "Failed to start PTY session.",
-        );
-      }
+    let nodePty: typeof import("node-pty") | null = null;
+    try {
+      nodePty = this.loadNodePty();
+    } catch {
+      nodePty = null;
+    }
+    if (!nodePty) {
+      throw new RemoteError(503, "Interactive PTY runtime (node-pty) is unavailable on this host.");
+    }
 
-      let exited = false;
-      const dataDisp = nativePty.onData((chunk) => input.onData(chunk));
-      const exitDisp = nativePty.onExit((event) => {
-        if (exited) return;
+    await ensureNodePtySpawnHelperExecutable(input.platform, input.architecture);
+    let nativePty: import("node-pty").IPty;
+    try {
+      nativePty = nodePty.spawn(input.shellBin, [...input.shellArgs], {
+        cwd: input.cwd,
+        cols: input.cols,
+        rows: input.rows,
+        env,
+        name: "xterm-256color",
+      });
+    } catch (error) {
+      throw new RemoteError(
+        500,
+        error instanceof Error && error.message
+          ? `Failed to start PTY session: ${error.message}`
+          : "Failed to start PTY session.",
+      );
+    }
+
+    let exited = false;
+    const dataDisp = nativePty.onData((chunk) => input.onData(chunk));
+    const exitDisp = nativePty.onExit((event) => {
+      if (exited) return;
+      exited = true;
+      dataDisp.dispose();
+      exitDisp.dispose();
+      input.onExit(event.exitCode ?? 0);
+    });
+
+    if (isWin32) {
+      try {
+        await waitForWindowsPtyPid(nativePty);
+      } catch (error) {
         exited = true;
         dataDisp.dispose();
         exitDisp.dispose();
-        input.onExit(event.exitCode ?? 0);
-      });
-
-      if (isWin32) {
-        try {
-          await waitForWindowsPtyPid(nativePty);
-        } catch (error) {
-          exited = true;
-          dataDisp.dispose();
-          exitDisp.dispose();
-          throw new RemoteError(
-            500,
-            error instanceof Error && error.message
-              ? error.message
-              : "Failed to initialize Windows PTY session.",
-          );
-        }
+        throw new RemoteError(
+          500,
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to initialize Windows PTY session.",
+        );
       }
-
-      const killNativePty = (sig?: NodeJS.Signals) => {
-        if (exited) return;
-        try {
-          // node-pty terminates the Windows ConPTY process tree without a POSIX signal.
-          nativePty.kill(isWin32 ? undefined : sig);
-        } catch {
-          // Ignore already-exited PTY race.
-        }
-      };
-
-      return {
-        isPty: true,
-        canWrite: () => !exited,
-        write: (data) => {
-          if (!exited) nativePty.write(data);
-        },
-        resize: (cols, rows) => {
-          if (exited) return;
-          try {
-            nativePty.resize(cols, rows);
-          } catch {
-            // Ignore resize race if PTY exited concurrently.
-          }
-        },
-        signal: (sig) => {
-          if (exited) return;
-          if (sig === "SIGINT") {
-            nativePty.write("\x03");
-          } else {
-            killNativePty(sig);
-          }
-        },
-        dispose: () => {
-          const wasExited = exited;
-          exited = true;
-          dataDisp.dispose();
-          exitDisp.dispose();
-          if (!wasExited) {
-            try {
-              nativePty.kill(isWin32 ? undefined : "SIGTERM");
-            } catch {
-              // Ignore already-exited PTY race.
-            }
-          }
-        },
-      };
     }
 
-    // Fallback strictly when the native node-pty binary is unavailable in the runtime.
-    const child = NodeChildProcess.spawn(input.shellBin, [...input.shellArgs], {
-      cwd: input.cwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env,
-    });
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => input.onData(chunk));
-    child.stderr?.on("data", (chunk: string) => input.onData(chunk));
-    child.on("exit", (code) => input.onExit(code ?? 0));
-    child.on("error", (err) => input.onError(err.message));
-
-    const killChild = (sig: NodeJS.Signals = "SIGTERM") => {
-      if (child.exitCode === null && !child.killed) {
-        try {
-          child.kill(sig);
-        } catch {
-          // Ignore already-exited child race.
-        }
+    const killNativePty = (sig?: NodeJS.Signals) => {
+      if (exited) return;
+      try {
+        // node-pty terminates the Windows ConPTY process tree without a POSIX signal.
+        nativePty.kill(isWin32 ? undefined : sig);
+      } catch {
+        // Ignore already-exited PTY race.
       }
     };
 
     return {
-      isPty: false,
-      canWrite: () => Boolean(child.stdin && !child.stdin.destroyed && child.exitCode === null),
+      isPty: true,
+      canWrite: () => !exited,
       write: (data) => {
-        child.stdin?.write(data);
+        if (!exited) nativePty.write(data);
       },
-      resize: () => undefined,
+      resize: (cols, rows) => {
+        if (exited) return;
+        try {
+          nativePty.resize(cols, rows);
+        } catch {
+          // Ignore resize race if PTY exited concurrently.
+        }
+      },
       signal: (sig) => {
-        if (sig === "SIGINT" && isWin32) {
-          child.stdin?.write("\x03");
+        if (exited) return;
+        if (sig === "SIGINT") {
+          nativePty.write("\x03");
         } else {
-          killChild(sig);
+          killNativePty(sig);
         }
       },
       dispose: () => {
-        killChild("SIGTERM");
+        const wasExited = exited;
+        exited = true;
+        dataDisp.dispose();
+        exitDisp.dispose();
+        if (!wasExited) {
+          try {
+            nativePty.kill(isWin32 ? undefined : "SIGTERM");
+          } catch {
+            // Ignore already-exited PTY race.
+          }
+        }
       },
     };
   }
@@ -1619,16 +1588,6 @@ export class RemoteTerminalManager {
             earlyExitCode = code;
           }
         },
-        onError: (message) => {
-          if (stateRef) {
-            stateRef.running = false;
-            stateRef.exitCode = 1;
-            this.appendOutput(stateRef, `\n[terminal error: ${message}]\n`);
-          } else {
-            earlyExitCode = 1;
-            earlyChunks.push(`\n[terminal error: ${message}]\n`);
-          }
-        },
       });
 
       const state: TerminalSessionState = {
@@ -1652,9 +1611,8 @@ export class RemoteTerminalManager {
 
       if (typeof params.command === "string" && params.command.length > 0) {
         if (params.command.length > 8192) throw new RemoteError(400, "Command too large.");
-        const lineEnding = backend.isPty ? "\r" : NodeOS.EOL;
         backend.write(
-          `${params.command}${params.command.endsWith("\r") || params.command.endsWith("\n") ? "" : lineEnding}`,
+          `${params.command}${params.command.endsWith("\r") || params.command.endsWith("\n") ? "" : "\r"}`,
         );
       }
       return this.snapshot(state, 0);
@@ -1680,10 +1638,9 @@ export class RemoteTerminalManager {
       if (data === undefined && command === undefined) {
         throw new RemoteError(400, "Terminal write requires data or command.");
       }
-      const lineEnding = session.backend.isPty ? "\r" : NodeOS.EOL;
       const payload =
         command !== undefined
-          ? `${command}${command.endsWith("\r") || command.endsWith("\n") ? "" : lineEnding}`
+          ? `${command}${command.endsWith("\r") || command.endsWith("\n") ? "" : "\r"}`
           : data!;
       if (payload.length > 65_536) {
         throw new RemoteError(413, "Terminal input chunk too large.");
@@ -1752,9 +1709,17 @@ function validateLoopbackApiPath(rawPath: unknown): string {
   return path;
 }
 
+export interface TrustedLoopbackTarget {
+  readonly hostname: "127.0.0.1" | "[::1]";
+  readonly port: number;
+  readonly origin: string;
+}
+
 export async function handleRpcHttp(input: {
   readonly params: Record<string, unknown>;
-  readonly getTrustedLoopbackPort?: (() => number | null) | undefined;
+  readonly getTrustedLoopbackTarget?:
+    | (() => Promise<TrustedLoopbackTarget | undefined>)
+    | undefined;
   readonly getLoopbackAuthToken?: (() => Promise<string | null>) | undefined;
   readonly signal: AbortSignal;
 }): Promise<{
@@ -1768,19 +1733,23 @@ export async function handleRpcHttp(input: {
     throw new RemoteError(400, "Unsupported HTTP method.");
   }
   const apiPath = validateLoopbackApiPath(params.path);
-  const trustedPort = input.getTrustedLoopbackPort?.();
+  const target = await input.getTrustedLoopbackTarget?.();
   if (
-    typeof trustedPort !== "number" ||
-    !Number.isInteger(trustedPort) ||
-    trustedPort < 1 ||
-    trustedPort > 65_535
+    !target ||
+    (target.hostname !== "127.0.0.1" && target.hostname !== "[::1]") ||
+    !Number.isInteger(target.port) ||
+    target.port < 1 ||
+    target.port > 65_535
   ) {
-    throw new RemoteError(503, "Loopback HTTP bridge is unavailable.");
+    throw new RemoteError(503, "Trusted loopback HTTP listener is unavailable for rpc.http.");
   }
-  const expectedPort = String(trustedPort);
-  const baseUrl = new URL(`http://127.0.0.1:${expectedPort}`);
+  const expectedPort = String(target.port);
+  const expectedOrigin = `http://${target.hostname}:${expectedPort}`;
+  if (target.origin !== expectedOrigin) {
+    throw new RemoteError(503, "Trusted loopback HTTP listener is unavailable for rpc.http.");
+  }
 
-  const targetUrl = new URL(apiPath, baseUrl.origin);
+  const targetUrl = new URL(apiPath, target.origin);
   if (params.query !== undefined && params.query !== null) {
     const queryObj = asRecord(params.query);
     for (const [k, v] of Object.entries(queryObj)) {
@@ -1791,9 +1760,9 @@ export async function handleRpcHttp(input: {
   }
   if (
     targetUrl.protocol !== "http:" ||
-    targetUrl.hostname !== "127.0.0.1" ||
+    targetUrl.hostname !== target.hostname ||
     (targetUrl.port || "80") !== expectedPort ||
-    targetUrl.origin !== baseUrl.origin ||
+    targetUrl.origin !== target.origin ||
     !targetUrl.pathname.startsWith("/api/") ||
     targetUrl.pathname === "/api/remote/control" ||
     targetUrl.pathname.startsWith("/api/remote/control/")
@@ -1822,10 +1791,6 @@ export async function handleRpcHttp(input: {
       forwardHeaders[lower] = value;
     }
   }
-  const authToken = input.getLoopbackAuthToken ? await input.getLoopbackAuthToken() : null;
-  if (authToken) {
-    forwardHeaders.authorization = `Bearer ${authToken}`;
-  }
 
   let bodyBytes: Uint8Array<ArrayBuffer> | undefined;
   if (typeof params.bodyBase64 === "string" && params.bodyBase64.length > 0) {
@@ -1839,6 +1804,11 @@ export async function handleRpcHttp(input: {
     const arrayBuffer = new ArrayBuffer(decoded.byteLength);
     bodyBytes = new Uint8Array(arrayBuffer);
     bodyBytes.set(decoded);
+  }
+
+  const authToken = input.getLoopbackAuthToken ? await input.getLoopbackAuthToken() : null;
+  if (authToken) {
+    forwardHeaders.authorization = `Bearer ${authToken}`;
   }
 
   const response = await fetch(targetUrl, {

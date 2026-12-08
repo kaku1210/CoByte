@@ -9,7 +9,7 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 import {
   AuthAccessWriteScope,
   CheckpointId,
@@ -53,7 +53,9 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Auth from "../auth/EnvironmentAuth.ts";
 import * as SecretStore from "../auth/ServerSecretStore.ts";
 import { SessionStore } from "../auth/SessionStore.ts";
@@ -1396,7 +1398,11 @@ it.effect(
         "unused-attachments",
         undefined,
         {
-          getTrustedLoopbackPort: () => addr.port,
+          getTrustedLoopbackTarget: async () => ({
+            hostname: "127.0.0.1",
+            port: addr.port,
+            origin: `http://127.0.0.1:${addr.port}`,
+          }),
           getLoopbackAuthToken: async () => "internal-loopback-token",
         },
       );
@@ -1881,4 +1887,309 @@ it.effect(
       });
       expect(decoyHits).toBe(0);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
+
+it.effect(
+  "refuses rpc.http with 503 without minting tokens or making requests when HttpServer is missing or bound to a non-loopback IP",
+  () =>
+    Effect.gen(function* () {
+      const mkInet = (ip: string, port: number) =>
+        Result.getOrThrow(NetAddress.inetAddressFromIpString(ip, port));
+
+      // Pure listener address classification checks (IPv4 loopback/wildcard, IPv6 loopback/wildcard, non-loopback, unix).
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("127.0.0.1", 5733))).toEqual({
+        hostname: "127.0.0.1",
+        port: 5733,
+        origin: "http://127.0.0.1:5733",
+      });
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("0.0.0.0", 5733))).toEqual({
+        hostname: "127.0.0.1",
+        port: 5733,
+        origin: "http://127.0.0.1:5733",
+      });
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::1", 5733))).toEqual({
+        hostname: "[::1]",
+        port: 5733,
+        origin: "http://[::1]:5733",
+      });
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("::", 5733))).toEqual({
+        hostname: "[::1]",
+        port: 5733,
+        origin: "http://[::1]:5733",
+      });
+      expect(
+        GatewayHttp.resolveTrustedLoopbackTarget(mkInet("192.168.1.50", 5733)),
+      ).toBeUndefined();
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("10.0.0.5", 5733))).toBeUndefined();
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(mkInet("fe80::1", 5733))).toBeUndefined();
+      expect(
+        GatewayHttp.resolveTrustedLoopbackTarget(NetAddress.unixPathAddress("/tmp/cobyte.sock")),
+      ).toBeUndefined();
+      expect(GatewayHttp.resolveTrustedLoopbackTarget(undefined)).toBeUndefined();
+
+      // Unit-level bridge check: unavailable/non-loopback target rejects 503 before token minting or fetch().
+      const { orchestrator } = yield* createThread("thread:phase1-rpc-http-unavail").pipe(
+        Effect.provide(layer),
+      );
+      const events = yield* ApplicationEvents.OrchestrationEventStore.pipe(Effect.provide(layer));
+      const projects = yield* ProjectStore.ProjectStoreV2.pipe(Effect.provide(layer));
+      let tokenCalls = 0;
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      yield* Effect.addFinalizer(() => Effect.sync(() => fetchSpy.mockRestore()));
+
+      const remoteUnavailable = makeRemoteOrchestration(
+        orchestrator,
+        events,
+        projects,
+        "unused-attachments",
+        undefined,
+        {
+          getTrustedLoopbackTarget: async () =>
+            GatewayHttp.resolveTrustedLoopbackTarget(mkInet("192.168.1.50", 5733)),
+          getLoopbackAuthToken: async () => {
+            tokenCalls += 1;
+            return "must-never-be-minted";
+          },
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remoteUnavailable.dispose()));
+      const gwUnavailable = new RemoteGateway({ ...remoteUnavailable, audit: async () => {} });
+      gwUnavailable.enable();
+      const unavailClient = yield* Effect.promise(() => pairClient(gwUnavailable, "full"));
+
+      yield* Effect.promise(() =>
+        expect(
+          unavailClient.send("rpc.http", { method: "GET", path: "/api/test-echo" }),
+        ).rejects.toMatchObject({ status: 503 }),
+      );
+      expect(tokenCalls).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // End-to-end GatewayHttp check: even when a decoy server listens on 127.0.0.1:<config.port>,
+      // binding HttpServer to a non-loopback IP (192.168.1.50) must NOT fall back to config.port,
+      // must NOT mint a remote-full-device session token, and must NOT send any request to the decoy.
+      fetchSpy.mockRestore();
+      let decoyHits = 0;
+      const decoyServer = NodeHttp.createServer((_req, res) => {
+        decoyHits += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ decoy: true }));
+      });
+      yield* Effect.promise(
+        () => new Promise<void>((resolve) => decoyServer.listen(0, "127.0.0.1", () => resolve())),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => new Promise<void>((resolve) => decoyServer.close(() => resolve()))),
+      );
+      const decoyAddr = decoyServer.address();
+      if (!decoyAddr || typeof decoyAddr === "string") throw new Error("Expected decoy TCP port");
+
+      const config = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig(
+            "phase1-non-loopback-bind",
+          );
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, port: decoyAddr.port, staticDir };
+        }),
+      );
+      const plane = Layer.effect(
+        PluginControlPlane,
+        Effect.gen(function* () {
+          const env = yield* ServerConfig;
+          return yield* makePluginControlPlane({
+            kernel: yield* makePluginKernel(),
+            stateDir: env.stateDir,
+            logsDir: env.logsDir,
+            pluginConfigPath: env.pluginConfigPath,
+            pluginsDir: env.pluginsDir,
+            autoStartChannels: false,
+            watchFiles: false,
+          });
+        }),
+      );
+      const auth = Auth.layer.pipe(
+        Layer.provideMerge(SecretStore.layer),
+        Layer.provide(ServerEnvironment.layerIdentity),
+      );
+      const services = Layer.mergeAll(plane, auth, layer).pipe(
+        Layer.provideMerge(config),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const realTestServerCtx = yield* Layer.build(NodeHttpServer.layerTest);
+      const realHttpServer = Context.get(realTestServerCtx, HttpServer.HttpServer);
+      if (!("port" in realHttpServer.address)) throw new Error("Expected test server port");
+      const realOrigin = `http://127.0.0.1:${realHttpServer.address.port}`;
+      const nonLoopbackHttpServer = Layer.succeed(
+        HttpServer.HttpServer,
+        HttpServer.make({
+          serve: realHttpServer.serve,
+          address: mkInet("192.168.1.50", decoyAddr.port),
+        }),
+      );
+      const server = HttpRouter.serve(GatewayHttp.routeLayer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.provideMerge(services), Layer.provideMerge(nonLoopbackHttpServer));
+
+      const ctx = yield* Layer.build(server);
+      const sessions = Context.get(ctx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+      const post = (route: string, body: unknown, token?: string) =>
+        fetch(realOrigin + route, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        });
+
+      const fullPair = yield* Effect.promise(async () => {
+        expect((await post("/api/remote/control", { action: "enable" }, owner.token)).status).toBe(
+          200,
+        );
+        const inv = (await (
+          await post("/api/remote/control", { action: "invite" }, owner.token)
+        ).json()) as { fragment: string };
+        const parts = new URLSearchParams(inv.fragment);
+        const invite: RemoteInvite = {
+          code: parts.get("code")!,
+          hostKey: parts.get("hostKey")!,
+          signingKey: parts.get("signingKey")!,
+          expiresAt: Number(parts.get("expiresAt")),
+        };
+        const pair = await beginPair(invite);
+        expect((await post("/v1/remote/exchange", pair.hello)).status).toBe(200);
+        expect(
+          (
+            await post(
+              "/api/remote/control",
+              { action: "confirm", deviceId: pair.session.deviceId, sas: pair.sas, access: "full" },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        const cWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        expect((await post("/v1/remote/exchange", cWire)).status).toBe(200);
+        return pair;
+      });
+
+      const rpcWire = yield* Effect.promise(() =>
+        sealRequest(fullPair.session, "rpc.http", {
+          method: "GET",
+          path: "/api/test-echo",
+        }),
+      );
+      const rpcRes = yield* Effect.promise(() => post("/v1/remote/exchange", rpcWire));
+      expect(rpcRes.status).toBe(503);
+      expect(decoyHits).toBe(0);
+      const activeSessions = yield* sessions.listActive();
+      expect(activeSessions.some((entry) => entry.subject === "remote-full-device")).toBe(false);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);
+
+it.effect(
+  "fails terminal.session open explicitly with 503 instead of spawning a pipe fallback when node-pty is unavailable",
+  () =>
+    Effect.gen(function* () {
+      const repoDir = yield* Effect.promise(() => createTempGitProject("cobyte-phase1-nopty-"));
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true })),
+      );
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const projectId = ProjectId.make("project:phase1-nopty");
+      const nowIso = IsoDateTime.make("2026-12-08T00:00:00.000Z");
+      yield* projects.apply({
+        sequence: 1,
+        eventId: EventId.make("proj:create:phase1-nopty"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        type: "project.created",
+        occurredAt: nowIso,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId,
+          title: "No PTY Repo",
+          workspaceRoot: repoDir,
+          defaultModelSelection: { instanceId, model: "gpt-5.1-codex" },
+          scripts: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+
+      const { orchestrator } = yield* createThread("thread:phase1-nopty");
+      let loadAttempts = 0;
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        projects,
+        "unused-attachments",
+        undefined,
+        {
+          loadNodePty: () => {
+            loadAttempts += 1;
+            return null;
+          },
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+      const client = yield* Effect.promise(() => pairClient(gateway, "full"));
+
+      yield* Effect.promise(() =>
+        expect(
+          client.send("terminal.session", {
+            action: "open",
+            projectId,
+            cols: 92,
+            rows: 31,
+          }),
+        ).rejects.toMatchObject({
+          status: 503,
+        }),
+      );
+      expect(loadAttempts).toBe(1);
+
+      // Loader throwing an unexpected native load error also fails explicitly with 503.
+      const remoteThrowing = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        projects,
+        "unused-attachments",
+        undefined,
+        {
+          loadNodePty: () => {
+            throw new Error("dlopen(pty.node) failed");
+          },
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remoteThrowing.dispose()));
+      const gatewayThrowing = new RemoteGateway({ ...remoteThrowing, audit: async () => {} });
+      gatewayThrowing.enable();
+      const throwingClient = yield* Effect.promise(() => pairClient(gatewayThrowing, "full"));
+      yield* Effect.promise(() =>
+        expect(
+          throwingClient.send("terminal.session", {
+            action: "open",
+            projectId,
+          }),
+        ).rejects.toMatchObject({
+          status: 503,
+        }),
+      );
+    }).pipe(Effect.provide(layer)),
 );

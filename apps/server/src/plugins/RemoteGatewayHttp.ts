@@ -46,6 +46,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Response from "effect/http/HttpServerResponse";
+import * as NetAddress from "effect/net/NetAddress";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
@@ -63,6 +64,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { PluginControlPlane } from "./PluginControlPlane.ts";
 import { checkLoopbackOriginAndProxy } from "./PluginWebhookHttp.ts";
+import type { TrustedLoopbackTarget } from "./RemoteBridgeServices.ts";
 import { makeRemoteOrchestration } from "./RemoteOrchestration.ts";
 import { RemoteThumbnailCache } from "./RemoteThumbnailCache.ts";
 
@@ -332,6 +334,35 @@ function distDirectory(configured: string | undefined) {
   return NodePath.resolve(import.meta.dirname, "../../../remote/dist");
 }
 
+export function resolveTrustedLoopbackTarget(
+  address: HttpServer.HttpServer["Service"]["address"] | undefined,
+): TrustedLoopbackTarget | undefined {
+  if (!address) return undefined;
+  if (address._tag === "InetAddressV4") {
+    const port = address.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return undefined;
+    const host = NetAddress.formatIp(address.address).trim().toLowerCase();
+    if (host === "127.0.0.1" || host === "0.0.0.0") {
+      return { hostname: "127.0.0.1", port, origin: `http://127.0.0.1:${port}` };
+    }
+    return undefined;
+  }
+  if (address._tag === "InetAddressV6") {
+    const port = address.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return undefined;
+    const canonical = NetAddress.toCanonical(address.address);
+    const host = NetAddress.formatIp(canonical).trim().toLowerCase();
+    if (host === "127.0.0.1" || host === "0.0.0.0") {
+      return { hostname: "127.0.0.1", port, origin: `http://127.0.0.1:${port}` };
+    }
+    if (host === "::1" || host === "::") {
+      return { hostname: "[::1]", port, origin: `http://[::1]:${port}` };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 const routes = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth;
   const plane = yield* PluginControlPlane;
@@ -582,25 +613,9 @@ const routes = Effect.gen(function* () {
 
   const orchestrator = yield* OrchestratorV2;
   let activeBaseOrigin = "";
-  const getTrustedLoopbackPort = (): number | null => {
-    if (Option.isSome(httpServer)) {
-      const address = httpServer.value.address;
-      if (
-        typeof address === "object" &&
-        address !== null &&
-        "port" in address &&
-        typeof address.port === "number" &&
-        Number.isInteger(address.port) &&
-        address.port > 0 &&
-        address.port <= 65_535
-      ) {
-        return address.port;
-      }
-    }
-    if (Number.isInteger(config.port) && config.port > 0 && config.port <= 65_535) {
-      return config.port;
-    }
-    return null;
+  const getTrustedLoopbackTarget = async (): Promise<TrustedLoopbackTarget | undefined> => {
+    if (Option.isNone(httpServer)) return undefined;
+    return resolveTrustedLoopbackTarget(httpServer.value.address);
   };
   let cachedLoopbackToken: string | null = null;
   const getLoopbackAuthToken = async (): Promise<string | null> => {
@@ -644,7 +659,7 @@ const routes = Effect.gen(function* () {
       getProviders: Option.isSome(providerRegistry)
         ? () => run(providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => [])))
         : undefined,
-      getTrustedLoopbackPort,
+      getTrustedLoopbackTarget,
       getLoopbackAuthToken,
     },
   );

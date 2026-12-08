@@ -8,45 +8,48 @@ const MIN_ARTIFACT_HEIGHT = 280;
 const MAX_ARTIFACT_HEIGHT = 4000;
 const ARTIFACT_SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;";
-const ARTIFACT_SANDBOX_HEAD_GUARD = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_SANDBOX_CSP}" /><script>(function(){try{delete window.webkit;}catch(_){}try{Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false});}catch(_){try{if(window.webkit&&window.webkit.messageHandlers){Object.defineProperty(window.webkit,"messageHandlers",{value:undefined,writable:false,configurable:false});}}catch(__){}}})();</script>`;
+
+function serializeInlineJson(value: string): string {
+  return JSON.stringify(value).replace(
+    /[<>&\u2028\u2029]/gu,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+function stripLeadingDoctype(rawHtml: string): string {
+  // Only strip an optional UTF-8 BOM and leading <!doctype ...> at offset 0;
+  // never regex-splice security guards into the untrusted document body.
+  const withoutBom = rawHtml.startsWith("\uFEFF") ? rawHtml.slice(1) : rawHtml;
+  return withoutBom.replace(/^\s*<!doctype\b[^>]*>/iu, "");
+}
 
 export function buildSandboxedHtml(rawHtml: string, nonce: string): string {
-  const heightReporter = `<script>
-(function() {
-  var nonce = ${JSON.stringify(nonce)};
-  function report() {
-    var h = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0);
-    if (h > 0 && window.parent) {
-      window.parent.postMessage({ type: "cobyte-ios-artifact-height", nonce: nonce, height: h }, "*");
-    }
-  }
-  window.addEventListener("load", report);
-  window.addEventListener("resize", report);
-  if (typeof MutationObserver !== "undefined") {
-    new MutationObserver(report).observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-  }
-  setTimeout(report, 60);
-  setTimeout(report, 300);
-})();
-</script>`;
-  if (/<\/body>/iu.test(rawHtml)) {
-    let hardened = rawHtml;
-    if (/<head\b[^>]*>/iu.test(hardened)) {
-      hardened = hardened.replace(
-        /<head\b[^>]*>/iu,
-        (match) => `${match}${ARTIFACT_SANDBOX_HEAD_GUARD}`,
-      );
-    } else if (/<html\b[^>]*>/iu.test(hardened)) {
-      hardened = hardened.replace(
-        /<html\b[^>]*>/iu,
-        (match) => `${match}<head>${ARTIFACT_SANDBOX_HEAD_GUARD}</head>`,
-      );
-    } else {
-      hardened = `${ARTIFACT_SANDBOX_HEAD_GUARD}${hardened}`;
-    }
-    return hardened.replace(/<\/body>/iu, (match) => `${heightReporter}${match}`);
-  }
-  return `<!doctype html><html class="dark"><head><meta charset="utf-8" />${ARTIFACT_SANDBOX_HEAD_GUARD}<meta name="viewport" content="width=device-width,initial-scale=1" /><style>html,body{margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style></head><body>${rawHtml}${heightReporter}</body></html>`;
+  const safeNonce = serializeInlineJson(nonce);
+  const hostPreamble =
+    `<!doctype html><html class="dark"><head><meta charset="utf-8" />` +
+    `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_SANDBOX_CSP}" />` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1" />` +
+    `<script>(function(){` +
+    `try{delete window.webkit;}catch(_){}` +
+    `try{Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false});}catch(_){` +
+    `try{if(window.webkit&&window.webkit.messageHandlers){Object.defineProperty(window.webkit,"messageHandlers",{value:undefined,writable:false,configurable:false});}}catch(__){}}` +
+    `var nonce=${safeNonce};` +
+    `function report(){` +
+    `var root=document.documentElement;var body=document.body;` +
+    `var h=Math.max(root?root.scrollHeight:0,body?body.scrollHeight:0);` +
+    `if(h>0&&window.parent){window.parent.postMessage({type:"cobyte-ios-artifact-height",nonce:nonce,height:h},"*");}` +
+    `}` +
+    `window.addEventListener("DOMContentLoaded",report);` +
+    `window.addEventListener("load",report);` +
+    `window.addEventListener("resize",report);` +
+    `if(typeof MutationObserver!=="undefined"&&document.documentElement){` +
+    `new MutationObserver(report).observe(document.documentElement,{childList:true,subtree:true,attributes:true});` +
+    `}` +
+    `setTimeout(report,60);setTimeout(report,300);` +
+    `})();</script>` +
+    `<style>:where(html,body){margin:0;padding:8px;background:#0b0c10;color:#f4f5f7;font-family:-apple-system,system-ui,sans-serif;overflow-x:auto;}</style>` +
+    `</head>`;
+  return `${hostPreamble}${stripLeadingDoctype(rawHtml)}`;
 }
 
 export function HtmlArtifactSurface({ context }: { readonly context: WorkbenchContextState }) {

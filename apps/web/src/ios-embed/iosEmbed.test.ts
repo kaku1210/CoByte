@@ -305,4 +305,64 @@ describe("buildSandboxedHtml", () => {
       hardenedWithoutHead.indexOf("cobyteBridge"),
     );
   });
+
+  it("places CSP and window.webkit freeze in a deterministic byte-0 host <head> before adversarial payloads", () => {
+    const webkitFreeze =
+      'Object.defineProperty(window,"webkit",{value:undefined,writable:false,configurable:false})';
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly input: string;
+      readonly expectedSuffix: string;
+      readonly firstUntrustedToken: string;
+    }> = [
+      {
+        name: "comment-decoy <head> before malicious script",
+        input: `<!-- <head> --><script>window.__leak = window.webkit;</script><head></head><body>Hi</body>`,
+        expectedSuffix: `<!-- <head> --><script>window.__leak = window.webkit;</script><head></head><body>Hi</body>`,
+        firstUntrustedToken: "<!-- <head> -->",
+      },
+      {
+        name: "script string literal containing <html><head>",
+        input: `<script>const trap = "<html><head>";</script><div>Fragment</div>`,
+        expectedSuffix: `<script>const trap = "<html><head>";</script><div>Fragment</div>`,
+        firstUntrustedToken: `<script>const trap = "<html><head>";</script>`,
+      },
+      {
+        name: "full HTML5 document with uppercase DOCTYPE",
+        input: `<!DOCTYPE html><html><head><title>Doc</title></head><body>Hello</body></html>`,
+        expectedSuffix: `<html><head><title>Doc</title></head><body>Hello</body></html>`,
+        firstUntrustedToken: `<html><head><title>Doc</title></head>`,
+      },
+      {
+        name: "BOM + doctype + script containing </body></head>",
+        input: `\uFEFF  <!doctype html><script>const end = "</body></head>";</script><body>Payload</body>`,
+        expectedSuffix: `<script>const end = "</body></head>";</script><body>Payload</body>`,
+        firstUntrustedToken: `<script>const end = "</body></head>";</script>`,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const srcDoc = buildSandboxedHtml(testCase.input, "adv-nonce");
+      expect(srcDoc.startsWith('<!doctype html><html class="dark"><head>'), testCase.name).toBe(
+        true,
+      );
+
+      const hostHeadEnd = srcDoc.indexOf("</head>");
+      expect(hostHeadEnd, testCase.name).toBeGreaterThan(0);
+
+      const hostHead = srcDoc.slice(0, hostHeadEnd);
+      expect(hostHead, testCase.name).toContain(expectedCsp);
+      expect(hostHead, testCase.name).toContain("delete window.webkit;");
+      expect(hostHead, testCase.name).toContain(webkitFreeze);
+      expect(hostHead, testCase.name).toContain('"adv-nonce"');
+
+      const afterHostHead = srcDoc.slice(hostHeadEnd + "</head>".length);
+      expect(afterHostHead, testCase.name).toBe(testCase.expectedSuffix);
+
+      const untrustedStart = srcDoc.indexOf(testCase.firstUntrustedToken);
+      expect(untrustedStart, testCase.name).toBe(hostHeadEnd + "</head>".length);
+      expect(srcDoc.indexOf(expectedCsp), testCase.name).toBeLessThan(untrustedStart);
+      expect(srcDoc.indexOf(webkitFreeze), testCase.name).toBeLessThan(untrustedStart);
+    }
+  });
 });
