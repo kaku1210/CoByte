@@ -9,6 +9,7 @@ export type UpdateManifestScalar = string | number | boolean;
 export interface UpdateManifest {
   readonly version: string;
   readonly releaseDate: string;
+  readonly databaseMigration?: number | undefined;
   readonly files: ReadonlyArray<UpdateManifestFile>;
   readonly extras: Readonly<Record<string, UpdateManifestScalar>>;
 }
@@ -74,6 +75,7 @@ export function parseUpdateManifest(
   const extras: Record<string, UpdateManifestScalar> = {};
   let version: string | null = null;
   let releaseDate: string | null = null;
+  let databaseMigration: number | undefined;
   let inFiles = false;
   let currentFile: MutableUpdateManifestFile | null = null;
 
@@ -155,6 +157,16 @@ export function parseUpdateManifest(
       continue;
     }
 
+    if (key === "databaseMigration") {
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+        throw new Error(
+          `Invalid ${platformLabel} update manifest at ${sourcePath}:${lineNumber}: databaseMigration must be a non-negative integer.`,
+        );
+      }
+      databaseMigration = value;
+      continue;
+    }
+
     if (key === "path" || key === "sha512") {
       continue;
     }
@@ -180,6 +192,7 @@ export function parseUpdateManifest(
   return {
     version,
     releaseDate,
+    ...(databaseMigration === undefined ? {} : { databaseMigration }),
     files,
     extras,
   };
@@ -205,10 +218,31 @@ function mergeExtras(
   return merged;
 }
 
+export function assertPositiveDatabaseMigration(
+  manifest: UpdateManifest,
+  platformLabel: string,
+  sourceDescription?: string,
+): number {
+  if (
+    typeof manifest.databaseMigration !== "number" ||
+    !Number.isInteger(manifest.databaseMigration) ||
+    manifest.databaseMigration <= 0
+  ) {
+    const location = sourceDescription ? ` at ${sourceDescription}` : "";
+    throw new Error(
+      `Invalid ${platformLabel} update manifest${location}: missing or non-positive 'databaseMigration'.`,
+    );
+  }
+  return manifest.databaseMigration;
+}
+
 export function mergeUpdateManifests(
   primary: UpdateManifest,
   secondary: UpdateManifest,
   platformLabel: string,
+  options?: {
+    readonly requireDatabaseMigration?: boolean;
+  },
 ): UpdateManifest {
   if (primary.version !== secondary.version) {
     throw new Error(
@@ -227,10 +261,24 @@ export function mergeUpdateManifests(
     filesByUrl.set(file.url, file);
   }
 
+  if (options?.requireDatabaseMigration) {
+    assertPositiveDatabaseMigration(primary, platformLabel);
+    assertPositiveDatabaseMigration(secondary, platformLabel);
+  }
+
+  if (primary.databaseMigration !== secondary.databaseMigration) {
+    throw new Error(
+      `Cannot merge ${platformLabel} update manifests: conflicting 'databaseMigration' values ('${primary.databaseMigration ?? "missing"}' vs '${secondary.databaseMigration ?? "missing"}').`,
+    );
+  }
+
   return {
     version: primary.version,
     releaseDate:
       primary.releaseDate >= secondary.releaseDate ? primary.releaseDate : secondary.releaseDate,
+    ...(primary.databaseMigration === undefined
+      ? {}
+      : { databaseMigration: primary.databaseMigration }),
     files: [...filesByUrl.values()],
     extras: mergeExtras(primary.extras, secondary.extras, platformLabel),
   };
@@ -269,6 +317,15 @@ export function serializeUpdateManifest(
       );
     }
     lines.push(`${key}: ${serializeScalarValue(value)}`);
+  }
+
+  if (manifest.databaseMigration !== undefined) {
+    if (!Number.isInteger(manifest.databaseMigration) || manifest.databaseMigration < 0) {
+      throw new Error(
+        `Cannot serialize ${options.platformLabel} update manifest: databaseMigration must be a non-negative integer.`,
+      );
+    }
+    lines.push(`databaseMigration: ${manifest.databaseMigration}`);
   }
 
   lines.push(`releaseDate: ${quoteYamlString(manifest.releaseDate)}`);

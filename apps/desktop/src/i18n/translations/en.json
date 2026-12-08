@@ -147,5 +147,9 @@
   "9c1b20fbc881de5d": "Desktop config",
   "1b14230874f19eb9": "Images",
   "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Internal"
+  "4a743b4187d71938": "Internal",
+  "154e539eadd4d8d0": "This {channel} build supports database schema {target}, which is older than this machine's database ({current}).",
+  "f7b7b0ae77a68bb2": "This {channel} build does not declare its database schema version and cannot downgrade from this machine's database ({current}).",
+  "75aa8c898af13989": "The Stable update feed has no configured GitHub repository.",
+  "bd20b30235f6874b": "Could not verify this machine's local database schema before downgrading to {channel} ({reason})."
 }

@@ -68,7 +68,7 @@ export function SubagentTooltipContent(props: {
     props.parentThread !== undefined &&
     props.childProject !== undefined &&
     props.childProject.id !== props.parentThread.projectId;
-  const preview = subagentDetailPreview(props);
+  const preview = subagentDetailPreview(props, messages);
   const providerModel = props.provider?.models.find((candidate) => candidate.slug === modelSlug);
   const childModel = props.provider
     ? (resolveSelectableModel(

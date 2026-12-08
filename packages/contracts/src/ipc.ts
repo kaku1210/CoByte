@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
 import type { DesktopRelayBridge } from "./desktopRelay.ts";
-import type { DesktopUpdateCenterBridge } from "./desktopUpdateCenter.ts";
+import type {
+  DesktopUpdateCenterBridge,
+  InternalDeviceEnrollmentInput,
+  InternalDeviceRegistrationState,
+} from "./desktopUpdateCenter.ts";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
@@ -1264,6 +1268,13 @@ export interface DesktopBridge {
   downloadUpdate: () => Promise<DesktopUpdateActionResult>;
   /** With a version, installs only that downloaded build. */
   installUpdate: (expectedVersion?: string) => Promise<DesktopUpdateActionResult>;
+  getInternalDeviceRegistration: () => Promise<InternalDeviceRegistrationState>;
+  registerInternalDevice: (
+    input: InternalDeviceEnrollmentInput,
+  ) => Promise<InternalDeviceRegistrationState>;
+  clearInternalDeviceRegistration: (options?: {
+    readonly revokeRemote?: boolean;
+  }) => Promise<InternalDeviceRegistrationState>;
   onUpdateState: (listener: (state: DesktopUpdateState) => void) => () => void;
   cliCommand: {
     getState: () => Promise<DesktopCliCommandState>;

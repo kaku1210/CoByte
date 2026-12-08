@@ -14,11 +14,13 @@ import * as Option from "effect/Option";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 
 export const flushCallbacks = Effect.yieldNow;
@@ -29,7 +31,12 @@ export interface UpdatesHarnessOptions {
     ElectronUpdater.ElectronUpdaterCheckForUpdatesError
   >;
   readonly beforeSetUpdateChannel?: Effect.Effect<void>;
+  readonly beforeClearInternalDeviceRegistration?: Effect.Effect<void>;
   readonly setUpdateChannelError?: DesktopAppSettings.DesktopSettingsWriteError;
+  readonly clearInternalDeviceRegistrationError?: DesktopAppSettings.DesktopSettingsWriteError;
+  readonly settingsLayer?:
+    | typeof DesktopAppSettings.layer
+    | Layer.Layer<DesktopAppSettings.DesktopAppSettings>;
   readonly setDisableDifferentialDownload?: Effect.Effect<void>;
   readonly downloadUpdate?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterDownloadUpdateError>;
   readonly quitAndInstall?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterQuitAndInstallError>;
@@ -39,11 +46,38 @@ export interface UpdatesHarnessOptions {
   readonly backendInstances?: ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>;
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
+  readonly processArch?: NodeJS.Architecture;
   readonly packageType?: string | undefined;
   readonly installRecord?: string | undefined;
+  readonly appUpdateYml?: string | undefined;
+  readonly packageJson?: string | undefined;
   readonly appVersion?: string;
   /** Starts from in-memory settings with this track saved, as after a restart. */
   readonly savedChannel?: DesktopAppSettings.DesktopSettings["updateChannel"];
+  /** Starts from in-memory settings with this persisted cross-track release floor. */
+  readonly savedReleaseFloor?: string | undefined;
+  /** Overrides initial settings fields when using the in-memory settings harness. */
+  readonly initialSettings?: Partial<DesktopAppSettings.DesktopSettings>;
+  /** Custom ElectronSafeStorage implementation for testing encryption/decryption flows. */
+  readonly safeStorage?: ElectronSafeStorage.ElectronSafeStorage["Service"];
+  /** Custom fetch used for Internal Release Relay enrollment and revocation HTTP calls. */
+  readonly relayFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Explicit loopback HTTP override for Internal Release Relay tests. */
+  readonly allowLoopbackInternalRelay?: boolean;
+  /** Mock local database migration inspection result or path-aware inspector for compatibility checks. */
+  readonly localDatabaseMigration?:
+    | number
+    | DesktopUpdates.LocalDatabaseMigrationInspection
+    | ((databasePath: string) => DesktopUpdates.LocalDatabaseMigrationInspection)
+    | undefined;
+  /** Optional custom resolver for managed SQLite database targets. */
+  readonly managedDatabaseTargets?:
+    | Effect.Effect<ReadonlyArray<DesktopUpdates.ManagedDatabaseTarget>>
+    | undefined;
+  /** Optional WSL environment stub for cross-platform Windows + WSL database inspection tests. */
+  readonly wslEnvironment?: DesktopWslEnvironment.DesktopWslEnvironmentTestStub | undefined;
+  /** Optional resolver returning the database migration floor for Stable candidate versions. */
+  readonly stableReleaseDatabaseMigration?: (version: string) => number | undefined;
   /** Adds a WSL backend beside the primary, as on a Windows host with WSL enabled. */
   readonly wslBackend?: boolean;
 }
@@ -185,7 +219,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     dirname: "/repo/apps/desktop/src",
     homeDirectory: `/tmp/t3-desktop-updates-home-${process.pid}`,
     platform: options.platform ?? "darwin",
-    processArch: "x64",
+    processArch: options.processArch ?? "x64",
     appVersion: options.appVersion ?? "1.2.3",
     appPath: "/repo",
     isPackaged: true,
@@ -205,15 +239,31 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     ),
   );
 
+  let nextTestDeviceId = 0;
   let testSettings: DesktopAppSettings.DesktopSettings = {
     ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
     ...(options.savedChannel === undefined
       ? {}
       : { updateChannel: options.savedChannel, updateChannelConfiguredByUser: true }),
+    ...(options.savedReleaseFloor === undefined
+      ? {}
+      : { updateReleaseFloor: options.savedReleaseFloor }),
+    ...options.initialSettings,
   };
   const setUpdateChannelError = options.setUpdateChannelError;
-  const layerSettings =
-    setUpdateChannelError || options.beforeSetUpdateChannel || options.savedChannel
+  const clearInternalDeviceRegistrationError = options.clearInternalDeviceRegistrationError;
+  const useInMemorySettings = Boolean(
+    setUpdateChannelError ||
+    clearInternalDeviceRegistrationError ||
+    options.beforeSetUpdateChannel ||
+    options.beforeClearInternalDeviceRegistration ||
+    options.savedChannel ||
+    options.savedReleaseFloor !== undefined ||
+    options.initialSettings !== undefined,
+  );
+  const layerSettings = options.settingsLayer
+    ? options.settingsLayer
+    : useInMemorySettings
       ? Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
           get: Effect.sync(() => testSettings),
           load: Effect.sync(() => testSettings),
@@ -221,27 +271,97 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
           setMainWindowBounds: () => Effect.die("unexpected main window bounds update"),
           setServerExposureMode: () => Effect.die("unexpected server exposure update"),
           setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
-          setUpdateChannel: (channel) =>
+          setUpdateChannel: (channel, channelOptions) =>
             setUpdateChannelError
               ? Effect.fail(setUpdateChannelError)
               : (options.beforeSetUpdateChannel ?? Effect.void).pipe(
                   Effect.andThen(
                     Effect.sync(() => {
-                      const changed = testSettings.updateChannel !== channel;
-                      testSettings = {
-                        ...testSettings,
-                        updateChannel: channel,
-                        updateChannelConfiguredByUser: true,
-                      };
+                      let next =
+                        testSettings.updateChannel === channel
+                          ? testSettings
+                          : {
+                              ...testSettings,
+                              updateChannel: channel,
+                              updateChannelConfiguredByUser: true,
+                            };
+                      if (channelOptions !== undefined && "releaseFloor" in channelOptions) {
+                        const normalized = channelOptions.releaseFloor?.trim() || undefined;
+                        if (next.updateReleaseFloor !== normalized) {
+                          if (normalized === undefined) {
+                            const { updateReleaseFloor: _floor, ...rest } = next;
+                            next = rest;
+                          } else {
+                            next = { ...next, updateReleaseFloor: normalized };
+                          }
+                        }
+                      }
+                      const changed = next !== testSettings;
+                      testSettings = next;
                       return { settings: testSettings, changed };
                     }),
                   ),
                 ),
-          setInternalDeviceRegistration: () =>
-            Effect.die("unexpected internal device registration update"),
-          clearInternalDeviceRegistration: Effect.die(
-            "unexpected internal device registration clear",
-          ),
+          setUpdateReleaseFloor: (floor) =>
+            Effect.sync(() => {
+              const normalized = floor?.trim() || undefined;
+              const changed = testSettings.updateReleaseFloor !== normalized;
+              if (normalized === undefined) {
+                const { updateReleaseFloor: _floor, ...rest } = testSettings;
+                testSettings = rest;
+              } else {
+                testSettings = { ...testSettings, updateReleaseFloor: normalized };
+              }
+              return { settings: testSettings, changed };
+            }),
+          getOrCreateInternalDeviceId: Effect.sync(() => {
+            if (testSettings.internalDeviceId) return testSettings.internalDeviceId;
+            const generated = `00000000-0000-4000-8000-${String(++nextTestDeviceId).padStart(12, "0")}`;
+            testSettings = { ...testSettings, internalDeviceId: generated };
+            return generated;
+          }),
+          setInternalDeviceRegistration: ({ token, metadata }) =>
+            Effect.sync(() => {
+              testSettings = {
+                ...testSettings,
+                internalDeviceToken: token,
+                internalDeviceRegistration: metadata,
+              };
+              return { settings: testSettings, changed: true };
+            }),
+          clearInternalDeviceRegistration: (clearOptions) =>
+            clearInternalDeviceRegistrationError
+              ? Effect.fail(clearInternalDeviceRegistrationError)
+              : (options.beforeClearInternalDeviceRegistration ?? Effect.void).pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      const {
+                        internalDeviceToken: _token,
+                        internalDeviceRegistration: _registration,
+                        ...rest
+                      } = testSettings;
+                      let next: DesktopAppSettings.DesktopSettings = rest;
+                      if (clearOptions?.nextChannel !== undefined) {
+                        next = {
+                          ...next,
+                          updateChannel: clearOptions.nextChannel,
+                          updateChannelConfiguredByUser: true,
+                        };
+                      }
+                      if (clearOptions !== undefined && "nextReleaseFloor" in clearOptions) {
+                        const normalized = clearOptions.nextReleaseFloor?.trim() || undefined;
+                        if (normalized === undefined) {
+                          const { updateReleaseFloor: _floor, ...withoutFloor } = next;
+                          next = withoutFloor;
+                        } else {
+                          next = { ...next, updateReleaseFloor: normalized };
+                        }
+                      }
+                      testSettings = next;
+                      return { settings: testSettings, changed: true };
+                    }),
+                  ),
+                ),
           setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
           setWslDistro: () => Effect.die("unexpected WSL distro change"),
           setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
@@ -260,13 +380,19 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     path.endsWith(DesktopUpdates.DESKTOP_UPDATE_INSTALL_RECORD_FILE);
   const layerFileSystem = FileSystem.layerNoop({
     readFileString: (path) => {
-      const installRecord = isInstallRecord(path)
-        ? (installRecords.get(path) ?? previousInstallRecord)
-        : undefined;
-      if (installRecord !== undefined) return Effect.succeed(installRecord);
-      return path.replaceAll("\\", "/") === "/missing/resources/package-type" &&
-        options.packageType !== undefined
-        ? Effect.succeed(options.packageType)
+      const normalizedPath = path.replaceAll("\\", "/");
+      const content =
+        normalizedPath.endsWith("/app-update.yml") && options.appUpdateYml !== undefined
+          ? options.appUpdateYml
+          : normalizedPath === "/repo/package.json" && options.packageJson !== undefined
+            ? options.packageJson
+            : isInstallRecord(path)
+              ? (installRecords.get(path) ?? previousInstallRecord)
+              : normalizedPath === "/missing/resources/package-type"
+                ? options.packageType
+                : undefined;
+      return content !== undefined
+        ? Effect.succeed(content)
         : Effect.fail(
             PlatformError.systemError({
               module: "FileSystem",
@@ -301,8 +427,47 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       }),
   });
 
+  const extraLayers = Layer.mergeAll(
+    options.safeStorage
+      ? Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, options.safeStorage)
+      : Layer.empty,
+    options.relayFetch
+      ? Layer.succeed(DesktopUpdates.InternalRelayFetch, options.relayFetch)
+      : Layer.empty,
+    options.allowLoopbackInternalRelay !== undefined
+      ? Layer.succeed(
+          DesktopUpdates.InternalRelayLoopbackAllowed,
+          options.allowLoopbackInternalRelay,
+        )
+      : Layer.empty,
+    options.localDatabaseMigration !== undefined
+      ? Layer.succeed(DesktopUpdates.LocalDatabaseMigrationReader, (databasePath) => {
+          const configured = options.localDatabaseMigration;
+          if (typeof configured === "function") {
+            return configured(databasePath);
+          }
+          return typeof configured === "number"
+            ? { status: "ok", maxMigration: configured }
+            : configured!;
+        })
+      : Layer.empty,
+    options.managedDatabaseTargets !== undefined
+      ? Layer.succeed(DesktopUpdates.ManagedDatabaseTargetsResolver, options.managedDatabaseTargets)
+      : Layer.empty,
+    options.wslEnvironment !== undefined
+      ? DesktopWslEnvironment.layerTest(options.wslEnvironment)
+      : Layer.empty,
+    options.stableReleaseDatabaseMigration !== undefined
+      ? Layer.succeed(
+          DesktopUpdates.StableReleaseDatabaseMigrationResolver,
+          options.stableReleaseDatabaseMigration,
+        )
+      : Layer.empty,
+  );
+
   const layer = DesktopUpdates.layer.pipe(
     Layer.provide(layerFileSystem),
+    Layer.provideMerge(extraLayers),
     Layer.provideMerge(layerUpdater),
     Layer.provideMerge(layerWindow),
     Layer.provideMerge(layerBackend),
@@ -323,6 +488,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
 
   return {
     layer,
+    layerSettings,
     checkCount: () => checkCount,
     quitAndInstalls: () => quitAndInstallCount,
     installSteps,

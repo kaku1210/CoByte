@@ -147,5 +147,9 @@
   "9c1b20fbc881de5d": "Configuration du bureau",
   "1b14230874f19eb9": "Images",
   "7eb475da7a8f5d35": "Bêta",
-  "4a743b4187d71938": "Interne"
+  "4a743b4187d71938": "Interne",
+  "154e539eadd4d8d0": "Cette version {channel} prend en charge le schéma de base de données {target}, plus ancien que la base de données de cette machine ({current}).",
+  "f7b7b0ae77a68bb2": "Cette version {channel} ne déclare pas la version de son schéma de base de données et ne peut pas revenir en arrière depuis la base de données de cette machine ({current}).",
+  "75aa8c898af13989": "Le flux de mise à jour Stable ne dispose d'aucun dépôt GitHub configuré.",
+  "bd20b30235f6874b": "Impossible de vérifier le schéma de la base de données locale de cet ordinateur avant de revenir à {channel} ({reason})."
 }

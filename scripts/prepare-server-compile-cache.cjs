@@ -22,21 +22,50 @@ function parseSafeFeedUrl(raw, allowSearch) {
   return url.href;
 }
 
+function parseSafeGitHubRepository(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/[\r\n]/.test(trimmed)) {
+    throw new Error(`Invalid desktop stable update repository: ${trimmed}`);
+  }
+  const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(trimmed);
+  if (!match || match[1] === "." || match[1] === ".." || match[2] === "." || match[2] === "..") {
+    throw new Error(`Invalid desktop stable update repository: ${trimmed}`);
+  }
+  return `${match[1]}/${match[2]}`;
+}
+
 function injectAppUpdateFeedUrls(resourcesDir, env = process.env) {
   const appUpdateYmlPath = path.join(resourcesDir, "app-update.yml");
   if (!fs.existsSync(appUpdateYmlPath)) {
     return false;
   }
+  const existing = fs.readFileSync(appUpdateYmlPath, "utf8");
+  const providerMatch = /^\s*provider:\s*(.+?)\s*$/m.exec(existing);
+  const provider = providerMatch
+    ? providerMatch[1]
+        .replace(/^['"]|['"]$/g, "")
+        .trim()
+        .toLowerCase()
+    : "";
   const betaFeedUrl = parseSafeFeedUrl(env.COBYTE_APP_UPDATE_BETA_FEED_URL, true);
   const internalFeedUrl = parseSafeFeedUrl(env.COBYTE_APP_UPDATE_INTERNAL_FEED_URL, false);
-  if (!betaFeedUrl && !internalFeedUrl) {
+  const stableUpdateRepository = parseSafeGitHubRepository(env.COBYTE_APP_UPDATE_STABLE_REPOSITORY);
+  if (provider !== "github" && !stableUpdateRepository) {
+    throw new Error(
+      `Missing or invalid COBYTE_APP_UPDATE_STABLE_REPOSITORY while patching non-GitHub app-update.yml (provider=${provider || "unknown"}).`,
+    );
+  }
+  if (!betaFeedUrl && !internalFeedUrl && !stableUpdateRepository) {
     return false;
   }
-  const existing = fs.readFileSync(appUpdateYmlPath, "utf8");
   const lines = existing
     .split(/\r?\n/)
     .filter(
-      (line) => line.length > 0 && !/^(?:betaUpdateFeedUrl|internalUpdateFeedUrl):/.test(line),
+      (line) =>
+        line.length > 0 &&
+        !/^(?:betaUpdateFeedUrl|internalUpdateFeedUrl|stableUpdateRepository):/.test(line),
     );
   if (betaFeedUrl) {
     lines.push(`betaUpdateFeedUrl: ${betaFeedUrl}`);
@@ -44,9 +73,12 @@ function injectAppUpdateFeedUrls(resourcesDir, env = process.env) {
   if (internalFeedUrl) {
     lines.push(`internalUpdateFeedUrl: ${internalFeedUrl}`);
   }
+  if (stableUpdateRepository) {
+    lines.push(`stableUpdateRepository: ${stableUpdateRepository}`);
+  }
   fs.writeFileSync(appUpdateYmlPath, `${lines.join("\n")}\n`, "utf8");
   console.log(
-    `[app-update-yml] Injected channel feed URLs (beta=${Boolean(betaFeedUrl)}, internal=${Boolean(internalFeedUrl)})`,
+    `[app-update-yml] Injected channel feed metadata (beta=${Boolean(betaFeedUrl)}, internal=${Boolean(internalFeedUrl)}, stableRepo=${Boolean(stableUpdateRepository)})`,
   );
   return true;
 }

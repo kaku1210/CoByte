@@ -103,6 +103,7 @@ vi.mock(import("../state/filesystem"), async (original) => {
   };
 });
 const threadWorktrees = vi.hoisted(() => new Map<string, string>());
+const threadShells = vi.hoisted(() => new Map<string, { title: string; projectId: null }>());
 vi.mock(import("../state/entities"), async (original) => {
   const actual = await original();
   return {
@@ -110,6 +111,13 @@ vi.mock(import("../state/entities"), async (original) => {
     readThreadShell: ((ref: { threadId: string }) => {
       const worktreePath = threadWorktrees.get(ref.threadId);
       return worktreePath === undefined ? actual.readThreadShell(ref as never) : { worktreePath };
+    }) as never,
+    useThreadShell: ((ref: { threadId: string } | null) => {
+      if (ref) {
+        const mocked = threadShells.get(ref.threadId);
+        if (mocked !== undefined) return mocked;
+      }
+      return actual.useThreadShell(ref as never);
     }) as never,
   };
 });
@@ -1310,5 +1318,87 @@ describe("ChatMarkdown assistant citations and context references", () => {
       ["preview-annotation:annotation_1", "Header crop"],
       ["image:image_1", "screenshot.png"],
     ]);
+  });
+});
+
+describe("ChatMarkdown backticked thread-link recovery", () => {
+  it("recovers whole-span backticked thread links as clickable chips while preserving normal and fenced code", async () => {
+    setup();
+    const envId = EnvironmentId.make("env-local");
+    const tid = ThreadId.make("thread-42");
+    threadShells.set(tid, { title: "Desktop Update Channels", projectId: null });
+    try {
+      const markdown = [
+        "1. `[Release Plan](cobyte-thread://v2/env-local/thread-42)`",
+        "2. `[Angle Plan](<cobyte-thread://v2/env-local/thread-42>)`",
+        "3. `<cobyte-thread://v2/env-local/thread-42>`",
+        "4. `cobyte-thread://v2/env-local/thread-42`",
+        "5. `const x = 1` and `see [Title](cobyte-thread://v2/env-local/thread-42)`",
+        "",
+        "```markdown",
+        "[Fenced Title](cobyte-thread://v2/env-local/thread-42)",
+        "```",
+      ].join("\n");
+
+      await using screen = await renderText(markdown, {
+        environmentId: envId,
+        parseRawHtml: false,
+      });
+
+      const threadLinks = [...screen.container.querySelectorAll("a")].filter((anchor) =>
+        anchor.getAttribute("aria-label")?.startsWith("Thread,"),
+      );
+      expect(threadLinks).toHaveLength(4);
+      for (const anchor of threadLinks) {
+        expect(anchor.getAttribute("aria-label")).toBe("Thread, Desktop Update Channels");
+      }
+
+      const inlineCodes = [...screen.container.querySelectorAll("code")].filter(
+        (code) => code.closest("pre") === null,
+      );
+      expect(inlineCodes.map((code) => code.textContent)).toEqual([
+        "const x = 1",
+        "see [Title](cobyte-thread://v2/env-local/thread-42)",
+      ]);
+
+      const fencedPre = screen.container.querySelector("pre");
+      expect(fencedPre?.textContent).toContain(
+        "[Fenced Title](cobyte-thread://v2/env-local/thread-42)",
+      );
+    } finally {
+      threadShells.delete(tid);
+    }
+  });
+
+  it("keeps inline-code thread hrefs as plain code inside an outer Markdown link without nesting links", async () => {
+    setup();
+    const envId = EnvironmentId.make("env-local");
+    const tid = ThreadId.make("thread-42");
+    threadShells.set(tid, { title: "Desktop Update Channels", projectId: null });
+    try {
+      const markdown = [
+        "Outer link: [`cobyte-thread://v2/env-local/thread-42`](https://example.com)",
+        "Standalone: `cobyte-thread://v2/env-local/thread-42`",
+      ].join("\n\n");
+
+      await using screen = await renderText(markdown, {
+        environmentId: envId,
+        parseRawHtml: false,
+      });
+
+      const outerLink = screen.container.querySelector('a[href="https://example.com"]');
+      expect(outerLink).not.toBeNull();
+      expect(outerLink?.querySelector("a")).toBeNull();
+      const nestedCode = outerLink?.querySelector("code");
+      expect(nestedCode?.textContent).toBe("cobyte-thread://v2/env-local/thread-42");
+
+      const threadLinks = [...screen.container.querySelectorAll("a")].filter((anchor) =>
+        anchor.getAttribute("aria-label")?.startsWith("Thread,"),
+      );
+      expect(threadLinks).toHaveLength(1);
+      expect(threadLinks[0]?.getAttribute("aria-label")).toBe("Thread, Desktop Update Channels");
+    } finally {
+      threadShells.delete(tid);
+    }
   });
 });

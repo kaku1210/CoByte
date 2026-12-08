@@ -4,7 +4,7 @@ import {
   type DesktopUpdateReleaseNote,
 } from "@cobyte/contracts";
 
-import { desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
+import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@cobyte/shared/cliRelease";
 
 interface ElectronReleaseNoteInfo {
   readonly version: string;
@@ -162,7 +162,18 @@ function extractReleaseNoteItems(note: string | null | undefined): ExtractedRele
 }
 
 // The update feed dates only the offered version; prerelease versions carry their UTC build day.
-const PRERELEASE_BUILD_DAY = /-(?:beta|internal|preview)\.(\d{4})(\d{2})(\d{2})\.\d+$/;
+const PRERELEASE_BUILD_DAY = /-(?:beta|internal|preview|plus)\.(\d{4})(\d{2})(\d{2})\.\d+$/;
+
+function matchesReleaseNotesChannel(version: string, channel: DesktopUpdateChannel): boolean {
+  const target = normalizeDesktopUpdateChannel(channel);
+  if (normalizeDesktopUpdateChannel(desktopUpdateChannelOf(version)) !== target) {
+    return false;
+  }
+  if (target === "stable") {
+    return cliReleaseChannelOf(version) === "stable" && !/^[^-+]+-/.test(version);
+  }
+  return true;
+}
 
 function resolveReleasedAt(version: string, offeredVersion: string, releaseDate?: string) {
   if (version === offeredVersion && releaseDate) return releaseDate;
@@ -197,18 +208,17 @@ export function normalizeDesktopUpdateReleaseNotes(
   fallbackVersion: string,
   channel: DesktopUpdateChannel,
   releaseDate?: string,
+  options?: { readonly ignoreChannelFilter?: boolean },
 ): NormalizedDesktopUpdateReleaseNotes {
-  const rawNotes = (
+  const candidates =
     typeof releaseNotes === "string"
       ? [{ version: fallbackVersion, note: releaseNotes }]
       : Array.isArray(releaseNotes)
         ? releaseNotes.filter(isElectronReleaseNoteInfo)
-        : []
-  ).filter(
-    (entry) =>
-      normalizeDesktopUpdateChannel(desktopUpdateChannelOf(entry.version)) ===
-      normalizeDesktopUpdateChannel(channel),
-  );
+        : [];
+  const rawNotes = options?.ignoreChannelFilter
+    ? candidates
+    : candidates.filter((entry) => matchesReleaseNotesChannel(entry.version, channel));
 
   const normalizedNotes = rawNotes.flatMap((entry) => {
     const note = extractReleaseNoteItems(entry.note);

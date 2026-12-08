@@ -87,8 +87,10 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
 ];
 
 export function cliReleaseChannelOf(version: string): CliReleaseChannel {
-  const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+$/.exec(version)?.[1];
-  return channel === "nightly" || channel === "preview" ? channel : "stable";
+  const channel = /^[^-+]+-(nightly|preview)(?:\.\d{8}\.\d+|\.\d+)$/.exec(version)?.[1];
+  if (channel === "nightly" || channel === "preview") return channel;
+  if (/^[^-+]+-plus\.\d{8}\.\d+$/.test(version)) return "preview";
+  return "stable";
 }
 
 /** Whether updating between these versions crosses Stable and Nightly. Preview builds cross nothing.
