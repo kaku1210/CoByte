@@ -169,6 +169,7 @@ const FULL_ONLY_OPERATIONS: ReadonlySet<string> = new Set([
 ]);
 export type RemoteOperation = (typeof operations)[number];
 export type RemoteDeviceAccess = "read" | "chat" | "full";
+export type RemoteDeviceCommitState = "staged" | "committed";
 export interface RemoteContext {
   deviceId: string;
   access?: RemoteDeviceAccess;
@@ -203,11 +204,13 @@ export interface PersistedRemoteDeviceRecord {
   readonly session: SerializedHostRemoteSession;
   readonly access: RemoteDeviceAccess;
   readonly lastSeen: number;
+  readonly commitState?: RemoteDeviceCommitState | undefined;
   readonly apnsRegistration?: ApnsDeviceRegistration | undefined;
   readonly pushTokenStatus?: ApnsTokenStatus | undefined;
 }
 export interface GatewaySessionPersistenceAdapter {
   readonly saveDevice: (record: PersistedRemoteDeviceRecord) => Promise<void>;
+  readonly commitDevice?: (deviceId: string) => Promise<void>;
   readonly updateDeviceMetadata?: (input: {
     readonly deviceId: string;
     readonly access: RemoteDeviceAccess;
@@ -329,6 +332,7 @@ export class RemoteGateway {
     let restored = 0;
     for (const entry of records) {
       if (this.devices.size >= 64) break;
+      if (entry.commitState === "staged") continue;
       if (!isDeviceId(entry.session.deviceId) || this.devices.has(entry.session.deviceId)) continue;
       if (entry.access !== "read" && entry.access !== "chat" && entry.access !== "full") continue;
       try {
@@ -622,17 +626,22 @@ export class RemoteGateway {
       activeStreams: 0,
       pushTokenStatus: "none",
     };
-    let persisted = false;
+    let staged = false;
+    let stagedRecord: PersistedRemoteDeviceRecord | undefined;
+    let nonExtractableSession: RemoteSession | undefined;
     if (this.options.sessions) {
       const serialized = await exportHostRemoteSession(device.session);
-      device.session = await importHostRemoteSession(serialized, { extractable: false });
-      await this.options.sessions.saveDevice({
+      nonExtractableSession = await importHostRemoteSession(serialized, { extractable: false });
+      stagedRecord = {
         session: serialized,
         access: device.access,
         lastSeen: device.lastSeen,
+        commitState: "staged",
         pushTokenStatus: device.pushTokenStatus,
-      });
-      persisted = true;
+      };
+      // Two-phase persistence: stage as uncommitted until audit succeeds, then commit.
+      await this.options.sessions.saveDevice(stagedRecord);
+      staged = true;
     }
     try {
       signal.throwIfAborted();
@@ -644,11 +653,32 @@ export class RemoteGateway {
       if (this.devices.has(deviceId) || this.devices.size >= 64) {
         return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
       }
+      if (staged && this.options.sessions && stagedRecord) {
+        if (this.options.sessions.commitDevice) {
+          await this.options.sessions.commitDevice(deviceId);
+        } else {
+          await this.options.sessions.saveDevice({ ...stagedRecord, commitState: "committed" });
+        }
+      }
+      signal.throwIfAborted();
+      if (this.devices.has(deviceId) || this.devices.size >= 64) {
+        return await this.deny(403, "Pairing unavailable", "remote.pair.denied", deviceId);
+      }
     } catch (error) {
-      if (persisted && this.options.sessions) {
-        await this.options.sessions.deleteDevice(deviceId).catch(() => undefined);
+      if (staged && this.options.sessions) {
+        try {
+          await this.options.sessions.deleteDevice(deviceId);
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [error, rollbackError],
+            `Remote pairing failed and rollback cleanup for device ${deviceId} also failed`,
+          );
+        }
       }
       throw error;
+    }
+    if (nonExtractableSession) {
+      device.session = nonExtractableSession;
     }
     this.devices.set(deviceId, device);
     return {
@@ -870,30 +900,64 @@ export class RemoteGateway {
       }
       if (!device.hostConfirmed) throw new RemoteError(409, "Awaiting host confirmation");
       if (device.state !== "paired") {
-        await this.options.audit("remote.device.paired", wire.deviceId);
-        context.signal.throwIfAborted();
-        if (device.expiresAt <= Date.now())
-          return this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
+        let staged = false;
+        let stagedRecord: PersistedRemoteDeviceRecord | undefined;
+        let nonExtractableSession: RemoteSession | undefined;
+        if (this.options.sessions) {
+          const serialized = await exportHostRemoteSession(device.session);
+          // Drop extractability in runtime memory after committing persisted credentials.
+          nonExtractableSession = await importHostRemoteSession(serialized, {
+            extractable: false,
+          });
+          stagedRecord = {
+            session: serialized,
+            access: device.access,
+            lastSeen: device.lastSeen,
+            commitState: "staged",
+            pushTokenStatus: device.pushTokenStatus,
+          };
+          await this.options.sessions.saveDevice(stagedRecord);
+          staged = true;
+        }
+        try {
+          context.signal.throwIfAborted();
+          if (device.expiresAt <= Date.now())
+            return await this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
+          await this.options.audit("remote.device.paired", wire.deviceId);
+          context.signal.throwIfAborted();
+          if (device.expiresAt <= Date.now())
+            return await this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
+          if (staged && this.options.sessions && stagedRecord) {
+            if (this.options.sessions.commitDevice) {
+              await this.options.sessions.commitDevice(wire.deviceId);
+            } else {
+              await this.options.sessions.saveDevice({
+                ...stagedRecord,
+                commitState: "committed",
+              });
+            }
+          }
+          context.signal.throwIfAborted();
+          if (device.expiresAt <= Date.now())
+            return await this.deny(403, "Pairing unavailable", "remote.pair.denied", wire.deviceId);
+        } catch (error) {
+          if (staged && this.options.sessions) {
+            try {
+              await this.options.sessions.deleteDevice(wire.deviceId);
+            } catch (rollbackError) {
+              throw new AggregateError(
+                [error, rollbackError],
+                `Remote pairing confirmation failed and rollback cleanup for device ${wire.deviceId} also failed`,
+              );
+            }
+          }
+          throw error;
+        }
+        if (nonExtractableSession) {
+          device.session = nonExtractableSession;
+        }
         device.state = "paired";
         device.expiresAt = Number.POSITIVE_INFINITY;
-        if (this.options.sessions) {
-          try {
-            const serialized = await exportHostRemoteSession(device.session);
-            // Drop extractability in runtime memory immediately after exporting for OS keyring storage.
-            device.session = await importHostRemoteSession(serialized, { extractable: false });
-            await this.options.sessions.saveDevice({
-              session: serialized,
-              access: device.access,
-              lastSeen: device.lastSeen,
-              pushTokenStatus: device.pushTokenStatus,
-            });
-          } catch {
-            // Keep pairing functional in memory while surfacing persistence failure in audit logs.
-            await this.options
-              .audit("remote.persistence.failed", wire.deviceId)
-              .catch(() => undefined);
-          }
-        }
       }
       result = { ok: true };
     } else if (op === "host.info") {

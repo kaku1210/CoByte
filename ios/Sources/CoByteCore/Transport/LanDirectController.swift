@@ -106,9 +106,87 @@ public enum TransportRouteMode: Equatable, Sendable {
     case lanDirect(origin: URL, hostId: String)
 }
 
+/// Thread-safe one-shot continuation gate enabling deadline races that return immediately
+/// when the deadline expires without awaiting unresponsive cancelled network tasks.
+private final class OneShotDeadlineRaceGate<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, any Error>?
+    private var completed = false
+    private var operationTask: Task<Void, Never>?
+    private var timerTask: Task<Void, Never>?
+
+    func start(
+        continuation: CheckedContinuation<T, any Error>,
+        makeTasks: () -> (operation: Task<Void, Never>, timer: Task<Void, Never>)
+    ) {
+        lock.lock()
+        if completed {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        let tasks = makeTasks()
+        self.operationTask = tasks.operation
+        self.timerTask = tasks.timer
+        lock.unlock()
+    }
+
+    func resolve(_ result: Result<T, any Error>) {
+        lock.lock()
+        guard !completed else {
+            lock.unlock()
+            return
+        }
+        completed = true
+        let cont = continuation
+        continuation = nil
+        let op = operationTask
+        let timer = timerTask
+        operationTask = nil
+        timerTask = nil
+        lock.unlock()
+
+        op?.cancel()
+        timer?.cancel()
+        cont?.resume(with: result)
+    }
+}
+
 /// Manages bounded 60s LAN direct candidate validation, SHA-256 fingerprint pinning,
 /// max-3 probe attempts, a single monotonic 1.5s total fallback budget, and immediate cleanup on disable.
 public actor LanDirectController {
+    /// Authoritative lifecycle phase for the active upgrade attempt generation.
+    public enum AttemptPhase: Equatable, Sendable {
+        case idle
+        case probing
+        case establishedLan
+        case fellBackToRelay
+    }
+
+    /// Generation-fenced route snapshot returned by `LanDirectController`.
+    public struct RouteSnapshot: Equatable, Sendable {
+        public let generation: UInt64
+        public let phase: AttemptPhase
+        public let route: TransportRouteMode
+        public let latencyMs: Int?
+        public let fallbackReason: String?
+
+        public init(
+            generation: UInt64,
+            phase: AttemptPhase,
+            route: TransportRouteMode,
+            latencyMs: Int?,
+            fallbackReason: String?
+        ) {
+            self.generation = generation
+            self.phase = phase
+            self.route = route
+            self.latencyMs = latencyMs
+            self.fallbackReason = fallbackReason
+        }
+    }
+
     public static let exchangeWindowSeconds: Int = 60
     public static let exchangeWindowMs: UInt64 = 60_000
     public static let maxProbeRetries: Int = 3
@@ -129,7 +207,8 @@ public actor LanDirectController {
     private var probeAttemptCount: Int = 0
     private var fallbackReason: String?
     private var lastMeasuredLatencyMs: Int?
-    private var attemptGeneration: UInt64 = 0
+    private var activeAttemptGeneration: UInt64 = 0
+    private var attemptPhase: AttemptPhase = .idle
 
     public init(
         probeTimeout: TimeInterval = LanDirectController.defaultProbeTimeout,
@@ -163,12 +242,42 @@ public actor LanDirectController {
         lastMeasuredLatencyMs
     }
 
+    public func currentGeneration() -> UInt64 {
+        activeAttemptGeneration
+    }
+
+    public func currentPhase() -> AttemptPhase {
+        attemptPhase
+    }
+
+    public func currentSnapshot() -> RouteSnapshot {
+        RouteSnapshot(
+            generation: activeAttemptGeneration,
+            phase: attemptPhase,
+            route: route,
+            latencyMs: lastMeasuredLatencyMs,
+            fallbackReason: fallbackReason
+        )
+    }
+
+    /// Starts a new generation-fenced LAN direct upgrade attempt in `.probing` phase.
+    public func beginUpgradeAttempt(enableIfNeeded: Bool = false) -> UInt64 {
+        if enableIfNeeded {
+            enabled = true
+        }
+        activeAttemptGeneration &+= 1
+        attemptPhase = .probing
+        probeAttemptCount = 0
+        return activeAttemptGeneration
+    }
+
     /// Toggles LAN direct support; disabling immediately tears down any active LAN route and clears cached offers.
     public func setEnabled(_ isEnabled: Bool) {
         enabled = isEnabled
         if !isEnabled {
-            attemptGeneration &+= 1
+            activeAttemptGeneration &+= 1
             route = .relay
+            attemptPhase = .fellBackToRelay
             cachedOffer = nil
             probeAttemptCount = 0
             lastMeasuredLatencyMs = nil
@@ -233,29 +342,38 @@ public actor LanDirectController {
         _ offer: LanCandidateExchangePayload,
         expectedSigningKey: String,
         nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000),
+        generation: UInt64? = nil,
         deadline: ContinuousClock.Instant? = nil
     ) async -> TransportRouteMode {
-        attemptGeneration &+= 1
-        let generation = attemptGeneration
+        let effectiveGeneration: UInt64
+        if let explicitGeneration = generation {
+            guard explicitGeneration == activeAttemptGeneration, attemptPhase == .probing else {
+                return route
+            }
+            effectiveGeneration = explicitGeneration
+        } else {
+            effectiveGeneration = beginUpgradeAttempt()
+        }
+
         let clock = ContinuousClock()
         let effectiveDeadline = deadline ?? (clock.now + Self.totalFallbackBudget)
         probeAttemptCount = 0
         guard enabled else {
-            return finishFallbackIfCurrent(generation: generation, reason: "lan_direct_disabled")
+            return fallbackToRelay(reason: "lan_direct_disabled", generation: effectiveGeneration)
         }
         guard offer.enabled else {
-            return finishFallbackIfCurrent(generation: generation, reason: "offer_disabled")
+            return fallbackToRelay(reason: "offer_disabled", generation: effectiveGeneration)
         }
         guard offer.expiresAt > nowMs else {
-            return finishFallbackIfCurrent(generation: generation, reason: "offer_expired")
+            return fallbackToRelay(reason: "offer_expired", generation: effectiveGeneration)
         }
         guard offer.expiresAt <= offer.issuedAt &+ Self.exchangeWindowMs else {
-            return finishFallbackIfCurrent(generation: generation, reason: "offer_window_exceeded")
+            return fallbackToRelay(reason: "offer_window_exceeded", generation: effectiveGeneration)
         }
 
         let expectedFingerprint = Self.deriveHostKeyFingerprint(signingKeyBase64URL: expectedSigningKey)
         guard offer.fingerprint == expectedFingerprint else {
-            return finishFallbackIfCurrent(generation: generation, reason: "fingerprint_mismatch")
+            return fallbackToRelay(reason: "fingerprint_mismatch", generation: effectiveGeneration)
         }
 
         let validCandidates = offer.candidates.filter { candidate in
@@ -266,17 +384,20 @@ public actor LanDirectController {
                 && Self.candidateOriginURL(candidate) != nil
         }
         guard !validCandidates.isEmpty else {
-            return finishFallbackIfCurrent(generation: generation, reason: "no_valid_private_candidates")
+            return fallbackToRelay(reason: "no_valid_private_candidates", generation: effectiveGeneration)
         }
 
         cachedOffer = offer
         var budgetExhausted = false
         for candidate in validCandidates.prefix(Self.maxProbeRetries) {
-            guard !Task.isCancelled, enabled, attemptGeneration == generation else {
-                return finishFallbackIfCurrent(
-                    generation: generation,
-                    reason: enabled ? "lan_probe_budget_exceeded" : "lan_direct_disabled"
-                )
+            guard activeAttemptGeneration == effectiveGeneration, attemptPhase == .probing else {
+                return route
+            }
+            guard enabled else {
+                return fallbackToRelay(reason: "lan_direct_disabled", generation: effectiveGeneration)
+            }
+            guard !Task.isCancelled else {
+                return fallbackToRelay(reason: "lan_probe_budget_exceeded", generation: effectiveGeneration)
             }
             let loopNow = clock.now
             guard loopNow < effectiveDeadline else {
@@ -297,14 +418,17 @@ public actor LanDirectController {
             probeAttemptCount += 1
             let start = clock.now
             do {
-                let reply = try await Self.runWithDeadline(until: probeDeadline) { [probeHandler] in
+                let reply = try await Self.raceAgainstDeadline(deadline: probeDeadline) { [probeHandler] in
                     try await probeHandler(candidate, origin)
                 }
-                guard !Task.isCancelled, enabled, attemptGeneration == generation else {
-                    return finishFallbackIfCurrent(
-                        generation: generation,
-                        reason: enabled ? "lan_probe_budget_exceeded" : "lan_direct_disabled"
-                    )
+                guard activeAttemptGeneration == effectiveGeneration, attemptPhase == .probing else {
+                    return route
+                }
+                guard enabled else {
+                    return fallbackToRelay(reason: "lan_direct_disabled", generation: effectiveGeneration)
+                }
+                guard !Task.isCancelled else {
+                    return fallbackToRelay(reason: "lan_probe_budget_exceeded", generation: effectiveGeneration)
                 }
                 guard clock.now <= effectiveDeadline else {
                     budgetExhausted = true
@@ -318,11 +442,15 @@ public actor LanDirectController {
                     let elapsedSeconds = Self.seconds(from: start.duration(to: clock.now))
                     let elapsedMs = max(1, Int((elapsedSeconds * 1000.0).rounded()))
                     route = .lanDirect(origin: origin, hostId: offer.hostId)
+                    attemptPhase = .establishedLan
                     lastMeasuredLatencyMs = elapsedMs
                     fallbackReason = nil
                     return route
                 }
             } catch {
+                guard activeAttemptGeneration == effectiveGeneration, attemptPhase == .probing else {
+                    return route
+                }
                 if Task.isCancelled || clock.now >= effectiveDeadline {
                     budgetExhausted = true
                     break
@@ -331,47 +459,63 @@ public actor LanDirectController {
             }
         }
 
-        return finishFallbackIfCurrent(
-            generation: generation,
-            reason: budgetExhausted ? "lan_probe_budget_exceeded" : "probe_failed"
+        guard activeAttemptGeneration == effectiveGeneration, attemptPhase == .probing else {
+            return route
+        }
+        return fallbackToRelay(
+            reason: budgetExhausted ? "lan_probe_budget_exceeded" : "probe_failed",
+            generation: effectiveGeneration
         )
     }
 
-    /// Alias for `evaluateOffer(_:expectedSigningKey:nowMs:deadline:)` kept for existing callers.
+    /// Alias for `evaluateOffer(_:expectedSigningKey:nowMs:generation:deadline:)` kept for existing callers.
     public func acceptOffer(
         _ offer: LanCandidateExchangePayload,
         expectedSigningKey: String,
         nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000),
+        generation: UInt64? = nil,
         deadline: ContinuousClock.Instant? = nil
     ) async -> TransportRouteMode {
         await evaluateOffer(
             offer,
             expectedSigningKey: expectedSigningKey,
             nowMs: nowMs,
+            generation: generation,
             deadline: deadline
         )
     }
 
-    /// Immediately switches transport routing back to Relay without resetting Outbox or `afterSequence`.
+    /// Transitions back to Relay only when `generation` matches `activeAttemptGeneration`.
+    /// Stale attempts (`generation != activeAttemptGeneration`) are strictly ignored as no-ops.
     @discardableResult
-    public func fallbackToRelay(reason: String) -> TransportRouteMode {
-        attemptGeneration &+= 1
+    public func fallbackToRelay(reason: String, generation: UInt64) -> TransportRouteMode {
+        guard generation == activeAttemptGeneration else {
+            return route
+        }
         route = .relay
+        attemptPhase = .fellBackToRelay
         cachedOffer = nil
         lastMeasuredLatencyMs = nil
         fallbackReason = reason
         return .relay
     }
 
-    private func finishFallbackIfCurrent(generation: UInt64, reason: String) -> TransportRouteMode {
-        guard attemptGeneration == generation else {
-            return route
-        }
+    /// Unconditionally resets routing to Relay and advances generation for disconnect or host switch.
+    @discardableResult
+    public func resetToRelay(reason: String) -> TransportRouteMode {
+        activeAttemptGeneration &+= 1
         route = .relay
+        attemptPhase = .fellBackToRelay
         cachedOffer = nil
         lastMeasuredLatencyMs = nil
         fallbackReason = reason
         return .relay
+    }
+
+    /// Convenience unconditional fallback for callers without a generation fence.
+    @discardableResult
+    public func fallbackToRelay(reason: String) -> TransportRouteMode {
+        resetToRelay(reason: reason)
     }
 
     /// Resolves the active `/v1/remote/exchange` endpoint URL (direct LAN origin or Relay URL).
@@ -451,27 +595,47 @@ public actor LanDirectController {
         }
     }
 
-    private static func runWithDeadline<T: Sendable>(
-        until deadline: ContinuousClock.Instant,
+    /// Races `operation` against a monotonic `ContinuousClock` deadline without awaiting
+    /// an unresponsive cancelled child task when the deadline fires.
+    public static func raceAgainstDeadline<T: Sendable>(
+        deadline: ContinuousClock.Instant,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let clock = ContinuousClock()
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         guard clock.now < deadline else {
             throw URLError(.timedOut)
         }
-        return try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask {
-                try await operation()
+        let gate = OneShotDeadlineRaceGate<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.start(continuation: continuation) {
+                    let operationTask = Task.detached {
+                        do {
+                            let value = try await operation()
+                            gate.resolve(.success(value))
+                        } catch {
+                            gate.resolve(.failure(error))
+                        }
+                    }
+                    let timerTask = Task.detached {
+                        do {
+                            let remaining = clock.now.duration(to: deadline)
+                            if remaining > .zero {
+                                try await Task.sleep(for: remaining, clock: .continuous)
+                            }
+                            gate.resolve(.failure(URLError(.timedOut)))
+                        } catch {
+                            // Cancelled once operation wins or caller cancels.
+                        }
+                    }
+                    return (operation: operationTask, timer: timerTask)
+                }
             }
-            group.addTask {
-                try await clock.sleep(until: deadline)
-                throw URLError(.timedOut)
-            }
-            guard let first = try await group.next() else {
-                throw URLError(.timedOut)
-            }
-            group.cancelAll()
-            return first
+        } onCancel: {
+            gate.resolve(.failure(CancellationError()))
         }
     }
 

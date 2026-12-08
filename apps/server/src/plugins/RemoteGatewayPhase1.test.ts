@@ -3540,3 +3540,420 @@ it.effect(
       yield* Scope.close(second.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
+
+it.effect(
+  "preserves existing devices on transient DEVICES_META read errors and refuses to recover staged devices after crash or failed rollback",
+  () =>
+    Effect.gen(function* () {
+      let failMetaReadOnce = false;
+      let failVaultMutation = false;
+      let failMetaMutation = false;
+      let failPairAudit = false;
+      let onPairAuditHook: ((deviceId: string | undefined) => Effect.Effect<void>) | undefined;
+      let observedVaultCleanupFailure = false;
+      let observedMetaCleanupFailure = false;
+
+      const serverConfigLayer = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig("remote-2pc-meta-read");
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+
+      const injectableSecretStoreLayer = Layer.effect(
+        SecretStore.ServerSecretStore,
+        Effect.gen(function* () {
+          const inner = yield* SecretStore.ServerSecretStore;
+          return SecretStore.ServerSecretStore.of({
+            ...(inner.directory ? { directory: inner.directory } : {}),
+            get: (name) => {
+              if (failMetaReadOnce && name === "remote-gateway-devices-meta") {
+                failMetaReadOnce = false;
+                return Effect.fail(
+                  new SecretStore.SecretStoreReadError({
+                    resource: name,
+                    cause: new Error("injected transient DEVICES_META read error"),
+                  }),
+                );
+              }
+              return inner.get(name);
+            },
+            set: (name, value) => {
+              if (failVaultMutation && name === "remote-gateway-vault") {
+                observedVaultCleanupFailure = true;
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("injected vault write failure during rollback"),
+                  }),
+                );
+              }
+              if (failMetaMutation && name === "remote-gateway-devices-meta") {
+                observedMetaCleanupFailure = true;
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("injected meta write failure during rollback"),
+                  }),
+                );
+              }
+              return inner.set(name, value);
+            },
+            create: inner.create,
+            getOrCreateRandom: inner.getOrCreateRandom,
+            remove: (name) => {
+              if (failVaultMutation && name === "remote-gateway-vault") {
+                observedVaultCleanupFailure = true;
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("injected vault remove failure during rollback"),
+                  }),
+                );
+              }
+              if (failMetaMutation && name === "remote-gateway-devices-meta") {
+                observedMetaCleanupFailure = true;
+                return Effect.fail(
+                  new SecretStore.SecretStorePersistError({
+                    resource: name,
+                    cause: new Error("injected meta remove failure during rollback"),
+                  }),
+                );
+              }
+              return inner.remove(name);
+            },
+          });
+        }),
+      ).pipe(Layer.provide(SecretStore.layer));
+
+      const makePlaneLayer = () =>
+        Layer.effect(
+          PluginControlPlane,
+          Effect.gen(function* () {
+            const env = yield* ServerConfig;
+            const realPlane = yield* makePluginControlPlane({
+              kernel: yield* makePluginKernel(),
+              stateDir: env.stateDir,
+              logsDir: env.logsDir,
+              pluginConfigPath: env.pluginConfigPath,
+              pluginsDir: env.pluginsDir,
+              autoStartChannels: false,
+              watchFiles: false,
+            });
+            const originalRecordAudit = realPlane.approvals.recordAudit.bind(realPlane.approvals);
+            const wrappedApprovals: typeof realPlane.approvals = {
+              ...realPlane.approvals,
+              recordAudit: (entry) =>
+                entry.event === "remote.device.paired"
+                  ? Effect.gen(function* () {
+                      if (onPairAuditHook) {
+                        yield* onPairAuditHook(
+                          typeof entry.deviceId === "string" ? entry.deviceId : undefined,
+                        );
+                      }
+                      if (failPairAudit) {
+                        return yield* Effect.die(new Error("injected audit failure"));
+                      }
+                      return yield* originalRecordAudit(entry);
+                    })
+                  : originalRecordAudit(entry),
+            };
+            return {
+              ...realPlane,
+              approvals: wrappedApprovals,
+            };
+          }),
+        );
+
+      const sharedServices = Layer.mergeAll(
+        Auth.layer.pipe(Layer.provide(ServerEnvironment.layerIdentity)),
+        layer,
+      ).pipe(
+        Layer.provideMerge(injectableSecretStoreLayer),
+        Layer.provideMerge(serverConfigLayer),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const sharedCtx = yield* Layer.build(sharedServices);
+      const sharedLayer = Layer.succeedContext(sharedCtx);
+      const environmentAuth = Context.get(sharedCtx, Auth.EnvironmentAuth);
+      const sessionStore = Context.get(sharedCtx, SessionStore);
+      const secretStore = Context.get(sharedCtx, SecretStore.ServerSecretStore);
+
+      const owner = yield* sessionStore.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [...AuthStandardClientScopes],
+      });
+
+      const bootInstance = () =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make();
+          const instanceLayer = HttpRouter.serve(GatewayHttp.routeLayer, {
+            disableListenLog: true,
+            disableLogger: true,
+          }).pipe(
+            Layer.provideMerge(makePlaneLayer()),
+            Layer.provideMerge(sharedLayer),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
+          );
+          const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
+          const address = Context.get(ctx, HttpServer.HttpServer).address;
+          if (!("port" in address)) throw new Error("Expected TCP address");
+          return { scope, origin: `http://127.0.0.1:${address.port}` };
+        });
+
+      const postControl = (origin: string, body: unknown) =>
+        fetch(`${origin}/api/remote/control`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${owner.token}`,
+          },
+          body: JSON.stringify(body),
+        });
+      const makeKeys = async () => {
+        const exchange = await exchangeKeys();
+        const identity = await identityKeys();
+        return {
+          exchange,
+          identity,
+          clientPublicKey: await publicKey(exchange.publicKey),
+          clientSigningKey: await publicKey(identity.publicKey),
+        };
+      };
+
+      const codeA = yield* environmentAuth.issuePairingCredential({
+        label: "Device A Chat",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
+      const codeB = yield* environmentAuth.issuePairingCredential({ label: "Device B MetaRead" });
+      const codeC = yield* environmentAuth.issuePairingCredential({ label: "Device C Crash" });
+      const codeD = yield* environmentAuth.issuePairingCredential({ label: "Device D RollbackOk" });
+      const codeE = yield* environmentAuth.issuePairingCredential({
+        label: "Device E RollbackFail",
+      });
+
+      const first = yield* bootInstance();
+
+      // 1. Pair committed Device A ("chat" access).
+      const deviceA = yield* Effect.promise(async () => {
+        const keys = await makeKeys();
+        const res = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeA.credential,
+            clientPublicKey: keys.clientPublicKey,
+            clientSigningKey: keys.clientSigningKey,
+          }),
+        });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          deviceId: string;
+          hostKey: string;
+          signingKey: string;
+          code: string;
+          access: string;
+        };
+        const session = await deriveClientSessionFromServerPair({
+          code: body.code,
+          hostKey: body.hostKey,
+          signingKey: body.signingKey,
+          clientPublicKey: keys.clientPublicKey,
+          clientSigningKey: keys.clientSigningKey,
+          deviceId: body.deviceId,
+          clientExchangePrivateKey: keys.exchange.privateKey,
+          clientIdentityPrivateKey: keys.identity.privateKey,
+        });
+        return { body, session };
+      });
+
+      // 2. Finding 2: Transient read failure ONLY on DEVICES_META during Device B pairing must NOT wipe Device A!
+      failMetaReadOnce = true;
+      yield* Effect.promise(async () => {
+        const keysB = await makeKeys();
+        const resB = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeB.credential,
+            clientPublicKey: keysB.clientPublicKey,
+            clientSigningKey: keysB.clientSigningKey,
+          }),
+        });
+        expect(resB.ok).toBe(false);
+      });
+      const metaAfterReadError = yield* secretStore.get("remote-gateway-devices-meta");
+      expect(Option.isSome(metaAfterReadError)).toBe(true);
+      if (Option.isSome(metaAfterReadError)) {
+        const parsed = JSON.parse(new TextDecoder().decode(metaAfterReadError.value)) as Record<
+          string,
+          { access: string; commitState?: string }
+        >;
+        expect(Object.keys(parsed)).toEqual([deviceA.body.deviceId]);
+        expect(parsed[deviceA.body.deviceId]).toMatchObject({
+          access: "chat",
+          commitState: "committed",
+        });
+      }
+
+      // 3. Finding 1 Scenario 1: Crash/interruption after Stage before Audit.
+      // Capture exact on-disk secret store snapshot at pre-audit point, verifying Device C is "staged".
+      let crashMetaBytes: Uint8Array | undefined;
+      let crashVaultBytes: Uint8Array | undefined;
+      let crashDeviceCId: string | undefined;
+      onPairAuditHook = (deviceId) =>
+        Effect.gen(function* () {
+          crashDeviceCId = deviceId;
+          const m = yield* secretStore
+            .get("remote-gateway-devices-meta")
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          const v = yield* secretStore
+            .get("remote-gateway-vault")
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(m)) crashMetaBytes = new Uint8Array(m.value);
+          if (Option.isSome(v)) crashVaultBytes = new Uint8Array(v.value);
+        });
+      failPairAudit = true;
+      yield* Effect.promise(async () => {
+        const keysC = await makeKeys();
+        const resC = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeC.credential,
+            clientPublicKey: keysC.clientPublicKey,
+            clientSigningKey: keysC.clientSigningKey,
+          }),
+        });
+        expect(resC.ok).toBe(false);
+      });
+      onPairAuditHook = undefined;
+      expect(crashDeviceCId).toBeTruthy();
+      expect(crashMetaBytes).toBeDefined();
+      expect(crashVaultBytes).toBeDefined();
+      const crashMetaParsed = JSON.parse(new TextDecoder().decode(crashMetaBytes!)) as Record<
+        string,
+        { access: string; commitState?: string }
+      >;
+      expect(crashMetaParsed[crashDeviceCId!]?.commitState).toBe("staged");
+      expect(crashMetaParsed[deviceA.body.deviceId]?.commitState).toBe("committed");
+
+      // 4. Finding 1 Scenario 2: Audit throws while deleteDevice succeeds -> Device D cleaned up.
+      yield* Effect.promise(async () => {
+        const keysD = await makeKeys();
+        const resD = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeD.credential,
+            clientPublicKey: keysD.clientPublicKey,
+            clientSigningKey: keysD.clientSigningKey,
+          }),
+        });
+        expect(resD.ok).toBe(false);
+        const status = (await (await postControl(first.origin, { action: "status" })).json()) as {
+          devices: Array<{ deviceId: string }>;
+        };
+        expect(status.devices.map((d) => d.deviceId)).toEqual([deviceA.body.deviceId]);
+      });
+
+      // 5. Finding 1 Scenario 3: Audit throws AND deleteDevice (meta + vault session-key deletion) ALSO fails.
+      // Pair Device E: stage succeeds first, then inside audit hook arm rollback write failures before audit dies.
+      let strandedDeviceEId: string | undefined;
+      onPairAuditHook = (deviceId) =>
+        Effect.sync(() => {
+          strandedDeviceEId = deviceId;
+          failVaultMutation = true;
+          failMetaMutation = true;
+        });
+      yield* Effect.promise(async () => {
+        const keysE = await makeKeys();
+        const resE = await fetch(`${first.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: codeE.credential,
+            clientPublicKey: keysE.clientPublicKey,
+            clientSigningKey: keysE.clientSigningKey,
+          }),
+        });
+        expect(resE.ok).toBe(false);
+        const status = (await (await postControl(first.origin, { action: "status" })).json()) as {
+          devices: Array<{ deviceId: string }>;
+        };
+        // Device E MUST NOT be exposed in memory.
+        expect(status.devices.map((d) => d.deviceId)).toEqual([deviceA.body.deviceId]);
+      });
+      onPairAuditHook = undefined;
+      failPairAudit = false;
+      failVaultMutation = false;
+      failMetaMutation = false;
+      expect(strandedDeviceEId).toBeTruthy();
+      expect(observedMetaCleanupFailure).toBe(true);
+      expect(observedVaultCleanupFailure).toBe(true);
+
+      // Even though rollback failed leaving Device E stranded on disk with commitState: "staged",
+      // restarting the server MUST NOT recover Device E while Device A still recovers with exact access!
+      const metaAfterFailedRollback = yield* secretStore.get("remote-gateway-devices-meta");
+      expect(Option.isSome(metaAfterFailedRollback)).toBe(true);
+      if (Option.isSome(metaAfterFailedRollback)) {
+        const parsed = JSON.parse(
+          new TextDecoder().decode(metaAfterFailedRollback.value),
+        ) as Record<string, { access: string; commitState?: string }>;
+        expect(parsed[strandedDeviceEId!]?.commitState).toBe("staged");
+      }
+
+      yield* Scope.close(first.scope, Exit.void);
+      const second = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const status2 = (await (await postControl(second.origin, { action: "status" })).json()) as {
+          devices: Array<{ deviceId: string; access: string }>;
+        };
+        expect(status2.devices).toEqual([
+          expect.objectContaining({ deviceId: deviceA.body.deviceId, access: "chat" }),
+        ]);
+
+        // Device A authenticates cleanly after restart with its exact "chat" permissions intact.
+        const infoWire = await sealRequest(deviceA.session, "host.info", {});
+        const infoRes = await fetch(`${second.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(infoWire),
+        });
+        expect(infoRes.status).toBe(200);
+        expect(await openReply(deviceA.session, infoWire, await infoRes.json())).toMatchObject({
+          access: "chat",
+        });
+
+        const gitWire = await sealRequest(deviceA.session, "git.ops", { action: "status" });
+        const gitRes = await fetch(`${second.origin}/v1/remote/exchange`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(gitWire),
+        });
+        expect(gitRes.status).toBe(403);
+      });
+      yield* Scope.close(second.scope, Exit.void);
+
+      // Finally restore the pre-audit crash snapshot (containing Device C staged) and verify fresh restart skips Device C.
+      yield* secretStore.set("remote-gateway-devices-meta", crashMetaBytes!);
+      yield* secretStore.set("remote-gateway-vault", crashVaultBytes!);
+      const third = yield* bootInstance();
+      yield* Effect.promise(async () => {
+        const status3 = (await (await postControl(third.origin, { action: "status" })).json()) as {
+          devices: Array<{ deviceId: string; access: string }>;
+        };
+        expect(status3.devices).toEqual([
+          expect.objectContaining({ deviceId: deviceA.body.deviceId, access: "chat" }),
+        ]);
+      });
+      yield* Scope.close(third.scope, Exit.void);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);

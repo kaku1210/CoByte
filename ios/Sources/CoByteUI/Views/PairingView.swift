@@ -37,10 +37,7 @@ public struct PairingView: View {
     public let onDismiss: (() -> Void)?
 
     @State private var selectedMode: PairingMode = .cloudURLAndCode
-    @State private var serverURLInput = ""
-    @State private var pairingCodeInput = ""
-    @State private var boundCodeOrigin: URL?
-    @State private var boundCodeValue: String?
+    @State private var cloudForm = CloudServerPairingFormState()
     @State private var inviteLinkInput = ""
     @State private var manualSASInput = ""
     @State private var parsedLink: RelayPairingLink?
@@ -188,17 +185,13 @@ public struct PairingView: View {
                 Text("Server URL")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                TextField("https://your-server.example.com", text: $serverURLInput)
+                TextField("https://your-server.example.com", text: serverURLBinding)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     #endif
-                    .onChange(of: serverURLInput) { _, next in
-                        autoSplitIfFullLinkPasted(next, fromServerURLField: true)
-                        refreshBoundOriginWarning(for: next)
-                    }
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -207,7 +200,7 @@ public struct PairingView: View {
                     .foregroundStyle(.secondary)
                 TextField(
                     "Paste pairing code or full /pair#token=... link",
-                    text: $pairingCodeInput
+                    text: pairingCodeBinding
                 )
                 .font(.system(.body, design: .monospaced))
                 .textFieldStyle(.roundedBorder)
@@ -215,18 +208,6 @@ public struct PairingView: View {
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 #endif
-                .onChange(of: pairingCodeInput) { _, next in
-                    autoSplitIfFullLinkPasted(next, fromServerURLField: false)
-                    if let boundValue = boundCodeValue,
-                       next.trimmingCharacters(in: .whitespacesAndNewlines) != boundValue
-                    {
-                        boundCodeOrigin = nil
-                        boundCodeValue = nil
-                        if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
-                            errorMessage = nil
-                        }
-                    }
-                }
             }
 
             Button {
@@ -248,14 +229,7 @@ public struct PairingView: View {
                 .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(
-                isPairing
-                    || isConfirming
-                    || (
-                        serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            && pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
-            )
+            .disabled(isPairing || isConfirming || cloudForm.isEmpty)
 
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "wifi")
@@ -452,6 +426,46 @@ public struct PairingView: View {
         }
     }
 
+    private var serverURLBinding: Binding<String> {
+        Binding(
+            get: { cloudForm.serverURLInput },
+            set: { next in
+                handleCloudFieldOutcome(cloudForm.applyServerURLInput(next))
+            }
+        )
+    }
+
+    private var pairingCodeBinding: Binding<String> {
+        Binding(
+            get: { cloudForm.pairingCodeInput },
+            set: { next in
+                handleCloudFieldOutcome(cloudForm.applyPairingCodeInput(next))
+            }
+        )
+    }
+
+    private func handleCloudFieldOutcome(_ outcome: CloudFormFieldEditOutcome) {
+        switch outcome {
+        case .switchedToRelayInvite(let rawInvite):
+            selectedMode = .qrOrRelayInvite
+            inviteLinkInput = rawInvite
+        case .originConflict(let expectedOrigin, let actualOrigin):
+            errorMessage = RelayPairingLinkError.conflictingServerOrigin(
+                expectedOrigin: expectedOrigin,
+                actualOrigin: actualOrigin
+            ).localizedDescription
+        case .updated:
+            if let conflict = cloudForm.originConflict {
+                errorMessage = RelayPairingLinkError.conflictingServerOrigin(
+                    expectedOrigin: conflict.expectedOrigin,
+                    actualOrigin: conflict.actualOrigin
+                ).localizedDescription
+            } else if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+                errorMessage = nil
+            }
+        }
+    }
+
     private func pasteCloudPairingLink() {
         guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
@@ -464,93 +478,31 @@ public struct PairingView: View {
         statusMessage = nil
         CoByteHaptics.selection()
 
-        if let detected = ServerURLAndCodeParser.inspectPastedText(raw) {
-            switch detected {
-            case .relayInvite:
-                selectedMode = .qrOrRelayInvite
-                inviteLinkInput = raw
-                boundCodeOrigin = nil
-                boundCodeValue = nil
-                Task {
-                    await startPairing()
-                }
-                return
-            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
-                serverURLInput = serverURL.absoluteString
-                pairingCodeInput = pairingCode
-                boundCodeOrigin = origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL
-                boundCodeValue = pairingCode
-                statusMessage = "Filled Server URL and Pairing Code from clipboard."
-                return
-            }
-        }
-
-        if let normalizedURL = try? ServerURLAndCodeParser.normalizeServerURL(raw),
-           raw.contains(".") || raw.lowercased().hasPrefix("http") || raw.lowercased().hasPrefix("localhost")
-        {
-            serverURLInput = normalizedURL.absoluteString
-            refreshBoundOriginWarning(for: serverURLInput)
-        } else {
-            boundCodeOrigin = nil
-            boundCodeValue = nil
-            pairingCodeInput = raw
-        }
-    }
-
-    private func autoSplitIfFullLinkPasted(_ raw: String, fromServerURLField: Bool) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains("://") || trimmed.contains("hostKey=") else { return }
-        guard let detected = ServerURLAndCodeParser.inspectPastedText(trimmed) else { return }
-        switch detected {
-        case .relayInvite:
+        switch cloudForm.applyClipboardText(raw) {
+        case .empty:
+            errorMessage = "Clipboard is empty."
+            CoByteHaptics.warning()
+        case .switchedToRelayInvite(let rawInvite):
             selectedMode = .qrOrRelayInvite
-            inviteLinkInput = trimmed
-            boundCodeOrigin = nil
-            boundCodeValue = nil
-        case .serverURLAndCode(let serverURL, let pairingCode, let origin):
-            let resolvedOrigin = origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL
-            if !fromServerURLField {
-                let existingServerText = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !existingServerText.isEmpty,
-                   let existingURL = try? ServerURLAndCodeParser.normalizeServerURL(existingServerText),
-                   !ServerURLAndCodeParser.originsMatch(resolvedOrigin, existingURL)
-                {
-                    errorMessage = "Pairing code belongs to \(resolvedOrigin.absoluteString). Paste a matching code for the new Server URL."
-                    return
-                }
+            inviteLinkInput = rawInvite
+            Task {
+                await startPairing()
             }
-            let urlText = serverURL.absoluteString
-            boundCodeOrigin = resolvedOrigin
-            boundCodeValue = pairingCode
-            if serverURLInput != urlText {
-                serverURLInput = urlText
-            }
-            if pairingCodeInput != pairingCode {
-                pairingCodeInput = pairingCode
-            }
+        case .filledURLAndCode:
+            statusMessage = "Filled Server URL and Pairing Code from clipboard."
+        case .filledServerURL:
             if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
                 errorMessage = nil
             }
-        }
-    }
-
-    private func refreshBoundOriginWarning(for nextServerURL: String) {
-        guard let boundOrigin = boundCodeOrigin,
-              let boundValue = boundCodeValue,
-              pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines) == boundValue
-        else {
-            return
-        }
-        let trimmedURL = nextServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedURL.isEmpty else {
-            return
-        }
-        if let currentURL = try? ServerURLAndCodeParser.normalizeServerURL(trimmedURL),
-           !ServerURLAndCodeParser.originsMatch(boundOrigin, currentURL)
-        {
-            errorMessage = "Pairing code belongs to \(boundOrigin.absoluteString). Paste a matching code for the new Server URL."
-        } else if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
-            errorMessage = nil
+        case .filledPairingCode:
+            if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+                errorMessage = nil
+            }
+        case .originConflict(let expectedOrigin, let actualOrigin):
+            errorMessage = RelayPairingLinkError.conflictingServerOrigin(
+                expectedOrigin: expectedOrigin,
+                actualOrigin: actualOrigin
+            ).localizedDescription
         }
     }
 
@@ -562,76 +514,77 @@ public struct PairingView: View {
         defer { isPairing = false }
 
         do {
-            let parsed = try ServerURLAndCodeParser.parse(
-                serverURLInput: serverURLInput,
-                pairingCodeInput: pairingCodeInput
-            )
-            switch parsed {
-            case .relayInvite:
+            let trimmedURL = cloudForm.serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedCode = cloudForm.pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if ServerURLAndCodeParser.tryDetectRelayInvite(trimmedURL) != nil {
                 selectedMode = .qrOrRelayInvite
-                inviteLinkInput = serverURLInput.contains("://") ? serverURLInput : pairingCodeInput
+                inviteLinkInput = trimmedURL
                 isPairing = false
                 await startPairing()
                 return
-
-            case .serverURLAndCode(let serverURL, let pairingCode, _):
-                try ServerURLAndCodeParser.validateBoundOrigin(
-                    serverURL: serverURL,
-                    pairingCode: pairingCode,
-                    boundOrigin: boundCodeOrigin,
-                    boundCode: boundCodeValue
-                )
-                let establishedConnector: RelayClientConnector
-                let pairResult: ServerCodePairResult
-
-                if let connectionManager {
-                    let outcome = try await connectionManager.pairWithServerCode(
-                        serverURL: serverURL,
-                        pairingCode: pairingCode
-                    )
-                    establishedConnector = outcome.connector
-                    pairResult = outcome.result
-                } else {
-                    let config = RelayClientConfiguration(
-                        baseURL: serverURL,
-                        routeToken: "",
-                        allowVerifiedPrivateLanHTTP: false
-                    )
-                    let connector = try makeConnector(config)
-                    let result = try await connector.pairWithServerCode(pairingCode: pairingCode)
-                    let hostId = result.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let resolvedHostId = (hostId?.isEmpty == false) ? hostId! : "host-\(result.deviceId)"
-                    let resolvedLabel = (result.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                        ? result.hostLabel!
-                        : (serverURL.host ?? "CoByte Host")
-                    let record = VaultHostRecord(
-                        hostId: resolvedHostId,
-                        label: resolvedLabel,
-                        environmentId: result.environmentId,
-                        relayURL: serverURL,
-                        routeToken: "",
-                        deviceAccess: result.access,
-                        session: result.session
-                    )
-                    try sessionKeychain.saveHost(record, makeActive: true)
-                    establishedConnector = connector
-                    pairResult = result
-                }
-
-                let syntheticLink = RelayPairingLink(
-                    endpointURL: pairResult.serverURL,
-                    routeToken: "",
-                    invite: pairResult.invite,
-                    hostLabel: pairResult.hostLabel,
-                    environmentId: pairResult.environmentId
-                )
-                errorMessage = nil
-                statusMessage = "Connected and saved encrypted E2EE session."
-                CoByteHaptics.success()
-                onRelaySessionEstablished?(establishedConnector, pairResult.session, syntheticLink)
-                onCompletePairing(pairResult.session, pairResult.invite)
-                onDismiss?()
             }
+            if ServerURLAndCodeParser.tryDetectRelayInvite(trimmedCode) != nil {
+                selectedMode = .qrOrRelayInvite
+                inviteLinkInput = trimmedCode
+                isPairing = false
+                await startPairing()
+                return
+            }
+
+            let submission = try cloudForm.prepareSubmission()
+            let serverURL = submission.serverURL
+            let pairingCode = submission.pairingCode
+
+            let establishedConnector: RelayClientConnector
+            let pairResult: ServerCodePairResult
+
+            if let connectionManager {
+                let outcome = try await connectionManager.pairWithServerCode(
+                    serverURL: serverURL,
+                    pairingCode: pairingCode
+                )
+                establishedConnector = outcome.connector
+                pairResult = outcome.result
+            } else {
+                let config = RelayClientConfiguration(
+                    baseURL: serverURL,
+                    routeToken: "",
+                    allowVerifiedPrivateLanHTTP: false
+                )
+                let connector = try makeConnector(config)
+                let result = try await connector.pairWithServerCode(pairingCode: pairingCode)
+                let hostId = result.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedHostId = (hostId?.isEmpty == false) ? hostId! : "host-\(result.deviceId)"
+                let resolvedLabel = (result.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? result.hostLabel!
+                    : (serverURL.host ?? "CoByte Host")
+                let record = VaultHostRecord(
+                    hostId: resolvedHostId,
+                    label: resolvedLabel,
+                    environmentId: result.environmentId,
+                    relayURL: serverURL,
+                    routeToken: "",
+                    deviceAccess: result.access,
+                    session: result.session
+                )
+                try sessionKeychain.saveHost(record, makeActive: true)
+                establishedConnector = connector
+                pairResult = result
+            }
+
+            let syntheticLink = RelayPairingLink(
+                endpointURL: pairResult.serverURL,
+                routeToken: "",
+                invite: pairResult.invite,
+                hostLabel: pairResult.hostLabel,
+                environmentId: pairResult.environmentId
+            )
+            errorMessage = nil
+            statusMessage = "Connected and saved encrypted E2EE session."
+            CoByteHaptics.success()
+            onRelaySessionEstablished?(establishedConnector, pairResult.session, syntheticLink)
+            onCompletePairing(pairResult.session, pairResult.invite)
+            onDismiss?()
         } catch {
             statusMessage = nil
             errorMessage = Self.describeError(error, context: "Connection failed")

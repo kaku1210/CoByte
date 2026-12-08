@@ -361,9 +361,12 @@ public enum ServerURLAndCodeParser {
     }
 
     /// Parses separate Server URL and Pairing Code inputs (either of which may contain a full link).
+    /// When `boundCodeOrigin` and `boundCodeValue` are supplied, rejects any origin mismatch before returning.
     public static func parse(
         serverURLInput: String,
-        pairingCodeInput: String
+        pairingCodeInput: String,
+        boundCodeOrigin: URL? = nil,
+        boundCodeValue: String? = nil
     ) throws -> ServerPairingInputKind {
         let trimmedURL = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCode = pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -433,6 +436,12 @@ public enum ServerURLAndCodeParser {
         guard !finalCode.contains("\r"), !finalCode.contains("\n") else {
             throw ServerURLAndCodeError.invalidPairingCode
         }
+        try validateBoundOrigin(
+            serverURL: finalURL,
+            pairingCode: finalCode,
+            boundOrigin: boundCodeOrigin,
+            boundCode: boundCodeValue
+        )
         return .serverURLAndCode(
             serverURL: finalURL,
             pairingCode: finalCode,
@@ -628,5 +637,250 @@ public enum ServerURLAndCodeParser {
             }
         }
         return params
+    }
+}
+
+/// Origin binding captured atomically when a pairing code is extracted from a full server pairing URL.
+public struct ExtractedPairingCodeBinding: Sendable, Equatable {
+    public let code: String
+    public let origin: String
+
+    public init(code: String, origin: String) {
+        self.code = code
+        self.origin = origin
+    }
+
+    public var originURL: URL? {
+        URL(string: origin)
+    }
+}
+
+/// Validated submission payload ready for `RelayClientConnector.pairWithServerCode`.
+public struct ServerURLAndCode: Sendable, Equatable {
+    public let serverURL: URL
+    public let pairingCode: String
+    public let extractedOrigin: URL?
+
+    public init(serverURL: URL, pairingCode: String, extractedOrigin: URL? = nil) {
+        self.serverURL = serverURL
+        self.pairingCode = pairingCode
+        self.extractedOrigin = extractedOrigin
+    }
+}
+
+/// Outcome of pasting clipboard text into `CloudServerPairingFormState`.
+public enum ClipboardPasteOutcome: Sendable, Equatable {
+    case empty
+    case switchedToRelayInvite(String)
+    case filledURLAndCode(serverURL: URL, pairingCode: String)
+    case filledServerURL(URL)
+    case filledPairingCode(String)
+    case originConflict(expectedOrigin: String, actualOrigin: String)
+}
+
+/// Outcome of editing a text field in `CloudServerPairingFormState`.
+public enum CloudFormFieldEditOutcome: Sendable, Equatable {
+    case updated
+    case switchedToRelayInvite(String)
+    case originConflict(expectedOrigin: String, actualOrigin: String)
+}
+
+/// Atomic Cloud URL + Pairing Code form state keeping `pairingCodeInput` and its
+/// `extractedOriginBinding` coupled across field edits and Cloud <-> Relay mode switches.
+public struct CloudServerPairingFormState: Sendable, Equatable {
+    public var serverURLInput: String
+    public var pairingCodeInput: String
+    public private(set) var extractedOriginBinding: ExtractedPairingCodeBinding?
+
+    public init(
+        serverURLInput: String = "",
+        pairingCodeInput: String = "",
+        extractedOriginBinding: ExtractedPairingCodeBinding? = nil
+    ) {
+        self.serverURLInput = serverURLInput
+        self.pairingCodeInput = pairingCodeInput
+        self.extractedOriginBinding = extractedOriginBinding
+    }
+
+    public var isEmpty: Bool {
+        serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Clears both form inputs and any extracted origin binding together.
+    public mutating func clear() {
+        serverURLInput = ""
+        pairingCodeInput = ""
+        extractedOriginBinding = nil
+    }
+
+    /// Clears the pairing code and its extracted origin binding together.
+    public mutating func clearPairingCode() {
+        pairingCodeInput = ""
+        extractedOriginBinding = nil
+    }
+
+    /// Live origin conflict details when `serverURLInput` disagrees with an active `extractedOriginBinding`.
+    public var originConflict: (expectedOrigin: String, actualOrigin: String)? {
+        guard let binding = extractedOriginBinding,
+              pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines) == binding.code,
+              let boundOriginURL = binding.originURL
+        else {
+            return nil
+        }
+        let trimmedURL = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty,
+              let currentURL = try? ServerURLAndCodeParser.normalizeServerURL(trimmedURL),
+              !ServerURLAndCodeParser.originsMatch(boundOriginURL, currentURL)
+        else {
+            return nil
+        }
+        let actual = (ServerURLAndCodeParser.normalizedOrigin(of: currentURL) ?? currentURL).absoluteString
+        return (expectedOrigin: binding.origin, actualOrigin: actual)
+    }
+
+    /// Applies an edit to the Server URL field, auto-splitting full pairing links atomically.
+    @discardableResult
+    public mutating func applyServerURLInput(_ newValue: String) -> CloudFormFieldEditOutcome {
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") || trimmed.contains("hostKey="),
+           let detected = ServerURLAndCodeParser.inspectPastedText(trimmed)
+        {
+            switch detected {
+            case .relayInvite:
+                // Never clear extractedOriginBinding while pairingCodeInput stays populated.
+                return .switchedToRelayInvite(trimmed)
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+                let canonicalOrigin = (origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL)
+                    .absoluteString
+                serverURLInput = serverURL.absoluteString
+                pairingCodeInput = pairingCode
+                extractedOriginBinding = ExtractedPairingCodeBinding(
+                    code: pairingCode,
+                    origin: canonicalOrigin
+                )
+                return .updated
+            }
+        }
+
+        serverURLInput = newValue
+        if let conflict = originConflict {
+            return .originConflict(
+                expectedOrigin: conflict.expectedOrigin,
+                actualOrigin: conflict.actualOrigin
+            )
+        }
+        return .updated
+    }
+
+    /// Applies an edit to the Pairing Code field, binding origin for full links and preserving
+    /// any existing binding across whitespace-only edits of the same extracted code.
+    @discardableResult
+    public mutating func applyPairingCodeInput(_ newValue: String) -> CloudFormFieldEditOutcome {
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") || trimmed.contains("hostKey="),
+           let detected = ServerURLAndCodeParser.inspectPastedText(trimmed)
+        {
+            switch detected {
+            case .relayInvite:
+                return .switchedToRelayInvite(trimmed)
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+                let resolvedOrigin = origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL
+                let canonicalOrigin = resolvedOrigin.absoluteString
+                let existingServerText = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                pairingCodeInput = pairingCode
+                extractedOriginBinding = ExtractedPairingCodeBinding(
+                    code: pairingCode,
+                    origin: canonicalOrigin
+                )
+                if existingServerText.isEmpty {
+                    serverURLInput = serverURL.absoluteString
+                    return .updated
+                }
+                if let existingURL = try? ServerURLAndCodeParser.normalizeServerURL(existingServerText),
+                   !ServerURLAndCodeParser.originsMatch(resolvedOrigin, existingURL)
+                {
+                    let actual = (ServerURLAndCodeParser.normalizedOrigin(of: existingURL) ?? existingURL)
+                        .absoluteString
+                    return .originConflict(expectedOrigin: canonicalOrigin, actualOrigin: actual)
+                }
+                return .updated
+            }
+        }
+
+        pairingCodeInput = newValue
+        if let binding = extractedOriginBinding, trimmed != binding.code {
+            extractedOriginBinding = nil
+        }
+        return .updated
+    }
+
+    /// Applies pasted clipboard text without ever decoupling `extractedOriginBinding` from `pairingCodeInput`.
+    @discardableResult
+    public mutating func applyClipboardText(_ raw: String) -> ClipboardPasteOutcome {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .empty
+        }
+
+        if let detected = ServerURLAndCodeParser.inspectPastedText(trimmed) {
+            switch detected {
+            case .relayInvite:
+                // Switching to Relay invite mode preserves the Cloud form state intact as one unit.
+                return .switchedToRelayInvite(trimmed)
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+                let canonicalOrigin = (origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL)
+                    .absoluteString
+                serverURLInput = serverURL.absoluteString
+                pairingCodeInput = pairingCode
+                extractedOriginBinding = ExtractedPairingCodeBinding(
+                    code: pairingCode,
+                    origin: canonicalOrigin
+                )
+                return .filledURLAndCode(serverURL: serverURL, pairingCode: pairingCode)
+            }
+        }
+
+        if let normalizedURL = try? ServerURLAndCodeParser.normalizeServerURL(trimmed),
+           trimmed.contains(".") || trimmed.lowercased().hasPrefix("http") || trimmed.lowercased().hasPrefix("localhost")
+        {
+            serverURLInput = normalizedURL.absoluteString
+            if let conflict = originConflict {
+                return .originConflict(
+                    expectedOrigin: conflict.expectedOrigin,
+                    actualOrigin: conflict.actualOrigin
+                )
+            }
+            return .filledServerURL(normalizedURL)
+        }
+
+        pairingCodeInput = trimmed
+        if let binding = extractedOriginBinding, trimmed != binding.code {
+            extractedOriginBinding = nil
+        }
+        return .filledPairingCode(trimmed)
+    }
+
+    /// Validates both inputs and the bound origin invariant before any network request is made.
+    public func prepareSubmission() throws -> ServerURLAndCode {
+        let parsed = try ServerURLAndCodeParser.parse(
+            serverURLInput: serverURLInput,
+            pairingCodeInput: pairingCodeInput,
+            boundCodeOrigin: extractedOriginBinding?.originURL,
+            boundCodeValue: extractedOriginBinding?.code
+        )
+        switch parsed {
+        case .relayInvite:
+            throw ServerURLAndCodeError.invalidServerURL(
+                "Input is a Relay invite link; switch to QR / Relay Invite mode."
+            )
+        case .serverURLAndCode(let serverURL, let pairingCode, let extractedFromFullLinkOrigin):
+            return ServerURLAndCode(
+                serverURL: serverURL,
+                pairingCode: pairingCode,
+                extractedOrigin: extractedFromFullLinkOrigin ?? extractedOriginBinding?.originURL
+            )
+        }
     }
 }

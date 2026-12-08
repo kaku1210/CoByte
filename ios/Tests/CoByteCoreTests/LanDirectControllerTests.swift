@@ -454,4 +454,120 @@ final class LanDirectControllerTests: XCTestCase {
             .lanDirect(origin: URL(string: "http://192.168.1.101:3773")!, hostId: "host-1")
         )
     }
+
+    func testNonCooperativeProbeReturnsWithin1500msAndSuppressesLate200OK() async throws {
+        let now: UInt64 = 1_800_000_000_000
+        let clock = ContinuousClock()
+        let controller = LanDirectController(probeTimeout: 1.5) { candidate, _ in
+            await withCheckedContinuation { (continuation: CheckedContinuation<LanProbeReply, Never>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 3.0) {
+                    continuation.resume(
+                        returning: LanProbeReply(
+                            ok: true,
+                            hostId: candidate.hostId,
+                            fingerprint: candidate.fingerprint,
+                            nonce: candidate.nonce,
+                            echoedAt: now
+                        )
+                    )
+                }
+            }
+        }
+        await controller.setEnabled(true)
+
+        let offer = LanCandidateExchangePayload(
+            enabled: true,
+            hostId: "host-1",
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            nonce: "offer-nonce-noncoop",
+            fingerprint: Self.tsGoldenFingerprint,
+            candidates: [makeCandidate(address: "192.168.1.201", nonce: "offer-nonce-noncoop", expiresAt: now + 60_000)]
+        )
+
+        let start = clock.now
+        let gen = await controller.beginUpgradeAttempt()
+        let route = await controller.evaluateOffer(
+            offer,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            generation: gen,
+            deadline: start + LanDirectController.totalFallbackBudget
+        )
+        let elapsed = start.duration(to: clock.now)
+        let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        let phase = await controller.currentPhase()
+
+        XCTAssertEqual(route, .relay)
+        XCTAssertEqual(phase, .fellBackToRelay)
+        XCTAssertLessThanOrEqual(
+            elapsedSeconds,
+            1.7,
+            "Non-cooperative 3s probe must complete fallback within <= 1.7s, took \(elapsedSeconds)s"
+        )
+
+        // Wait past 3.2s for the late 200 OK probe continuation to resolve and confirm it is ignored.
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        let routeAfterLateReply = await controller.activeRoute()
+        let phaseAfterLateReply = await controller.currentPhase()
+        XCTAssertEqual(routeAfterLateReply, .relay)
+        XCTAssertEqual(phaseAfterLateReply, .fellBackToRelay)
+    }
+
+    func testStaleGenerationFallbackAndEvaluateOfferAreNoOps() async {
+        let now: UInt64 = 1_800_000_000_000
+        let controller = LanDirectController { candidate, _ in
+            LanProbeReply(
+                ok: true,
+                hostId: candidate.hostId,
+                fingerprint: candidate.fingerprint,
+                nonce: candidate.nonce,
+                echoedAt: now
+            )
+        }
+        await controller.setEnabled(true)
+
+        let gen1 = await controller.beginUpgradeAttempt()
+        let gen2 = await controller.beginUpgradeAttempt()
+        let offer = LanCandidateExchangePayload(
+            enabled: true,
+            hostId: "host-1",
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            nonce: "offer-nonce-gen",
+            fingerprint: Self.tsGoldenFingerprint,
+            candidates: [makeCandidate(address: "192.168.1.202", nonce: "offer-nonce-gen", expiresAt: now + 60_000)]
+        )
+
+        let expectedRoute = TransportRouteMode.lanDirect(
+            origin: URL(string: "http://192.168.1.202:3773")!,
+            hostId: "host-1"
+        )
+        let gen2Route = await controller.evaluateOffer(
+            offer,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            generation: gen2
+        )
+        XCTAssertEqual(gen2Route, expectedRoute)
+
+        // Stale generation 1 fallback and evaluateOffer must both be strict no-ops.
+        let afterStaleFallback = await controller.fallbackToRelay(
+            reason: "lan_probe_cancelled",
+            generation: gen1
+        )
+        let afterStaleEval = await controller.evaluateOffer(
+            offer,
+            expectedSigningKey: Self.sampleSigningKey,
+            nowMs: now,
+            generation: gen1
+        )
+        let snapshot = await controller.currentSnapshot()
+
+        XCTAssertEqual(afterStaleFallback, expectedRoute)
+        XCTAssertEqual(afterStaleEval, expectedRoute)
+        XCTAssertEqual(snapshot.generation, gen2)
+        XCTAssertEqual(snapshot.phase, .establishedLan)
+        XCTAssertEqual(snapshot.route, expectedRoute)
+    }
 }

@@ -1785,6 +1785,7 @@ public actor RelayClientConnector {
                         return
                     }
                     var openingUsedLanDirect = false
+                    var openingLanGeneration: UInt64?
                     do {
                         let opening = try await self.buildStreamOpeningRequest(
                             threadId: trimmedThreadId,
@@ -1794,6 +1795,7 @@ public actor RelayClientConnector {
                             transportMode: resolvedMode
                         )
                         openingUsedLanDirect = opening.usedLanDirect
+                        openingLanGeneration = opening.lanGeneration
                         let rawChunks = try await transportRef.openEventStream(
                             opening.httpRequest,
                             idleTimeout: idleTimeout
@@ -1848,7 +1850,10 @@ public actor RelayClientConnector {
                             return
                         }
                         if openingUsedLanDirect {
-                            await self.fallbackLanToRelay(reason: "lan_stream_failed")
+                            await self.fallbackLanToRelay(
+                                reason: "lan_stream_failed",
+                                generation: openingLanGeneration
+                            )
                             continue
                         }
                         // Non-retryable 401 PoP security errors (nonce_expired, invalid_signature,
@@ -1994,10 +1999,15 @@ public actor RelayClientConnector {
         let wireRequest: RemoteRequest
         let httpRequest: RelayHTTPRequest
         let usedLanDirect: Bool
+        let lanGeneration: UInt64?
     }
 
-    private func fallbackLanToRelay(reason: String) async {
-        _ = await lanController?.fallbackToRelay(reason: reason)
+    private func fallbackLanToRelay(reason: String, generation: UInt64?) async {
+        if let generation {
+            _ = await lanController?.fallbackToRelay(reason: reason, generation: generation)
+        } else {
+            _ = await lanController?.resetToRelay(reason: reason)
+        }
     }
 
     private final class LockedEventBuffer: @unchecked Sendable {
@@ -2061,9 +2071,20 @@ public actor RelayClientConnector {
         )
         let (body, contentType) = try Self.encodeWireRequest(wireRequest, mode: transportMode)
         let targetURL: URL
+        let lanGeneration: UInt64?
         if let lanController {
-            targetURL = await lanController.effectiveEventsURL(relayEventsURL: configuration.eventsURL)
+            let snapshot = await lanController.currentSnapshot()
+            lanGeneration = snapshot.generation
+            if case .lanDirect(let origin, _) = snapshot.route {
+                targetURL = origin
+                    .appendingPathComponent("v1")
+                    .appendingPathComponent("remote")
+                    .appendingPathComponent("events")
+            } else {
+                targetURL = configuration.eventsURL
+            }
         } else {
+            lanGeneration = nil
             targetURL = configuration.eventsURL
         }
         let usedLanDirect = targetURL != configuration.eventsURL
@@ -2083,7 +2104,8 @@ public actor RelayClientConnector {
             session: activeSession,
             wireRequest: wireRequest,
             httpRequest: httpRequest,
-            usedLanDirect: usedLanDirect
+            usedLanDirect: usedLanDirect,
+            lanGeneration: lanGeneration
         )
     }
 
@@ -2139,9 +2161,20 @@ public actor RelayClientConnector {
             throw RelayClientConnectorError.notPaired
         }
         let resolvedURL: URL
+        let lanGeneration: UInt64?
         if let lanController {
-            resolvedURL = await lanController.effectiveExchangeURL(relayExchangeURL: configuration.exchangeURL)
+            let snapshot = await lanController.currentSnapshot()
+            lanGeneration = snapshot.generation
+            if case .lanDirect(let origin, _) = snapshot.route {
+                resolvedURL = origin
+                    .appendingPathComponent("v1")
+                    .appendingPathComponent("remote")
+                    .appendingPathComponent("exchange")
+            } else {
+                resolvedURL = configuration.exchangeURL
+            }
         } else {
+            lanGeneration = nil
             resolvedURL = configuration.exchangeURL
         }
         let usingLanDirect = resolvedURL != configuration.exchangeURL
@@ -2160,7 +2193,7 @@ public actor RelayClientConnector {
             )
         } catch {
             if usingLanDirect, !(error is CancellationError), !Task.isCancelled {
-                _ = await lanController?.fallbackToRelay(reason: "lan_exchange_failed")
+                await fallbackLanToRelay(reason: "lan_exchange_failed", generation: lanGeneration)
                 return try await performSingleSealedExchange(
                     session: activeSession,
                     plaintext: plaintext,

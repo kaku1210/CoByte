@@ -62,6 +62,66 @@ private final class PairingMockPathMonitor: NetworkPathObserving, @unchecked Sen
     }
 }
 
+private final class ManualReleaseGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+    private var entered = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var enterWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func waitForEntry() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if entered {
+                lock.unlock()
+                cont.resume()
+                return
+            }
+            enterWaiters.append(cont)
+            lock.unlock()
+        }
+    }
+
+    func enterAndWaitUntilReleased() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            entered = true
+            let toNotify = enterWaiters
+            enterWaiters.removeAll()
+            if released {
+                lock.unlock()
+                for waiter in toNotify { waiter.resume() }
+                cont.resume()
+                return
+            }
+            waiters.append(cont)
+            lock.unlock()
+            for waiter in toNotify { waiter.resume() }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        released = true
+        let toWake = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for waiter in toWake { waiter.resume() }
+    }
+}
+
+private func nonCooperativeDelay(
+    seconds: TimeInterval,
+    onComplete: (@Sendable () -> Void)? = nil
+) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+            onComplete?()
+            continuation.resume()
+        }
+    }
+}
+
 /// Deterministic mock CoByte Server implementing `/v1/remote/pair`, `/v1/remote/exchange`, and `/v1/remote/events`.
 private final class MockCloudServerTransport: RelayTransport, @unchecked Sendable {
     private let lock = NSLock()
@@ -74,9 +134,17 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private let environmentId: String
     private let hostLabel: String
     private let lanCandidateAddresses: [String]
-    private let lanProbeSucceeds: Bool
+    private var lanProbeSucceeds: Bool
     private let lanCandidatesDelayNs: UInt64
     private let lanProbeDelayNs: UInt64
+    private let nonCooperativeCandidatesDelaySeconds: TimeInterval
+    private let nonCooperativeProbeDelaySeconds: TimeInterval
+    private let onLateCandidatesComplete: (@Sendable () -> Void)?
+    private let onLateProbeComplete: (@Sendable () -> Void)?
+    private var gatedCandidatesAttemptNumber: Int?
+    private var gatedCandidatesGate: ManualReleaseGate?
+    private var gatedCandidatesShouldFail: Bool = false
+    private var lanCandidatesCallCount: Int = 0
 
     private var codeConsumed = false
     private var derivedToHostKey: SymmetricKey?
@@ -91,7 +159,11 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         lanCandidateAddresses: [String]? = nil,
         lanProbeSucceeds: Bool = false,
         lanCandidatesDelayNs: UInt64 = 0,
-        lanProbeDelayNs: UInt64 = 0
+        lanProbeDelayNs: UInt64 = 0,
+        nonCooperativeCandidatesDelaySeconds: TimeInterval = 0,
+        nonCooperativeProbeDelaySeconds: TimeInterval = 0,
+        onLateCandidatesComplete: (@Sendable () -> Void)? = nil,
+        onLateProbeComplete: (@Sendable () -> Void)? = nil
     ) {
         self.validCode = validCode
         self.hostExchangePrivate = P256.KeyAgreement.PrivateKey()
@@ -107,6 +179,24 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
         self.lanProbeSucceeds = lanProbeSucceeds
         self.lanCandidatesDelayNs = lanCandidatesDelayNs
         self.lanProbeDelayNs = lanProbeDelayNs
+        self.nonCooperativeCandidatesDelaySeconds = nonCooperativeCandidatesDelaySeconds
+        self.nonCooperativeProbeDelaySeconds = nonCooperativeProbeDelaySeconds
+        self.onLateCandidatesComplete = onLateCandidatesComplete
+        self.onLateProbeComplete = onLateProbeComplete
+    }
+
+    func setLanProbeSucceeds(_ enabled: Bool) {
+        lock.lock()
+        lanProbeSucceeds = enabled
+        lock.unlock()
+    }
+
+    func gateLanCandidatesCall(attemptNumber: Int, gate: ManualReleaseGate, shouldFailAfterRelease: Bool) {
+        lock.lock()
+        gatedCandidatesAttemptNumber = attemptNumber
+        gatedCandidatesGate = gate
+        gatedCandidatesShouldFail = shouldFailAfterRelease
+        lock.unlock()
     }
 
     var recordedRequests: [RelayHTTPRequest] {
@@ -240,11 +330,29 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
                 #"{"seq":7,"projects":[{"id":"proj-cloud","title":"CoByte Cloud"}],"threads":[{"id":"thr-cloud","projectId":"proj-cloud","title":"Main","running":false}]}"#.utf8
             )
         case "lan.candidates":
-            if lanCandidatesDelayNs > 0 {
+            lock.lock()
+            lanCandidatesCallCount += 1
+            let callNum = lanCandidatesCallCount
+            let gate = (gatedCandidatesAttemptNumber == callNum) ? gatedCandidatesGate : nil
+            let shouldFailAfterGate = gatedCandidatesShouldFail
+            lock.unlock()
+
+            if let gate {
+                await gate.enterAndWaitUntilReleased()
+                if shouldFailAfterGate {
+                    throw URLError(.cannotConnectToHost)
+                }
+            }
+            if nonCooperativeCandidatesDelaySeconds > 0 {
+                await nonCooperativeDelay(
+                    seconds: nonCooperativeCandidatesDelaySeconds,
+                    onComplete: onLateCandidatesComplete
+                )
+            } else if lanCandidatesDelayNs > 0 {
                 try await Task.sleep(nanoseconds: lanCandidatesDelayNs)
             }
             let nowMs = UInt64(Date().timeIntervalSince1970 * 1000.0)
-            let nonce = "lan-nonce-cloud-test-1"
+            let nonce = "lan-nonce-cloud-test-\(callNum)"
             lock.lock()
             activeLanNonce = nonce
             lock.unlock()
@@ -271,15 +379,21 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
             )
             replyData = try JSONEncoder().encode(offer)
         case "lan.probe":
-            if lanProbeDelayNs > 0 {
+            if nonCooperativeProbeDelaySeconds > 0 {
+                await nonCooperativeDelay(
+                    seconds: nonCooperativeProbeDelaySeconds,
+                    onComplete: onLateProbeComplete
+                )
+            } else if lanProbeDelayNs > 0 {
                 try await Task.sleep(nanoseconds: lanProbeDelayNs)
             }
-            guard lanProbeSucceeds else {
-                throw URLError(.cannotConnectToHost)
-            }
             lock.lock()
+            let shouldSucceed = lanProbeSucceeds
             let expectedNonce = activeLanNonce ?? ""
             lock.unlock()
+            guard shouldSucceed else {
+                throw URLError(.cannotConnectToHost)
+            }
             let probeReply = LanProbeReply(
                 ok: true,
                 hostId: environmentId,
@@ -806,5 +920,313 @@ final class ServerCodePairingTests: XCTestCase {
             .lanDirect(origin: URL(string: "http://192.168.1.60:3773")!, hostId: "env-cloud-01")
         )
         XCTAssertTrue(managerFastWifi.transportStatusLabel.hasPrefix("LAN Direct "))
+    }
+
+    func testCloudFormStatePreservesBoundOriginAcrossRelayModeSwitchAndBlocksHostSchemePortEdits() async throws {
+        var form = CloudServerPairingFormState()
+
+        // 1. Paste full pairing link for host-a.
+        let initialPaste = form.applyClipboardText("https://a.example.com/pair#token=SECRET123")
+        XCTAssertEqual(
+            initialPaste,
+            .filledURLAndCode(
+                serverURL: URL(string: "https://a.example.com")!,
+                pairingCode: "SECRET123"
+            )
+        )
+        XCTAssertEqual(form.serverURLInput, "https://a.example.com")
+        XCTAssertEqual(form.pairingCodeInput, "SECRET123")
+        XCTAssertEqual(
+            form.extractedOriginBinding,
+            ExtractedPairingCodeBinding(code: "SECRET123", origin: "https://a.example.com")
+        )
+
+        // 2. Paste a cobyte-relay:// invite while on Cloud tab (switches to Relay mode).
+        // Cloud form MUST keep both pairingCodeInput AND extractedOriginBinding intact as one unit.
+        let relayInviteRaw =
+            "cobyte-relay://pair?endpoint=https%3A%2F%2Frelay.cobyte.test"
+            + "&token=cobyte-route-token-0123456789abcdef0123456789"
+            + "&code=\(GoldenVector.invite.code)"
+            + "&hostKey=\(GoldenVector.invite.hostKey)"
+            + "&signingKey=\(GoldenVector.invite.signingKey)"
+            + "&expiresAt=\(GoldenVector.invite.expiresAt)"
+        let relayPaste = form.applyClipboardText(relayInviteRaw)
+        XCTAssertEqual(relayPaste, .switchedToRelayInvite(relayInviteRaw))
+        XCTAssertEqual(form.pairingCodeInput, "SECRET123")
+        XCTAssertEqual(
+            form.extractedOriginBinding,
+            ExtractedPairingCodeBinding(code: "SECRET123", origin: "https://a.example.com")
+        )
+
+        // Whitespace edit around the same code keeps origin binding intact.
+        _ = form.applyPairingCodeInput("  SECRET123  ")
+        XCTAssertEqual(
+            form.extractedOriginBinding,
+            ExtractedPairingCodeBinding(code: "SECRET123", origin: "https://a.example.com")
+        )
+
+        // 3. Switch back to Cloud mode and attempt host, scheme, and port changes:
+        // every submission MUST throw BEFORE any HTTP request is sent.
+        let countingTransport = MockCloudServerTransport(validCode: "SECRET123")
+        let mutatedOrigins = [
+            "https://b.example.com",
+            "http://a.example.com",
+            "http://localhost:3773",
+            "https://a.example.com:8443",
+        ]
+        for mutatedURL in mutatedOrigins {
+            _ = form.applyServerURLInput(mutatedURL)
+            do {
+                let submission = try form.prepareSubmission()
+                _ = try await RelayClientConnector.pairWithServerCode(
+                    serverURL: submission.serverURL,
+                    pairingCode: submission.pairingCode,
+                    transport: countingTransport
+                )
+                XCTFail("Expected origin mismatch or invalid URL rejection for \(mutatedURL)")
+            } catch {
+                // Expected rejection before network call.
+            }
+        }
+        XCTAssertEqual(
+            countingTransport.recordedRequests.count,
+            0,
+            "Conflicting host/scheme/port submissions must make 0 HTTP requests"
+        )
+
+        // 4. Returning to the original matching origin https://a.example.com submits cleanly!
+        _ = form.applyServerURLInput("https://a.example.com")
+        let validSubmission = try form.prepareSubmission()
+        XCTAssertEqual(validSubmission.serverURL.absoluteString, "https://a.example.com")
+        XCTAssertEqual(validSubmission.pairingCode, "SECRET123")
+
+        let (_, result) = try await RelayClientConnector.pairWithServerCode(
+            serverURL: validSubmission.serverURL,
+            pairingCode: validSubmission.pairingCode,
+            transport: countingTransport
+        )
+        XCTAssertEqual(result.access, "full")
+        XCTAssertEqual(countingTransport.recordedRequests.count, 1)
+        XCTAssertEqual(
+            countingTransport.recordedRequests.first?.url.absoluteString,
+            "https://a.example.com/v1/remote/pair"
+        )
+    }
+
+    @MainActor
+    func testNonCooperativeSlowLanCandidatesFallsBackWithin1500msAndSuppressesLateResult() async throws {
+        let clock = ContinuousClock()
+        let lateGate = ManualReleaseGate()
+        let transport = MockCloudServerTransport(
+            validCode: "NONCOOP-CAND-CODE",
+            lanCandidateAddress: "192.168.1.91",
+            lanProbeSucceeds: true,
+            nonCooperativeCandidatesDelaySeconds: 3.0,
+            onLateCandidatesComplete: {
+                lateGate.release()
+            }
+        )
+        let manager = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.noncoop-candidates",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-noncoop-cand-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { transport },
+            lanDirectEnabled: true
+        )
+        defer { manager.shutdown() }
+
+        let start = clock.now
+        let outcome = try await manager.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "NONCOOP-CAND-CODE"
+        )
+        let hb = try await outcome.connector.heartbeat()
+        let elapsed = start.duration(to: clock.now)
+        let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+
+        XCTAssertEqual(hb.seq, 7)
+        XCTAssertEqual(manager.activeRouteMode, .relay)
+        XCTAssertLessThanOrEqual(
+            elapsedSeconds,
+            1.7,
+            "Non-cooperative 3s lan.candidates must fall back and complete Cloud request within <= 1.7s, took \(elapsedSeconds)s"
+        )
+        XCTAssertEqual(
+            transport.recordedRequests.last?.url.absoluteString,
+            "https://t3.didyou.eat/v1/remote/exchange"
+        )
+
+        // Wait for the late non-cooperative lan.candidates continuation to resolve (> 3.0s) and settle.
+        await lateGate.enterAndWaitUntilReleased()
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let controllerRouteAfterLate = await manager.lanController?.activeRoute()
+        XCTAssertEqual(controllerRouteAfterLate, .relay)
+        XCTAssertEqual(manager.activeRouteMode, .relay)
+
+        _ = try await outcome.connector.heartbeat()
+        XCTAssertEqual(
+            transport.recordedRequests.last?.url.absoluteString,
+            "https://t3.didyou.eat/v1/remote/exchange",
+            "Late lan.candidates result must never rewrite route away from Cloud"
+        )
+    }
+
+    @MainActor
+    func testNonCooperativeSlowLanProbeFallsBackWithin1500msAndSuppressesLate200OK() async throws {
+        let clock = ContinuousClock()
+        let lateProbeGate = ManualReleaseGate()
+        let transport = MockCloudServerTransport(
+            validCode: "NONCOOP-PROBE-CODE",
+            lanCandidateAddress: "192.168.1.92",
+            lanProbeSucceeds: true,
+            nonCooperativeProbeDelaySeconds: 3.0,
+            onLateProbeComplete: {
+                lateProbeGate.release()
+            }
+        )
+        let manager = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.noncoop-probe",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-noncoop-probe-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { transport },
+            lanDirectEnabled: true
+        )
+        defer { manager.shutdown() }
+
+        let start = clock.now
+        let outcome = try await manager.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "NONCOOP-PROBE-CODE"
+        )
+        let hb = try await outcome.connector.heartbeat()
+        let elapsed = start.duration(to: clock.now)
+        let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+
+        XCTAssertEqual(hb.seq, 7)
+        XCTAssertEqual(manager.activeRouteMode, .relay)
+        XCTAssertLessThanOrEqual(
+            elapsedSeconds,
+            1.7,
+            "Non-cooperative 3s lan.probe must fall back and complete Cloud request within <= 1.7s, took \(elapsedSeconds)s"
+        )
+        XCTAssertEqual(
+            transport.recordedRequests.last?.url.absoluteString,
+            "https://t3.didyou.eat/v1/remote/exchange"
+        )
+
+        // Wait for the late 200 OK lan.probe continuation to resolve (> 3.0s) and settle.
+        await lateProbeGate.enterAndWaitUntilReleased()
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let controllerRouteAfterLate = await manager.lanController?.activeRoute()
+        XCTAssertEqual(controllerRouteAfterLate, .relay)
+        XCTAssertEqual(manager.activeRouteMode, .relay)
+
+        _ = try await outcome.connector.heartbeat()
+        XCTAssertEqual(
+            transport.recordedRequests.last?.url.absoluteString,
+            "https://t3.didyou.eat/v1/remote/exchange",
+            "Late 200 OK lan.probe must never flip route back to LAN Direct"
+        )
+    }
+
+    @MainActor
+    func testStaleAttemptFailureDoesNotClobberNewerGenerationLanDirectRoute() async throws {
+        let transport = MockCloudServerTransport(
+            validCode: "GEN-FENCE-CODE",
+            lanCandidateAddress: "192.168.1.77",
+            lanProbeSucceeds: false
+        )
+        let manager = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.generation-fence",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-gen-fence-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            ),
+            transportFactory: { transport },
+            lanDirectEnabled: true
+        )
+        defer { manager.shutdown() }
+
+        // Initial pair completes on Cloud (lan.candidates call #1; lanProbeSucceeds == false).
+        let outcome = try await manager.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "GEN-FENCE-CODE"
+        )
+        XCTAssertEqual(manager.activeRouteMode, .relay)
+
+        // Gate Attempt 1 (lan.candidates call #2) so it stays suspended and fails once released.
+        let attempt1Gate = ManualReleaseGate()
+        transport.gateLanCandidatesCall(
+            attemptNumber: 2,
+            gate: attempt1Gate,
+            shouldFailAfterRelease: true
+        )
+        transport.setLanProbeSucceeds(true)
+
+        let attempt1Task = Task { @MainActor in
+            await manager.probeLanDirectIfEligible()
+        }
+        await attempt1Gate.waitForEntry()
+
+        // While Attempt 1 is still open, trigger Attempt 2 (lan.candidates call #3), which succeeds immediately on LAN.
+        let expectedLanOrigin = URL(string: "http://192.168.1.77:3773")!
+        let attempt2Route = await manager.probeLanDirectIfEligible()
+        XCTAssertEqual(
+            attempt2Route,
+            .lanDirect(origin: expectedLanOrigin, hostId: "env-cloud-01")
+        )
+
+        // Release Attempt 1 so its cancellation/failure branch runs after Attempt 2 established .lanDirect.
+        attempt1Gate.release()
+        _ = await attempt1Task.value
+
+        // 1. LanDirectController still holds Attempt 2's .lanDirect endpoint.
+        let controllerRoute = await manager.lanController?.activeRoute()
+        XCTAssertEqual(
+            controllerRoute,
+            .lanDirect(origin: expectedLanOrigin, hostId: "env-cloud-01")
+        )
+        // 2. AppConnectionManager published route & status still reflect Attempt 2's .lanDirect.
+        XCTAssertEqual(
+            manager.activeRouteMode,
+            .lanDirect(origin: expectedLanOrigin, hostId: "env-cloud-01")
+        )
+        XCTAssertTrue(manager.status.isLanDirect)
+
+        // 3. Next actual sendRequest executes over Attempt 2's LAN Direct HTTP endpoint (NOT Cloud).
+        let hb = try await outcome.connector.heartbeat()
+        XCTAssertEqual(hb.seq, 7)
+        XCTAssertEqual(
+            transport.recordedRequests.last?.url.absoluteString,
+            "http://192.168.1.77:3773/v1/remote/exchange"
+        )
     }
 }

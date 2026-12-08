@@ -424,17 +424,27 @@ describe("consented remote sessions", () => {
     });
   });
 
-  it("keeps bootstrapAuthenticatedPair atomic when saveDevice or audit fails", async () => {
+  it("enforces two-phase stage-audit-commit persistence and propagates rollback failures", async () => {
     const persisted = new Map<string, PersistedRemoteDeviceRecord>();
     let failSave = false;
     let failAudit = false;
+    let failDelete = false;
+    let failCommit = false;
+    let onAuditHook: ((deviceId: string | undefined) => void) | undefined;
     const deleteSpy = vi.fn(async (deviceId: string) => {
+      if (failDelete) throw new Error("delete cleanup failed");
       persisted.delete(deviceId);
     });
     const sessions: GatewaySessionPersistenceAdapter = {
       saveDevice: async (record) => {
         if (failSave) throw new Error("vault write failed");
         persisted.set(record.session.deviceId, record);
+      },
+      commitDevice: async (deviceId) => {
+        if (failCommit) throw new Error("commit write failed");
+        const existing = persisted.get(deviceId);
+        if (!existing) throw new Error("missing staged device");
+        persisted.set(deviceId, { ...existing, commitState: "committed" });
       },
       deleteDevice: deleteSpy,
       clearAllDevices: async () => {
@@ -444,9 +454,12 @@ describe("consented remote sessions", () => {
     };
     const { gateway } = host({
       sessions,
-      audit: async (event) => {
-        if (failAudit && event === "remote.device.paired") {
-          throw new Error("audit log write failed");
+      audit: async (event, deviceId) => {
+        if (event === "remote.device.paired") {
+          onAuditHook?.(deviceId);
+          if (failAudit) {
+            throw new Error("audit log write failed");
+          }
         }
       },
     });
@@ -470,38 +483,90 @@ describe("consented remote sessions", () => {
     ).rejects.toThrow("vault write failed");
     expect(gateway.status().devices).toHaveLength(0);
     expect(persisted.size).toBe(0);
-
-    // 2. audit failure rolls back persisted record via deleteDevice and leaves 0 devices everywhere.
     failSave = false;
+
+    // 2. Establish one committed device first so we verify it remains recoverable across later failures.
+    const committedReply = await gateway.bootstrapAuthenticatedPair({
+      ...(await pairKeys()),
+      access: "chat",
+    });
+    expect(committedReply.access).toBe("chat");
+    expect(persisted.get(committedReply.deviceId)?.commitState).toBe("committed");
+
+    // 3. Simulate crash/interruption after Step 1 (Stage) before Step 2 (Audit) commits:
+    // record on disk is "staged" and restart MUST NOT recover it.
+    let stagedSnapshot: Map<string, PersistedRemoteDeviceRecord> | undefined;
+    let stagedDeviceId: string | undefined;
+    onAuditHook = (deviceId) => {
+      stagedDeviceId = deviceId;
+      stagedSnapshot = new Map(persisted);
+    };
     failAudit = true;
     await expect(
       gateway.bootstrapAuthenticatedPair({
         ...(await pairKeys()),
-        access: "chat",
+        access: "full",
       }),
     ).rejects.toThrow("audit log write failed");
+    onAuditHook = undefined;
+    expect(stagedDeviceId).toBeTruthy();
+    expect(stagedSnapshot?.get(stagedDeviceId!)?.commitState).toBe("staged");
     expect(deleteSpy).toHaveBeenCalledTimes(1);
-    expect(gateway.status().devices).toHaveLength(0);
-    expect(persisted.size).toBe(0);
+    expect(persisted.has(stagedDeviceId!)).toBe(false);
 
-    // 3. Successful bootstrap persists cleanly and survives gateway restart with exact access preserved.
+    // Boot a fresh gateway against the pre-audit crash snapshot containing the staged record.
+    const crashSessions: GatewaySessionPersistenceAdapter = {
+      ...sessions,
+      loadDevices: async () => [...(stagedSnapshot?.values() ?? [])],
+    };
+    const { gateway: afterCrash } = host({ sessions: crashSessions });
+    afterCrash.enable();
+    expect(await afterCrash.restorePersistedDevices()).toBe(1);
+    expect(afterCrash.status().devices.map((d) => d.deviceId)).toEqual([committedReply.deviceId]);
+    await afterCrash.shutdown();
+
+    // 4. Audit throws AND deleteDevice also throws -> rejects with AggregateError (not swallowed),
+    // device is NOT in memory, and restart STILL does NOT recover the uncommitted device.
+    failAudit = true;
+    failDelete = true;
+    let caughtError: unknown;
+    try {
+      await gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+      });
+    } catch (error) {
+      caughtError = error;
+    }
+    expect(caughtError).toBeInstanceOf(AggregateError);
+    const agg = caughtError as AggregateError;
+    expect(agg.errors).toHaveLength(2);
+    expect((agg.errors[0] as Error).message).toContain("audit log write failed");
+    expect((agg.errors[1] as Error).message).toContain("delete cleanup failed");
+    expect(gateway.status().devices.map((d) => d.deviceId)).toEqual([committedReply.deviceId]);
+    // Uncleaned staged record remains in map, marked "staged".
+    expect(persisted.size).toBe(2);
+
+    // 5. Commit failure also triggers rollback and leaves device unexposed.
     failAudit = false;
-    const okReply = await gateway.bootstrapAuthenticatedPair({
-      ...(await pairKeys()),
-      access: "chat",
-    });
-    expect(okReply.access).toBe("chat");
-    expect(gateway.status().devices).toHaveLength(1);
-    expect(persisted.size).toBe(1);
-    expect(persisted.get(okReply.deviceId)?.access).toBe("chat");
+    failDelete = false;
+    failCommit = true;
+    await expect(
+      gateway.bootstrapAuthenticatedPair({
+        ...(await pairKeys()),
+        access: "full",
+      }),
+    ).rejects.toThrow("commit write failed");
+    failCommit = false;
 
+    // Restarting gateway recovers ONLY the committed device and skips the stranded staged record.
     await gateway.shutdown();
     const { gateway: restarted } = host({ sessions });
     restarted.enable();
     expect(await restarted.restorePersistedDevices()).toBe(1);
     expect(restarted.status().devices).toEqual([
       expect.objectContaining({
-        deviceId: okReply.deviceId,
+        deviceId: committedReply.deviceId,
         state: "paired",
         access: "chat",
       }),

@@ -608,15 +608,19 @@ public final class AppConnectionManager: ObservableObject {
         }
 
         cancelLanProbe()
-        let generation = lanAttemptGeneration
+        let probeSequence = lanAttemptGeneration
 
-        await lanController.setEnabled(true)
-        guard lanAttemptGeneration == generation,
+        let generation = await lanController.beginUpgradeAttempt(enableIfNeeded: true)
+        guard lanAttemptGeneration == probeSequence,
               lanDirectEnabled,
               !isBackgrounded,
               activeLanController === lanController
         else {
-            return .relay
+            let snapshot = await lanController.currentSnapshot()
+            if activeLanController === lanController {
+                activeRouteMode = snapshot.route
+            }
+            return snapshot.route
         }
 
         let clock = ContinuousClock()
@@ -624,47 +628,45 @@ public final class AppConnectionManager: ObservableObject {
 
         let probeTask = Task<TransportRouteMode, Never> {
             do {
-                let offer = try await connector.fetchLanCandidates()
-                guard !Task.isCancelled, clock.now < deadline else {
-                    _ = await lanController.fallbackToRelay(reason: "lan_probe_budget_exceeded")
-                    return .relay
+                return try await LanDirectController.raceAgainstDeadline(deadline: deadline) {
+                    let offer = try await connector.fetchLanCandidates()
+                    guard !Task.isCancelled, clock.now < deadline else {
+                        return await lanController.fallbackToRelay(
+                            reason: "lan_probe_budget_exceeded",
+                            generation: generation
+                        )
+                    }
+                    return await lanController.evaluateOffer(
+                        offer,
+                        expectedSigningKey: record.session.signingKey,
+                        generation: generation,
+                        deadline: deadline
+                    )
                 }
-                return await lanController.evaluateOffer(
-                    offer,
-                    expectedSigningKey: record.session.signingKey,
-                    deadline: deadline
+            } catch is CancellationError {
+                return await lanController.fallbackToRelay(
+                    reason: "lan_probe_cancelled",
+                    generation: generation
+                )
+            } catch let urlError as URLError where urlError.code == .timedOut {
+                return await lanController.fallbackToRelay(
+                    reason: "lan_probe_budget_exceeded",
+                    generation: generation
                 )
             } catch {
                 let reason = (Task.isCancelled || clock.now >= deadline)
                     ? "lan_probe_budget_exceeded"
                     : "lan_candidates_failed"
-                _ = await lanController.fallbackToRelay(reason: reason)
-                return .relay
+                return await lanController.fallbackToRelay(
+                    reason: reason,
+                    generation: generation
+                )
             }
         }
         lanProbeTask = probeTask
 
-        let outcome: (timedOut: Bool, route: TransportRouteMode) = await withTaskCancellationHandler {
-            await withTaskGroup(of: (Bool, TransportRouteMode).self) { group in
-                group.addTask {
-                    let resolved = await probeTask.value
-                    return (false, resolved)
-                }
-                group.addTask {
-                    do {
-                        try await clock.sleep(until: deadline)
-                        return (true, .relay)
-                    } catch {
-                        return (false, .relay)
-                    }
-                }
-                let first = await group.next() ?? (true, .relay)
-                if first.0 || Task.isCancelled {
-                    probeTask.cancel()
-                }
-                group.cancelAll()
-                return first
-            }
+        _ = await withTaskCancellationHandler {
+            await probeTask.value
         } onCancel: {
             probeTask.cancel()
         }
@@ -673,23 +675,24 @@ public final class AppConnectionManager: ObservableObject {
             lanProbeTask = nil
         }
 
-        guard lanAttemptGeneration == generation,
+        guard activeLanController === lanController else {
+            return .relay
+        }
+
+        let snapshot = await lanController.currentSnapshot()
+        guard snapshot.generation == generation,
+              lanAttemptGeneration == probeSequence,
               lanDirectEnabled,
-              !isBackgrounded,
-              activeLanController === lanController
+              !isBackgrounded
         else {
-            return .relay
+            // A newer generation owns the controller; preserve its authoritative route.
+            activeRouteMode = snapshot.route
+            return snapshot.route
         }
 
-        if outcome.timedOut {
-            _ = await lanController.fallbackToRelay(reason: "lan_probe_budget_exceeded")
-            activeRouteMode = .relay
-            return .relay
-        }
-
-        activeRouteMode = outcome.route
-        if case .lanDirect(let origin, _) = outcome.route {
-            let latency = await lanController.lastLatencyMs() ?? 2
+        activeRouteMode = snapshot.route
+        if case .lanDirect(let origin, _) = snapshot.route {
+            let latency = snapshot.latencyMs ?? 2
             updateStatus(.onlineLan(latencyMs: latency))
             let keychainRef = self.keychain
             let hostId = record.hostId
@@ -702,7 +705,7 @@ public final class AppConnectionManager: ObservableObject {
                 )
             }
         }
-        return outcome.route
+        return snapshot.route
     }
 
     private func startNetworkPathMonitoring() {
@@ -725,7 +728,7 @@ public final class AppConnectionManager: ObservableObject {
             cancelActiveStream()
             cancelLanProbe()
             if let lanController = activeLanController {
-                _ = await lanController.fallbackToRelay(reason: "network_unsatisfied")
+                _ = await lanController.resetToRelay(reason: "network_unsatisfied")
                 activeRouteMode = .relay
             }
             updateStatus(.offlineCached)
@@ -739,7 +742,7 @@ public final class AppConnectionManager: ObservableObject {
         cancelActiveStream()
 
         if !next.supportsLanDirect, let lanController = activeLanController {
-            _ = await lanController.fallbackToRelay(reason: "network_interface_\(next.interfaceKind.rawValue)")
+            _ = await lanController.resetToRelay(reason: "network_interface_\(next.interfaceKind.rawValue)")
             activeRouteMode = .relay
         }
 
