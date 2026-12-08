@@ -844,8 +844,12 @@ public actor PendingServerPairs {
 
     public init() {}
 
-    func prepare(url: URL, code: String) throws -> PendingServerPair {
-        try attempts.prepare(url: url, code: code)
+    func prepare(
+        url: URL, code: String,
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil
+    ) throws -> PendingServerPair {
+        try attempts.prepare(url: url, code: code, exchangeKey: exchangeKey, identityKey: identityKey)
     }
 
     func finish<T: Sendable>(
@@ -935,7 +939,7 @@ public actor RelayClientConnector {
         let ok: Bool
     }
 
-    private var pendingServerPairs = ServerPairAttempts()
+    private var latestPairRequest: UUID?
 
     private struct ClientProof: Encodable {
         let timestamp: UInt64
@@ -1197,29 +1201,38 @@ public actor RelayClientConnector {
     /// Performs 1-step authenticated pairing via `POST /v1/remote/pair` using a Cloud Server URL
     /// and a one-time pairing code from `Settings -> Sharing & access`, deriving directional E2EE
     /// session keys identically to `cobyte.pair.v1` with zero manual SAS confirmation.
+    /// Retry keys remain available across connectors until the supplied save callback succeeds.
     public func pairWithServerCode(
         pairingCode: String,
         clientLabel: String? = nil,
         exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
-        identityKey: P256.Signing.PrivateKey? = nil
+        identityKey: P256.Signing.PrivateKey? = nil,
+        pendingPairs: PendingServerPairs = .shared,
+        save: (@Sendable (ServerCodePairResult) throws -> Void)? = nil
     ) async throws -> ServerCodePairResult {
-        let baseScheme = configuration.baseURL.scheme?.lowercased()
-        let baseHost = configuration.baseURL.host ?? ""
-        guard baseScheme == "https"
-            || (baseScheme == "http" && ServerURLAndCodeParser.isStrictLoopbackHost(baseHost))
-        else {
-            throw RelayClientConnectorError.invalidConfiguration(
-                "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
-            )
+        try Self.validatePairingURL(configuration.baseURL)
+        let attempt = try await pendingPairs.prepare(
+            url: configuration.baseURL, code: pairingCode, exchangeKey: exchangeKey, identityKey: identityKey
+        )
+        let result = try await exchangeServerCode(attempt, clientLabel: clientLabel)
+        if let save {
+            try await pendingPairs.finish(attempt) { try save(result) }
         }
-        let trimmedCode = pairingCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result
+    }
+
+    /// Performs the network handshake while the caller retains ownership of the pending save.
+    func exchangeServerCode(_ attempt: PendingServerPair, clientLabel: String?) async throws -> ServerCodePairResult {
+        try Self.validatePairingURL(configuration.baseURL)
+        let requestID = UUID()
+        latestPairRequest = requestID
+        let trimmedCode = attempt.key.code
         guard !trimmedCode.isEmpty else {
             throw RelayClientConnectorError.pairingRejected("Pairing code is required.")
         }
         let trimmedLabel = clientLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
 
-        let attempt = try pendingServerPairs.prepare(url: configuration.baseURL, code: trimmedCode, exchangeKey: exchangeKey, identityKey: identityKey)
         let exchangeKey = attempt.exchangeKey
         let identityKey = attempt.identityKey
         let clientPublicKey = KeyDerivation.spkiBase64URL(for: exchangeKey.publicKey)
@@ -1311,8 +1324,7 @@ public actor RelayClientConnector {
             identity: identityKey
         )
 
-        guard pendingServerPairs.latestID == attempt.id else { throw RelayClientConnectorError.cancelled }
-        pendingServerPairs.finish(attempt)
+        guard latestPairRequest == requestID else { throw RelayClientConnectorError.cancelled }
         self.session = newSession
         self.pairingConfirmed = true
         self.pendingSAS = nil
@@ -1328,7 +1340,7 @@ public actor RelayClientConnector {
         )
     }
 
-    /// Convenience static factory for 1-step Cloud Server URL + Pairing Code pairing.
+    /// Creates a paired connector and retains the retry keys until the supplied save callback succeeds.
     public static func pairWithServerCode(
         serverURL: URL,
         pairingCode: String,
@@ -1339,8 +1351,30 @@ public actor RelayClientConnector {
         identityKey: P256.Signing.PrivateKey? = nil,
         pendingPairs: PendingServerPairs = .shared,
         makeConnector: (@Sendable (RelayClientConfiguration) throws -> RelayClientConnector)? = nil,
-        save: @Sendable (ServerCodePairResult) throws -> Void = { _ in }
+        save: (@Sendable (ServerCodePairResult) throws -> Void)? = nil
     ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
+        try validatePairingURL(serverURL)
+        let attempt = try await pendingPairs.prepare(
+            url: serverURL, code: pairingCode, exchangeKey: exchangeKey, identityKey: identityKey
+        )
+        let config = RelayClientConfiguration(
+            baseURL: attempt.key.url,
+            routeToken: "",
+            allowVerifiedPrivateLanHTTP: false
+        )
+        let connector = try makeConnector?(config) ?? RelayClientConnector(
+            configuration: config,
+            transport: transport,
+            lanController: lanController
+        )
+        let result = try await connector.exchangeServerCode(attempt, clientLabel: clientLabel)
+        if let save {
+            try await pendingPairs.finish(attempt) { try save(result) }
+        }
+        return (connector, result)
+    }
+
+    private static func validatePairingURL(_ serverURL: URL) throws {
         let scheme = serverURL.scheme?.lowercased()
         let host = serverURL.host ?? ""
         guard scheme == "https"
@@ -1350,34 +1384,6 @@ public actor RelayClientConnector {
                 "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
             )
         }
-        let attempt: PendingServerPair?
-        if exchangeKey == nil && identityKey == nil {
-            attempt = try await pendingPairs.prepare(url: serverURL, code: pairingCode)
-        } else {
-            attempt = nil
-        }
-        let config = RelayClientConfiguration(
-            baseURL: attempt?.key.url ?? serverURL,
-            routeToken: "",
-            allowVerifiedPrivateLanHTTP: false
-        )
-        let connector = try makeConnector?(config) ?? RelayClientConnector(
-            configuration: config,
-            transport: transport,
-            lanController: lanController
-        )
-        let result = try await connector.pairWithServerCode(
-            pairingCode: pairingCode,
-            clientLabel: clientLabel,
-            exchangeKey: exchangeKey ?? attempt?.exchangeKey,
-            identityKey: identityKey ?? attempt?.identityKey
-        )
-        if let attempt {
-            try await pendingPairs.finish(attempt) { try save(result) }
-        } else {
-            try save(result)
-        }
-        return (connector, result)
     }
 
     private static func validateHostSigningKey(_ spkiBase64URL: String) throws {

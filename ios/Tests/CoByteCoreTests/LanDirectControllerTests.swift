@@ -196,6 +196,34 @@ final class LanDirectControllerTests: XCTestCase {
         XCTAssertEqual(wrongFpReason, "fingerprint_mismatch")
     }
 
+    func testElapsedDeadlineWinsBeforeOfferValidationAndFreezesFallback() async {
+        let controller = LanDirectController { _, _ in
+            XCTFail("An elapsed deadline must prevent probing")
+            throw URLError(.cancelled)
+        }
+        await controller.setEnabled(true)
+        let cases: [(Bool, UInt64)] = [(false, 200), (true, 100), (true, 200)]
+        for (enabled, expiresAt) in cases {
+            let generation = await controller.beginUpgradeAttempt()
+            let offer = LanCandidateExchangePayload(
+                enabled: enabled, hostId: "host-1", issuedAt: 100, expiresAt: expiresAt,
+                nonce: "late", fingerprint: "invalid", candidates: []
+            )
+            _ = await controller.evaluateOffer(
+                offer, expectedSigningKey: Self.sampleSigningKey, nowMs: 100,
+                generation: generation, deadline: ContinuousClock().now - .seconds(1)
+            )
+            let snapshot = await controller.currentSnapshot()
+            XCTAssertEqual(snapshot.route, .relay)
+            XCTAssertEqual(snapshot.fallbackReason, "lan_probe_budget_exceeded")
+            _ = await controller.evaluateOffer(
+                offer, expectedSigningKey: Self.sampleSigningKey, nowMs: 100, generation: generation
+            )
+            let afterRetry = await controller.currentSnapshot()
+            XCTAssertEqual(afterRetry, snapshot)
+        }
+    }
+
     func testCapsProbeRetriesAtThreeAndFallsBackToRelay() async {
         let now: UInt64 = 1_800_000_000_000
         let recorder = ProbeRecorder()

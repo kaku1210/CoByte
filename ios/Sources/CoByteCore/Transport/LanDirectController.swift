@@ -376,6 +376,11 @@ public actor LanDirectController {
 
         let clock = ContinuousClock()
         let effectiveDeadline = deadline ?? (clock.now + Self.totalFallbackBudget)
+        guard clock.now < effectiveDeadline else {
+            return fallbackProbeAttemptToRelay(
+                reason: "lan_probe_budget_exceeded", generation: effectiveGeneration
+            ).route
+        }
         probeAttemptCount = 0
         guard enabled else {
             return fallbackProbeAttemptToRelay(

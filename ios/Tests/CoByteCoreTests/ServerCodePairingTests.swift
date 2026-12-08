@@ -164,7 +164,7 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
     private var gatedStreamShouldFail: Bool = false
 
     private let loseFirstPairReply: Bool
-    private var lostReplyKeys: (exchange: String, signing: String, nonce: String)?
+    private var pairedKeys: (exchange: String, signing: String, nonce: String)?
     private var codeConsumed = false
     private var derivedToHostKey: SymmetricKey?
     private var derivedToClientKey: SymmetricKey?
@@ -312,11 +312,11 @@ private final class MockCloudServerTransport: RelayTransport, @unchecked Sendabl
 
         lock.lock()
         let alreadyConsumed = codeConsumed
-        let reclaim = lostReplyKeys.map { $0.exchange == clientPublicKey && $0.signing == clientSigningKey && $0.nonce != nonce } ?? false
+        let reclaim = pairedKeys.map { $0.exchange == clientPublicKey && $0.signing == clientSigningKey && $0.nonce != nonce } ?? false
         let loseReply = pairingCode == validCode && !alreadyConsumed && loseFirstPairReply
-        if pairingCode == validCode {
+        if pairingCode == validCode, !alreadyConsumed || reclaim {
             codeConsumed = true
-            if loseReply || reclaim { lostReplyKeys = (clientPublicKey, clientSigningKey, nonce) }
+            pairedKeys = (clientPublicKey, clientSigningKey, nonce)
         }
         lock.unlock()
 
@@ -838,12 +838,17 @@ final class ServerCodePairingTests: XCTestCase {
             XCTFail("Expected local persistence to fail")
         } catch LocalSaveError.failed {}
 
+        let keychain = SessionKeychain(service: UUID().uuidString, storage: PairingMemoryKeychainStorage())
         let (connector, result) = try await RelayClientConnector.pairWithServerCode(
             serverURL: serverURL,
             pairingCode: "ONE-TIME-CODE",
             clientLabel: "iPhone 16 Pro",
             transport: transport
-        )
+        ) { result in
+            try keychain.saveHost(VaultHostRecord(
+                hostId: result.deviceId, label: "Test", relayURL: serverURL, routeToken: "", session: result.session
+            ))
+        }
 
         XCTAssertEqual(result.access, "full")
         XCTAssertEqual(result.environmentId, "env-cloud-01")
@@ -925,6 +930,14 @@ final class ServerCodePairingTests: XCTestCase {
                 XCTFail("Expected local save failure")
             } catch PairingMemoryKeychainStorage.SaveFailure.unavailable {}
 
+            let connector = try RelayClientConnector(configuration: RelayClientConfiguration(baseURL: url), transport: transport)
+            let unsaved = try await connector.pairWithServerCode(pairingCode: code)
+            XCTAssertEqual(unsaved.deviceId, transport.deviceId)
+            let (_, retried) = try await RelayClientConnector.pairWithServerCode(
+                serverURL: url, pairingCode: code, transport: transport
+            )
+            XCTAssertEqual(retried.deviceId, unsaved.deviceId)
+
             let id: String
             if managerFirst {
                 let (_, result) = try await RelayClientConnector.pairWithServerCode(serverURL: url, pairingCode: code, transport: transport) { result in
@@ -941,7 +954,7 @@ final class ServerCodePairingTests: XCTestCase {
             let pairs = try transport.recordedRequests.filter { $0.url.path == "/v1/remote/pair" }.map {
                 try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any])
             }
-            XCTAssertEqual(pairs.count, 3)
+            XCTAssertEqual(pairs.count, 5)
             for field in ["clientPublicKey", "clientSigningKey"] {
                 let keys = try pairs.map { try XCTUnwrap($0[field] as? String) }
                 XCTAssertEqual(Set(keys).count, 1)

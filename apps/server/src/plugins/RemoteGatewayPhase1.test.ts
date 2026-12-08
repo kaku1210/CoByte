@@ -4564,6 +4564,17 @@ it.effect(
       let lastNewStagedDeviceId: string | undefined;
       let failMetaReadsAfterNextPostRenameCommit = 0;
       let failMetaReadsRemaining = 0;
+      let pauseVaultWrite: "throw" | "ignore" | undefined;
+      let ignorePauseMetaDelete = false;
+      const interceptPauseVaultWrite = () =>
+        pauseVaultWrite === "throw"
+          ? Effect.fail(
+              new SecretStore.SecretStorePersistError({
+                resource: "remote-gateway-vault",
+                cause: new Error("Injected revocation write failure"),
+              }),
+            )
+          : Effect.void;
       let observedStagedMetaIds = new Set<string>();
       let observedCommittedMetaIds = new Set<string>();
 
@@ -4634,6 +4645,8 @@ it.effect(
               return inner.get(name);
             },
             set: (name, value) => {
+              if (name === "remote-gateway-vault" && pauseVaultWrite)
+                return interceptPauseVaultWrite();
               if (name === "remote-gateway-lan-direct-enabled") {
                 lanWriteHistory.push(decoder.decode(value));
               }
@@ -4725,6 +4738,10 @@ it.effect(
             create: inner.create,
             getOrCreateRandom: inner.getOrCreateRandom,
             remove: (name) => {
+              if (name === "remote-gateway-vault" && pauseVaultWrite)
+                return interceptPauseVaultWrite();
+              if (name === "remote-gateway-devices-meta" && ignorePauseMetaDelete)
+                return Effect.void;
               if (name === "remote-gateway-devices-meta") {
                 observedStagedMetaIds = new Set();
                 observedCommittedMetaIds = new Set();
@@ -4921,7 +4938,7 @@ it.effect(
               clientExchangePrivateKey: keys.exchange.privateKey,
               clientIdentityPrivateKey: keys.identity.privateKey,
             });
-            return { ok: true as const, status: res.status, body, session };
+            return { ok: true as const, status: res.status, body, session, post, sign };
           });
         });
 
@@ -5440,6 +5457,9 @@ it.effect(
       const retryCode = yield* environmentAuth.issuePairingCredential({
         label: "Pair after pause",
       });
+      const revoked = yield* pairBootstrap(afterF2Restart.origin, "Revoked by pause");
+      if (!revoked.ok) throw new Error("Expected pairing before pause to succeed.");
+      const reclaim = async () => revoked.post(afterF2Restart.origin, await revoked.sign());
       const beforePauseExchange = credentialExchangeCount;
       yield* Effect.promise(async () => {
         const { origin } = afterF2Restart;
@@ -5447,12 +5467,33 @@ it.effect(
         try {
           await pauseEntered.promise;
           pairRequestArrived = requestArrived.resolve;
-          const request = () => post(origin, undefined, keys.clientPublicKey, retryCode.credential);
+          const newDevice = await makeKeys();
+          const request = () =>
+            fetch(`${origin}/v1/remote/pair`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                pairingCode: retryCode.credential,
+                clientPublicKey: newDevice.clientPublicKey,
+                clientSigningKey: newDevice.clientSigningKey,
+              }),
+            });
           const pairing = request();
           await requestArrived.promise;
+          pauseVaultWrite = "throw";
           finishPause.resolve();
-          expect((await pauseRequest).status).toBe(200);
-          const response = await pairing;
+          expect((await pauseRequest).ok).toBe(false);
+          expect((await pairing).status).toBe(503);
+          expect(credentialExchangeCount).toBe(beforePauseExchange);
+
+          pauseVaultWrite = "ignore";
+          ignorePauseMetaDelete = true;
+          expect((await reclaim()).status).toBe(503);
+          ignorePauseMetaDelete = false;
+          expect((await request()).status).toBe(503);
+          expect(credentialExchangeCount).toBe(beforePauseExchange);
+          pauseVaultWrite = undefined;
+          const response = await request();
           expect(response.status).toBe(200);
           const paired = (await response.json()) as { deviceId: string };
           expect(expectedCommittedIds).not.toContain(paired.deviceId);
@@ -5462,12 +5503,26 @@ it.effect(
           expect(status.devices.map((device) => device.deviceId)).toEqual([paired.deviceId]);
           expect(credentialExchangeCount).toBe(beforePauseExchange + 1);
 
+          expect((await reclaim()).status).toBe(401);
+          const revokedExchange = await fetch(`${origin}/v1/remote/exchange`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(await sealRequest(revoked.session, "host.info", {})),
+          });
+          expect(revokedExchange.ok).toBe(false);
           await postControl(origin, { action: "pause" });
+          const exchangesAfterReclaim = credentialExchangeCount;
           const unspent = () => post(origin, undefined, keys.clientPublicKey, spareCode.credential);
           failMetaReadsRemaining = 1;
           expect((await unspent()).status).toBe(503);
-          expect(credentialExchangeCount).toBe(beforePauseExchange + 1);
+          expect(credentialExchangeCount).toBe(exchangesAfterReclaim);
           expect((await unspent()).status).toBe(200);
+
+          ignorePauseMetaDelete = true;
+          expect((await postControl(origin, { action: "pause" })).ok).toBe(false);
+          expect((await reclaim()).status).toBe(503);
+          ignorePauseMetaDelete = false;
+          expect((await reclaim()).status).toBe(401);
         } finally {
           pairRequestArrived = undefined;
           finishPause.resolve();

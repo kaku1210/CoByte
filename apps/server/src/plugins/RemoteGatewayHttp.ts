@@ -298,15 +298,16 @@ function openVaultMap(key: Uint8Array, bytes: Uint8Array): Record<string, string
   decipher.setAAD(REMOTE_VAULT_AAD);
   decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  const parsed = JSON.parse(textDecoder.decode(plaintext)) as Record<string, unknown>;
+  const parsed: unknown = JSON.parse(textDecoder.decode(plaintext));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {};
+    throw new Error("Corrupted remote vault map.");
   }
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const [entryKey, entryValue] of Object.entries(parsed)) {
-    if (typeof entryValue === "string" && entryValue.length > 0) {
-      out[entryKey] = entryValue;
+    if (typeof entryValue !== "string" || !entryValue.length) {
+      throw new Error("Corrupted remote vault entry.");
     }
+    out[entryKey] = entryValue;
   }
   return out;
 }
@@ -1449,7 +1450,7 @@ const routes = Effect.gen(function* () {
                 }
               }
               return changed;
-            }).catch(() => undefined);
+            });
           }
           for (const deviceId of Object.keys(devicesMeta)) {
             await writeKeyringToken(
@@ -1579,7 +1580,7 @@ const routes = Effect.gen(function* () {
           }
         }
         return changed;
-      }).catch(() => undefined);
+      });
     }
     for (const deviceId of allDeviceIds) {
       await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
@@ -1590,7 +1591,15 @@ const routes = Effect.gen(function* () {
       );
     }
     await serializePersistence(async () => {
-      await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+      await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
+      if (
+        (await readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME)) !== undefined ||
+        Object.keys(await readVaultMapStrictUnlocked()).some((key) =>
+          key.startsWith("device-session:"),
+        )
+      ) {
+        throw new Error("Remote device revocation could not be verified.");
+      }
     });
     await updateApnsDevicesMeta((currentMeta) => {
       for (const key of Object.keys(currentMeta)) delete currentMeta[key];
@@ -2256,6 +2265,15 @@ const routes = Effect.gen(function* () {
     if (gateway) await gateway.shutdown();
   };
 
+  // Accessed only with the lifecycle permit held. A failed wipe must precede any restore.
+  let pendingRevocationCleanup: (() => Promise<void>) | undefined;
+  const finishRevocationCleanup = async () => {
+    if (pendingRevocationCleanup) {
+      await pendingRevocationCleanup();
+      pendingRevocationCleanup = undefined;
+    }
+  };
+
   const pause = (disablePlugin = false) =>
     withLifecycle(async () => {
       epoch++;
@@ -2269,20 +2287,22 @@ const routes = Effect.gen(function* () {
       routeToken = "";
       activeRelay = null;
       adapter.dispose();
-      if (gateway) await gateway.pause();
-      const host = await resolveHostInfo().catch(() => ({
-        environmentId: "local",
-        label: "CoByte Host",
-      }));
-      const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
-        url: undefined,
-      }));
+      pendingRevocationCleanup ??= async () => {
+        const host = await resolveHostInfo();
+        const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
+          url: undefined,
+        }));
+        await withStorageLock(() =>
+          clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url),
+        );
+      };
       try {
-        await clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url);
+        if (gateway) await gateway.pause();
+        await finishRevocationCleanup();
       } finally {
         epoch++;
+        if (disablePlugin) await setPlugin(false);
       }
-      if (disablePlugin) await setPlugin(false);
     });
   const id = "builtin.remote-gateway";
   const setPlugin = (enabled: boolean) =>
@@ -2304,6 +2324,7 @@ const routes = Effect.gen(function* () {
     readonly onLocalReady?: () => void;
     readonly deviceSnapshot?: InactiveDeviceSnapshot;
   }) => {
+    await finishRevocationCleanup();
     if (current) {
       options.onLocalReady?.();
       return;
@@ -3139,6 +3160,7 @@ const routes = Effect.gen(function* () {
           const gateway = current;
           const restore = yield* Effect.tryPromise({
             try: async () => {
+              await finishRevocationCleanup();
               if (gateway) {
                 await gateway.ensurePersistedDevicesRestored();
                 return;

@@ -486,7 +486,7 @@ export class RemoteGateway {
     }
     this.devices.clear();
     this.pendingRollbacks.clear();
-    await this.options.sessions?.clearAllDevices().catch(() => undefined);
+    await this.options.sessions?.clearAllDevices();
     await this.options.audit("remote.paused");
   }
   clearLanOffer() {

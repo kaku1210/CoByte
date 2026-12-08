@@ -327,14 +327,11 @@ public final class AppConnectionManager: ObservableObject {
     ) {
         let attempt = try await pendingServerPairs.prepare(url: serverURL, code: pairingCode)
         let transport = transportFactory()
-        let (pairedConnector, pairResult) = try await RelayClientConnector.pairWithServerCode(
-            serverURL: attempt.key.url,
-            pairingCode: pairingCode,
-            clientLabel: clientLabel,
-            transport: transport,
-            exchangeKey: attempt.exchangeKey,
-            identityKey: attempt.identityKey
+        let pairedConnector = try RelayClientConnector(
+            configuration: RelayClientConfiguration(baseURL: attempt.key.url),
+            transport: transport
         )
+        let pairResult = try await pairedConnector.exchangeServerCode(attempt, clientLabel: clientLabel)
 
         let trimmedEnvId = pairResult.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hostId: String
