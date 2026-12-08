@@ -121,6 +121,16 @@ const operations = [
   "stream.thread",
   "media.thumb",
   "media.chunk",
+  "media.upload",
+  "secret.respond",
+  "thread.manage",
+  "thread.queue",
+  "project.detail",
+  "terminal.session",
+  "git.ops",
+  "fs.ops",
+  "rpc.call",
+  "rpc.http",
   "module.list",
   "module.load",
   "push.config",
@@ -132,6 +142,30 @@ const operations = [
   "lan.candidates",
   "lan.probe",
 ] as const;
+const READ_BLOCKED_OPERATIONS: ReadonlySet<string> = new Set([
+  "thread.create",
+  "thread.stop",
+  "thread.coordinator.set",
+  "thread.runtime-mode.set",
+  "thread.model.set",
+  "message.send",
+  "approval.respond",
+  "question.respond",
+  "host.approval.respond",
+  "push.action.consume",
+  "media.upload",
+  "secret.respond",
+  "thread.manage",
+  "thread.queue",
+  "project.detail",
+]);
+const FULL_ONLY_OPERATIONS: ReadonlySet<string> = new Set([
+  "terminal.session",
+  "git.ops",
+  "fs.ops",
+  "rpc.call",
+  "rpc.http",
+]);
 export type RemoteOperation = (typeof operations)[number];
 export type RemoteDeviceAccess = "read" | "chat" | "full";
 export interface RemoteContext {
@@ -239,7 +273,7 @@ function isRequest(v: unknown): v is RemoteRequest {
     isDeviceId(v.deviceId) &&
     Number.isSafeInteger(v.time) &&
     typeof v.body === "string" &&
-    v.body.length <= 512 * 1024 &&
+    v.body.length <= 6 * 1024 * 1024 &&
     typeof v.nonce === "string" &&
     /^[\w-]{16}$/u.test(v.nonce) &&
     typeof v.proof === "string" &&
@@ -685,21 +719,15 @@ export class RemoteGateway {
     ) {
       return this.deny(403, "Operation denied", "remote.operation.denied", wire.deviceId);
     }
-    if (
-      device.access === "read" &&
-      [
-        "thread.create",
-        "thread.stop",
-        "thread.coordinator.set",
-        "thread.runtime-mode.set",
-        "thread.model.set",
-        "message.send",
-        "approval.respond",
-        "question.respond",
-        "host.approval.respond",
-        "push.action.consume",
-      ].includes(req.op)
-    ) {
+    if (FULL_ONLY_OPERATIONS.has(req.op) && device.access !== "full") {
+      return this.deny(
+        403,
+        "Full control access required",
+        "remote.operation.denied",
+        wire.deviceId,
+      );
+    }
+    if (device.access === "read" && READ_BLOCKED_OPERATIONS.has(req.op)) {
       return this.deny(403, "Read-only device", "remote.operation.denied", wire.deviceId);
     }
     return { device, wire, op: req.op as RemoteOperation | "pair.confirm", params: req.params };

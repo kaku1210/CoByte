@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import CoByteCore
@@ -119,16 +120,22 @@ final class LanDirectControllerTests: XCTestCase {
         XCTAssertEqual(probed, [expectedOrigin])
 
         let effective = await controller.effectiveExchangeURL(relayExchangeURL: Self.relayExchangeURL)
-        XCTAssertEqual(effective.absoluteString, "http://192.168.1.42:3773/api/remote/exchange")
+        XCTAssertEqual(effective.absoluteString, "http://192.168.1.42:3773/v1/remote/exchange")
+
+        let relayEventsURL = URL(string: "https://relay.example.com/v1/remote/events")!
+        let effectiveEvents = await controller.effectiveEventsURL(relayEventsURL: relayEventsURL)
+        XCTAssertEqual(effectiveEvents.absoluteString, "http://192.168.1.42:3773/v1/remote/events")
 
         // Manual disable immediately tears down LAN direct and clears cached offer.
         await controller.setEnabled(false)
         let routeAfterDisable = await controller.activeRoute()
         let offerAfterDisable = await controller.activeOffer()
         let effectiveAfterDisable = await controller.effectiveExchangeURL(relayExchangeURL: Self.relayExchangeURL)
+        let eventsAfterDisable = await controller.effectiveEventsURL(relayEventsURL: relayEventsURL)
         XCTAssertEqual(routeAfterDisable, .relay)
         XCTAssertNil(offerAfterDisable)
         XCTAssertEqual(effectiveAfterDisable, Self.relayExchangeURL)
+        XCTAssertEqual(eventsAfterDisable, relayEventsURL)
     }
 
     func testRejectsExpiredOversizedWindowAndFingerprintMismatch() async {
@@ -219,5 +226,166 @@ final class LanDirectControllerTests: XCTestCase {
         XCTAssertEqual(attempts, LanDirectController.maxProbeRetries)
         XCTAssertEqual(probed.count, 3)
         XCTAssertEqual(reason, "probe_failed")
+    }
+
+    func testPrivateLanHTTPValidationGuardPermitsOnlyVerifiedPrivateEndpoints() throws {
+        let token = "cobyte-route-token-0123456789abcdef0123456789"
+
+        // Private LAN HTTP rejected unless explicitly flagged as verified LAN candidate.
+        let unverifiedPrivate = RelayClientConfiguration(
+            baseURL: URL(string: "http://192.168.1.42:3773")!,
+            routeToken: token,
+            allowVerifiedPrivateLanHTTP: false
+        )
+        XCTAssertThrowsError(try unverifiedPrivate.validate())
+
+        // Verified private RFC1918 and IPv6 ULA HTTP accepted.
+        let verifiedIPv4 = RelayClientConfiguration(
+            baseURL: URL(string: "http://192.168.1.42:3773")!,
+            routeToken: token,
+            allowVerifiedPrivateLanHTTP: true
+        )
+        XCTAssertNoThrow(try verifiedIPv4.validate())
+        XCTAssertEqual(verifiedIPv4.exchangeURL.absoluteString, "http://192.168.1.42:3773/v1/remote/exchange")
+        XCTAssertEqual(verifiedIPv4.eventsURL.absoluteString, "http://192.168.1.42:3773/v1/remote/events")
+
+        let verifiedULA = RelayClientConfiguration(
+            baseURL: URL(string: "http://[fd12:3456:789a::1]:3773")!,
+            routeToken: token,
+            allowVerifiedPrivateLanHTTP: true
+        )
+        XCTAssertNoThrow(try verifiedULA.validate())
+
+        // Public internet & cloud metadata cleartext HTTP remain strictly forbidden even when flag is true.
+        for forbidden in [
+            "http://relay.example.com",
+            "http://8.8.8.8:3773",
+            "http://169.254.169.254:3773",
+        ] {
+            let config = RelayClientConfiguration(
+                baseURL: URL(string: forbidden)!,
+                routeToken: token,
+                allowVerifiedPrivateLanHTTP: true
+            )
+            XCTAssertThrowsError(try config.validate(), "Expected \(forbidden) to be rejected")
+        }
+    }
+
+    func testConnectorFallsBackAutomaticallyFromFailedLanToRelay() async throws {
+        let now: UInt64 = 1_800_000_000_000
+        let identity = try P256.Signing.PrivateKey(rawRepresentation: GoldenVector.identityPrivateScalar)
+        let toHostKey = SymmetricKey(data: GoldenVector.hexToData(GoldenVector.toHostHex))
+        let toClientKey = SymmetricKey(data: GoldenVector.hexToData(GoldenVector.toClientHex))
+        let session = RemoteSession(
+            deviceId: GoldenVector.deviceId,
+            signingKey: Self.sampleSigningKey,
+            writeKey: toHostKey,
+            readKey: toClientKey,
+            identity: identity
+        )
+
+        let lanController = LanDirectController { candidate, _ in
+            LanProbeReply(
+                ok: true,
+                hostId: candidate.hostId,
+                fingerprint: candidate.fingerprint,
+                nonce: candidate.nonce,
+                echoedAt: now
+            )
+        }
+        await lanController.setEnabled(true)
+        let offer = LanCandidateExchangePayload(
+            enabled: true,
+            hostId: "host-1",
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            nonce: "lan-fallback-nonce",
+            fingerprint: Self.tsGoldenFingerprint,
+            candidates: [makeCandidate(address: "192.168.1.42", port: 3773, nonce: "lan-fallback-nonce", expiresAt: now + 60_000)]
+        )
+        let route = await lanController.acceptOffer(offer, expectedSigningKey: Self.sampleSigningKey, nowMs: now)
+        XCTAssertEqual(route, .lanDirect(origin: URL(string: "http://192.168.1.42:3773")!, hostId: "host-1"))
+
+        let seenURLs = ProbeRecorder()
+        final class FallbackTransport: RelayTransport, @unchecked Sendable {
+            let toHostKey: SymmetricKey
+            let toClientKey: SymmetricKey
+            let identityPub: P256.Signing.PublicKey
+            let recorder: ProbeRecorder
+
+            init(
+                toHostKey: SymmetricKey,
+                toClientKey: SymmetricKey,
+                identityPub: P256.Signing.PublicKey,
+                recorder: ProbeRecorder
+            ) {
+                self.toHostKey = toHostKey
+                self.toClientKey = toClientKey
+                self.identityPub = identityPub
+                self.recorder = recorder
+            }
+
+            func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+                await recorder.record(request.url)
+                if request.url.host == "192.168.1.42" {
+                    throw URLError(.timedOut)
+                }
+                let frame = try FrameDecoder.decodeRequestFrame(from: request.body)
+                let wire = frame.toRemoteRequest()
+                _ = try Envelope.openRequest(
+                    readKey: toHostKey,
+                    identityPublicKey: identityPub,
+                    request: wire
+                )
+                let sealed = try Envelope.sealReply(
+                    writeKey: toClientKey,
+                    request: wire,
+                    plaintext: Data(#"{"seq":77}"#.utf8)
+                )
+                let body = FrameEncoder.encode(try ReplyFrame(reply: sealed))
+                return RelayHTTPResponse(
+                    statusCode: 200,
+                    headers: ["content-type": "application/octet-stream"],
+                    body: body
+                )
+            }
+
+            func openEventStream(
+                _ request: RelayHTTPRequest,
+                idleTimeout: TimeInterval
+            ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        let transport = FallbackTransport(
+            toHostKey: toHostKey,
+            toClientKey: toClientKey,
+            identityPub: identity.publicKey,
+            recorder: seenURLs
+        )
+        let connector = try RelayClientConnector(
+            configuration: RelayClientConfiguration(
+                baseURL: URL(string: "https://relay.example.com")!,
+                routeToken: "cobyte-route-token-0123456789abcdef0123456789"
+            ),
+            session: session,
+            transport: transport,
+            lanController: lanController
+        )
+
+        let heartbeat = try await connector.heartbeat()
+        XCTAssertEqual(heartbeat.seq, 77)
+
+        let attempted = await seenURLs.origins()
+        XCTAssertEqual(
+            attempted.map(\.absoluteString),
+            [
+                "http://192.168.1.42:3773/v1/remote/exchange",
+                "https://relay.example.com/v1/remote/exchange",
+            ]
+        )
+        let routeAfterFailure = await lanController.activeRoute()
+        XCTAssertEqual(routeAfterFailure, .relay)
     }
 }

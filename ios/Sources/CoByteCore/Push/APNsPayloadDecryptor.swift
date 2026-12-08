@@ -78,19 +78,25 @@ public struct APNsWireCustomPayload: Codable, Equatable, Sendable {
     public let eventType: String
     public let d: String
     public let actionToken: String?
+    public let hostId: String?
+    public let deviceId: String?
 
     public init(
         v: Int = 1,
         eventId: String,
         eventType: String,
         d: String,
-        actionToken: String? = nil
+        actionToken: String? = nil,
+        hostId: String? = nil,
+        deviceId: String? = nil
     ) {
         self.v = v
         self.eventId = eventId
         self.eventType = eventType
         self.d = d
         self.actionToken = actionToken
+        self.hostId = hostId
+        self.deviceId = deviceId
     }
 }
 
@@ -249,6 +255,63 @@ public enum APNsPayloadDecryptor {
         )
     }
 
+    /// Fail-safe multi-host NSE notification processor: attempts decryption across candidate sessions
+    /// in priority order and falls back to the redacted alert when none match.
+    public static func processNotification(
+        payload: APNsWirePayload,
+        sessions: [RemoteSession]
+    ) -> DecryptedPushNotification {
+        for candidate in sessions {
+            let result = processNotification(payload: payload, session: candidate)
+            if result.didDecrypt {
+                return result
+            }
+        }
+        return processNotification(payload: payload, session: nil)
+    }
+
+    /// Parses an APNs `userInfo` dictionary and resolves the matching paired host session from
+    /// the multi-host `SessionKeychain` vault (trying `hostId`, `deviceId`, active host, then all paired hosts).
+    public static func processNotification(
+        userInfo: [AnyHashable: Any],
+        keychain: SessionKeychain,
+        fallbackTitle: String = "CoByte",
+        fallbackBody: String = "New notification"
+    ) -> DecryptedPushNotification {
+        guard let payload = decodeWirePayload(from: userInfo) else {
+            return DecryptedPushNotification(
+                title: fallbackTitle,
+                body: fallbackBody,
+                eventId: "",
+                eventType: "unknown",
+                detail: nil,
+                actionToken: nil,
+                didDecrypt: false
+            )
+        }
+
+        var candidates: [RemoteSession] = []
+        var seenDeviceIds: Set<String> = []
+        func appendIfUnique(_ session: RemoteSession?) {
+            guard let session, seenDeviceIds.insert(session.deviceId).inserted else { return }
+            candidates.append(session)
+        }
+
+        if let hostId = payload.c.hostId, !hostId.isEmpty {
+            appendIfUnique(try? keychain.loadSession(forHostId: hostId))
+        }
+        if let deviceId = payload.c.deviceId, !deviceId.isEmpty {
+            appendIfUnique(try? keychain.loadSession(forDeviceId: deviceId))
+        }
+        appendIfUnique(try? keychain.loadCurrentSession())
+        if let allSessions = try? keychain.loadAllSessions() {
+            for session in allSessions {
+                appendIfUnique(session)
+            }
+        }
+        return processNotification(payload: payload, sessions: candidates)
+    }
+
     /// Parses an APNs `userInfo` dictionary (e.g. from `UNNotificationRequest.content.userInfo`)
     /// and runs fail-safe decryption. Never throws or leaks internal diagnostics on malformed input.
     public static func processNotification(
@@ -257,17 +320,7 @@ public enum APNsPayloadDecryptor {
         fallbackTitle: String = "CoByte",
         fallbackBody: String = "New notification"
     ) -> DecryptedPushNotification {
-        var jsonObject: [String: Any] = [:]
-        for (key, value) in userInfo {
-            if let stringKey = key as? String {
-                jsonObject[stringKey] = value
-            }
-        }
-        guard
-            JSONSerialization.isValidJSONObject(jsonObject),
-            let data = try? JSONSerialization.data(withJSONObject: jsonObject),
-            let payload = try? JSONDecoder().decode(APNsWirePayload.self, from: data)
-        else {
+        guard let payload = decodeWirePayload(from: userInfo) else {
             return DecryptedPushNotification(
                 title: fallbackTitle,
                 body: fallbackBody,
@@ -279,5 +332,21 @@ public enum APNsPayloadDecryptor {
             )
         }
         return processNotification(payload: payload, session: session)
+    }
+
+    private static func decodeWirePayload(from userInfo: [AnyHashable: Any]) -> APNsWirePayload? {
+        var jsonObject: [String: Any] = [:]
+        for (key, value) in userInfo {
+            if let stringKey = key as? String {
+                jsonObject[stringKey] = value
+            }
+        }
+        guard JSONSerialization.isValidJSONObject(jsonObject),
+              let data = try? JSONSerialization.data(withJSONObject: jsonObject),
+              let payload = try? JSONDecoder().decode(APNsWirePayload.self, from: data)
+        else {
+            return nil
+        }
+        return payload
     }
 }

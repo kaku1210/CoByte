@@ -83,6 +83,9 @@ public struct RelayClientConfiguration: Equatable, Sendable {
     public let maxRequestRetries: Int
     public let maxEventBufferSize: Int
     public let maxOutboxEntries: Int
+    /// Permits cleartext `http://` ONLY for private RFC1918 / ULA / loopback hosts that have been
+    /// explicitly validated as Ed25519-fingerprint-pinned LAN direct candidates. Public `http://` remains forbidden.
+    public let allowVerifiedPrivateLanHTTP: Bool
 
     public init(
         baseURL: URL,
@@ -90,12 +93,13 @@ public struct RelayClientConfiguration: Equatable, Sendable {
         deviceToken: String? = nil,
         requestTimeout: TimeInterval = 12.0,
         streamConnectTimeout: TimeInterval = 15.0,
-        streamIdleTimeout: TimeInterval = 60.0,
+        streamIdleTimeout: TimeInterval = 25.0,
         preferBinaryTransport: Bool = true,
         reconnectPolicy: RelayReconnectPolicy = RelayReconnectPolicy(),
         maxRequestRetries: Int = 2,
         maxEventBufferSize: Int = defaultMaxEventBufferSize,
-        maxOutboxEntries: Int = defaultMaxOutboxEntries
+        maxOutboxEntries: Int = defaultMaxOutboxEntries,
+        allowVerifiedPrivateLanHTTP: Bool = false
     ) {
         self.baseURL = baseURL
         self.routeToken = routeToken
@@ -108,6 +112,7 @@ public struct RelayClientConfiguration: Equatable, Sendable {
         self.maxRequestRetries = maxRequestRetries
         self.maxEventBufferSize = maxEventBufferSize
         self.maxOutboxEntries = maxOutboxEntries
+        self.allowVerifiedPrivateLanHTTP = allowVerifiedPrivateLanHTTP
     }
 
     /// Unpadded base64url SHA-256 digest of `routeToken` sent in `X-CoByte-Route`.
@@ -160,8 +165,11 @@ public struct RelayClientConfiguration: Equatable, Sendable {
             throw RelayClientConnectorError.invalidConfiguration("baseURL must not contain query parameters or fragments.")
         }
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-        guard scheme == "https" || (scheme == "http" && isLoopback) else {
-            throw RelayClientConnectorError.invalidConfiguration("baseURL must use https:// or loopback http://.")
+        let isVerifiedPrivateLan = allowVerifiedPrivateLanHTTP && LanDirectController.isPrivateLanAddress(host)
+        guard scheme == "https" || (scheme == "http" && (isLoopback || isVerifiedPrivateLan)) else {
+            throw RelayClientConnectorError.invalidConfiguration(
+                "baseURL must use https://, loopback http://, or a verified private LAN http:// candidate."
+            )
         }
         guard !routeToken.isEmpty, routeToken.utf8.count <= Self.maxRouteTokenByteCount else {
             throw RelayClientConnectorError.invalidConfiguration(

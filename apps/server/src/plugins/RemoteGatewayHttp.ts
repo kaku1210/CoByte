@@ -8,7 +8,9 @@ import * as NodePath from "node:path";
 import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
+  AuthStandardClientScopes,
   isListedThreadLineage,
+  type ServerSettingsPatch,
 } from "@cobyte/contracts";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
@@ -47,6 +49,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { SessionStore } from "../auth/SessionStore.ts";
 import { ServerConfig } from "../config.ts";
 import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
 import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
@@ -54,6 +57,7 @@ import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { PluginControlPlane } from "./PluginControlPlane.ts";
@@ -338,6 +342,8 @@ const routes = Effect.gen(function* () {
   const childProcessSpawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const secretRequests = yield* Effect.serviceOption(SecretRequests.SecretRequests);
+  const sessionStore = yield* Effect.serviceOption(SessionStore);
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
 
   const readSecretString = async (name: string): Promise<string | undefined> => {
@@ -573,6 +579,25 @@ const routes = Effect.gen(function* () {
   };
 
   const orchestrator = yield* OrchestratorV2;
+  let activeBaseOrigin = "";
+  let cachedLoopbackToken: string | null = null;
+  const getLoopbackAuthToken = async (): Promise<string | null> => {
+    if (cachedLoopbackToken) return cachedLoopbackToken;
+    if (Option.isNone(sessionStore)) return null;
+    const issued = await run(
+      sessionStore.value
+        .issue({
+          subject: "remote-full-device",
+          method: "bearer-access-token",
+          scopes: [...AuthStandardClientScopes],
+        })
+        .pipe(Effect.orElseSucceed(() => null)),
+    );
+    if (issued?.token) {
+      cachedLoopbackToken = issued.token;
+    }
+    return cachedLoopbackToken;
+  };
   const adapter = makeRemoteOrchestration(
     orchestrator,
     yield* OrchestrationEventStore,
@@ -581,12 +606,24 @@ const routes = Effect.gen(function* () {
     resolveHostInfo,
     {
       controlPlane: plane,
+      secretRequests: Option.isSome(secretRequests) ? secretRequests.value : undefined,
+      worktreesDir: config.worktreesDir,
       getServerSettings: Option.isSome(serverSettings)
         ? () => run(serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null)))
+        : undefined,
+      updateServerSettings: Option.isSome(serverSettings)
+        ? (patch) =>
+            run(
+              serverSettings.value
+                .updateSettings(patch as ServerSettingsPatch)
+                .pipe(Effect.orElseSucceed(() => null)),
+            )
         : undefined,
       getProviders: Option.isSome(providerRegistry)
         ? () => run(providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => [])))
         : undefined,
+      getLoopbackOrigin: () => activeBaseOrigin || `http://127.0.0.1:${config.port}`,
+      getLoopbackAuthToken,
     },
   );
   const thumbnails = new RemoteThumbnailCache(
@@ -596,7 +633,6 @@ const routes = Effect.gen(function* () {
   let apnsClient: ApnsDirectClient | undefined;
   let apnsWatcherAbort: AbortController | undefined;
   let startupRestoreReady: Promise<void> | null = null;
-  let activeBaseOrigin = "";
   let epoch = 0;
   let routeToken = "";
   let activeRelay: { readonly url: string; readonly hostToken: string } | null = null;
@@ -1546,7 +1582,10 @@ const routes = Effect.gen(function* () {
               : `${threadTitle}: Approval required (${event.payload.kind})`;
             await dispatchToRegistered((deviceId, access) => {
               let actionToken: string | undefined;
-              if (!isQuestion && event.payload.kind === "file-read" && access !== "read") {
+              const canIssueActionToken =
+                !isQuestion &&
+                (access === "full" || (access === "chat" && event.payload.kind === "file-read"));
+              if (canIssueActionToken) {
                 try {
                   actionToken = gateway.issuePushActionToken({
                     deviceId,
@@ -1601,6 +1640,7 @@ const routes = Effect.gen(function* () {
     apnsClient = undefined;
     routeToken = "";
     activeRelay = null;
+    adapter.dispose();
     if (gateway) await gateway.shutdown();
   };
 
@@ -1615,6 +1655,7 @@ const routes = Effect.gen(function* () {
     apnsClient = undefined;
     routeToken = "";
     activeRelay = null;
+    adapter.dispose();
     if (gateway) await gateway.pause();
     const host = await resolveHostInfo().catch(() => ({
       environmentId: "local",
@@ -2218,6 +2259,10 @@ const routes = Effect.gen(function* () {
     const gateway = current;
     if (!gateway) return json({}, 403);
     const request = yield* HttpServerRequest.HttpServerRequest;
+    const reqUrl = requestUrl(request);
+    if (!activeBaseOrigin && Option.isSome(reqUrl)) {
+      activeBaseOrigin = reqUrl.value.origin;
+    }
     if (
       !["application/octet-stream", "application/json"].includes(
         request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() ?? "",
@@ -2228,7 +2273,7 @@ const routes = Effect.gen(function* () {
       Effect.flatMap((buffer) =>
         Effect.try({ try: () => decodeRemoteBody(new Uint8Array(buffer)), catch: responseError }),
       ),
-      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(524288)),
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4 * 1024 * 1024)),
       Effect.option,
     );
     if (Option.isNone(body)) return json({}, 400);

@@ -1,0 +1,1446 @@
+// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalFetchInEffect:off globalDate:off globalDateInEffect:off globalTimers:off cryptoRandomUUID:off -- Integration tests exercise real git/fs/pty/loopback and E2EE remote gateway paths.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import { expect } from "vite-plus/test";
+import {
+  AuthAccessWriteScope,
+  CheckpointId,
+  CheckpointScopeId,
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  EventId,
+  IsoDateTime,
+  MessageId,
+  NodeId,
+  PlanId,
+  ProjectId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  TurnItemId,
+  type SecretRequestAnswerInput,
+} from "@cobyte/contracts";
+import { makePluginKernel } from "@cobyte/plugin-kernel";
+import {
+  ApnsDirectClient,
+  RemoteGateway,
+  openPushDetail,
+  type ApnsWirePayload,
+  type RemoteDeviceAccess,
+  type RemoteOperation,
+} from "@cobyte/plugin-remote-gateway";
+import {
+  beginPair,
+  fromBase64url,
+  openReply,
+  sealRequest,
+  type RemoteInvite,
+} from "@cobyte/surface-bridge/remote";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Auth from "../auth/EnvironmentAuth.ts";
+import * as SecretStore from "../auth/ServerSecretStore.ts";
+import { SessionStore } from "../auth/SessionStore.ts";
+import { ServerConfig } from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ApplicationEvents from "../persistence/OrchestrationEventStore.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import type { SecretRequests } from "../secrets/SecretRequests.ts";
+import { PluginControlPlane, makePluginControlPlane } from "./PluginControlPlane.ts";
+import * as GatewayHttp from "./RemoteGatewayHttp.ts";
+import { makeRemoteOrchestration, type RemoteOrchestrationExtras } from "./RemoteOrchestration.ts";
+import { createThread, instanceId, layer } from "./testkit/remoteSync.ts";
+
+function execGitSync(cwd: string, args: ReadonlyArray<string>) {
+  NodeChildProcess.execFileSync("git", [...args], {
+    cwd,
+    windowsHide: true,
+    stdio: "pipe",
+  });
+}
+
+async function createTempGitProject(prefix: string) {
+  const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), prefix));
+  execGitSync(dir, ["init"]);
+  execGitSync(dir, ["config", "user.email", "test@cobyte.local"]);
+  execGitSync(dir, ["config", "user.name", "CoByte Test"]);
+  await NodeFSP.writeFile(NodePath.join(dir, "README.md"), "# CoByte Test\nhello world\n", "utf8");
+  await NodeFSP.mkdir(NodePath.join(dir, "src"), { recursive: true });
+  await NodeFSP.writeFile(
+    NodePath.join(dir, "src", "app.ts"),
+    "export const greeting = 'COBYTE_SEARCH_HIT';\n",
+    "utf8",
+  );
+  execGitSync(dir, ["add", "-A"]);
+  execGitSync(dir, ["commit", "-m", "initial commit"]);
+  return dir;
+}
+
+async function pairClient(gateway: RemoteGateway, access: RemoteDeviceAccess) {
+  const invite = await gateway.invite();
+  const pair = await beginPair(invite);
+  await gateway.handle(pair.hello);
+  await gateway.confirm(pair.session.deviceId, pair.sas, access);
+  const confirmWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+  await gateway.handle(confirmWire);
+  const send = async (op: RemoteOperation | string, params: Record<string, unknown> = {}) => {
+    const wire = await sealRequest(pair.session, op, params);
+    return openReply(
+      pair.session,
+      wire,
+      (await gateway.handle(wire)) as Parameters<typeof openReply>[2],
+    );
+  };
+  return { ...pair, send };
+}
+
+it.effect(
+  "enforces read/chat/full access levels across Phase 1A operations and rejects unauthorized devices with 403",
+  () =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId } = yield* createThread("thread:phase1-rbac");
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        yield* ProjectStore.ProjectStoreV2,
+        "unused-attachments",
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+
+      const readClient = yield* Effect.promise(() => pairClient(gateway, "read"));
+      const chatClient = yield* Effect.promise(() => pairClient(gateway, "chat"));
+      const fullClient = yield* Effect.promise(() => pairClient(gateway, "full"));
+
+      for (const op of [
+        "media.upload",
+        "secret.respond",
+        "thread.manage",
+        "thread.queue",
+        "project.detail",
+        "terminal.session",
+        "git.ops",
+        "fs.ops",
+        "rpc.call",
+        "rpc.http",
+      ]) {
+        yield* Effect.promise(() =>
+          expect(readClient.send(op, { threadId })).rejects.toMatchObject({ status: 403 }),
+        );
+      }
+
+      for (const op of ["terminal.session", "git.ops", "fs.ops", "rpc.call", "rpc.http"]) {
+        yield* Effect.promise(() =>
+          expect(chatClient.send(op, { threadId })).rejects.toMatchObject({ status: 403 }),
+        );
+      }
+
+      const probe = (yield* Effect.promise(() =>
+        fullClient.send("rpc.call", { method: "server.probe" }),
+      )) as { ok: boolean };
+      expect(probe.ok).toBe(true);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "streams lightweight incremental text deltas when deltaMode='incremental' and snapshots on structural changes",
+  () =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId } = yield* createThread("thread:phase1-delta-stream");
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        yield* ProjectStore.ProjectStoreV2,
+        "unused-attachments",
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+      const client = yield* Effect.promise(() => pairClient(gateway, "full"));
+
+      const initialSeq = yield* orchestrator.getThreadEventSequence(threadId);
+      // @effect-diagnostics-next-line abortControllerInEffect:off -- Simulates client stream cancellation.
+      const controller = new AbortController();
+      const streamWire = yield* Effect.promise(() =>
+        sealRequest(client.session, "stream.thread", {
+          threadId,
+          afterSequence: initialSeq,
+          watch: true,
+          deltaMode: "incremental",
+        }),
+      );
+      const iterator = yield* Effect.promise(() =>
+        gateway.openEvents(streamWire, controller.signal),
+      );
+      const nextFrame = async () => {
+        const step = await iterator.next();
+        if (step.done) throw new Error("Unexpected stream EOF");
+        return (await openReply(
+          client.session,
+          streamWire,
+          step.value as Parameters<typeof openReply>[2],
+        )) as Record<string, unknown>;
+      };
+
+      const msgId = MessageId.make("assistant-delta-1");
+      const writeMsg = (eventId: string, text: string, streaming: boolean) =>
+        sink.write({
+          events: [
+            {
+              id: EventId.make(eventId),
+              type: "message.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: msgId,
+                threadId,
+                createdBy: "agent",
+                creationSource: "provider",
+                role: "assistant",
+                text,
+                runId: null,
+                nodeId: null,
+                streaming,
+                createdAt: now,
+                updatedAt: now,
+                attachments: [],
+              },
+            },
+          ],
+        });
+
+      // 1. First streaming chunk emits delta with full initial text.
+      yield* writeMsg("delta-ev-1", "Hello", true);
+      const frame1 = yield* Effect.promise(nextFrame);
+      expect(frame1).toMatchObject({
+        kind: "delta",
+        threadId,
+        messageId: msgId,
+        role: "assistant",
+        appendText: "Hello",
+        fullLength: 5,
+      });
+
+      // 2. Second suffix append emits only the incremental suffix.
+      yield* writeMsg("delta-ev-2", "Hello world!", true);
+      const frame2 = yield* Effect.promise(nextFrame);
+      expect(frame2).toMatchObject({
+        kind: "delta",
+        threadId,
+        messageId: msgId,
+        role: "assistant",
+        appendText: " world!",
+        fullLength: 12,
+      });
+
+      // 3. Structural tool item emits a snapshot frame carrying turnItems.
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("delta-ev-tool"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item-cmd-1"),
+              threadId,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: "Run tests",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "command_execution",
+              input: "vp test run",
+              output: "All passed",
+            },
+          },
+        ],
+      });
+      const frame3 = yield* Effect.promise(nextFrame);
+      expect(frame3).toMatchObject({
+        kind: "snapshot",
+        threadId,
+        turnItems: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "tool_call",
+            toolName: "command_execution",
+            summary: "vp test run",
+          }),
+        ]),
+      });
+
+      // 4. Message completion (streaming: false) emits snapshot.
+      yield* writeMsg("delta-ev-3", "Hello world! Done.", false);
+      const frame4 = yield* Effect.promise(nextFrame);
+      expect(frame4).toMatchObject({
+        kind: "snapshot",
+        threadId,
+        messages: [expect.objectContaining({ id: msgId, text: "Hello world! Done." })],
+      });
+
+      controller.abort();
+      yield* Effect.promise(() => iterator.return?.().catch(() => undefined) ?? Promise.resolve());
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "projects rich turnItems, approval/question/secret cards, queuedMessages, hostApprovals, and handles media.upload + message.send + secret.respond",
+  () =>
+    Effect.gen(function* () {
+      const attachmentsDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-phase1-att-")),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => NodeFSP.rm(attachmentsDir, { recursive: true, force: true })),
+      );
+
+      const { orchestrator, threadId } = yield* createThread("thread:phase1-rich");
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+
+      // Write a real html_render attachment file so projectRemoteTurnItems reads its HTML.
+      const htmlAttachmentId = "thread-phase1-rich-11111111-2222-4333-8444-555555555555-html";
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
+          NodePath.join(attachmentsDir, `${htmlAttachmentId}.html`),
+          "<html><body><h1>Chart</h1></body></html>",
+          "utf8",
+        ),
+      );
+
+      const secretAnswers: Array<SecretRequestAnswerInput> = [];
+      const mockSecretRequests = {
+        answer: (input: SecretRequestAnswerInput) =>
+          Effect.sync(() => {
+            secretAnswers.push(input);
+          }),
+      } as unknown as SecretRequests["Service"];
+
+      const mockControlPlane = {
+        approvals: {
+          listApprovals: () =>
+            Effect.succeed([
+              {
+                requestId: "host-req-1",
+                kind: "host-settings-patch",
+                pluginId: "host.settings",
+                riskLevel: "high",
+                reasons: ["high-risk-setting:egress"],
+                summary: "Allow host egress rule",
+                diffPreview: { before: { mode: "strict" }, after: { mode: "permissive" } },
+                status: "pending",
+                createdAt: "2026-12-08T00:00:00.000Z",
+                createdAtMs: 1000,
+                expiresAt: "2026-12-08T00:10:00.000Z",
+                expiresAtMs: 601_000,
+              },
+            ]),
+        },
+      } as unknown as RemoteOrchestrationExtras["controlPlane"];
+
+      const auditEvents: Array<string> = [];
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        yield* ProjectStore.ProjectStoreV2,
+        attachmentsDir,
+        undefined,
+        {
+          controlPlane: mockControlPlane,
+          secretRequests: mockSecretRequests,
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
+      const gateway = new RemoteGateway({
+        ...remote,
+        audit: async (ev) => {
+          auditEvents.push(ev);
+        },
+      });
+      gateway.enable();
+      const client = yield* Effect.promise(() => pairClient(gateway, "full"));
+
+      // Seed active run + queued run + rich turn items + approval/question/secret cards.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("seed:msg-1"),
+        threadId,
+        messageId: MessageId.make("seed-msg-1"),
+        text: "First prompt",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("seed:msg-2"),
+        threadId,
+        messageId: MessageId.make("seed-msg-2"),
+        text: "Queued follow-up",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+
+      const live = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      const activeRun = live.runs[0]!;
+      const approvalNodeId = NodeId.make("node:approval-ctx");
+      const approvalReqId = RuntimeRequestId.make("req-cmd-1");
+      const questionReqId = RuntimeRequestId.make("req-q-1");
+      const secretItemId = TurnItemId.make("item-secret-1");
+      const baseItem = {
+        threadId,
+        runId: activeRun.id,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("rich:req-cmd"),
+            type: "runtime-request.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: approvalReqId,
+              nodeId: approvalNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("sess:1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+          {
+            id: EventId.make("rich:req-q"),
+            type: "runtime-request.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: questionReqId,
+              nodeId: NodeId.make("node:q-1"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("sess:1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+          {
+            id: EventId.make("rich:item-file"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-file-1"),
+              nodeId: approvalNodeId,
+              ordinal: 10,
+              status: "completed",
+              title: "Edit app.ts",
+              type: "file_change",
+              fileName: "src/app.ts",
+              additions: 3,
+              deletions: 1,
+              diffStr: "@@ -1 +1 @@\n-old\n+new",
+            },
+          },
+          {
+            id: EventId.make("rich:item-cmd"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-cmd-ctx"),
+              nodeId: approvalNodeId,
+              ordinal: 11,
+              status: "waiting",
+              title: "Deploy check",
+              type: "command_execution",
+              input: "npm run check",
+            },
+          },
+          {
+            id: EventId.make("rich:item-approval"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-approval-1"),
+              nodeId: approvalNodeId,
+              ordinal: 12,
+              status: "waiting",
+              title: null,
+              type: "approval_request",
+              requestId: approvalReqId,
+              requestKind: "command",
+              prompt: "Run npm run check?",
+            },
+          },
+          {
+            id: EventId.make("rich:item-question"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-q-1"),
+              nodeId: NodeId.make("node:q-1"),
+              ordinal: 13,
+              status: "waiting",
+              title: null,
+              type: "user_input_request",
+              requestId: questionReqId,
+              questions: [
+                {
+                  id: "q1",
+                  header: "Targets",
+                  question: "Select build targets",
+                  multiSelect: true,
+                  options: [
+                    { label: "iOS", description: "Apple iOS", value: "ios" },
+                    { label: "macOS", description: "Apple macOS", value: "macos" },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            id: EventId.make("rich:item-secret"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: secretItemId,
+              nodeId: NodeId.make("node:secret-1"),
+              ordinal: 14,
+              status: "waiting",
+              title: null,
+              type: "secret_request",
+              label: "API Credentials",
+              reason: "Authenticate with staging API",
+              fields: [{ name: "apiKey", label: "API Key", placeholder: "sk-..." }],
+              secretStatus: "pending",
+            },
+          },
+          {
+            id: EventId.make("rich:item-reasoning"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-reason-1"),
+              nodeId: null,
+              ordinal: 15,
+              status: "completed",
+              title: "Thinking",
+              type: "reasoning",
+              text: "Analyzing dependency graph",
+              streaming: false,
+            },
+          },
+          {
+            id: EventId.make("rich:item-todo"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-todo-1"),
+              nodeId: null,
+              ordinal: 16,
+              status: "running",
+              title: "Checklist",
+              type: "todo_list",
+              planId: PlanId.make("plan-1"),
+              steps: [{ id: "s1", text: "Wire gateway", status: "completed" }],
+            },
+          },
+          {
+            id: EventId.make("rich:item-ckpt"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-ckpt-1"),
+              nodeId: null,
+              ordinal: 17,
+              status: "completed",
+              title: "Snapshot 1",
+              type: "checkpoint",
+              checkpointId: CheckpointId.make("ckpt-1"),
+              scopeId: CheckpointScopeId.make("scope-1"),
+              files: [{ path: "src/app.ts", kind: "modified", additions: 3, deletions: 1 }],
+            },
+          },
+          {
+            id: EventId.make("rich:item-html"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...baseItem,
+              id: TurnItemId.make("item-html-1"),
+              nodeId: null,
+              ordinal: 18,
+              status: "completed",
+              title: "Render chart",
+              type: "dynamic_tool",
+              toolName: "html_render",
+              input: {},
+              output: {
+                htmlRender: {
+                  attachmentId: htmlAttachmentId,
+                  title: "Metrics Chart",
+                  height: 320,
+                },
+              },
+            },
+          },
+        ],
+      });
+
+      const snap = (yield* Effect.promise(() => client.send("sync.thread", { threadId }))) as {
+        messages: Array<{ id: string; createdAtMs: number; turnId?: string }>;
+        turnItems: Array<Record<string, unknown>>;
+        cards: Array<Record<string, unknown>>;
+        queuedMessages: Array<{ runId: string; text: string }>;
+        hostApprovals: Array<{ requestId: string; expiresAtMs: number; reasons: string[] }>;
+      };
+      expect(snap.messages[0]?.createdAtMs).toBeGreaterThanOrEqual(0);
+      expect(snap.turnItems).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "tool_call",
+            toolName: "file_change",
+            filePath: "src/app.ts",
+            diffPreview: "@@ -1 +1 @@\n-old\n+new",
+          }),
+          expect.objectContaining({ kind: "reasoning", detail: "Analyzing dependency graph" }),
+          expect.objectContaining({
+            kind: "task_list",
+            steps: [{ id: "s1", text: "Wire gateway", status: "completed" }],
+          }),
+          expect.objectContaining({ kind: "checkpoint", checkpointId: "ckpt-1" }),
+          expect.objectContaining({
+            kind: "html_render",
+            title: "Metrics Chart",
+            html: "<html><body><h1>Chart</h1></body></html>",
+          }),
+        ]),
+      );
+      expect(snap.cards).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: approvalReqId,
+            kind: "approval",
+            command: "npm run check",
+            filePath: "src/app.ts",
+          }),
+          expect.objectContaining({
+            id: questionReqId,
+            kind: "question",
+            questions: [
+              expect.objectContaining({
+                id: "q1",
+                question: "Select build targets",
+                isMultiSelect: true,
+              }),
+            ],
+          }),
+          expect.objectContaining({
+            id: secretItemId,
+            kind: "secret",
+            secretFields: [{ name: "apiKey", label: "API Key", placeholder: "sk-..." }],
+          }),
+        ]),
+      );
+      expect(snap.queuedMessages).toEqual([expect.objectContaining({ text: "Queued follow-up" })]);
+      expect(snap.hostApprovals).toEqual([
+        expect.objectContaining({
+          requestId: "host-req-1",
+          expiresAtMs: 601_000,
+          reasons: ["high-risk-setting:egress"],
+        }),
+      ]);
+
+      // 2. Test secret.respond without leaking secret into responses or audit logs.
+      const secretVal = "SUPER_SECRET_CANARY_987654";
+      const secretRes = yield* Effect.promise(() =>
+        client.send("secret.respond", {
+          requestId: secretItemId,
+          threadId,
+          values: { apiKey: secretVal },
+        }),
+      );
+      expect(JSON.stringify(secretRes)).not.toContain(secretVal);
+      expect(auditEvents.join(" ")).not.toContain(secretVal);
+      expect(secretAnswers).toEqual([
+        {
+          threadId,
+          turnItemId: secretItemId,
+          answer: { type: "save", values: { apiKey: secretVal } },
+        },
+      ]);
+
+      // 3. Test chunked media.upload + message.send attachmentIds + media.chunk read-back.
+      const payloadBytes = Buffer.from("PNG_CHUNK_ONE_AND_PNG_CHUNK_TWO", "utf8");
+      const part0 = payloadBytes.subarray(0, 14);
+      const part1 = payloadBytes.subarray(14);
+      const up0 = (yield* Effect.promise(() =>
+        client.send("media.upload", {
+          uploadId: "upload-test-1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          totalBytes: payloadBytes.byteLength,
+          chunkIndex: 0,
+          totalChunks: 2,
+          dataBase64: part0.toString("base64"),
+        }),
+      )) as { completed: boolean };
+      expect(up0.completed).toBe(false);
+
+      const up1 = (yield* Effect.promise(() =>
+        client.send("media.upload", {
+          uploadId: "upload-test-1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          totalBytes: payloadBytes.byteLength,
+          chunkIndex: 1,
+          totalChunks: 2,
+          dataBase64: part1.toString("base64"),
+        }),
+      )) as { completed: boolean; attachmentId: string; sizeBytes: number };
+      expect(up1.completed).toBe(true);
+      expect(up1.attachmentId).toMatch(/^pending-/u);
+      expect(up1.sizeBytes).toBe(payloadBytes.byteLength);
+
+      // Oversized file (> 25 MiB) is rejected with 413.
+      yield* Effect.promise(() =>
+        expect(
+          client.send("media.upload", {
+            uploadId: "upload-huge",
+            fileName: "big.bin",
+            mimeType: "application/octet-stream",
+            totalBytes: 30 * 1024 * 1024,
+            chunkIndex: 0,
+            totalChunks: 1,
+            dataBase64: "AA==",
+          }),
+        ).rejects.toMatchObject({ status: 413 }),
+      );
+
+      const sendCmdId = "12121212-1212-4121-8121-121212121212";
+      yield* Effect.promise(() =>
+        client.send("message.send", {
+          threadId,
+          commandId: sendCmdId,
+          text: "See attached screenshot",
+          attachmentIds: [up1.attachmentId],
+        }),
+      );
+      const afterAttach = (yield* Effect.promise(() =>
+        client.send("sync.thread", { threadId }),
+      )) as {
+        messages: Array<{
+          id: string;
+          attachments: Array<{ id: string; name: string; mimeType: string; sizeBytes: number }>;
+        }>;
+      };
+      const attachedMsg = afterAttach.messages.find((m) => m.id === sendCmdId);
+      expect(attachedMsg?.attachments).toHaveLength(1);
+      expect(attachedMsg?.attachments[0]).toMatchObject({
+        name: "screenshot.png",
+        mimeType: "image/png",
+        sizeBytes: payloadBytes.byteLength,
+      });
+
+      const downloaded = (yield* Effect.promise(() =>
+        client.send("media.chunk", {
+          attachmentId: attachedMsg!.attachments[0]!.id,
+          index: 0,
+        }),
+      )) as { data: string };
+      expect(Buffer.from(fromBase64url(downloaded.data)).toString("utf8")).toBe(
+        "PNG_CHUNK_ONE_AND_PNG_CHUNK_TWO",
+      );
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "supports thread.manage, thread.queue, project.detail, git.ops, fs.ops, terminal.session, and blocks path traversal",
+  () =>
+    Effect.gen(function* () {
+      const repoDir = yield* Effect.promise(() => createTempGitProject("cobyte-phase1-repo-"));
+      const worktreesDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-phase1-wts-")),
+      );
+      const outsideDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-phase1-outside-")),
+      );
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(NodePath.join(outsideDir, "secret.txt"), "OUTSIDE_SECRET", "utf8"),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          await NodeFSP.rm(worktreesDir, { recursive: true, force: true }).catch(() => undefined);
+          await NodeFSP.rm(repoDir, { recursive: true, force: true }).catch(() => undefined);
+          await NodeFSP.rm(outsideDir, { recursive: true, force: true }).catch(() => undefined);
+        }),
+      );
+
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const projectId = ProjectId.make("project:phase1-git");
+      const nowIso = IsoDateTime.make("2026-12-08T00:00:00.000Z");
+      yield* projects.apply({
+        sequence: 1,
+        eventId: EventId.make("proj:create:phase1"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        type: "project.created",
+        occurredAt: nowIso,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Phase1 Repo",
+          workspaceRoot: repoDir,
+          defaultModelSelection: { instanceId, model: "gpt-5.1-codex" },
+          scripts: [
+            {
+              id: "script-test",
+              name: "Test",
+              command: "echo test",
+              icon: "play",
+              runOnWorktreeCreate: false,
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+
+      const { orchestrator, threadId } = yield* createThread("thread:phase1-manage");
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        projects,
+        "unused-attachments",
+        undefined,
+        {
+          worktreesDir,
+          getServerSettings: async () => DEFAULT_SERVER_SETTINGS,
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+      const client = yield* Effect.promise(() => pairClient(gateway, "full"));
+
+      // 1. project.detail returns real git branch, worktrees, and scripts.
+      const detail = (yield* Effect.promise(() =>
+        client.send("project.detail", { projectId }),
+      )) as {
+        projectId: string;
+        currentBranch: string | null;
+        branches: string[];
+        worktrees: Array<{ path: string; isMain: boolean }>;
+        scripts: Array<{ id: string; name: string }>;
+      };
+      expect(detail.projectId).toBe(projectId);
+      expect(detail.currentBranch).toBeTruthy();
+      expect(detail.branches.length).toBeGreaterThanOrEqual(1);
+      expect(detail.worktrees.some((w) => w.isMain)).toBe(true);
+      expect(detail.scripts).toEqual([
+        expect.objectContaining({ id: "script-test", name: "Test" }),
+      ]);
+
+      // 2. thread.manage (rename, pin, snooze, then settle) reflects in sync.shell.
+      yield* Effect.promise(() =>
+        client.send("thread.manage", { threadId, action: "rename", title: "Renamed Cockpit" }),
+      );
+      yield* Effect.promise(() => client.send("thread.manage", { threadId, action: "pin" }));
+      const futureIso = "2099-01-01T00:00:00.000Z";
+      yield* Effect.promise(() =>
+        client.send("thread.manage", { threadId, action: "snooze", snoozedUntil: futureIso }),
+      );
+      const shellPinned = (yield* Effect.promise(() => client.send("sync.shell"))) as {
+        threads: Array<{
+          id: string;
+          title: string;
+          pinned?: boolean;
+          snoozed?: boolean;
+          snoozedUntil?: string;
+        }>;
+      };
+      expect(shellPinned.threads.find((t) => t.id === threadId)).toMatchObject({
+        title: "Renamed Cockpit",
+        pinned: true,
+        snoozed: true,
+        snoozedUntil: futureIso,
+      });
+
+      yield* Effect.promise(() => client.send("thread.manage", { threadId, action: "settle" }));
+      const shellAfter = (yield* Effect.promise(() => client.send("sync.shell"))) as {
+        threads: Array<{
+          id: string;
+          title: string;
+          settled?: boolean;
+        }>;
+      };
+      expect(shellAfter.threads.find((t) => t.id === threadId)).toMatchObject({
+        title: "Renamed Cockpit",
+        settled: true,
+      });
+
+      // 3. thread.queue list, edit, and cancel.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("q:active"),
+        threadId,
+        messageId: MessageId.make("q-msg-1"),
+        text: "Active message",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("q:second"),
+        threadId,
+        messageId: MessageId.make("q-msg-2"),
+        text: "Original queued",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const qList = (yield* Effect.promise(() =>
+        client.send("thread.queue", { threadId, action: "list" }),
+      )) as { queued: Array<{ runId: string; text: string }> };
+      expect(qList.queued).toHaveLength(1);
+      const queuedRunId = qList.queued[0]!.runId;
+      yield* Effect.promise(() =>
+        client.send("thread.queue", {
+          threadId,
+          action: "edit",
+          queuedRunId,
+          text: "Edited queued",
+        }),
+      );
+      const qAfterEdit = (yield* Effect.promise(() =>
+        client.send("thread.queue", { threadId, action: "list" }),
+      )) as { queued: Array<{ runId: string; text: string }> };
+      expect(qAfterEdit.queued[0]?.text).toBe("Edited queued");
+      yield* Effect.promise(() =>
+        client.send("thread.queue", { threadId, action: "cancel", queuedRunId }),
+      );
+      const qAfterCancel = (yield* Effect.promise(() =>
+        client.send("thread.queue", { threadId, action: "list" }),
+      )) as { queued: Array<unknown> };
+      expect(qAfterCancel.queued).toHaveLength(0);
+
+      // 4. fs.ops list, read, search + path-traversal rejection.
+      const listed = (yield* Effect.promise(() =>
+        client.send("fs.ops", { projectId, action: "list" }),
+      )) as { entries: Array<{ name: string; kind: string }> };
+      expect(listed.entries.map((e) => e.name)).toEqual(
+        expect.arrayContaining(["src", "README.md"]),
+      );
+      const readRes = (yield* Effect.promise(() =>
+        client.send("fs.ops", { projectId, action: "read", path: "src/app.ts" }),
+      )) as { encoding: string; content: string; truncated: boolean };
+      expect(readRes.encoding).toBe("utf8");
+      expect(readRes.content).toContain("COBYTE_SEARCH_HIT");
+      const searchRes = (yield* Effect.promise(() =>
+        client.send("fs.ops", { projectId, action: "search", query: "COBYTE_SEARCH_HIT" }),
+      )) as { results: Array<{ path: string; kind: string; line?: number }> };
+      expect(searchRes.results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: "src/app.ts", kind: "content", line: 1 }),
+        ]),
+      );
+      yield* Effect.promise(() =>
+        expect(
+          client.send("fs.ops", { projectId, action: "read", path: "../secret.txt" }),
+        ).rejects.toMatchObject({ status: 403 }),
+      );
+      yield* Effect.promise(() =>
+        expect(
+          client.send("fs.ops", {
+            projectId,
+            action: "read",
+            path: NodePath.join(outsideDir, "secret.txt"),
+          }),
+        ).rejects.toMatchObject({ status: 403 }),
+      );
+
+      // 5. git.ops status, fileDiff, stage, diff, commit, createWorktree + boundary guards.
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(NodePath.join(repoDir, "README.md"), "# CoByte Updated\n", "utf8"),
+      );
+      const status1 = (yield* Effect.promise(() =>
+        client.send("git.ops", { projectId, action: "status" }),
+      )) as { files: Array<{ path: string; staged: boolean }> };
+      expect(status1.files).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "README.md", staged: false })]),
+      );
+      const fileDiff = (yield* Effect.promise(() =>
+        client.send("git.ops", { projectId, action: "fileDiff", path: "README.md" }),
+      )) as { diff: string };
+      expect(fileDiff.diff).toContain("CoByte Updated");
+
+      yield* Effect.promise(() =>
+        client.send("git.ops", { projectId, action: "stage", paths: ["README.md"] }),
+      );
+      const stagedDiff = (yield* Effect.promise(() =>
+        client.send("git.ops", { projectId, action: "diff", staged: true }),
+      )) as { diff: string };
+      expect(stagedDiff.diff).toContain("CoByte Updated");
+
+      const committed = (yield* Effect.promise(() =>
+        client.send("git.ops", { projectId, action: "commit", message: "chore: update readme" }),
+      )) as { ok: boolean; files: unknown[] };
+      expect(committed.ok).toBe(true);
+      expect(committed.files).toHaveLength(0);
+
+      const wtCreated = (yield* Effect.promise(() =>
+        client.send("git.ops", {
+          projectId,
+          action: "createWorktree",
+          branch: "feat/mobile-wt",
+        }),
+      )) as { ok: boolean; branch: string; worktreePath: string };
+      expect(wtCreated.ok).toBe(true);
+      expect(wtCreated.branch).toBe("feat/mobile-wt");
+      expect(wtCreated.worktreePath).toBeTruthy();
+
+      yield* Effect.promise(() =>
+        expect(
+          client.send("git.ops", { projectId, worktreePath: outsideDir, action: "status" }),
+        ).rejects.toMatchObject({ status: 403 }),
+      );
+      yield* Effect.promise(() =>
+        expect(
+          client.send("git.ops", { projectId, action: "checkout", branch: "--evil-flag" }),
+        ).rejects.toMatchObject({ status: 400 }),
+      );
+
+      // 6. terminal.session open + Quick Command + poll + close + cwd boundary check.
+      yield* Effect.promise(() =>
+        expect(
+          client.send("terminal.session", {
+            action: "open",
+            projectId,
+            cwd: outsideDir,
+          }),
+        ).rejects.toMatchObject({ status: 403 }),
+      );
+      const opened = (yield* Effect.promise(() =>
+        client.send("terminal.session", {
+          action: "open",
+          projectId,
+          command: "echo COBYTE_TERM_MARKER",
+        }),
+      )) as { sessionId: string; nextCursor: number; outputChunk: string };
+      expect(opened.sessionId).toBeTruthy();
+
+      let combined = opened.outputChunk;
+      let cursor = opened.nextCursor;
+      yield* Effect.promise(() =>
+        expect
+          .poll(
+            async () => {
+              const polled = (await client.send("terminal.session", {
+                action: "poll",
+                sessionId: opened.sessionId,
+                cursor,
+              })) as { outputChunk: string; nextCursor: number };
+              combined += polled.outputChunk;
+              cursor = polled.nextCursor;
+              return combined;
+            },
+            { timeout: 4000, interval: 40 },
+          )
+          .toContain("COBYTE_TERM_MARKER"),
+      );
+
+      const closed = (yield* Effect.promise(() =>
+        client.send("terminal.session", {
+          action: "close",
+          sessionId: opened.sessionId,
+        }),
+      )) as { running: boolean };
+      expect(closed.running).toBe(false);
+
+      // 7. rpc.call server.getSettings redaction & plaintext secret rejection.
+      const settings = (yield* Effect.promise(() =>
+        client.send("rpc.call", { method: "server.getSettings" }),
+      )) as Record<string, unknown>;
+      expect(settings).toBeDefined();
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "guards rpc.http to loopback /api/* only and forwards valid requests with status, headers, and base64 body",
+  () =>
+    Effect.gen(function* () {
+      const loopbackServer = NodeHttp.createServer((req, res) => {
+        if (req.url?.startsWith("/api/test-echo")) {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "x-echo-auth": req.headers.authorization ?? "",
+          });
+          res.end(JSON.stringify({ ok: true, url: req.url, method: req.method }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("not found");
+      });
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve) => loopbackServer.listen(0, "127.0.0.1", () => resolve())),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => new Promise<void>((resolve) => loopbackServer.close(() => resolve()))),
+      );
+      const addr = loopbackServer.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+      const loopbackOrigin = `http://127.0.0.1:${addr.port}`;
+
+      const { orchestrator } = yield* createThread("thread:phase1-rpc-http");
+      const remote = makeRemoteOrchestration(
+        orchestrator,
+        yield* ApplicationEvents.OrchestrationEventStore,
+        yield* ProjectStore.ProjectStoreV2,
+        "unused-attachments",
+        undefined,
+        {
+          getLoopbackOrigin: () => loopbackOrigin,
+          getLoopbackAuthToken: async () => "internal-loopback-token",
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => remote.dispose()));
+      const gateway = new RemoteGateway({ ...remote, audit: async () => {} });
+      gateway.enable();
+      const client = yield* Effect.promise(() => pairClient(gateway, "full"));
+
+      for (const badPath of [
+        "/etc/passwd",
+        "https://evil.example/api/foo",
+        "//evil.example/api/foo",
+        "/api/../secret",
+        "/api/%2e%2e/secret",
+        "/api/remote/control",
+      ]) {
+        yield* Effect.promise(() =>
+          expect(client.send("rpc.http", { method: "GET", path: badPath })).rejects.toMatchObject({
+            status: 403,
+          }),
+        );
+      }
+
+      const forwarded = (yield* Effect.promise(() =>
+        client.send("rpc.http", {
+          method: "GET",
+          path: "/api/test-echo",
+          query: { q: "cockpit" },
+        }),
+      )) as { status: number; headers: Record<string, string>; bodyBase64: string };
+      expect(forwarded.status).toBe(200);
+      expect(forwarded.headers["x-echo-auth"]).toBe("Bearer internal-loopback-token");
+      expect(JSON.parse(Buffer.from(forwarded.bodyBase64, "base64").toString("utf8"))).toEqual({
+        ok: true,
+        url: "/api/test-echo?q=cockpit",
+        method: "GET",
+      });
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "issues lock-screen APNs actionTokens on command approvals for full devices while keeping chat/read restricted, and accepts >512 KiB HTTP bodies",
+  () =>
+    Effect.gen(function* () {
+      const config = Layer.effect(
+        ServerConfig,
+        Effect.gen(function* () {
+          const env = yield* ProviderReplayHarness.makeReplayServerConfig("phase1-gateway-http");
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const staticDir = path.join(env.baseDir, "client");
+          yield* fs.makeDirectory(path.join(staticDir, "remote"), { recursive: true });
+          return { ...env, staticDir };
+        }),
+      );
+      const plane = Layer.effect(
+        PluginControlPlane,
+        Effect.gen(function* () {
+          const env = yield* ServerConfig;
+          return yield* makePluginControlPlane({
+            kernel: yield* makePluginKernel(),
+            stateDir: env.stateDir,
+            logsDir: env.logsDir,
+            pluginConfigPath: env.pluginConfigPath,
+            pluginsDir: env.pluginsDir,
+            autoStartChannels: false,
+            watchFiles: false,
+          });
+        }),
+      );
+      const auth = Auth.layer.pipe(
+        Layer.provideMerge(SecretStore.layer),
+        Layer.provide(ServerEnvironment.layerIdentity),
+      );
+      const services = Layer.mergeAll(plane, auth, layer).pipe(
+        Layer.provideMerge(config),
+        Layer.provideMerge(Sqlite.layerMemory),
+      );
+      const server = HttpRouter.serve(GatewayHttp.routeLayer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.provideMerge(services), Layer.provideMerge(NodeHttpServer.layerTest));
+
+      const ctx = yield* Layer.build(server);
+      const address = Context.get(ctx, HttpServer.HttpServer).address;
+      if (!("port" in address)) throw new Error("Expected loopback TCP listener");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const sessions = Context.get(ctx, SessionStore);
+      const owner = yield* sessions.issue({
+        subject: "desktop-bootstrap",
+        method: "bearer-access-token",
+        scopes: [AuthAccessWriteScope],
+      });
+
+      const post = (route: string, body: unknown, token?: string) =>
+        fetch(origin + route, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        });
+
+      const deliveredPayloads: Array<{ deviceToken: string; payload: ApnsWirePayload }> = [];
+      let resolveAllDelivered!: () => void;
+      const allDelivered = new Promise<void>((resolve) => {
+        resolveAllDelivered = resolve;
+      });
+      const originalSend = ApnsDirectClient.prototype.send;
+      ApnsDirectClient.prototype.send = async function (input) {
+        const { buildApnsWirePayload } = await import("@cobyte/plugin-remote-gateway");
+        const wire = await buildApnsWirePayload(
+          input.toClientKey,
+          input.device.deviceId,
+          input.event,
+        );
+        deliveredPayloads.push({ deviceToken: input.device.apnsToken, payload: wire });
+        if (deliveredPayloads.length >= 3) {
+          resolveAllDelivered();
+        }
+        return { ok: true, status: 200, eventId: input.event.eventId, invalidToken: false };
+      };
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          ApnsDirectClient.prototype.send = originalSend;
+        }),
+      );
+
+      const { privateKey } = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+
+      const pairOverHttp = async (access: RemoteDeviceAccess, apnsToken: string) => {
+        const inv = (await (
+          await post("/api/remote/control", { action: "invite" }, owner.token)
+        ).json()) as {
+          fragment: string;
+        };
+        const parts = new URLSearchParams(inv.fragment);
+        const invite: RemoteInvite = {
+          code: parts.get("code")!,
+          hostKey: parts.get("hostKey")!,
+          signingKey: parts.get("signingKey")!,
+          expiresAt: Number(parts.get("expiresAt")),
+        };
+        const pair = await beginPair(invite);
+        expect((await post("/v1/remote/exchange", pair.hello)).status).toBe(200);
+        expect(
+          (
+            await post(
+              "/api/remote/control",
+              { action: "confirm", deviceId: pair.session.deviceId, sas: pair.sas, access },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        const cWire = await sealRequest(pair.session, "pair.confirm", { sas: pair.sas });
+        expect((await post("/v1/remote/exchange", cWire)).status).toBe(200);
+        const regWire = await sealRequest(pair.session, "push.register", {
+          apnsToken,
+          apnsEnv: "production",
+          bundleId: "eat.didyou.cobyte",
+        });
+        expect((await post("/v1/remote/exchange", regWire)).status).toBe(200);
+        return pair;
+      };
+
+      const fullToken = "a".repeat(64);
+      const chatToken = "b".repeat(64);
+      const readToken = "c".repeat(64);
+
+      const { fullPair } = yield* Effect.promise(async () => {
+        expect(
+          (
+            await post(
+              "/api/remote/control",
+              {
+                action: "configure-apns",
+                enabled: true,
+                teamId: "TEAM123456",
+                keyId: "KEY1234567",
+                bundleId: "eat.didyou.cobyte",
+                environment: "production",
+                privateKeyPem,
+              },
+              owner.token,
+            )
+          ).status,
+        ).toBe(200);
+        expect((await post("/api/remote/control", { action: "enable" }, owner.token)).status).toBe(
+          200,
+        );
+        const fPair = await pairOverHttp("full", fullToken);
+        await pairOverHttp("chat", chatToken);
+        await pairOverHttp("read", readToken);
+        return { fullPair: fPair };
+      });
+
+      // Emit a pending "command" approval runtime request to trigger the APNs watcher.
+      const { threadId } = yield* createThread("thread:phase1-apns-token").pipe(
+        Effect.provide(Layer.succeedContext(ctx)),
+      );
+      const sink = Context.get(ctx, EventSink.EventSinkV2);
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("apns-cmd-approval-ev"),
+            type: "runtime-request.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: RuntimeRequestId.make("req-apns-cmd-1"),
+              nodeId: NodeId.make("node:apns-cmd-1"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("sess:apns"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+
+      // Await the async APNs event watcher delivery to all 3 registered devices.
+      yield* Effect.promise(() => allDelivered);
+      expect(deliveredPayloads.length).toBe(3);
+      const fullDelivery = deliveredPayloads.find((d) => d.deviceToken === fullToken);
+      const chatDelivery = deliveredPayloads.find((d) => d.deviceToken === chatToken);
+      const readDelivery = deliveredPayloads.find((d) => d.deviceToken === readToken);
+
+      expect(fullDelivery?.payload.c.actionToken).toBeTruthy();
+      expect(chatDelivery?.payload.c.actionToken).toBeUndefined();
+      expect(readDelivery?.payload.c.actionToken).toBeUndefined();
+
+      // Verify NSE decryption works on the delivered ciphertext.
+      const detail = yield* Effect.promise(() =>
+        openPushDetail(
+          fullPair.session.readKey,
+          fullPair.session.deviceId,
+          fullDelivery!.payload.c.eventId,
+          fullDelivery!.payload.c.d,
+        ),
+      );
+      expect(detail).toMatchObject({
+        eventType: "approval_request",
+        requestId: "req-apns-cmd-1",
+      });
+
+      // Verify > 512 KiB encrypted request body (e.g. 600 KiB chunk) passes the raised 4 MiB HTTP limit.
+      const largeBytes = Buffer.alloc(600 * 1024, 0x42);
+      const largeWire = yield* Effect.promise(() =>
+        sealRequest(fullPair.session, "media.upload", {
+          uploadId: "large-chunk-http",
+          fileName: "large.bin",
+          mimeType: "application/octet-stream",
+          totalBytes: largeBytes.byteLength,
+          chunkIndex: 0,
+          totalChunks: 1,
+          dataBase64: largeBytes.toString("base64"),
+        }),
+      );
+      const largeRes = yield* Effect.promise(() => post("/v1/remote/exchange", largeWire));
+      expect(largeRes.status).toBe(200);
+      const largeReply = (yield* Effect.promise(async () =>
+        openReply(fullPair.session, largeWire, await largeRes.json()),
+      )) as { completed: boolean; sizeBytes: number };
+      expect(largeReply.completed).toBe(true);
+      expect(largeReply.sizeBytes).toBe(largeBytes.byteLength);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
+);

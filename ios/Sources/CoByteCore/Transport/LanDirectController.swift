@@ -112,7 +112,8 @@ public actor LanDirectController {
     public static let exchangeWindowSeconds: Int = 60
     public static let exchangeWindowMs: UInt64 = 60_000
     public static let maxProbeRetries: Int = 3
-    public static let fallbackBudgetMs: UInt64 = 5_000
+    public static let fallbackBudgetMs: UInt64 = 1_500
+    public static let defaultProbeTimeout: TimeInterval = 1.5
 
     public typealias ProbeHandler = @Sendable (
         _ candidate: LanCandidateEndpoint,
@@ -120,13 +121,19 @@ public actor LanDirectController {
     ) async throws -> LanProbeReply
 
     private let probeHandler: ProbeHandler
+    private let probeTimeout: TimeInterval
     private var enabled: Bool = false
     private var route: TransportRouteMode = .relay
     private var cachedOffer: LanCandidateExchangePayload?
     private var probeAttemptCount: Int = 0
     private var fallbackReason: String?
+    private var lastMeasuredLatencyMs: Int?
 
-    public init(probeHandler: @escaping ProbeHandler) {
+    public init(
+        probeTimeout: TimeInterval = LanDirectController.defaultProbeTimeout,
+        probeHandler: @escaping ProbeHandler
+    ) {
+        self.probeTimeout = max(0.1, probeTimeout)
         self.probeHandler = probeHandler
     }
 
@@ -150,6 +157,10 @@ public actor LanDirectController {
         fallbackReason
     }
 
+    public func lastLatencyMs() -> Int? {
+        lastMeasuredLatencyMs
+    }
+
     /// Toggles LAN direct support; disabling immediately tears down any active LAN route and clears cached offers.
     public func setEnabled(_ isEnabled: Bool) {
         enabled = isEnabled
@@ -157,6 +168,7 @@ public actor LanDirectController {
             route = .relay
             cachedOffer = nil
             probeAttemptCount = 0
+            lastMeasuredLatencyMs = nil
             fallbackReason = "lan_direct_disabled"
         }
     }
@@ -256,8 +268,11 @@ public actor LanDirectController {
                 continue
             }
             probeAttemptCount += 1
+            let start = Date()
             do {
-                let reply = try await probeHandler(candidate, origin)
+                let reply = try await Self.runWithTimeout(seconds: probeTimeout) { [probeHandler] in
+                    try await probeHandler(candidate, origin)
+                }
                 guard enabled else {
                     return fallbackToRelay(reason: "lan_direct_disabled")
                 }
@@ -266,7 +281,9 @@ public actor LanDirectController {
                     && reply.fingerprint == expectedFingerprint
                     && reply.nonce == offer.nonce
                 {
+                    let elapsedMs = max(1, Int((Date().timeIntervalSince(start) * 1000.0).rounded()))
                     route = .lanDirect(origin: origin, hostId: offer.hostId)
+                    lastMeasuredLatencyMs = elapsedMs
                     fallbackReason = nil
                     return route
                 }
@@ -283,20 +300,106 @@ public actor LanDirectController {
     public func fallbackToRelay(reason: String) -> TransportRouteMode {
         route = .relay
         cachedOffer = nil
+        lastMeasuredLatencyMs = nil
         fallbackReason = reason
         return .relay
     }
 
-    /// Resolves the active `/exchange` endpoint URL (direct LAN origin or Relay URL).
+    /// Resolves the active `/v1/remote/exchange` endpoint URL (direct LAN origin or Relay URL).
     public func effectiveExchangeURL(relayExchangeURL: URL) -> URL {
         switch route {
         case .relay:
             return relayExchangeURL
         case .lanDirect(let origin, _):
             return origin
-                .appendingPathComponent("api")
+                .appendingPathComponent("v1")
                 .appendingPathComponent("remote")
                 .appendingPathComponent("exchange")
+        }
+    }
+
+    /// Resolves the active `/v1/remote/events` SSE endpoint URL (direct LAN origin or Relay URL).
+    public func effectiveEventsURL(relayEventsURL: URL) -> URL {
+        switch route {
+        case .relay:
+            return relayEventsURL
+        case .lanDirect(let origin, _):
+            return origin
+                .appendingPathComponent("v1")
+                .appendingPathComponent("remote")
+                .appendingPathComponent("events")
+        }
+    }
+
+    /// Resolves the active `/v1/remote/ws-tunnel` endpoint URL (direct LAN origin or Relay URL).
+    public func effectiveWebSocketTunnelURL(relayBaseURL: URL) -> URL {
+        let base: URL
+        switch route {
+        case .relay:
+            base = relayBaseURL
+        case .lanDirect(let origin, _):
+            base = origin
+        }
+        return base
+            .appendingPathComponent("v1")
+            .appendingPathComponent("remote")
+            .appendingPathComponent("ws-tunnel")
+    }
+
+    /// Builds a live probe handler that verifies `lan.probe` over an isolated private-LAN HTTP/HTTPS
+    /// `RelayClientConnector` with a tight timeout budget so unresponsive LAN candidates fall back cleanly.
+    public static func makeLiveProbeHandler(
+        configuration: RelayClientConfiguration,
+        session: RemoteSession,
+        transport: (any RelayTransport)? = nil,
+        probeTimeout: TimeInterval = LanDirectController.defaultProbeTimeout
+    ) -> ProbeHandler {
+        let resolvedTimeout = max(0.2, probeTimeout)
+        return { candidate, origin in
+            let lanConfig = RelayClientConfiguration(
+                baseURL: origin,
+                routeToken: configuration.routeToken,
+                deviceToken: configuration.deviceToken,
+                requestTimeout: resolvedTimeout,
+                streamConnectTimeout: resolvedTimeout,
+                streamIdleTimeout: configuration.streamIdleTimeout,
+                preferBinaryTransport: configuration.preferBinaryTransport,
+                reconnectPolicy: configuration.reconnectPolicy,
+                maxRequestRetries: 0,
+                maxEventBufferSize: configuration.maxEventBufferSize,
+                maxOutboxEntries: configuration.maxOutboxEntries,
+                allowVerifiedPrivateLanHTTP: true
+            )
+            let probeConnector = try RelayClientConnector(
+                configuration: lanConfig,
+                session: session,
+                transport: transport
+            )
+            return try await probeConnector.probeLanCandidate(
+                nonce: candidate.nonce,
+                fingerprint: candidate.fingerprint
+            )
+        }
+    }
+
+    private static func runWithTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let timeoutNs = UInt64(max(0.05, seconds) * 1_000_000_000.0)
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: timeoutNs)
+                throw URLError(.timedOut)
+            }
+            guard let first = try await group.next() else {
+                throw URLError(.timedOut)
+            }
+            group.cancelAll()
+            return first
         }
     }
 
