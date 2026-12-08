@@ -990,11 +990,102 @@ const routes = Effect.gen(function* () {
       return undefined;
     };
 
+    const clearTransactionSessionSecretUnlocked = async (
+      deviceId: string,
+      transactionId: string,
+      verifiedMetaEntry?: StoredRemoteDeviceMeta | null,
+    ): Promise<void> => {
+      const account = deviceSessionKeyringAccount(environmentId, deviceId);
+      let metaEntry: StoredRemoteDeviceMeta | undefined;
+      if (verifiedMetaEntry !== undefined) {
+        metaEntry = verifiedMetaEntry ?? undefined;
+      } else {
+        try {
+          const currentMeta = await readDevicesMetaStrict();
+          metaEntry = currentMeta[deviceId];
+        } catch {
+          metaEntry = undefined;
+        }
+      }
+      if (metaEntry) {
+        // Never touch a committed device or a staged entry owned by another transaction.
+        if (metaEntry.commitState !== "staged" || metaEntry.transactionId !== transactionId) {
+          return;
+        }
+      }
+      const isVerifiedStagedOwner =
+        metaEntry?.commitState === "staged" && metaEntry.transactionId === transactionId;
+
+      if (Option.isSome(secretStore)) {
+        let shouldClearKeyring = false;
+        try {
+          await mutateVaultMap((entries) => {
+            if (!(account in entries)) {
+              shouldClearKeyring = true;
+              return false;
+            }
+            const rawEntry = entries[account];
+            let entryTxId: string | undefined;
+            if (rawEntry) {
+              try {
+                const parsed = JSON.parse(rawEntry) as { transactionId?: unknown };
+                if (
+                  parsed &&
+                  typeof parsed === "object" &&
+                  typeof parsed.transactionId === "string"
+                ) {
+                  entryTxId = parsed.transactionId;
+                }
+              } catch {
+                // Non-JSON entry has no verifiable transactionId.
+              }
+            }
+            if (entryTxId !== undefined) {
+              if (entryTxId !== transactionId) {
+                shouldClearKeyring = false;
+                return false;
+              }
+              delete entries[account];
+              shouldClearKeyring = true;
+              return true;
+            }
+            // Legacy entry without transactionId: only delete if DEVICES_META explicitly confirms staged ownership.
+            if (!isVerifiedStagedOwner) {
+              shouldClearKeyring = false;
+              return false;
+            }
+            delete entries[account];
+            shouldClearKeyring = true;
+            return true;
+          });
+        } catch (vaultError) {
+          let verifiedEntries: Record<string, string> | undefined;
+          try {
+            await persistenceChain;
+            verifiedEntries = await readVaultMapStrictUnlocked();
+          } catch {
+            verifiedEntries = undefined;
+          }
+          if (!verifiedEntries || account in verifiedEntries) {
+            throw vaultError;
+          }
+          shouldClearKeyring = true;
+        }
+        if (shouldClearKeyring) {
+          await writeKeyringToken(account, null).catch(() => undefined);
+        }
+        return;
+      }
+      await writeKeyringToken(account, null);
+    };
+
     const cleanupStagedDeviceUnlocked = async (
       deviceId: string,
       transactionId: string,
+      verifiedMetaEntry?: StoredRemoteDeviceMeta | null,
     ): Promise<void> => {
-      const cleanupErrors: unknown[] = [];
+      // Delete and verify the transaction's vault secret FIRST so staged metadata stays retryable on failure.
+      await clearTransactionSessionSecretUnlocked(deviceId, transactionId, verifiedMetaEntry);
       try {
         await updateDevicesMeta((currentMeta) => {
           const currentEntry = currentMeta[deviceId];
@@ -1007,22 +1098,19 @@ const routes = Effect.gen(function* () {
           delete currentMeta[deviceId];
           return true;
         });
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      if (cleanupErrors.length === 1) {
-        throw cleanupErrors[0];
-      }
-      if (cleanupErrors.length > 1) {
-        throw new AggregateError(
-          cleanupErrors,
-          `Failed to roll back staged metadata and session secret for remote device ${deviceId}`,
-        );
+      } catch (metaError) {
+        const verifiedMeta = await verifyDevicesMetaStrict();
+        if (verifiedMeta !== undefined) {
+          const currentEntry = verifiedMeta[deviceId];
+          if (
+            !currentEntry ||
+            currentEntry.commitState !== "staged" ||
+            currentEntry.transactionId !== transactionId
+          ) {
+            return;
+          }
+        }
+        throw metaError;
       }
     };
 
@@ -1033,18 +1121,29 @@ const routes = Effect.gen(function* () {
           const commitState: RemoteDeviceCommitState = record.commitState ?? "committed";
           const transactionId = record.transactionId;
           const commitToken = commitState === "committed" ? NodeCrypto.randomUUID() : undefined;
-          let wroteSessionSecret = false;
+          let attemptedSessionSecretWrite = false;
           let attemptedMetaWrite = false;
           try {
             const existingMeta = await readDevicesMetaStrict();
             const existing = existingMeta[record.session.deviceId];
-            if (commitState === "staged" && existing && existing.commitState !== "staged") {
+            if (
+              commitState === "staged" &&
+              existing &&
+              (existing.commitState !== "staged" ||
+                (existing.transactionId !== undefined && existing.transactionId !== transactionId))
+            ) {
               throw new Error(
-                `Cannot stage over already-committed remote device ${record.session.deviceId}.`,
+                `Cannot stage over already-committed or active remote device ${record.session.deviceId}.`,
               );
             }
-            await writeRuntimeSecret(account, JSON.stringify(record.session));
-            wroteSessionSecret = true;
+            attemptedSessionSecretWrite = true;
+            await writeRuntimeSecret(
+              account,
+              JSON.stringify({
+                ...record.session,
+                ...(transactionId ? { transactionId } : {}),
+              }),
+            );
             attemptedMetaWrite = true;
             await updateDevicesMeta((devicesMeta) => {
               devicesMeta[record.session.deviceId] = {
@@ -1074,26 +1173,33 @@ const routes = Effect.gen(function* () {
               }
             }
             const cleanupErrors: unknown[] = [];
-            if (commitState === "staged" && attemptedMetaWrite && transactionId !== undefined) {
+            if (
+              commitState === "staged" &&
+              attemptedSessionSecretWrite &&
+              transactionId !== undefined
+            ) {
               try {
-                await updateDevicesMeta((currentMeta) => {
-                  const currentEntry = currentMeta[record.session.deviceId];
-                  if (
-                    currentEntry?.commitState !== "staged" ||
-                    currentEntry.transactionId !== transactionId
-                  ) {
-                    return false;
-                  }
-                  delete currentMeta[record.session.deviceId];
-                  return true;
-                });
+                if (attemptedMetaWrite) {
+                  await cleanupStagedDeviceUnlocked(record.session.deviceId, transactionId);
+                } else {
+                  await clearTransactionSessionSecretUnlocked(
+                    record.session.deviceId,
+                    transactionId,
+                  );
+                }
               } catch (rollbackError) {
                 cleanupErrors.push(rollbackError);
               }
-            }
-            if (wroteSessionSecret) {
+            } else if (attemptedSessionSecretWrite) {
               try {
-                await writeRuntimeSecret(account, null);
+                if (transactionId !== undefined) {
+                  await clearTransactionSessionSecretUnlocked(
+                    record.session.deviceId,
+                    transactionId,
+                  );
+                } else {
+                  await writeRuntimeSecret(account, null);
+                }
               } catch (rollbackError) {
                 cleanupErrors.push(rollbackError);
               }
@@ -1166,7 +1272,7 @@ const routes = Effect.gen(function* () {
                 persisted.transactionId === transactionId
               ) {
                 try {
-                  await cleanupStagedDeviceUnlocked(deviceId, transactionId);
+                  await cleanupStagedDeviceUnlocked(deviceId, transactionId, persisted);
                 } catch (cleanupError) {
                   throw new AggregateError(
                     [error, cleanupError],
@@ -1182,7 +1288,10 @@ const routes = Effect.gen(function* () {
         withStorageLock(async () => {
           const devicesMeta = await readDevicesMetaStrict();
           const existing = devicesMeta[deviceId];
-          if (!existing) return "rolled_back";
+          if (!existing) {
+            await clearTransactionSessionSecretUnlocked(deviceId, transactionId, null);
+            return "rolled_back";
+          }
           if (existing.commitState === "committed" && existing.transactionId === transactionId) {
             return "already_committed";
           }
@@ -1190,7 +1299,7 @@ const routes = Effect.gen(function* () {
             // Never delete a committed device or a record owned by a different staging transaction.
             return "rolled_back";
           }
-          await cleanupStagedDeviceUnlocked(deviceId, transactionId);
+          await cleanupStagedDeviceUnlocked(deviceId, transactionId, existing);
           return "rolled_back";
         }),
       updateDeviceMetadata: ({ deviceId, access, lastSeen }) =>
