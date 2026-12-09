@@ -11,8 +11,9 @@ public struct QRScannerSheetView: View {
     public let onScannedLink: (String) -> Void
     public let onCancel: () -> Void
 
+    @ObservedObject private var language = AppLanguageController.shared
     @State private var torchEnabled = false
-    @State private var statusHint = "Point your camera at the CoByte desktop pairing QR code."
+    @State private var statusHintOverride: LocalizedBannerMessage?
     @State private var permissionDenied = false
 
     public init(
@@ -21,6 +22,14 @@ public struct QRScannerSheetView: View {
     ) {
         self.onScannedLink = onScannedLink
         self.onCancel = onCancel
+    }
+
+    private var displayedStatusHint: String {
+        statusHintOverride?.text(in: language.resolvedLocale) ?? L10n.tr(
+            "Point your camera at the CoByte desktop pairing QR code.",
+            zh: "请将相机对准 CoByte 桌面端的配对二维码。",
+            locale: language.resolvedLocale
+        )
     }
 
     public var body: some View {
@@ -37,7 +46,7 @@ public struct QRScannerSheetView: View {
                             permissionDenied = true
                         },
                         onCameraError: { message in
-                            statusHint = message
+                            statusHintOverride = message
                         }
                     )
                     .ignoresSafeArea()
@@ -48,13 +57,13 @@ public struct QRScannerSheetView: View {
                 macOSFallback
                 #endif
             }
-            .navigationTitle("Scan Pairing QR")
+            .navigationTitle(L10n.tr("Scan Pairing QR", zh: "扫描配对二维码"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button(L10n.tr("Cancel", zh: "取消")) {
                         onCancel()
                     }
                 }
@@ -67,7 +76,11 @@ public struct QRScannerSheetView: View {
                         } label: {
                             Image(systemName: torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
                         }
-                        .accessibilityLabel(torchEnabled ? "Turn Off Torch" : "Turn On Torch")
+                        .accessibilityLabel(
+                            torchEnabled
+                                ? L10n.tr("Turn Off Torch", zh: "关闭手电筒")
+                                : L10n.tr("Turn On Torch", zh: "开启手电筒")
+                        )
                     }
                 }
                 #endif
@@ -78,7 +91,10 @@ public struct QRScannerSheetView: View {
     private func handleScannedPayload(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.looksLikePairingLink(trimmed) else {
-            statusHint = "QR detected, but it is not a CoByte pairing link."
+            statusHintOverride = LocalizedBannerMessage(
+                "QR detected, but it is not a CoByte pairing link.",
+                zh: "已识别到二维码，但不是 CoByte 配对链接。"
+            )
             CoByteHaptics.warning()
             return
         }
@@ -106,7 +122,7 @@ public struct QRScannerSheetView: View {
                 .background(Color.black.opacity(0.08).clipShape(RoundedRectangle(cornerRadius: 24)))
                 .shadow(color: Color.black.opacity(0.45), radius: 12)
 
-            Text(statusHint)
+            Text(displayedStatusHint)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
@@ -119,11 +135,11 @@ public struct QRScannerSheetView: View {
                 if let clip = CoByteClipboard.readString(), !clip.isEmpty {
                     handleScannedPayload(clip)
                 } else {
-                    statusHint = "Clipboard is empty."
+                    statusHintOverride = LocalizedBannerMessage("Clipboard is empty.", zh: "剪贴板为空。")
                     CoByteHaptics.warning()
                 }
             } label: {
-                Label("Paste Link from Clipboard", systemImage: "doc.on.clipboard")
+                Label(L10n.tr("Paste Link from Clipboard", zh: "从剪贴板粘贴链接"), systemImage: "doc.on.clipboard")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
@@ -139,22 +155,27 @@ public struct QRScannerSheetView: View {
             Image(systemName: "camera.fill")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            Text("Camera Access Required")
+            Text(L10n.tr("Camera Access Required", zh: "需要相机权限"))
                 .font(.headline)
-            Text("Allow Camera permission in iOS Settings to scan pairing QR codes, or paste the link directly.")
+            Text(
+                L10n.tr(
+                    "Allow Camera permission in iOS Settings to scan pairing QR codes, or paste the link directly.",
+                    zh: "请在 iOS 设置中允许相机权限以扫描配对二维码，或直接粘贴配对链接。"
+                )
+            )
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             HStack(spacing: 12) {
-                Button("Open Settings") {
+                Button(L10n.tr("Open Settings", zh: "打开设置")) {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Paste Link") {
+                Button(L10n.tr("Paste Link", zh: "粘贴链接")) {
                     if let clip = CoByteClipboard.readString(), !clip.isEmpty {
                         handleScannedPayload(clip)
                     }
@@ -170,13 +191,18 @@ public struct QRScannerSheetView: View {
             Image(systemName: "qrcode.viewfinder")
                 .font(.system(size: 44))
                 .foregroundStyle(.secondary)
-            Text("QR Camera Scanning is Available on iPhone")
+            Text(L10n.tr("QR Camera Scanning is Available on iPhone", zh: "二维码相机扫描仅在 iPhone 上可用"))
                 .font(.headline)
-            Text("Copy the pairing link from CoByte desktop and paste it to pair on macOS.")
+            Text(
+                L10n.tr(
+                    "Copy the pairing link from CoByte desktop and paste it to pair on macOS.",
+                    zh: "请从 CoByte 桌面端复制配对链接，并在 macOS 上粘贴完成配对。"
+                )
+            )
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Paste from Clipboard") {
+            Button(L10n.tr("Paste from Clipboard", zh: "从剪贴板粘贴")) {
                 if let clip = CoByteClipboard.readString(), !clip.isEmpty {
                     handleScannedPayload(clip)
                 }
@@ -193,7 +219,7 @@ private struct AVQRCameraRepresentable: UIViewControllerRepresentable {
     @Binding var torchEnabled: Bool
     let onCodeDetected: (String) -> Void
     let onPermissionDenied: () -> Void
-    let onCameraError: (String) -> Void
+    let onCameraError: (LocalizedBannerMessage) -> Void
 
     func makeUIViewController(context: Context) -> QRCameraViewController {
         let controller = QRCameraViewController()
@@ -211,7 +237,7 @@ private struct AVQRCameraRepresentable: UIViewControllerRepresentable {
 private final class QRCameraViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCodeDetected: ((String) -> Void)?
     var onPermissionDenied: (() -> Void)?
-    var onCameraError: ((String) -> Void)?
+    var onCameraError: ((LocalizedBannerMessage) -> Void)?
 
     private let captureSession = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "eat.didyou.cobyte.qr-scanner")
@@ -289,7 +315,12 @@ private final class QRCameraViewController: UIViewController, AVCaptureMetadataO
                 else {
                     self.captureSession.commitConfiguration()
                     DispatchQueue.main.async {
-                        self.onCameraError?("Camera unavailable on this device. Paste the link below.")
+                        self.onCameraError?(
+                            LocalizedBannerMessage(
+                                "Camera unavailable on this device. Paste the link below.",
+                                zh: "当前设备无法使用相机，请在下方粘贴链接。"
+                            )
+                        )
                     }
                     return
                 }
@@ -299,7 +330,12 @@ private final class QRCameraViewController: UIViewController, AVCaptureMetadataO
                 guard self.captureSession.canAddOutput(metadataOutput) else {
                     self.captureSession.commitConfiguration()
                     DispatchQueue.main.async {
-                        self.onCameraError?("Unable to initialize QR metadata scanner.")
+                        self.onCameraError?(
+                            LocalizedBannerMessage(
+                                "Unable to initialize QR metadata scanner.",
+                                zh: "无法初始化二维码扫描器。"
+                            )
+                        )
                     }
                     return
                 }

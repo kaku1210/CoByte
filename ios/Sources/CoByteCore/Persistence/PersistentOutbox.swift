@@ -22,6 +22,19 @@ public enum OutboxItemStatus: Codable, Equatable, Hashable, Sendable {
         }
     }
 
+    public var localizedLabel: String {
+        switch self {
+        case .queued:
+            return L10n.tr("Queued", zh: "排队中")
+        case .sending:
+            return L10n.tr("Sending…", zh: "发送中…")
+        case .sent:
+            return L10n.tr("Sent", zh: "已发送")
+        case .failed:
+            return L10n.tr("Failed", zh: "发送失败")
+        }
+    }
+
     public var isTerminalFailure: Bool {
         if case .failed = self {
             return true
@@ -31,25 +44,45 @@ public enum OutboxItemStatus: Codable, Equatable, Hashable, Sendable {
 }
 
 /// Errors raised by `PersistentOutbox`.
-public enum PersistentOutboxError: Swift.Error, Equatable, Sendable, LocalizedError {
+public enum PersistentOutboxError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case invalidCommandId(String)
     case secretOperationNotPersistable
     case outboxFull(limit: Int)
     case invalidEncryptedStore
     case keyGenerationFailed
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .invalidCommandId(let value):
-            return "Outbox commandId must be a valid UUIDv4: \(value)"
+            return L10n.tr(
+                "Outbox commandId must be a valid UUIDv4: \(value)",
+                zh: "发件箱命令 ID 必须是有效的 UUIDv4：\(value)",
+                locale: locale
+            )
         case .secretOperationNotPersistable:
-            return "Secret submissions cannot be persisted to the disk outbox."
+            return L10n.tr(
+                "Secret submissions cannot be persisted to the disk outbox.",
+                zh: "敏感凭据提交不能持久化到本地发件箱。",
+                locale: locale
+            )
         case .outboxFull(let limit):
-            return "Persistent outbox reached its \(limit)-entry limit."
+            return L10n.tr(
+                "Persistent outbox reached its \(limit)-entry limit.",
+                zh: "离线发件箱已达到 \(limit) 条上限。",
+                locale: locale
+            )
         case .invalidEncryptedStore:
-            return "Encrypted persistent outbox file is corrupted or unreadable."
+            return L10n.tr(
+                "Encrypted persistent outbox file is corrupted or unreadable.",
+                zh: "加密的离线发件箱文件已损坏或无法读取。",
+                locale: locale
+            )
         case .keyGenerationFailed:
-            return "Failed to load or create the Keychain outbox encryption key."
+            return L10n.tr(
+                "Failed to load or create the Keychain outbox encryption key.",
+                zh: "加载或创建钥匙串发件箱加密密钥失败。",
+                locale: locale
+            )
         }
     }
 }

@@ -1,6 +1,6 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import { useEffect, useId, useState } from "react";
 import { Lock, Unlock } from "lucide-react";
+import { resolveIosEmbedLocale, tr } from "../i18n";
 import type { WorkbenchContextState } from "../protocol";
 import { EmptyState, PillBadge, TouchButton } from "../components/UiPrimitives";
 
@@ -57,6 +57,7 @@ export function buildSandboxedHtml(rawHtml: string, nonce: string): string {
 }
 
 export function HtmlArtifactSurface({ context }: { readonly context: WorkbenchContextState }) {
+  const locale = resolveIosEmbedLocale(context.locale);
   const nonce = useId();
   const [frameHeight, setFrameHeight] = useState(420);
   const [interactive, setInteractive] = useState(false);
@@ -95,8 +96,12 @@ export function HtmlArtifactSurface({ context }: { readonly context: WorkbenchCo
     return (
       <div className="p-4">
         <EmptyState
-          title="No HTML artifact loaded"
-          detail="Open an agent HTML render or diagram card to inspect it inside this sandboxed viewer."
+          title={tr(locale, "No HTML artifact loaded", "未加载 HTML 产物")}
+          detail={tr(
+            locale,
+            "Open an agent HTML render or diagram card to inspect it inside this sandboxed viewer.",
+            "打开代理生成的 HTML 渲染或图表卡片，即可在此沙箱视图中查看。",
+          )}
         />
       </div>
     );
@@ -108,9 +113,11 @@ export function HtmlArtifactSurface({ context }: { readonly context: WorkbenchCo
     <div className="flex flex-col gap-3 p-3.5 pb-10">
       <div className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3 py-2">
         <div className="flex items-center gap-2">
-          <PillBadge tone="info">Sandboxed HTML</PillBadge>
+          <PillBadge tone="info">{tr(locale, "Sandboxed HTML", "沙箱 HTML")}</PillBadge>
           <span className="text-xs text-muted-foreground">
-            {interactive ? "Touch forwarded to diagram" : "Scroll-safe mode"}
+            {interactive
+              ? tr(locale, "Touch forwarded to diagram", "触控事件已转发至图表")
+              : tr(locale, "Scroll-safe mode", "安全滚动模式")}
           </span>
         </div>
         <TouchButton
@@ -119,7 +126,9 @@ export function HtmlArtifactSurface({ context }: { readonly context: WorkbenchCo
           onClick={() => setInteractive((prev) => !prev)}
         >
           {interactive ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-          {interactive ? "Interactive" : "Scroll Lock"}
+          {interactive
+            ? tr(locale, "Interactive", "交互模式")
+            : tr(locale, "Scroll Lock", "滚动锁定")}
         </TouchButton>
       </div>
 

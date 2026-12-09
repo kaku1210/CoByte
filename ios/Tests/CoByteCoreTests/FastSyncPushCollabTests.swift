@@ -196,16 +196,18 @@ final class FastSyncPushCollabTests: XCTestCase {
 
         let prefs = PushNotificationPreferences(defaults: defaults, appGroupIdentifier: nil)
         XCTAssertTrue(prefs.isPushEnabled)
-        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a"))
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a", hostId: "host-a", deviceId: "device-a"))
 
-        prefs.activeForegroundThreadId = "thread-a"
-        XCTAssertFalse(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a"))
-        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-b"))
+        prefs.setActiveForegroundContext(threadId: "thread-a", hostId: "host-a", deviceId: "device-a")
+        // Missing host/device identity must never suppress an active-thread banner.
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a"))
+        XCTAssertFalse(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a", hostId: "host-a", deviceId: "device-a"))
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-b", hostId: "host-a", deviceId: "device-a"))
 
         prefs.isPushEnabled = false
         let reloaded = PushNotificationPreferences(defaults: defaults, appGroupIdentifier: nil)
         XCTAssertFalse(reloaded.isPushEnabled)
-        XCTAssertFalse(reloaded.shouldPresentForegroundAlert(forThreadId: "thread-b"))
+        XCTAssertFalse(reloaded.shouldPresentForegroundAlert(forThreadId: "thread-b", hostId: "host-a", deviceId: "device-a"))
     }
 
     func testStopThreadExtendedCoordinatorAndSingleRTTSnapshotParams() async throws {

@@ -6,6 +6,7 @@ import SwiftUI
 /// LAN Direct preference toggles, live latency inspection, and pairing additional hosts.
 public struct HostsManagementView: View {
     @ObservedObject private var connectionManager: AppConnectionManager
+    @ObservedObject private var language = AppLanguageController.shared
     private let sessionKeychain: SessionKeychain
     private let onHostSwitched: ((VaultHostSummary) -> Void)?
     private let onAddedHost: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)?
@@ -15,7 +16,7 @@ public struct HostsManagementView: View {
     @State private var isSwitchingHostId: String?
     @State private var isProbingLan = false
     @State private var hostPendingRemoval: VaultHostSummary?
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     public init(
         connectionManager: AppConnectionManager,
@@ -35,7 +36,7 @@ public struct HostsManagementView: View {
         List {
             if let errorMessage {
                 Section {
-                    Text(errorMessage)
+                    Text(errorMessage.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
@@ -47,7 +48,7 @@ public struct HostsManagementView: View {
                         .fill(CoByteTheme.connectionDotColor(for: connectionManager.status))
                         .frame(width: 10, height: 10)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(connectionManager.activeHost?.label ?? "No Active Host")
+                        Text(connectionManager.activeHost?.label ?? L10n.tr("No Active Host", zh: "无活跃主机"))
                             .font(.headline)
                         Text(connectionManager.transportStatusLabel)
                             .font(.caption)
@@ -62,7 +63,7 @@ public struct HostsManagementView: View {
                                 ProgressView()
                                     .controlSize(.small)
                             } else {
-                                Label("Probe LAN", systemImage: "wifi")
+                                Label(L10n.tr("Probe LAN", zh: "探测局域网"), systemImage: "wifi")
                                     .font(.caption.weight(.semibold))
                             }
                         }
@@ -83,24 +84,29 @@ public struct HostsManagementView: View {
                         }
                     )
                 ) {
-                    Label("Prefer Private LAN Direct", systemImage: "bonjour")
+                    Label(L10n.tr("Prefer Private LAN Direct", zh: "优先局域网直连"), systemImage: "bonjour")
                 }
             } header: {
-                Text("Transport")
+                Text(L10n.tr("Transport", zh: "连接通道"))
             } footer: {
-                Text("When on the same Wi-Fi, CoByte probes your host's pinned private LAN endpoint for sub-10ms latency and falls back to E2EE Relay automatically.")
+                Text(
+                    L10n.tr(
+                        "When on the same Wi-Fi, CoByte probes your host's pinned private LAN endpoint for sub-10ms latency and falls back to E2EE Relay automatically.",
+                        zh: "在同一 Wi-Fi 下，CoByte 会自动探测主机的局域网直连端点以实现低延迟通信，不可用时自动回退至端到端加密中继。"
+                    )
+                )
             }
 
-            Section("Paired Hosts (\(connectionManager.pairedHosts.count))") {
+            Section(L10n.tr("Paired Hosts (\(connectionManager.pairedHosts.count))", zh: "已配对主机（\(connectionManager.pairedHosts.count)）")) {
                 if connectionManager.pairedHosts.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("No paired hosts in your Keychain vault yet.")
+                        Text(L10n.tr("No paired hosts in your Keychain vault yet.", zh: "钥匙串中尚未保存已配对主机。"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Button {
                             isAddHostSheetPresented = true
                         } label: {
-                            Label("Pair a Host", systemImage: "qrcode.viewfinder")
+                            Label(L10n.tr("Pair a Host", zh: "配对主机"), systemImage: "qrcode.viewfinder")
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -117,14 +123,19 @@ public struct HostsManagementView: View {
                     CoByteHaptics.selection()
                     isAddHostSheetPresented = true
                 } label: {
-                    Label("Add Another CoByte PC", systemImage: "plus.circle.fill")
+                    Label(L10n.tr("Add Another CoByte PC", zh: "添加另一台 CoByte 电脑"), systemImage: "plus.circle.fill")
                         .font(.body.weight(.medium))
                 }
             } footer: {
-                Text("Pairing a new PC adds it to your Keychain vault without overwriting existing hosts.")
+                Text(
+                    L10n.tr(
+                        "Pairing a new PC adds it to your Keychain vault without overwriting existing hosts.",
+                        zh: "配对新电脑会将其添加到钥匙串中，不会覆盖已有主机。"
+                    )
+                )
             }
         }
-        .navigationTitle("Hosts")
+        .navigationTitle(L10n.tr("Hosts", zh: "主机"))
         .sheet(isPresented: $isAddHostSheetPresented) {
             NavigationStack {
                 PairingView(
@@ -141,22 +152,27 @@ public struct HostsManagementView: View {
             }
         }
         .alert(
-            "Unpair Host?",
+            L10n.tr("Unpair Host?", zh: "取消配对此主机？"),
             isPresented: Binding(
                 get: { hostPendingRemoval != nil },
                 set: { if !$0 { hostPendingRemoval = nil } }
             ),
             presenting: hostPendingRemoval
         ) { target in
-            Button("Cancel", role: .cancel) {
+            Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) {
                 hostPendingRemoval = nil
             }
-            Button("Unpair", role: .destructive) {
+            Button(L10n.tr("Unpair", zh: "取消配对"), role: .destructive) {
                 hostPendingRemoval = nil
                 Task { await removeHost(target) }
             }
         } message: { target in
-            Text("Removes \(target.label) and its local outbox/session keys from this device.")
+            Text(
+                L10n.tr(
+                    "Removes \(target.label) and its local outbox/session keys from this device.",
+                    zh: "将从此设备移除「\(target.label)」及其本地待发队列与会话密钥。"
+                )
+            )
         }
     }
 
@@ -201,12 +217,13 @@ public struct HostsManagementView: View {
 
                     HStack(spacing: 8) {
                         if let lanURL = host.lastKnownLanURL {
-                            Label(lanURL.host ?? "LAN", systemImage: "wifi")
+                            Label(lanURL.host ?? L10n.tr("LAN", zh: "局域网"), systemImage: "wifi")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         if let connectedAt = host.lastConnectedAtMs, connectedAt > 0 {
-                            Text("Seen \(CoByteDateFormatters.shared.relativeTime(fromMs: connectedAt))")
+                            let relative = CoByteDateFormatters.shared.relativeTime(fromMs: connectedAt)
+                            Text(L10n.tr("Seen \(relative)", zh: "最近连接 \(relative)"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -230,7 +247,7 @@ public struct HostsManagementView: View {
             Button(role: .destructive) {
                 hostPendingRemoval = host
             } label: {
-                Label("Unpair", systemImage: "trash")
+                Label(L10n.tr("Unpair", zh: "取消配对"), systemImage: "trash")
             }
         }
         .contextMenu {
@@ -238,13 +255,13 @@ public struct HostsManagementView: View {
                 Button {
                     Task { await switchToHost(host) }
                 } label: {
-                    Label("Switch to Host", systemImage: "arrow.left.arrow.right")
+                    Label(L10n.tr("Switch to Host", zh: "切换至此主机"), systemImage: "arrow.left.arrow.right")
                 }
             }
             Button(role: .destructive) {
                 hostPendingRemoval = host
             } label: {
-                Label("Unpair Host", systemImage: "trash")
+                Label(L10n.tr("Unpair Host", zh: "取消配对主机"), systemImage: "trash")
             }
         }
     }
@@ -259,7 +276,7 @@ public struct HostsManagementView: View {
             CoByteHaptics.success()
             onHostSwitched?(host)
         } catch {
-            errorMessage = "Failed to switch host: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to switch host", zh: "切换主机失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -274,7 +291,7 @@ public struct HostsManagementView: View {
                 onAllHostsRemoved?()
             }
         } catch {
-            errorMessage = "Failed to unpair host: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to unpair host", zh: "取消配对主机失败", error: error)
             CoByteHaptics.rigidError()
         }
     }

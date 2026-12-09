@@ -1,6 +1,6 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import type { ReactNode } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
+import { resolveEmbedText, tr, type IosEmbedLocale, type LocalizedEmbedText } from "../i18n";
 
 export type BadgeTone = "neutral" | "info" | "success" | "warning" | "error";
 
@@ -148,18 +148,21 @@ export function ToggleSwitch({
 export function ErrorBanner({
   message,
   onRetry,
+  locale = "en",
 }: {
-  readonly message: string;
+  readonly message: LocalizedEmbedText | string;
   readonly onRetry?: (() => void) | undefined;
+  readonly locale?: IosEmbedLocale | undefined;
 }) {
+  const resolvedMessage = resolveEmbedText(locale, message);
   return (
     <div className="flex items-start gap-2.5 rounded-xl border border-error/30 bg-error-surface p-3 text-xs text-error">
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-      <div className="min-w-0 flex-1 break-words">{message}</div>
+      <div className="min-w-0 flex-1 break-words">{resolvedMessage}</div>
       {onRetry ? (
         <TouchButton variant="ghost" compact onClick={onRetry}>
           <RefreshCw className="h-3.5 w-3.5" />
-          Retry
+          {tr(locale, "Retry", "重试")}
         </TouchButton>
       ) : null}
     </div>

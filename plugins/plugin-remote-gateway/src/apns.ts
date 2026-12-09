@@ -39,6 +39,7 @@ export interface ApnsPushDetail {
   readonly requestId?: string | undefined;
   readonly summary?: string | undefined;
   readonly eventType: ApnsPushEventType;
+  readonly actionToken?: string | undefined;
 }
 
 export interface ApnsPushEventInput {
@@ -262,7 +263,10 @@ export async function buildApnsWirePayload(
   deviceId: string,
   event: ApnsPushEventInput,
 ): Promise<ApnsWirePayload> {
-  const encryptedDetail = await sealPushDetail(toClientKey, deviceId, event.eventId, event.detail);
+  const detailToSeal: ApnsPushDetail = event.actionToken
+    ? { ...event.detail, actionToken: event.actionToken }
+    : event.detail;
+  const encryptedDetail = await sealPushDetail(toClientKey, deviceId, event.eventId, detailToSeal);
   return {
     aps: {
       alert: {

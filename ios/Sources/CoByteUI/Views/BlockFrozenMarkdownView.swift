@@ -1,3 +1,4 @@
+import CoByteCore
 import Foundation
 import SwiftUI
 
@@ -273,6 +274,8 @@ public enum MarkdownBlockParser {
 /// Full-width, 120Hz block-frozen Markdown view. Each parsed block renders via `.equatable()`
 /// so finished blocks never re-render when new tokens append to the trailing block.
 public struct BlockFrozenMarkdownView: View {
+    @ObservedObject private var appLanguage = AppLanguageController.shared
+
     public let markdown: String
     public let onCiteCode: ((String?, String) -> Void)?
 
@@ -286,9 +289,10 @@ public struct BlockFrozenMarkdownView: View {
 
     public var body: some View {
         let blocks = MarkdownBlockParser.parse(markdown)
+        let locale = appLanguage.resolvedLocale
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks) { block in
-                FrozenMarkdownBlockRow(block: block, onCiteCode: onCiteCode)
+                FrozenMarkdownBlockRow(block: block, locale: locale, onCiteCode: onCiteCode)
                     .equatable()
             }
         }
@@ -298,10 +302,11 @@ public struct BlockFrozenMarkdownView: View {
 
 private struct FrozenMarkdownBlockRow: View, Equatable {
     let block: MarkdownBlock
+    let locale: ResolvedAppLocale
     let onCiteCode: ((String?, String) -> Void)?
 
     static func == (lhs: FrozenMarkdownBlockRow, rhs: FrozenMarkdownBlockRow) -> Bool {
-        lhs.block == rhs.block
+        lhs.block == rhs.block && lhs.locale == rhs.locale
     }
 
     var body: some View {
@@ -444,6 +449,8 @@ private struct MarkdownTableView: View {
 // MARK: - Code Block with Syntax Tinting, Line Numbers, Copy & @Cite
 
 private struct MarkdownCodeBlockView: View {
+    @ObservedObject private var appLanguage = AppLanguageController.shared
+
     let language: String?
     let code: String
     let onCiteCode: ((String?, String) -> Void)?
@@ -469,7 +476,7 @@ private struct MarkdownCodeBlockView: View {
                         CoByteHaptics.selection()
                         onCiteCode(language, code)
                     } label: {
-                        Label("Cite", systemImage: "at")
+                        Label(L10n.tr("Cite", zh: "引用"), systemImage: "at")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -488,12 +495,15 @@ private struct MarkdownCodeBlockView: View {
                         copied = false
                     }
                 } label: {
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(CoByteTheme.surfacePrimary))
-                        .foregroundStyle(copied ? .green : .primary)
+                    Label(
+                        copied ? L10n.tr("Copied", zh: "已复制") : L10n.tr("Copy", zh: "复制"),
+                        systemImage: copied ? "checkmark" : "doc.on.doc"
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(CoByteTheme.surfacePrimary))
+                    .foregroundStyle(copied ? .green : .primary)
                 }
                 .buttonStyle(.plain)
             }

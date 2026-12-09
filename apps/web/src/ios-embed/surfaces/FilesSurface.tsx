@@ -1,4 +1,3 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import {
   ChevronLeft,
@@ -21,12 +20,42 @@ import {
   type LineRangeSelection,
 } from "../diffParser";
 import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
+import {
   detectQuickLookFile,
   formatBytes,
   formatCitationMention,
+  type QuickLookDescriptor,
   type WorkbenchContextState,
 } from "../protocol";
 import { EmptyState, ErrorBanner, PillBadge, TouchButton } from "../components/UiPrimitives";
+
+function formatQuickLookCategory(
+  category: QuickLookDescriptor["category"],
+  locale: IosEmbedLocale,
+): string {
+  switch (category) {
+    case "document":
+      return tr(locale, "document", "文档");
+    case "spreadsheet":
+      return tr(locale, "spreadsheet", "表格");
+    case "presentation":
+      return tr(locale, "presentation", "演示文稿");
+    case "archive":
+      return tr(locale, "archive", "压缩包");
+    case "media":
+      return tr(locale, "media", "媒体");
+    case "binary":
+      return tr(locale, "binary", "二进制");
+  }
+}
 
 interface FsEntry {
   readonly name: string;
@@ -72,11 +101,12 @@ export function FilesSurface({
   readonly context: WorkbenchContextState;
   readonly onUpdatePeek: Dispatch<SetStateAction<WorkbenchPeekSummary>>;
 }) {
+  const locale = resolveIosEmbedLocale(context.locale);
   const [currentDir, setCurrentDir] = useState("");
   const [entries, setEntries] = useState<ReadonlyArray<FsEntry>>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ReadonlyArray<FsSearchResult> | null>(null);
@@ -111,7 +141,7 @@ export function FilesSurface({
         prev.currentFilePath === nextPath ? prev : { ...prev, currentFilePath: nextPath },
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -151,7 +181,7 @@ export function FilesSurface({
         quickLookOnly: res.encoding === "base64",
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setFileLoading(false);
     }
@@ -178,7 +208,7 @@ export function FilesSurface({
         );
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(l10nError(err));
         }
       }
       if (!cancelled && context.initialFilePath) {
@@ -203,7 +233,7 @@ export function FilesSurface({
             }
           } catch (err) {
             if (!cancelled) {
-              setError(err instanceof Error ? err.message : String(err));
+              setError(l10nError(err));
             }
           }
         }
@@ -232,7 +262,7 @@ export function FilesSurface({
       });
       setSearchResults(res.results);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setSearching(false);
     }
@@ -242,8 +272,12 @@ export function FilesSurface({
     return (
       <div className="p-4">
         <EmptyState
-          title="No active project"
-          detail="Select a project thread to browse files, read source code, and preview documents."
+          title={tr(locale, "No active project", "暂无活动项目")}
+          detail={tr(
+            locale,
+            "Select a project thread to browse files, read source code, and preview documents.",
+            "请选择一个项目会话以浏览文件、阅读源码和预览文档。",
+          )}
         />
       </div>
     );
@@ -260,16 +294,21 @@ export function FilesSurface({
       if (!openFile.data || openFile.data.encoding !== "utf8") return;
       try {
         await navigator.clipboard.writeText(openFile.data.content);
-        setNotice("Copied file content to clipboard.");
+        setNotice(l10nText("Copied file content to clipboard.", "已复制文件内容到剪贴板。"));
       } catch {
-        setNotice("Clipboard write is unavailable in this webview.");
+        setNotice(
+          l10nText(
+            "Clipboard write is unavailable in this webview.",
+            "当前 WebView 不支持写入剪贴板。",
+          ),
+        );
       }
     };
 
     const handleCite = () => {
       if (!lineRange) {
         bridge.cite({ filePath: openFile.path });
-        setNotice(`Cited @${openFile.path}`);
+        setNotice(l10nText(`Cited @${openFile.path}`, `已引用 @${openFile.path}`));
         return;
       }
       const snippet = extractSnippetFromLines(
@@ -282,9 +321,8 @@ export function FilesSurface({
         endLine: lineRange.endLine,
         ...(snippet ? { snippet } : {}),
       });
-      setNotice(
-        `Cited ${formatCitationMention(openFile.path, lineRange.startLine, lineRange.endLine)}`,
-      );
+      const mention = formatCitationMention(openFile.path, lineRange.startLine, lineRange.endLine);
+      setNotice(l10nText(`Cited ${mention}`, `已引用 ${mention}`));
       setLineRange(null);
     };
 
@@ -314,7 +352,7 @@ export function FilesSurface({
             }}
           >
             <ChevronLeft className="h-4 w-4" />
-            Back
+            {tr(locale, "Back", "返回")}
           </TouchButton>
           <div className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
             {openFile.path}
@@ -322,7 +360,7 @@ export function FilesSurface({
           {!openFile.quickLookOnly ? (
             <TouchButton variant="secondary" compact onClick={() => void handleCopy()}>
               <Copy className="h-3.5 w-3.5" />
-              Copy
+              {tr(locale, "Copy", "复制")}
             </TouchButton>
           ) : null}
         </div>
@@ -330,12 +368,16 @@ export function FilesSurface({
         <div className="flex-1 overflow-y-auto pb-24">
           {error ? (
             <div className="p-3">
-              <ErrorBanner message={error} onRetry={() => void openFilePath(openFile.path)} />
+              <ErrorBanner
+                locale={locale}
+                message={error}
+                onRetry={() => void openFilePath(openFile.path)}
+              />
             </div>
           ) : null}
           {notice ? (
             <div className="mx-3 mt-3 rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-              {notice}
+              {resolveEmbedText(locale, notice)}
             </div>
           ) : null}
 
@@ -343,34 +385,40 @@ export function FilesSurface({
             <div className="p-4">
               <EmptyState
                 title={ql.fileName}
-                detail={`Native iOS Quick Look renders ${ql.category} files (${ql.mimeType}) with zero WASM overhead.`}
+                detail={tr(
+                  locale,
+                  `Native iOS Quick Look renders ${ql.category} files (${ql.mimeType}) with zero WASM overhead.`,
+                  `使用 iOS 原生快速查看渲染${formatQuickLookCategory(ql.category, locale)}文件（${ql.mimeType}），无需 WASM 开销。`,
+                )}
                 action={
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <TouchButton variant="primary" onClick={triggerQuickLook}>
                       <ExternalLink className="h-4 w-4" />
-                      Open in Native Quick Look
+                      {tr(locale, "Open in Native Quick Look", "使用原生快速查看打开")}
                     </TouchButton>
                     <TouchButton variant="secondary" onClick={handleCite}>
                       <Quote className="h-4 w-4" />
-                      Cite File
+                      {tr(locale, "Cite File", "引用文件")}
                     </TouchButton>
                   </div>
                 }
               />
             </div>
           ) : fileLoading ? (
-            <div className="p-6 text-center text-xs text-muted-foreground">Loading file...</div>
+            <div className="p-6 text-center text-xs text-muted-foreground">
+              {tr(locale, "Loading file...", "正在加载文件...")}
+            </div>
           ) : (
             <div className="flex flex-col">
               <div className="flex items-center justify-between border-b border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
                 <span>
-                  {lines.length} lines
+                  {tr(locale, `${lines.length} lines`, `${lines.length} 行`)}
                   {openFile.data ? ` | ${formatBytes(openFile.data.sizeBytes)}` : ""}
-                  {openFile.data?.truncated ? " (truncated)" : ""}
+                  {openFile.data?.truncated ? tr(locale, " (truncated)", "（已截断）") : ""}
                 </span>
                 <TouchButton variant="ghost" compact onClick={handleCite}>
                   <Quote className="h-3.5 w-3.5" />
-                  Cite File
+                  {tr(locale, "Cite File", "引用文件")}
                 </TouchButton>
               </div>
               <div className="overflow-x-auto touch-pan-x touch-pan-y bg-code">
@@ -412,11 +460,11 @@ export function FilesSurface({
             </div>
             <div className="flex items-center gap-1.5">
               <TouchButton variant="ghost" compact onClick={() => setLineRange(null)}>
-                Clear
+                {tr(locale, "Clear", "清除")}
               </TouchButton>
               <TouchButton variant="primary" compact onClick={handleCite}>
                 <Quote className="h-3.5 w-3.5" />
-                Cite to Composer
+                {tr(locale, "Cite to Composer", "引用到输入框")}
               </TouchButton>
             </div>
           </div>
@@ -439,13 +487,13 @@ export function FilesSurface({
             onKeyDown={(event) => {
               if (event.key === "Enter") void runSearch();
             }}
-            placeholder="Search files or text..."
+            placeholder={tr(locale, "Search files or text...", "搜索文件名或内容...")}
             className="min-h-11 w-full rounded-xl border border-input bg-card pr-9 pl-9 text-foreground placeholder:text-muted-foreground"
           />
           {searchQuery ? (
             <button
               type="button"
-              aria-label="Clear search"
+              aria-label={tr(locale, "Clear search", "清除搜索")}
               onClick={() => {
                 setSearchQuery("");
                 setSearchResults(null);
@@ -457,11 +505,11 @@ export function FilesSurface({
           ) : null}
         </div>
         <TouchButton variant="primary" disabled={searching} onClick={() => void runSearch()}>
-          Go
+          {tr(locale, "Go", "搜索")}
         </TouchButton>
         <TouchButton
           variant="secondary"
-          ariaLabel="Refresh folder"
+          ariaLabel={tr(locale, "Refresh folder", "刷新目录")}
           disabled={loading}
           onClick={() => void listDirectory(currentDir)}
         >
@@ -470,19 +518,32 @@ export function FilesSurface({
       </div>
 
       {error ? (
-        <ErrorBanner message={error} onRetry={() => void listDirectory(currentDir)} />
+        <ErrorBanner
+          locale={locale}
+          message={error}
+          onRetry={() => void listDirectory(currentDir)}
+        />
       ) : null}
 
       {searchResults ? (
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-            <span>{searchResults.length} matches</span>
+            <span>
+              {tr(locale, `${searchResults.length} matches`, `共 ${searchResults.length} 条匹配`)}
+            </span>
             <TouchButton variant="ghost" compact onClick={() => setSearchResults(null)}>
-              Close Search
+              {tr(locale, "Close Search", "关闭搜索")}
             </TouchButton>
           </div>
           {searchResults.length === 0 ? (
-            <EmptyState title="No matches" detail="Try a shorter filename or symbol query." />
+            <EmptyState
+              title={tr(locale, "No matches", "无匹配结果")}
+              detail={tr(
+                locale,
+                "Try a shorter filename or symbol query.",
+                "请尝试更短的文件名或符号关键词。",
+              )}
+            />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
               {searchResults.map((hit) => (
@@ -514,7 +575,7 @@ export function FilesSurface({
               onClick={() => void listDirectory("")}
               className="min-h-8 shrink-0 rounded-lg px-2 text-xs font-medium text-primary active:bg-secondary"
             >
-              Root
+              {tr(locale, "Root", "根目录")}
             </button>
             {breadcrumbs.map((segment, index) => {
               const pathSoFar = breadcrumbs.slice(0, index + 1).join("/");
@@ -534,7 +595,10 @@ export function FilesSurface({
           </div>
 
           {entries.length === 0 && !loading ? (
-            <EmptyState title="Empty directory" detail="This folder has no visible entries." />
+            <EmptyState
+              title={tr(locale, "Empty directory", "空目录")}
+              detail={tr(locale, "This folder has no visible entries.", "该文件夹下没有可见条目。")}
+            />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
               {entries.map((entry) => {
@@ -566,7 +630,7 @@ export function FilesSurface({
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {ql?.shouldUseQuickLook ? (
-                        <PillBadge tone="warning">Quick Look</PillBadge>
+                        <PillBadge tone="warning">{tr(locale, "Quick Look", "快速查看")}</PillBadge>
                       ) : entry.kind === "file" ? (
                         <span className="text-xs text-muted-foreground">
                           {formatBytes(entry.sizeBytes)}

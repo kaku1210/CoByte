@@ -31,9 +31,26 @@ public struct PushRegistrationReply: Codable, Equatable, Sendable {
 }
 
 /// Validation errors raised when preparing APNs device token registration payloads.
-public enum PushRegistrationError: Swift.Error, Equatable, Sendable {
+public enum PushRegistrationError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case invalidDeviceToken
     case invalidBundleId
+
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
+        switch self {
+        case .invalidDeviceToken:
+            return L10n.tr(
+                "Invalid APNs device token format.",
+                zh: "APNs 设备令牌格式无效。",
+                locale: locale
+            )
+        case .invalidBundleId:
+            return L10n.tr(
+                "Invalid application bundle identifier.",
+                zh: "无效的应用 Bundle ID。",
+                locale: locale
+            )
+        }
+    }
 }
 
 /// Helpers for validating APNs device tokens and building `push.register` / `push.revoke` E2EE RPC params.

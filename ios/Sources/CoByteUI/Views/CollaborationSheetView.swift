@@ -35,29 +35,31 @@ enum CollaborationPolicy {
         let label: String
         let summary: String
 
-        static let all: [StrategyOption] = [
-            StrategyOption(
-                id: "off",
-                enabled: false,
-                strategy: "off",
-                label: "Off",
-                summary: "Run a single model directly on this thread."
-            ),
-            StrategyOption(
-                id: "auto",
-                enabled: true,
-                strategy: "auto",
-                label: "Auto",
-                summary: "L0 coordinator plans, delegates subtasks when helpful, and synthesizes replies."
-            ),
-            StrategyOption(
-                id: "background_split",
-                enabled: true,
-                strategy: "background_split",
-                label: "Parallel Split",
-                summary: "Split independent work across parallel specialist subtasks."
-            ),
-        ]
+        static var all: [StrategyOption] {
+            [
+                StrategyOption(
+                    id: "off",
+                    enabled: false,
+                    strategy: "off",
+                    label: L10n.tr("Off", zh: "关闭"),
+                    summary: L10n.tr("Run a single model directly on this thread.", zh: "在此会话中直接运行单个模型。")
+                ),
+                StrategyOption(
+                    id: "auto",
+                    enabled: true,
+                    strategy: "auto",
+                    label: L10n.tr("Auto", zh: "自动"),
+                    summary: L10n.tr("L0 coordinator plans, delegates subtasks when helpful, and synthesizes replies.", zh: "由 L0 协调器规划任务，按需委派子任务并汇总回复。")
+                ),
+                StrategyOption(
+                    id: "background_split",
+                    enabled: true,
+                    strategy: "background_split",
+                    label: L10n.tr("Parallel Split", zh: "并行拆分"),
+                    summary: L10n.tr("Split independent work across parallel specialist subtasks.", zh: "将独立工作拆分到多个并行专家子任务中执行。")
+                ),
+            ]
+        }
     }
 
     struct RuntimePermissionOption: Identifiable, Hashable {
@@ -65,20 +67,24 @@ enum CollaborationPolicy {
         let label: String
         let rank: Int
 
-        static let threadOptions: [RuntimePermissionOption] = [
-            RuntimePermissionOption(id: "approval-required", label: "Approval", rank: 0),
-            RuntimePermissionOption(id: "auto-accept-edits", label: "Auto Edits", rank: 1),
-            RuntimePermissionOption(id: "auto", label: "Auto", rank: 2),
-            RuntimePermissionOption(id: "full-access", label: "Full Access", rank: 3),
-        ]
+        static var threadOptions: [RuntimePermissionOption] {
+            [
+                RuntimePermissionOption(id: "approval-required", label: L10n.tr("Approval", zh: "需审批"), rank: 0),
+                RuntimePermissionOption(id: "auto-accept-edits", label: L10n.tr("Auto Edits", zh: "自动编辑"), rank: 1),
+                RuntimePermissionOption(id: "auto", label: L10n.tr("Auto", zh: "自动"), rank: 2),
+                RuntimePermissionOption(id: "full-access", label: L10n.tr("Full Access", zh: "完全访问"), rank: 3),
+            ]
+        }
 
-        static let childOptions: [RuntimePermissionOption] = [
-            RuntimePermissionOption(id: "inherit", label: "Inherit Thread", rank: -1),
-            RuntimePermissionOption(id: "approval-required", label: "Approval", rank: 0),
-            RuntimePermissionOption(id: "auto-accept-edits", label: "Auto Edits", rank: 1),
-            RuntimePermissionOption(id: "auto", label: "Auto", rank: 2),
-            RuntimePermissionOption(id: "full-access", label: "Full Access", rank: 3),
-        ]
+        static var childOptions: [RuntimePermissionOption] {
+            [
+                RuntimePermissionOption(id: "inherit", label: L10n.tr("Inherit Thread", zh: "继承会话"), rank: -1),
+                RuntimePermissionOption(id: "approval-required", label: L10n.tr("Approval", zh: "需审批"), rank: 0),
+                RuntimePermissionOption(id: "auto-accept-edits", label: L10n.tr("Auto Edits", zh: "自动编辑"), rank: 1),
+                RuntimePermissionOption(id: "auto", label: L10n.tr("Auto", zh: "自动"), rank: 2),
+                RuntimePermissionOption(id: "full-access", label: L10n.tr("Full Access", zh: "完全访问"), rank: 3),
+            ]
+        }
 
         static func threadLabel(for id: String) -> String {
             threadOptions.first(where: { $0.id == id })?.label ?? id
@@ -94,12 +100,14 @@ enum CollaborationPolicy {
         let id: String
         let label: String
 
-        static let all: [ReviewOption] = [
-            ReviewOption(id: "auto", label: "Auto"),
-            ReviewOption(id: "off", label: "Off"),
-            ReviewOption(id: "single_turn", label: "Single Pass"),
-            ReviewOption(id: "deep", label: "Deep Review"),
-        ]
+        static var all: [ReviewOption] {
+            [
+                ReviewOption(id: "auto", label: L10n.tr("Auto", zh: "自动")),
+                ReviewOption(id: "off", label: L10n.tr("Off", zh: "关闭")),
+                ReviewOption(id: "single_turn", label: L10n.tr("Single Pass", zh: "单轮评审")),
+                ReviewOption(id: "deep", label: L10n.tr("Deep Review", zh: "深度评审")),
+            ]
+        }
 
         static func label(for id: String?) -> String {
             let key = (id?.isEmpty == false) ? id! : "auto"
@@ -167,16 +175,18 @@ enum CollaborationPolicy {
         )
         switch strategyId {
         case "off":
-            return "Collab: Off"
+            return L10n.tr("Collab: Off", zh: "协作：关闭")
         case "background_split":
-            return "Collab: Split"
+            return L10n.tr("Collab: Split", zh: "协作：并行拆分")
         default:
-            return "Collab: Auto"
+            return L10n.tr("Collab: Auto", zh: "协作：自动")
         }
     }
 }
 
 struct CollaborationSheetView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     let currentCoordinator: RelayCoordinatorSummary?
     let templates: [RelayCoordinatorTemplateItem]
     let parentRuntimeMode: String
@@ -250,7 +260,7 @@ struct CollaborationSheetView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Collaboration Mode") {
+                Section(L10n.tr("Collaboration Mode", zh: "协作模式")) {
                     ForEach(CollaborationPolicy.StrategyOption.all) { option in
                         Button {
                             selectedStrategyId = option.id
@@ -277,7 +287,7 @@ struct CollaborationSheetView: View {
 
                 if isCollaborationEnabled {
                     Section {
-                        Picker("Role Template", selection: $selectedTemplateId) {
+                        Picker(L10n.tr("Role Template", zh: "角色模板"), selection: $selectedTemplateId) {
                             ForEach(resolvedTemplates) { item in
                                 Text(item.name).tag(item.id)
                             }
@@ -291,45 +301,51 @@ struct CollaborationSheetView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } header: {
-                        Text("Role Template")
+                        Text(L10n.tr("Role Template", zh: "角色模板"))
                     } footer: {
-                        Text("Switching role templates automatically syncs this thread's L0 coordinator model when pinned on desktop.")
+                        Text(L10n.tr("Switching role templates automatically syncs this thread's L0 coordinator model when pinned on desktop.", zh: "切换角色模板时，若桌面端已固定模型，会自动同步此会话的 L0 协调器模型。"))
                     }
 
                     Section {
-                        Picker("Subtask Permission", selection: $selectedChildRuntimeMode) {
+                        Picker(L10n.tr("Subtask Permission", zh: "子任务权限"), selection: $selectedChildRuntimeMode) {
                             ForEach(CollaborationPolicy.RuntimePermissionOption.childOptions) { option in
                                 let allowed = CollaborationPolicy.isChildRuntimeModeAllowed(
                                     option.id,
                                     parentRuntimeMode: parentRuntimeMode,
                                     deviceAccess: deviceAccess
                                 )
-                                Text(allowed ? option.label : "\(option.label) (Locked)")
+                                Text(allowed ? option.label : L10n.tr("\(option.label) (Locked)", zh: "\(option.label)（已锁定）"))
                                     .tag(option.id)
                                     .disabled(!allowed)
                             }
                         }
 
-                        Picker("Plan Review", selection: $selectedPlanReview) {
+                        Picker(L10n.tr("Plan Review", zh: "方案评审"), selection: $selectedPlanReview) {
                             ForEach(CollaborationPolicy.ReviewOption.all) { option in
                                 Text(option.label).tag(option.id)
                             }
                         }
 
-                        Picker("Delivery Review", selection: $selectedDeliveryReview) {
+                        Picker(L10n.tr("Delivery Review", zh: "交付评审"), selection: $selectedDeliveryReview) {
                             ForEach(CollaborationPolicy.ReviewOption.all) { option in
                                 Text(option.label).tag(option.id)
                             }
                         }
                     } header: {
-                        Text("Subtasks & AI Review")
+                        Text(L10n.tr("Subtasks & AI Review", zh: "子任务与 AI 评审"))
                     } footer: {
-                        Text("Subtask permissions cannot exceed the parent thread permission (\(CollaborationPolicy.RuntimePermissionOption.threadLabel(for: parentRuntimeMode))) or this device's pairing scope.")
+                        let parentLabel = CollaborationPolicy.RuntimePermissionOption.threadLabel(for: parentRuntimeMode)
+                        Text(
+                            L10n.tr(
+                                "Subtask permissions cannot exceed the parent thread permission (\(parentLabel)) or this device's pairing scope.",
+                                zh: "子任务权限不能超过父会话权限（\(parentLabel)）或当前设备的配对权限范围。"
+                            )
+                        )
                     }
                 }
 
                 if let tiers = currentCoordinator?.tiers, !tiers.isEmpty {
-                    Section("Resolved Model Tiers") {
+                    Section(L10n.tr("Resolved Model Tiers", zh: "模型层级分配")) {
                         ForEach(tiers) { tier in
                             HStack {
                                 Text(tier.tier)
@@ -355,14 +371,14 @@ struct CollaborationSheetView: View {
                             }
                         }
                         if let activeRoute = currentCoordinator?.activeRoute, !activeRoute.isEmpty {
-                            LabeledContent("Active Route", value: activeRoute)
+                            LabeledContent(L10n.tr("Active Route", zh: "当前路由"), value: activeRoute)
                                 .font(.footnote)
                         }
                     }
                 }
 
                 if let onOpenSubagents {
-                    Section("Delegated Subtasks") {
+                    Section(L10n.tr("Delegated Subtasks", zh: "已委派子任务")) {
                         Button {
                             onOpenSubagents()
                         } label: {
@@ -374,8 +390,8 @@ struct CollaborationSheetView: View {
                                 }
                                 Label(
                                     childThreadCount > 0
-                                        ? "View Subagents & Subtasks (\(childThreadCount))"
-                                        : "View Subagents & Subtasks",
+                                        ? L10n.tr("View Subagents & Subtasks (\(childThreadCount))", zh: "查看子代理与子任务（\(childThreadCount)）")
+                                        : L10n.tr("View Subagents & Subtasks", zh: "查看子代理与子任务"),
                                     systemImage: "square.stack.3d.up"
                                 )
                                 Spacer()
@@ -387,15 +403,15 @@ struct CollaborationSheetView: View {
                     }
                 }
             }
-            .navigationTitle("Collaboration")
+            .navigationTitle(L10n.tr("Collaboration", zh: "协作配置"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button(L10n.tr("Cancel", zh: "取消")) {
                         onCancel()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
+                    Button(L10n.tr("Apply", zh: "应用")) {
                         let enabled = selectedStrategyId != "off"
                         let safeChild = CollaborationPolicy.isChildRuntimeModeAllowed(
                             selectedChildRuntimeMode,
@@ -441,15 +457,15 @@ struct CollaborationSheetView: View {
             return [
                 RelayCoordinatorTemplateItem(
                     id: currentId,
-                    name: current?.templateName ?? "Default Coordinator"
+                    name: current?.templateName ?? L10n.tr("Default Coordinator", zh: "默认协调器")
                 ),
             ]
         }
         return [
             RelayCoordinatorTemplateItem(
                 id: "default-coordinator",
-                name: "Default Coordinator",
-                description: "Balanced L0 planning, L1 subtask execution, and synthesis."
+                name: L10n.tr("Default Coordinator", zh: "默认协调器"),
+                description: L10n.tr("Balanced L0 planning, L1 subtask execution, and synthesis.", zh: "均衡的 L0 规划、L1 子任务执行与汇总策略。")
             ),
         ]
     }

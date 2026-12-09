@@ -38,7 +38,9 @@ actor MediaAttachmentLoader {
             as: RelayMediaChunkReply.self
         )
         guard let bytes = Data(base64URLEncoded: reply.data) ?? Data(base64Encoded: reply.data) else {
-            throw RelayClientConnectorError.malformedResponse("Invalid base64url thumbnail data.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("Invalid base64url thumbnail data.", zh: "缩略图 base64url 数据无效。")
+            )
         }
         if thumbCache.count > 120 {
             thumbCache.removeAll(keepingCapacity: true)
@@ -72,7 +74,9 @@ actor MediaAttachmentLoader {
             )
             total = max(1, reply.total)
             guard let chunk = Data(base64URLEncoded: reply.data) ?? Data(base64Encoded: reply.data) else {
-                throw RelayClientConnectorError.malformedResponse("Invalid base64url media chunk \(index).")
+                throw RelayClientConnectorError.malformedResponse(
+                    LocalizedText("Invalid base64url media chunk \(index).", zh: "媒体分片 \(index) 的 base64url 数据无效。")
+                )
             }
             assembled.append(chunk)
             index += 1
@@ -89,6 +93,8 @@ actor MediaAttachmentLoader {
 
 /// Horizontal strip of lazy-loaded encrypted image thumbnails and document chips attached to a message.
 public struct MediaAttachmentStripView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let attachments: [RelayAttachmentItem]
     public let connector: RelayClientConnector?
     public let onInspectDocument: ((RelayAttachmentItem) -> Void)?
@@ -239,13 +245,15 @@ private struct EncryptedThumbCard: View {
 
 /// Full-resolution chunked lightbox viewer with pinch-to-zoom and local file export/share.
 public struct MediaLightboxSheetView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let item: RelayAttachmentItem
     public let connector: RelayClientConnector?
     public let onClose: () -> Void
 
     @State private var fullData: Data?
     @State private var progress: Double = 0
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
     @State private var shareFileURL: URL?
@@ -313,7 +321,7 @@ public struct MediaLightboxSheetView: View {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.largeTitle)
                             .foregroundStyle(.orange)
-                        Text(errorMessage)
+                        Text(errorMessage.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
@@ -324,7 +332,7 @@ public struct MediaLightboxSheetView: View {
                         ProgressView(value: progress)
                             .frame(width: 180)
                             .tint(.white)
-                        Text("Decrypting attachment (\(Int(progress * 100))%)...")
+                        Text(L10n.tr("Decrypting attachment (\(Int(progress * 100))%)...", zh: "正在解密附件（\(Int(progress * 100))%）..."))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.8))
                     }
@@ -336,13 +344,14 @@ public struct MediaLightboxSheetView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { onClose() }
+                    Button(L10n.tr("Done", zh: "完成")) { onClose() }
                 }
                 if let shareFileURL {
                     ToolbarItem(placement: .primaryAction) {
                         ShareLink(item: shareFileURL) {
                             Image(systemName: "square.and.arrow.up")
                         }
+                        .accessibilityLabel(L10n.tr("Share", zh: "分享"))
                     }
                 }
             }
@@ -355,7 +364,7 @@ public struct MediaLightboxSheetView: View {
     @MainActor
     private func downloadChunks() async {
         guard let connector else {
-            errorMessage = "No active host connection."
+            errorMessage = LocalizedBannerMessage("No active host connection.", zh: "当前没有活跃的主机连接。")
             return
         }
         do {
@@ -374,13 +383,15 @@ public struct MediaLightboxSheetView: View {
             try? bytes.write(to: tempURL, options: .atomic)
             shareFileURL = tempURL
         } catch {
-            errorMessage = "Could not load attachment: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Could not load attachment", zh: "无法加载附件", error: error)
         }
     }
 }
 
 /// Renders optimistic `PersistentOutbox` delivery status pills (`🕒 / ↻ / ✓ / ⚠`) with Retry & Discard actions.
 public struct OutboxMessageRowView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let item: PersistentOutboxItem
     public let onRetry: (String) -> Void
     public let onDiscard: (String) -> Void
@@ -425,27 +436,27 @@ public struct OutboxMessageRowView: View {
                 HStack(spacing: 8) {
                     switch item.status {
                     case .queued:
-                        Text("\(item.status.badgeSymbol) Queued offline")
+                        Text(L10n.tr("\(item.status.badgeSymbol) Queued offline", zh: "\(item.status.badgeSymbol) 离线排队中"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     case .sending:
                         HStack(spacing: 4) {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text("\(item.status.badgeSymbol) Sending...")
+                            Text(L10n.tr("\(item.status.badgeSymbol) Sending...", zh: "\(item.status.badgeSymbol) 发送中..."))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     case .sent:
-                        Text("\(item.status.badgeSymbol) Sent")
+                        Text(L10n.tr("\(item.status.badgeSymbol) Sent", zh: "\(item.status.badgeSymbol) 已发送"))
                             .font(.caption2)
                             .foregroundStyle(.green)
                     case .failed(let reason):
-                        Text("\(item.status.badgeSymbol) Failed: \(reason)")
+                        Text(L10n.tr("\(item.status.badgeSymbol) Failed: \(reason)", zh: "\(item.status.badgeSymbol) 发送失败：\(reason)"))
                             .font(.caption2)
                             .foregroundStyle(.red)
                             .lineLimit(1)
-                        Button("Retry") {
+                        Button(L10n.tr("Retry", zh: "重试")) {
                             CoByteHaptics.selection()
                             onRetry(item.commandId)
                         }
@@ -453,7 +464,7 @@ public struct OutboxMessageRowView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
 
-                        Button("Discard", role: .destructive) {
+                        Button(L10n.tr("Discard", zh: "丢弃"), role: .destructive) {
                             CoByteHaptics.warning()
                             onDiscard(item.commandId)
                         }

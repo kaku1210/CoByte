@@ -68,7 +68,7 @@ public final class CockpitShellStore: ObservableObject {
     @Published public var selectedWorktreeByProject: [String: String] = [:]
     @Published public var isLoading = false
     @Published public var hasLoaded = false
-    @Published public var errorMessage: String?
+    @Published public var errorMessage: LocalizedBannerMessage?
 
     public private(set) var lastShellSequence: UInt64 = 0
     public private(set) var lastApprovalVersion: UInt64?
@@ -255,7 +255,7 @@ public final class CockpitShellStore: ObservableObject {
             return false
         } catch {
             if !hasLoaded {
-                errorMessage = error.localizedDescription
+                errorMessage = LocalizedBannerMessage(error: error)
             }
             return false
         }

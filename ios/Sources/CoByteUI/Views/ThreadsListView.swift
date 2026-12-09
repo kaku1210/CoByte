@@ -45,26 +45,26 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
 
     public var childKindLabel: String {
         if sideChat {
-            return "Sidechat"
+            return L10n.tr("Sidechat", zh: "旁白会话")
         }
         if workflowStep {
-            return "Workflow"
+            return L10n.tr("Workflow", zh: "工作流")
         }
         if relationshipToParent == "subtask" {
-            return "Subtask"
+            return L10n.tr("Subtask", zh: "子任务")
         }
-        return "Subagent"
+        return L10n.tr("Subagent", zh: "子代理")
     }
 
     public var collaborationBadgeLabel: String? {
         guard coordinator?.enabled == true else { return nil }
         switch coordinator?.strategy {
         case "background_split", "split_and_relay":
-            return "Split"
+            return L10n.tr("Split", zh: "拆分")
         case "off":
             return nil
         default:
-            return "Collab"
+            return L10n.tr("Collab", zh: "协作")
         }
     }
 
@@ -126,7 +126,7 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
         if let preview = item.preview, !preview.isEmpty {
             derivedPreview = preview
         } else if running {
-            derivedPreview = "Running..."
+            derivedPreview = L10n.tr("Running...", zh: "运行中...")
         } else if let model = item.model?.model, !model.isEmpty {
             derivedPreview = model
         } else {
@@ -216,9 +216,24 @@ private enum ThreadListFilter: String, CaseIterable, Identifiable {
     case archived = "Archived"
 
     var id: String { rawValue }
+
+    var displayTitle: String {
+        switch self {
+        case .active:
+            return L10n.tr("Active", zh: "进行中")
+        case .running:
+            return L10n.tr("Running", zh: "运行中")
+        case .attention:
+            return L10n.tr("Needs Review", zh: "待处理")
+        case .archived:
+            return L10n.tr("Archived", zh: "已归档")
+        }
+    }
 }
 
 public struct ThreadsListView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let projectId: String?
     public let projectTitle: String
     public let threads: [ThreadSummary]
@@ -244,7 +259,7 @@ public struct ThreadsListView: View {
     @State private var standaloneDeviceAccess: String?
     @State private var standaloneHasLoaded = false
     @State private var standaloneIsLoading = false
-    @State private var standaloneError: String?
+    @State private var standaloneError: LocalizedBannerMessage?
 
     @State private var selectedProjectFilterId: String?
     @State private var activeFilter: ThreadListFilter = .active
@@ -255,7 +270,7 @@ public struct ThreadsListView: View {
     @State private var threadBeingRenamed: ThreadSummary?
     @State private var renameDraftText = ""
     @State private var threadPendingDeletion: ThreadSummary?
-    @State private var actionNotice: String?
+    @State private var actionNotice: LocalizedBannerMessage?
     @State private var shellRevision: UInt64 = 0
 
     public init(
@@ -379,7 +394,7 @@ public struct ThreadsListView: View {
         shellStore?.isLoading ?? standaloneIsLoading
     }
 
-    private var currentErrorMessage: String? {
+    private var currentErrorMessage: LocalizedBannerMessage? {
         shellStore?.errorMessage ?? standaloneError
     }
 
@@ -389,10 +404,10 @@ public struct ThreadsListView: View {
             if let errorMsg = currentErrorMessage {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(errorMsg)
+                        Text(errorMsg.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
-                        Button("Retry") {
+                        Button(L10n.tr("Retry", zh: "重试")) {
                             Task { await performRefresh(forceFull: true) }
                         }
                         .buttonStyle(.bordered)
@@ -405,7 +420,7 @@ public struct ThreadsListView: View {
             if let actionNotice {
                 Section {
                     HStack {
-                        Text(actionNotice)
+                        Text(actionNotice.text(in: language.resolvedLocale))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -435,7 +450,7 @@ public struct ThreadsListView: View {
             if isCurrentlyLoading && filteredTopLevelThreads.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Syncing conversations...")
+                    Text(L10n.tr("Syncing conversations...", zh: "正在同步会话..."))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 12)
@@ -443,7 +458,7 @@ public struct ThreadsListView: View {
                 emptyStateView
             } else {
                 if !pinnedThreads.isEmpty {
-                    Section("Pinned") {
+                    Section(L10n.tr("Pinned", zh: "已置顶")) {
                         ForEach(pinnedThreads) { thread in
                             threadRowWithChildren(thread)
                         }
@@ -451,7 +466,11 @@ public struct ThreadsListView: View {
                 }
 
                 if !regularThreads.isEmpty {
-                    Section(activeFilter == .archived ? "Archived" : (pinnedThreads.isEmpty ? "Conversations" : "Recent")) {
+                    Section(
+                        activeFilter == .archived
+                            ? L10n.tr("Archived", zh: "已归档")
+                            : (pinnedThreads.isEmpty ? L10n.tr("Conversations", zh: "会话") : L10n.tr("Recent", zh: "最近"))
+                    ) {
                         ForEach(regularThreads) { thread in
                             threadRowWithChildren(thread)
                         }
@@ -462,8 +481,8 @@ public struct ThreadsListView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .searchable(text: $searchQuery, prompt: "Search threads or branches")
-        .navigationTitle(projectTitle)
+        .searchable(text: $searchQuery, prompt: L10n.tr("Search threads or branches", zh: "搜索会话或分支"))
+        .navigationTitle(projectTitle == "Threads" ? L10n.tr("Threads", zh: "会话") : projectTitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if effectiveConnector != nil && effectiveDeviceAccess != "read" {
@@ -473,7 +492,7 @@ public struct ThreadsListView: View {
                     } label: {
                         Image(systemName: "square.and.pencil")
                     }
-                    .accessibilityLabel("New Thread")
+                    .accessibilityLabel(L10n.tr("New Thread", zh: "新建会话"))
                 }
             }
         }
@@ -528,24 +547,24 @@ public struct ThreadsListView: View {
                 )
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { isProjectsSheetPresented = false }
+                        Button(L10n.tr("Done", zh: "完成")) { isProjectsSheetPresented = false }
                     }
                 }
             }
         }
         .alert(
-            "Rename Thread",
+            L10n.tr("Rename Thread", zh: "重命名会话"),
             isPresented: Binding(
                 get: { threadBeingRenamed != nil },
                 set: { if !$0 { threadBeingRenamed = nil } }
             ),
             presenting: threadBeingRenamed
         ) { target in
-            TextField("Thread title", text: $renameDraftText)
-            Button("Cancel", role: .cancel) {
+            TextField(L10n.tr("Thread title", zh: "会话标题"), text: $renameDraftText)
+            Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) {
                 threadBeingRenamed = nil
             }
-            Button("Save") {
+            Button(L10n.tr("Save", zh: "保存")) {
                 let nextTitle = renameDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
                 threadBeingRenamed = nil
                 if !nextTitle.isEmpty {
@@ -553,25 +572,25 @@ public struct ThreadsListView: View {
                 }
             }
         } message: { _ in
-            Text("Enter a new title for this conversation.")
+            Text(L10n.tr("Enter a new title for this conversation.", zh: "请输入此会话的新标题。"))
         }
         .alert(
-            "Delete Thread?",
+            L10n.tr("Delete Thread?", zh: "删除会话？"),
             isPresented: Binding(
                 get: { threadPendingDeletion != nil },
                 set: { if !$0 { threadPendingDeletion = nil } }
             ),
             presenting: threadPendingDeletion
         ) { target in
-            Button("Cancel", role: .cancel) {
+            Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) {
                 threadPendingDeletion = nil
             }
-            Button("Delete", role: .destructive) {
+            Button(L10n.tr("Delete", zh: "删除"), role: .destructive) {
                 threadPendingDeletion = nil
                 Task { await runThreadAction(target, action: .delete) }
             }
         } message: { target in
-            Text("Permanently remove \"\(target.title)\" from the host?")
+            Text(L10n.tr("Permanently remove \"\(target.title)\" from the host?", zh: "确定要从主机永久删除“\(target.title)”吗？"))
         }
         .onReceive(
             shellStore?.objectWillChange.eraseToAnyPublisher()
@@ -593,7 +612,7 @@ public struct ThreadsListView: View {
     private var projectPillsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                projectFilterChip(id: nil, title: "All Projects")
+                projectFilterChip(id: nil, title: L10n.tr("All Projects", zh: "全部项目"))
                 ForEach(effectiveProjects) { project in
                     projectFilterChip(id: project.id, title: project.title)
                 }
@@ -601,7 +620,7 @@ public struct ThreadsListView: View {
                     CoByteHaptics.selection()
                     isProjectsSheetPresented = true
                 } label: {
-                    Label("Worktrees", systemImage: "folder.badge.gearshape")
+                    Label(L10n.tr("Worktrees", zh: "工作树"), systemImage: "folder.badge.gearshape")
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -641,7 +660,7 @@ public struct ThreadsListView: View {
                         CoByteHaptics.selection()
                         activeFilter = filter
                     } label: {
-                        Text(filter.rawValue)
+                        Text(filter.displayTitle)
                             .font(.caption2.weight(isSelected ? .semibold : .medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -666,14 +685,18 @@ public struct ThreadsListView: View {
 
     private var emptyStateView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(searchQuery.isEmpty ? "No conversations match this filter." : "No results for \"\(searchQuery)\".")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Text(
+                searchQuery.isEmpty
+                    ? L10n.tr("No conversations match this filter.", zh: "没有符合当前筛选条件的会话。")
+                    : L10n.tr("No results for \"\(searchQuery)\".", zh: "未找到与“\(searchQuery)”相关的结果。")
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
             if effectiveConnector != nil && effectiveDeviceAccess != "read" {
                 Button {
                     isNewThreadSheetPresented = true
                 } label: {
-                    Label("New Conversation", systemImage: "square.and.pencil")
+                    Label(L10n.tr("New Conversation", zh: "新建会话"), systemImage: "square.and.pencil")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -710,7 +733,7 @@ public struct ThreadsListView: View {
                     HStack(spacing: 6) {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                             .font(.caption2.weight(.semibold))
-                        Text("\(children.count) \(children.count == 1 ? "subagent" : "subagents")")
+                        Text(L10n.tr("\(children.count) \(children.count == 1 ? "subagent" : "subagents")", zh: "\(children.count) 个子代理"))
                             .font(.caption2.weight(.semibold))
                         if children.contains(where: \.isRunning) {
                             Circle()
@@ -754,7 +777,10 @@ public struct ThreadsListView: View {
                                                 .foregroundStyle(.secondary)
                                         }
                                         if !child.preview.isEmpty {
-                                            Text(child.preview)
+                                            let childPreview = (child.isRunning && (child.preview == "Running..." || child.preview == "运行中..."))
+                                                ? L10n.tr("Running...", zh: "运行中...")
+                                                : child.preview
+                                            Text(childPreview)
                                                 .font(.caption2)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -780,7 +806,10 @@ public struct ThreadsListView: View {
                 Button {
                     Task { await runThreadAction(thread, action: thread.pinned ? .unpin : .pin) }
                 } label: {
-                    Label(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin.fill")
+                    Label(
+                        thread.pinned ? L10n.tr("Unpin", zh: "取消置顶") : L10n.tr("Pin", zh: "置顶"),
+                        systemImage: thread.pinned ? "pin.slash" : "pin.fill"
+                    )
                 }
                 .tint(.orange)
             }
@@ -790,13 +819,13 @@ public struct ThreadsListView: View {
                 Button(role: .destructive) {
                     threadPendingDeletion = thread
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    Label(L10n.tr("Delete", zh: "删除"), systemImage: "trash")
                 }
                 Button {
                     Task { await runThreadAction(thread, action: thread.archived ? .unarchive : .archive) }
                 } label: {
                     Label(
-                        thread.archived ? "Unarchive" : "Archive",
+                        thread.archived ? L10n.tr("Unarchive", zh: "取消归档") : L10n.tr("Archive", zh: "归档"),
                         systemImage: thread.archived ? "tray.and.arrow.up" : "archivebox"
                     )
                 }
@@ -805,7 +834,7 @@ public struct ThreadsListView: View {
                     Task { await runThreadAction(thread, action: thread.settled ? .unsettle : .settle) }
                 } label: {
                     Label(
-                        thread.settled ? "Reopen" : "Settle",
+                        thread.settled ? L10n.tr("Reopen", zh: "重新打开") : L10n.tr("Settle", zh: "归结"),
                         systemImage: thread.settled ? "arrow.uturn.backward" : "checkmark.circle"
                     )
                 }
@@ -817,52 +846,61 @@ public struct ThreadsListView: View {
                 Button {
                     Task { await runThreadAction(thread, action: thread.pinned ? .unpin : .pin) }
                 } label: {
-                    Label(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin")
+                    Label(
+                        thread.pinned ? L10n.tr("Unpin", zh: "取消置顶") : L10n.tr("Pin", zh: "置顶"),
+                        systemImage: thread.pinned ? "pin.slash" : "pin"
+                    )
                 }
 
                 Button {
                     renameDraftText = thread.title
                     threadBeingRenamed = thread
                 } label: {
-                    Label("Rename", systemImage: "pencil")
+                    Label(L10n.tr("Rename", zh: "重命名"), systemImage: "pencil")
                 }
 
                 Menu {
                     if thread.snoozed {
-                        Button("Unsnooze") {
+                        Button(L10n.tr("Unsnooze", zh: "取消延后")) {
                             Task { await runThreadAction(thread, action: .unsnooze) }
                         }
                     }
-                    Button("1 Hour") {
+                    Button(L10n.tr("1 Hour", zh: "1 小时")) {
                         Task { await runThreadAction(thread, action: .snooze, snoozedUntil: Self.isoDate(addingHours: 1)) }
                     }
-                    Button("4 Hours") {
+                    Button(L10n.tr("4 Hours", zh: "4 小时")) {
                         Task { await runThreadAction(thread, action: .snooze, snoozedUntil: Self.isoDate(addingHours: 4)) }
                     }
-                    Button("Tomorrow 9:00 AM") {
+                    Button(L10n.tr("Tomorrow 9:00 AM", zh: "明天上午 9:00")) {
                         Task { await runThreadAction(thread, action: .snooze, snoozedUntil: Self.isoTomorrowMorning()) }
                     }
                 } label: {
-                    Label("Snooze", systemImage: "clock.badge.checkmark")
+                    Label(L10n.tr("Snooze", zh: "延后提醒"), systemImage: "clock.badge.checkmark")
                 }
 
                 Button {
                     Task { await runThreadAction(thread, action: thread.settled ? .unsettle : .settle) }
                 } label: {
-                    Label(thread.settled ? "Unsettle" : "Settle", systemImage: "checkmark.seal")
+                    Label(
+                        thread.settled ? L10n.tr("Unsettle", zh: "取消归结") : L10n.tr("Settle", zh: "归结"),
+                        systemImage: "checkmark.seal"
+                    )
                 }
 
                 Button {
                     Task { await runThreadAction(thread, action: thread.archived ? .unarchive : .archive) }
                 } label: {
-                    Label(thread.archived ? "Unarchive" : "Archive", systemImage: "archivebox")
+                    Label(
+                        thread.archived ? L10n.tr("Unarchive", zh: "取消归档") : L10n.tr("Archive", zh: "归档"),
+                        systemImage: "archivebox"
+                    )
                 }
 
                 if thread.isRunning {
                     Button(role: .destructive) {
                         Task { await stopRunningThread(thread) }
                     } label: {
-                        Label("Stop Run", systemImage: "stop.circle")
+                        Label(L10n.tr("Stop Run", zh: "停止运行"), systemImage: "stop.circle")
                     }
                 }
 
@@ -871,7 +909,7 @@ public struct ThreadsListView: View {
                 Button(role: .destructive) {
                     threadPendingDeletion = thread
                 } label: {
-                    Label("Delete Thread", systemImage: "trash")
+                    Label(L10n.tr("Delete Thread", zh: "删除会话"), systemImage: "trash")
                 }
             }
         }
@@ -918,7 +956,10 @@ public struct ThreadsListView: View {
             }
 
             if !thread.preview.isEmpty {
-                Text(thread.preview)
+                let previewText = (thread.isRunning && (thread.preview == "Running..." || thread.preview == "运行中..."))
+                    ? L10n.tr("Running...", zh: "运行中...")
+                    : thread.preview
+                Text(previewText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -940,12 +981,12 @@ public struct ThreadsListView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 if thread.snoozed {
-                    Label("Snoozed", systemImage: "moon.zzz.fill")
+                    Label(L10n.tr("Snoozed", zh: "已延后"), systemImage: "moon.zzz.fill")
                         .font(.caption2)
                         .foregroundStyle(.purple)
                 }
                 if thread.settled {
-                    Label("Settled", systemImage: "checkmark.circle.fill")
+                    Label(L10n.tr("Settled", zh: "已归结"), systemImage: "checkmark.circle.fill")
                         .font(.caption2)
                         .foregroundStyle(.green)
                 }
@@ -1020,7 +1061,7 @@ public struct ThreadsListView: View {
             onThreadsUpdated?(standaloneThreads)
         } catch {
             if !standaloneHasLoaded {
-                standaloneError = error.localizedDescription
+                standaloneError = LocalizedBannerMessage(error: error)
             }
         }
     }
@@ -1047,7 +1088,7 @@ public struct ThreadsListView: View {
             }
             await performRefresh(forceFull: true)
         } catch {
-            actionNotice = "Action failed: \(error.localizedDescription)"
+            actionNotice = LocalizedBannerMessage(prefix: "Action failed", zh: "操作失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1060,7 +1101,7 @@ public struct ThreadsListView: View {
             CoByteHaptics.warning()
             await performRefresh(forceFull: true)
         } catch {
-            actionNotice = "Failed to stop run: \(error.localizedDescription)"
+            actionNotice = LocalizedBannerMessage(prefix: "Failed to stop run", zh: "停止运行失败", error: error)
             CoByteHaptics.rigidError()
         }
     }

@@ -79,14 +79,16 @@ public final class WebCoreBridgeCoordinator: ObservableObject {
         context: CoByteWorkbenchContext,
         activeTab: CoByteWorkbenchTab,
         detentLevel: CoByteSheetDetentLevel,
-        status: AppConnectionStatus
+        status: AppConnectionStatus,
+        locale: String? = nil
     ) {
         let payload = WebCoreContextUpdatePayload(
             activeTab: activeTab,
             detentLevel: detentLevel,
             context: context,
             connectionLabel: status.shortLabel,
-            isOnline: status.isOnline
+            isOnline: status.isOnline,
+            locale: locale ?? context.locale
         )
         latestContextPayload = payload
         engine.sendContextUpdate(payload)
@@ -124,7 +126,7 @@ public final class WebCoreBridgeCoordinator: ObservableObject {
         guard let connector = connectionManager?.connector else {
             if let errorData = try? WebCoreBridgeProtocol.encodeBridgeErrorReply(
                 requestId: request.requestId,
-                error: "Not connected to a CoByte host."
+                error: L10n.tr("Not connected to a CoByte host.", zh: "尚未连接到 CoByte 主机。")
             ) {
                 engine.evaluateReceivePayload(errorData)
             }
@@ -159,6 +161,7 @@ public struct PrewarmedWebCoreSurfaceView: View {
     @ObservedObject private var engine: PrewarmedWebCoreEngine
     @ObservedObject private var connectionManager: AppConnectionManager
     @ObservedObject private var coordinator: WebCoreBridgeCoordinator
+    @ObservedObject private var language = AppLanguageController.shared
     private let context: CoByteWorkbenchContext
     @Binding private var activeTab: CoByteWorkbenchTab
     @Binding private var detentLevel: CoByteSheetDetentLevel
@@ -199,7 +202,7 @@ public struct PrewarmedWebCoreSurfaceView: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.title3)
                     .foregroundStyle(.secondary)
-                Text("WebCore preview requires WebKit.")
+                Text(L10n.tr("WebCore preview requires WebKit.", zh: "WebCore 预览需要 WebKit 支持。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -210,11 +213,11 @@ public struct PrewarmedWebCoreSurfaceView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(loadError)
+                    Text(loadError.text(in: language.resolvedLocale))
                         .font(.caption)
                         .lineLimit(2)
                     Spacer()
-                    Button("Reload") {
+                    Button(L10n.tr("Reload", zh: "重新加载")) {
                         engine.reloadBundle()
                     }
                     .font(.caption.weight(.semibold))
@@ -241,6 +244,15 @@ public struct PrewarmedWebCoreSurfaceView: View {
         }
         .onChange(of: connectionManager.status) { _, _ in
             syncContext()
+        }
+        .onChange(of: language.resolvedLocale) { _, nextLocale in
+            coordinator.pushContextUpdate(
+                context: context,
+                activeTab: activeTab,
+                detentLevel: detentLevel,
+                status: connectionManager.status,
+                locale: nextLocale.rawValue
+            )
         }
     }
 

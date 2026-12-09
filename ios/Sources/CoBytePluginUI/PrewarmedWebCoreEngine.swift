@@ -1,3 +1,4 @@
+import CoByteCore
 import Combine
 import Foundation
 
@@ -68,7 +69,7 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
 
     @Published public private(set) var isPrewarmed: Bool = false
     @Published public private(set) var isBridgeReady: Bool = false
-    @Published public private(set) var loadError: String?
+    @Published public private(set) var loadError: LocalizedBannerMessage?
 
     private var cachedWebView: WKWebView?
     private var loadedEntryURL: URL?
@@ -76,9 +77,18 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
     private var lastContextPayload: WebCoreContextUpdatePayload?
     private var activeOwnerId: UUID?
     private var inboundHandler: ((WebCoreInboundMessage) -> Void)?
+    private var cancellables = Set<AnyCancellable>()
 
     private override init() {
         super.init()
+        NotificationCenter.default.publisher(for: .cobyteLanguageDidChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, let lastPayload = self.lastContextPayload else { return }
+                let resolvedLocale = AppLanguagePreferences.shared.resolvedLocale.rawValue
+                self.sendContextUpdate(lastPayload.withLocale(resolvedLocale))
+            }
+            .store(in: &cancellables)
     }
 
     /// Returns the shared pre-warmed `WKWebView`, constructing and loading the local bundle if needed.
@@ -128,7 +138,9 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
             let contentController = WKUserContentController()
 
             let envScript = WKUserScript(
-                source: WebCoreBridgeProtocol.envBootstrapScript,
+                source: WebCoreBridgeProtocol.makeEnvBootstrapScript(
+                    locale: AppLanguagePreferences.shared.resolvedLocale.rawValue
+                ),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             )
@@ -188,9 +200,12 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
 
     /// Stores the latest workbench context and pushes `context.update` to WebCore immediately if ready.
     public func sendContextUpdate(_ payload: WebCoreContextUpdatePayload) {
-        lastContextPayload = payload
+        let resolvedPayload = payload.locale == nil
+            ? payload.withLocale(AppLanguagePreferences.shared.resolvedLocale.rawValue)
+            : payload
+        lastContextPayload = resolvedPayload
         guard isBridgeReady else { return }
-        if let jsonData = try? WebCoreBridgeProtocol.encodeContextUpdate(payload) {
+        if let jsonData = try? WebCoreBridgeProtocol.encodeContextUpdate(resolvedPayload) {
             evaluateReceivePayload(jsonData)
         }
     }
@@ -216,14 +231,23 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
         } else {
             loadedEntryURL = nil
             allowedReadAccessRoot = nil
-            loadError = "Bundled WebCore asset (ios-embed.html) was not found in CoBytePluginUI resources."
+            loadError = LocalizedBannerMessage(
+                "Bundled WebCore asset (ios-embed.html) was not found in CoBytePluginUI resources.",
+                zh: "在 CoBytePluginUI 资源中未找到内置的 WebCore 资源（ios-embed.html）。"
+            )
+            let htmlLang = AppLanguagePreferences.shared.resolvedLocale.rawValue
+            let fallbackTitle = L10n.tr("CoByte Workbench Unavailable", zh: "CoByte 工作台不可用")
+            let fallbackBody = L10n.tr(
+                "Bundled WebCore assets (ios-embed.html) are missing from this build.",
+                zh: "当前构建缺少内置的 WebCore 资源（ios-embed.html）。"
+            )
             let fallbackHTML = """
             <!doctype html>
-            <html lang="en">
+            <html lang="\(htmlLang)">
             <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
             <body style="margin:0;padding:24px;background:#0d1117;color:#c9d1d9;font-family:-apple-system,sans-serif;">
-            <h3 style="margin-top:0;">CoByte Workbench Unavailable</h3>
-            <p style="opacity:0.75;font-size:14px;">Bundled WebCore assets (ios-embed.html) are missing from this build.</p>
+            <h3 style="margin-top:0;">\(fallbackTitle)</h3>
+            <p style="opacity:0.75;font-size:14px;">\(fallbackBody)</p>
             </body>
             </html>
             """
@@ -298,11 +322,11 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Swift.Error) {
-        loadError = error.localizedDescription
+        loadError = LocalizedBannerMessage(error: error)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Swift.Error) {
-        loadError = error.localizedDescription
+        loadError = LocalizedBannerMessage(error: error)
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -349,7 +373,10 @@ public final class PrewarmedWebCoreEngine: ObservableObject {
     public static let shared = PrewarmedWebCoreEngine()
     @Published public private(set) var isPrewarmed: Bool = false
     @Published public private(set) var isBridgeReady: Bool = false
-    @Published public private(set) var loadError: String? = "WebKit is unavailable on this platform."
+    @Published public private(set) var loadError: LocalizedBannerMessage? = LocalizedBannerMessage(
+        "WebKit is unavailable on this platform.",
+        zh: "当前平台不支持 WebKit。"
+    )
 
     private init() {}
     public func prewarmIfNeeded() {}

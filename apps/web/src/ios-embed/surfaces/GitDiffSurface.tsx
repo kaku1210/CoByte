@@ -1,4 +1,3 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import {
   ArrowDownToLine,
@@ -21,6 +20,14 @@ import {
   type LineRangeSelection,
   type ParsedDiffFile,
 } from "../diffParser";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type LocalizedEmbedText,
+} from "../i18n";
 import { formatCitationMention, type WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -70,13 +77,14 @@ export function GitDiffSurface({
   readonly context: WorkbenchContextState;
   readonly onUpdatePeek: Dispatch<SetStateAction<WorkbenchPeekSummary>>;
 }) {
+  const locale = resolveIosEmbedLocale(context.locale);
   const [status, setStatus] = useState<GitStatusPayload | null>(null);
   const [detail, setDetail] = useState<ProjectDetailPayload | null>(null);
   const [activeWorktree, setActiveWorktree] = useState<string | undefined>(context.worktreePath);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const [commitMessage, setCommitMessage] = useState("");
   const [showBranchSheet, setShowBranchSheet] = useState(false);
@@ -123,7 +131,7 @@ export function GitDiffSurface({
       syncMetrics(statusRes);
       if (detailRes) setDetail(detailRes);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -160,7 +168,7 @@ export function GitDiffSurface({
         setError(null);
       } catch (err) {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(l10nError(err));
       }
     })();
     return () => {
@@ -186,7 +194,7 @@ export function GitDiffSurface({
       syncMetrics(res);
       setDiffFiles(parseUnifiedDiff(res.diff ?? "", path));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setDiffLoading(false);
     }
@@ -212,7 +220,7 @@ export function GitDiffSurface({
       if (res.output) setNotice(res.output);
       after?.(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -236,9 +244,12 @@ export function GitDiffSurface({
       endLine: lineRange.endLine,
       ...(snippet ? { snippet } : {}),
     });
-    setNotice(
-      `Cited ${formatCitationMention(selectedFile.path, lineRange.startLine, lineRange.endLine)}`,
+    const mention = formatCitationMention(
+      selectedFile.path,
+      lineRange.startLine,
+      lineRange.endLine,
     );
+    setNotice(l10nText(`Cited ${mention}`, `已引用 ${mention}`));
     setLineRange(null);
   };
 
@@ -246,8 +257,12 @@ export function GitDiffSurface({
     return (
       <div className="p-4">
         <EmptyState
-          title="No active project"
-          detail="Open a project thread on your host to inspect Git status, stage changes, and cite diffs."
+          title={tr(locale, "No active project", "暂无活动项目")}
+          detail={tr(
+            locale,
+            "Open a project thread on your host to inspect Git status, stage changes, and cite diffs.",
+            "请在主机上打开项目会话，以查看 Git 状态、暂存变更并引用差异。",
+          )}
         />
       </div>
     );
@@ -267,7 +282,7 @@ export function GitDiffSurface({
             }}
           >
             <ChevronLeft className="h-4 w-4" />
-            Files
+            {tr(locale, "Files", "文件列表")}
           </TouchButton>
           <div className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
             {selectedFile.path}
@@ -277,7 +292,7 @@ export function GitDiffSurface({
             compact
             onClick={() => void openFileDiff(selectedFile.path, !selectedFile.staged)}
           >
-            {selectedFile.staged ? "Staged" : "Working"}
+            {selectedFile.staged ? tr(locale, "Staged", "已暂存") : tr(locale, "Working", "工作区")}
           </TouchButton>
         </div>
 
@@ -285,6 +300,7 @@ export function GitDiffSurface({
           {error ? (
             <div className="p-3">
               <ErrorBanner
+                locale={locale}
                 message={error}
                 onRetry={() => void openFileDiff(selectedFile.path, selectedFile.staged)}
               />
@@ -292,26 +308,46 @@ export function GitDiffSurface({
           ) : null}
           {notice ? (
             <div className="mx-3 mt-3 rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-              {notice}
+              {resolveEmbedText(locale, notice)}
             </div>
           ) : null}
           {diffLoading ? (
-            <div className="p-6 text-center text-xs text-muted-foreground">Loading diff...</div>
+            <div className="p-6 text-center text-xs text-muted-foreground">
+              {tr(locale, "Loading diff...", "正在加载差异...")}
+            </div>
           ) : !activeDiff || activeDiff.hunks.length === 0 ? (
             <div className="p-4">
               <EmptyState
-                title={activeDiff?.isBinary ? "Binary file changed" : "No textual diff"}
+                title={
+                  activeDiff?.isBinary
+                    ? tr(locale, "Binary file changed", "二进制文件已变更")
+                    : tr(locale, "No textual diff", "无文本差异")
+                }
                 detail={
                   activeDiff?.isBinary
-                    ? "Binary files cannot be displayed inline."
-                    : "This file has no diff hunks in the selected view."
+                    ? tr(
+                        locale,
+                        "Binary files cannot be displayed inline.",
+                        "无法内联显示二进制文件差异。",
+                      )
+                    : tr(
+                        locale,
+                        "This file has no diff hunks in the selected view.",
+                        "当前视图下该文件没有差异块。",
+                      )
                 }
               />
             </div>
           ) : (
             <div className="flex flex-col">
               <div className="flex items-center justify-between border-b border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                <span>Tap a line number to select a line or range to cite.</span>
+                <span>
+                  {tr(
+                    locale,
+                    "Tap a line number to select a line or range to cite.",
+                    "点击行号可选择单行或区间进行引用。",
+                  )}
+                </span>
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono text-diff-addition-foreground">
                     +{activeDiff.additions}
@@ -389,11 +425,11 @@ export function GitDiffSurface({
             </div>
             <div className="flex items-center gap-1.5">
               <TouchButton variant="ghost" compact onClick={() => setLineRange(null)}>
-                Clear
+                {tr(locale, "Clear", "清除")}
               </TouchButton>
               <TouchButton variant="primary" compact onClick={handleCiteSelection}>
                 <Quote className="h-3.5 w-3.5" />
-                Cite to Composer
+                {tr(locale, "Cite to Composer", "引用到输入框")}
               </TouchButton>
             </div>
           </div>
@@ -407,10 +443,12 @@ export function GitDiffSurface({
 
   return (
     <div className="flex flex-col gap-4 p-3.5 pb-10">
-      {error ? <ErrorBanner message={error} onRetry={() => void refreshAll()} /> : null}
+      {error ? (
+        <ErrorBanner locale={locale} message={error} onRetry={() => void refreshAll()} />
+      ) : null}
       {notice ? (
         <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-          {notice}
+          {resolveEmbedText(locale, notice)}
         </div>
       ) : null}
 
@@ -428,7 +466,7 @@ export function GitDiffSurface({
           </button>
           <TouchButton
             variant="secondary"
-            ariaLabel="Refresh git status"
+            ariaLabel={tr(locale, "Refresh git status", "刷新 Git 状态")}
             disabled={loading || !context.isOnline}
             onClick={() => void refreshAll()}
           >
@@ -439,10 +477,10 @@ export function GitDiffSurface({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <PillBadge tone={(status?.ahead ?? 0) > 0 ? "info" : "neutral"}>
-              Ahead {status?.ahead ?? 0}
+              {tr(locale, `Ahead ${status?.ahead ?? 0}`, `领先 ${status?.ahead ?? 0}`)}
             </PillBadge>
             <PillBadge tone={(status?.behind ?? 0) > 0 ? "warning" : "neutral"}>
-              Behind {status?.behind ?? 0}
+              {tr(locale, `Behind ${status?.behind ?? 0}`, `落后 ${status?.behind ?? 0}`)}
             </PillBadge>
           </div>
           <div className="flex items-center gap-1.5">
@@ -453,7 +491,7 @@ export function GitDiffSurface({
               onClick={() => void runGitAction("pull", { action: "pull" })}
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
-              Pull
+              {tr(locale, "Pull", "拉取")}
             </TouchButton>
             <TouchButton
               variant="secondary"
@@ -462,7 +500,7 @@ export function GitDiffSurface({
               onClick={() => void runGitAction("push", { action: "push" })}
             >
               <ArrowUpFromLine className="h-3.5 w-3.5" />
-              Push
+              {tr(locale, "Push", "推送")}
             </TouchButton>
           </div>
         </div>
@@ -471,7 +509,7 @@ export function GitDiffSurface({
           <div className="mt-1 flex flex-col gap-3 border-t border-border pt-3">
             {detail && detail.branches.length > 0 ? (
               <div className="flex flex-col gap-1.5">
-                <SectionTitle title="Switch Branch" />
+                <SectionTitle title={tr(locale, "Switch Branch", "切换分支")} />
                 <div className="flex flex-wrap gap-1.5">
                   {detail.branches.slice(0, 12).map((branchName) => (
                     <TouchButton
@@ -496,7 +534,7 @@ export function GitDiffSurface({
 
             {detail && detail.worktrees.length > 1 ? (
               <div className="flex flex-col gap-1.5">
-                <SectionTitle title="Worktrees" />
+                <SectionTitle title={tr(locale, "Worktrees", "工作树")} />
                 <div className="flex flex-col gap-1">
                   {detail.worktrees.map((wt) => (
                     <button
@@ -514,7 +552,9 @@ export function GitDiffSurface({
                       }`}
                     >
                       <span className="truncate font-mono">{wt.branch ?? wt.path}</span>
-                      {wt.isMain ? <PillBadge tone="neutral">Main</PillBadge> : null}
+                      {wt.isMain ? (
+                        <PillBadge tone="neutral">{tr(locale, "Main", "主工作树")}</PillBadge>
+                      ) : null}
                     </button>
                   ))}
                 </div>
@@ -522,7 +562,7 @@ export function GitDiffSurface({
             ) : null}
 
             <div className="flex flex-col gap-2">
-              <SectionTitle title="Create Worktree" />
+              <SectionTitle title={tr(locale, "Create Worktree", "创建工作树")} />
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -547,7 +587,7 @@ export function GitDiffSurface({
                   }
                 >
                   <Plus className="h-4 w-4" />
-                  Create
+                  {tr(locale, "Create", "创建")}
                 </TouchButton>
               </div>
             </div>
@@ -556,12 +596,12 @@ export function GitDiffSurface({
       </div>
 
       <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
-        <SectionTitle title="Commit" />
+        <SectionTitle title={tr(locale, "Commit", "提交")} />
         <textarea
           rows={2}
           value={commitMessage}
           onChange={(event) => setCommitMessage(event.target.value)}
-          placeholder="Describe staged changes..."
+          placeholder={tr(locale, "Describe staged changes...", "描述已暂存的变更...")}
           className="w-full resize-none rounded-xl border border-input bg-background p-3 text-foreground placeholder:text-muted-foreground"
         />
         <div className="flex items-center gap-2">
@@ -575,7 +615,7 @@ export function GitDiffSurface({
             }
           >
             <GitCommitHorizontal className="h-4 w-4" />
-            Commit ({stagedFiles.length})
+            {tr(locale, `Commit (${stagedFiles.length})`, `提交 (${stagedFiles.length})`)}
           </TouchButton>
           <TouchButton
             variant="secondary"
@@ -592,14 +632,14 @@ export function GitDiffSurface({
             }
           >
             <Check className="h-4 w-4" />
-            Commit & Push
+            {tr(locale, "Commit & Push", "提交并推送")}
           </TouchButton>
         </div>
       </div>
 
       <div className="flex flex-col gap-2">
         <SectionTitle
-          title={`Staged (${stagedFiles.length})`}
+          title={tr(locale, `Staged (${stagedFiles.length})`, `已暂存 (${stagedFiles.length})`)}
           right={
             stagedFiles.length > 0 ? (
               <TouchButton
@@ -608,14 +648,14 @@ export function GitDiffSurface({
                 disabled={busyAction !== null}
                 onClick={() => void runGitAction("unstage-all", { action: "unstage" })}
               >
-                Unstage All
+                {tr(locale, "Unstage All", "全部取消暂存")}
               </TouchButton>
             ) : null
           }
         />
         {stagedFiles.length === 0 ? (
           <div className="rounded-xl border border-border bg-card px-3.5 py-3 text-xs text-muted-foreground">
-            No staged files.
+            {tr(locale, "No staged files.", "暂无已暂存文件。")}
           </div>
         ) : (
           <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
@@ -634,7 +674,7 @@ export function GitDiffSurface({
                 <TouchButton
                   variant="secondary"
                   compact
-                  ariaLabel={`Unstage ${file.path}`}
+                  ariaLabel={tr(locale, `Unstage ${file.path}`, `取消暂存 ${file.path}`)}
                   disabled={busyAction !== null}
                   onClick={() =>
                     void runGitAction("unstage", { action: "unstage", path: file.path })
@@ -650,7 +690,7 @@ export function GitDiffSurface({
 
       <div className="flex flex-col gap-2">
         <SectionTitle
-          title={`Changes (${unstagedFiles.length})`}
+          title={tr(locale, `Changes (${unstagedFiles.length})`, `变更 (${unstagedFiles.length})`)}
           right={
             unstagedFiles.length > 0 ? (
               <TouchButton
@@ -659,15 +699,19 @@ export function GitDiffSurface({
                 disabled={busyAction !== null}
                 onClick={() => void runGitAction("stage-all", { action: "stage" })}
               >
-                Stage All
+                {tr(locale, "Stage All", "全部暂存")}
               </TouchButton>
             ) : null
           }
         />
         {unstagedFiles.length === 0 ? (
           <EmptyState
-            title="Working tree clean"
-            detail="No unstaged modifications or untracked files in this workspace."
+            title={tr(locale, "Working tree clean", "工作区干净")}
+            detail={tr(
+              locale,
+              "No unstaged modifications or untracked files in this workspace.",
+              "当前工作区没有未暂存的修改或未跟踪文件。",
+            )}
           />
         ) : (
           <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
@@ -686,7 +730,7 @@ export function GitDiffSurface({
                 <TouchButton
                   variant="secondary"
                   compact
-                  ariaLabel={`Stage ${file.path}`}
+                  ariaLabel={tr(locale, `Stage ${file.path}`, `暂存 ${file.path}`)}
                   disabled={busyAction !== null}
                   onClick={() => void runGitAction("stage", { action: "stage", path: file.path })}
                 >

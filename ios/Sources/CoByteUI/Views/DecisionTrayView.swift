@@ -43,6 +43,8 @@ public enum CockpitPendingDecision: Identifiable, Equatable, Sendable {
 /// 3. Secret Prompts (`secret` / `request_secret`) with ephemeral masked `SecureField` inputs (zero persistence),
 /// 4. High-risk Control-Plane Host Approvals (`hostApprovals`) gated behind FaceID / Device Passcode.
 public struct DecisionTrayView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let cards: [RelayPendingCard]
     public let hostApprovals: [RelayHostApprovalItem]
     public let resolvingIds: Set<String>
@@ -56,7 +58,7 @@ public struct DecisionTrayView: View {
     @State private var activeIndex: Int = 0
     @State private var expandedDiffIds: Set<String> = []
     @State private var warnedUrgentIds: Set<String> = []
-    @State private var biometricErrorMessage: String?
+    @State private var biometricErrorMessage: LocalizedBannerMessage?
 
     // Ephemeral question & secret form states (never written to disk or UserDefaults)
     @State private var singleSelections: [String: String] = [:]
@@ -136,7 +138,7 @@ public struct DecisionTrayView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.orange)
-                    Text("\(decisions.count) Pending \(decisions.count == 1 ? "Decision" : "Decisions")")
+                    Text(L10n.tr("\(decisions.count) Pending \(decisions.count == 1 ? "Decision" : "Decisions")", zh: "\(decisions.count) 项待处理决策"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                     if let earliest = earliestExpiryMs {
@@ -145,7 +147,7 @@ public struct DecisionTrayView: View {
                             .foregroundStyle(.orange)
                     }
                     Spacer()
-                    Text("Tap to Review")
+                    Text(L10n.tr("Tap to Review", zh: "点击处理"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
                 }
@@ -165,7 +167,7 @@ public struct DecisionTrayView: View {
         return VStack(alignment: .leading, spacing: 8) {
             if decisions.count > 1 {
                 HStack(spacing: 8) {
-                    Text("Pending Decisions (\(clampedIndex + 1)/\(decisions.count))")
+                    Text(L10n.tr("Pending Decisions (\(clampedIndex + 1)/\(decisions.count))", zh: "待处理决策（\(clampedIndex + 1)/\(decisions.count)）"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -176,6 +178,7 @@ public struct DecisionTrayView: View {
                         Image(systemName: "chevron.left.circle.fill")
                     }
                     .disabled(clampedIndex == 0)
+                    .accessibilityLabel(L10n.tr("Previous Decision", zh: "上一项决策"))
 
                     Button {
                         CoByteHaptics.selection()
@@ -184,13 +187,14 @@ public struct DecisionTrayView: View {
                         Image(systemName: "chevron.right.circle.fill")
                     }
                     .disabled(clampedIndex >= decisions.count - 1)
+                    .accessibilityLabel(L10n.tr("Next Decision", zh: "下一项决策"))
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             }
 
             if let biometricErrorMessage {
-                Text(biometricErrorMessage)
+                Text(biometricErrorMessage.text(in: language.resolvedLocale))
                     .font(.caption2)
                     .foregroundStyle(.red)
             }
@@ -223,7 +227,7 @@ public struct DecisionTrayView: View {
                 Image(systemName: "hand.raised.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
-                Text("Permission Request")
+                Text(L10n.tr("Permission Request", zh: "权限请求"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.orange)
                 Spacer()
@@ -274,7 +278,7 @@ public struct DecisionTrayView: View {
                     .frame(maxHeight: 140)
                     .background(CoByteTheme.codeSurface, in: RoundedRectangle(cornerRadius: 8))
                 } label: {
-                    Text("Diff Preview")
+                    Text(L10n.tr("Diff Preview", zh: "差异预览"))
                         .font(.caption.weight(.semibold))
                 }
             }
@@ -284,7 +288,7 @@ public struct DecisionTrayView: View {
                     CoByteHaptics.rigidError()
                     onRespondApproval(card, false)
                 } label: {
-                    Text("Deny")
+                    Text(L10n.tr("Deny", zh: "拒绝"))
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 44)
@@ -300,7 +304,7 @@ public struct DecisionTrayView: View {
                         if isBusy {
                             ProgressView().controlSize(.small)
                         }
-                        Text("Approve")
+                        Text(L10n.tr("Approve", zh: "批准"))
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -328,7 +332,7 @@ public struct DecisionTrayView: View {
                 Image(systemName: "questionmark.bubble.fill")
                     .font(.caption)
                     .foregroundStyle(.blue)
-                Text("Question from Agent")
+                Text(L10n.tr("Question from Agent", zh: "代理提问"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.blue)
                 Spacer()
@@ -355,7 +359,7 @@ public struct DecisionTrayView: View {
                     if isBusy {
                         ProgressView().controlSize(.small)
                     }
-                    Text("Submit Answer")
+                    Text(L10n.tr("Submit Answer", zh: "提交回答"))
                         .font(.subheadline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -427,7 +431,9 @@ public struct DecisionTrayView: View {
             }
 
             TextField(
-                prompt.options.isEmpty ? "Type your answer..." : "Other (custom answer)...",
+                prompt.options.isEmpty
+                    ? L10n.tr("Type your answer...", zh: "请输入你的回答...")
+                    : L10n.tr("Other (custom answer)...", zh: "其他（自定义回答）..."),
                 text: Binding(
                     get: { customOtherText[key] ?? "" },
                     set: { customOtherText[key] = $0 }
@@ -485,7 +491,13 @@ public struct DecisionTrayView: View {
             if let list = card.secretFields, !list.isEmpty {
                 return list
             }
-            return [RelaySecretField(name: "secret", label: "Secret Value", placeholder: "Enter secret")]
+            return [
+                RelaySecretField(
+                    name: "secret",
+                    label: L10n.tr("Secret Value", zh: "密钥内容"),
+                    placeholder: L10n.tr("Enter secret", zh: "请输入密钥")
+                )
+            ]
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -493,7 +505,7 @@ public struct DecisionTrayView: View {
                 Image(systemName: "lock.shield.fill")
                     .font(.caption)
                     .foregroundStyle(.purple)
-                Text("Private Secret Request")
+                Text(L10n.tr("Private Secret Request", zh: "私密凭据请求"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.purple)
                 Spacer()
@@ -506,7 +518,7 @@ public struct DecisionTrayView: View {
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("Encrypted directly to host. Never saved to disk, outbox, or chat history.")
+            Text(L10n.tr("Encrypted directly to host. Never saved to disk, outbox, or chat history.", zh: "直接加密发送至主机，不会保存到本地磁盘、发件箱或聊天记录。"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
@@ -516,7 +528,7 @@ public struct DecisionTrayView: View {
                     Text(field.label)
                         .font(.caption.weight(.semibold))
                     SecureField(
-                        field.placeholder ?? "Enter \(field.label)",
+                        field.placeholder ?? L10n.tr("Enter \(field.label)", zh: "请输入\(field.label)"),
                         text: Binding(
                             get: { secretFieldValues[fieldKey] ?? "" },
                             set: { secretFieldValues[fieldKey] = $0 }
@@ -536,7 +548,7 @@ public struct DecisionTrayView: View {
                     CoByteHaptics.warning()
                     onRespondSecret(card, [:], true)
                 } label: {
-                    Text("Cancel")
+                    Text(L10n.tr("Cancel", zh: "取消"))
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 44)
@@ -558,7 +570,7 @@ public struct DecisionTrayView: View {
                         if isBusy {
                             ProgressView().controlSize(.small)
                         }
-                        Text("Send Securely")
+                        Text(L10n.tr("Send Securely", zh: "安全发送"))
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -587,10 +599,10 @@ public struct DecisionTrayView: View {
                 Image(systemName: "faceid")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(riskColor)
-                Text("Control-Plane Approval")
+                Text(L10n.tr("Control-Plane Approval", zh: "控制面审批"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(riskColor)
-                Text(item.riskLevel.uppercased())
+                Text(localizedRiskLevel(item.riskLevel))
                     .font(.caption2.weight(.bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -637,7 +649,7 @@ public struct DecisionTrayView: View {
                     .frame(maxHeight: 140)
                     .background(CoByteTheme.codeSurface, in: RoundedRectangle(cornerRadius: 8))
                 } label: {
-                    Text("Review Policy Diff")
+                    Text(L10n.tr("Review Policy Diff", zh: "查看策略变更"))
                         .font(.caption.weight(.semibold))
                 }
             }
@@ -648,7 +660,7 @@ public struct DecisionTrayView: View {
                     CoByteHaptics.rigidError()
                     onRespondHostApproval(item, false)
                 } label: {
-                    Text("Reject")
+                    Text(L10n.tr("Reject", zh: "拒绝"))
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 44)
@@ -660,7 +672,10 @@ public struct DecisionTrayView: View {
                     Task { @MainActor in
                         biometricErrorMessage = nil
                         let outcome = await BiometricAuthGate.authenticate(
-                            reason: "Authorize high-risk host action: \(item.summary)"
+                            reason: L10n.tr(
+                                "Authorize high-risk host action: \(item.summary)",
+                                zh: "授权高风险主机操作：\(item.summary)"
+                            )
                         )
                         switch outcome {
                         case .authenticated:
@@ -680,7 +695,7 @@ public struct DecisionTrayView: View {
                         } else {
                             Image(systemName: "faceid")
                         }
-                        Text("Verify & Approve")
+                        Text(L10n.tr("Verify & Approve", zh: "验证并批准"))
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -690,6 +705,21 @@ public struct DecisionTrayView: View {
                 .tint(riskColor)
                 .disabled(isBusy)
             }
+        }
+    }
+
+    private func localizedRiskLevel(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "low":
+            return L10n.tr("LOW", zh: "低风险")
+        case "medium":
+            return L10n.tr("MEDIUM", zh: "中风险")
+        case "high":
+            return L10n.tr("HIGH", zh: "高风险")
+        case "critical":
+            return L10n.tr("CRITICAL", zh: "极高风险")
+        default:
+            return raw.uppercased()
         }
     }
 

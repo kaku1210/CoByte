@@ -12,6 +12,8 @@ final class ShareViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+        AppLanguageController.shared.syncFromPreferences()
         view.backgroundColor = UIColor(red: 0.06, green: 0.08, blue: 0.11, alpha: 1.0)
 
         let cardView = ShareExtensionCardView(
@@ -42,6 +44,12 @@ final class ShareViewController: UIViewController {
         Task { @MainActor [weak self] in
             await self?.viewModel.loadItems(from: inputItems)
         }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+        AppLanguageController.shared.syncFromPreferences()
     }
 
     private func cancelExtension() {
@@ -82,8 +90,8 @@ private final class ShareExtensionViewModel: ObservableObject {
     @Published var isLoadingItems = true
     @Published var isSaving = false
     @Published var didSave = false
-    @Published var warningMessage: String?
-    @Published var errorMessage: String?
+    @Published var warningMessage: LocalizedBannerMessage?
+    @Published var errorMessage: LocalizedBannerMessage?
 
     var combinedPreviewText: String {
         extractedTexts
@@ -211,7 +219,10 @@ private final class ShareExtensionViewModel: ObservableObject {
         extractedURLString = foundURL
         attachments = files
         if skippedLargeFiles > 0 {
-            warningMessage = "Skipped \(skippedLargeFiles) file(s) larger than 25 MB."
+            warningMessage = LocalizedBannerMessage(
+                "Skipped \(skippedLargeFiles) file(s) larger than 25 MB.",
+                zh: "已跳过 \(skippedLargeFiles) 个超过 25 MB 的文件。"
+            )
         }
     }
 
@@ -253,7 +264,11 @@ private final class ShareExtensionViewModel: ObservableObject {
             return true
         } catch {
             isSaving = false
-            errorMessage = "Could not queue shared item: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(
+                prefix: "Could not queue shared item",
+                zh: "无法将分享内容加入队列",
+                error: error
+            )
             return false
         }
     }
@@ -424,6 +439,7 @@ private enum ShareItemLoader {
 
 private struct ShareExtensionCardView: View {
     @ObservedObject var viewModel: ShareExtensionViewModel
+    @ObservedObject private var language = AppLanguageController.shared
     let onCancel: () -> Void
     let onSave: () -> Void
 
@@ -444,7 +460,7 @@ private struct ShareExtensionCardView: View {
                             HStack(spacing: 10) {
                                 ProgressView()
                                     .tint(.white)
-                                Text("Preparing shared content...")
+                                Text(L10n.tr("Preparing shared content...", zh: "正在准备分享内容…"))
                                     .font(.subheadline)
                                     .foregroundStyle(.white.opacity(0.72))
                             }
@@ -457,7 +473,7 @@ private struct ShareExtensionCardView: View {
                         }
 
                         if let warning = viewModel.warningMessage {
-                            Text(warning)
+                            Text(warning.text(in: language.resolvedLocale))
                                 .font(.caption)
                                 .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.24))
                                 .padding(10)
@@ -466,7 +482,7 @@ private struct ShareExtensionCardView: View {
                         }
 
                         if let error = viewModel.errorMessage {
-                            Text(error)
+                            Text(error.text(in: language.resolvedLocale))
                                 .font(.caption)
                                 .foregroundStyle(Color(red: 0.98, green: 0.42, blue: 0.42))
                                 .padding(10)
@@ -478,7 +494,12 @@ private struct ShareExtensionCardView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(Color(red: 0.24, green: 0.86, blue: 0.56))
-                                Text("Queued for CoByte — open CoByte to review and send.")
+                                Text(
+                                    L10n.tr(
+                                        "Queued for CoByte — open CoByte to review and send.",
+                                        zh: "已加入 CoByte 队列 — 打开 CoByte 即可查看并发送。"
+                                    )
+                                )
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(.white)
                             }
@@ -496,7 +517,7 @@ private struct ShareExtensionCardView: View {
 
     private var headerBar: some View {
         HStack {
-            Button("Cancel", action: onCancel)
+            Button(L10n.tr("Cancel", zh: "取消"), action: onCancel)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.75))
                 .disabled(viewModel.isSaving)
@@ -506,7 +527,7 @@ private struct ShareExtensionCardView: View {
             HStack(spacing: 6) {
                 Image(systemName: "paperplane.circle.fill")
                     .foregroundStyle(Color(red: 0.34, green: 0.72, blue: 1.0))
-                Text("Send to CoByte")
+                Text(L10n.tr("Send to CoByte", zh: "发送到 CoByte"))
                     .font(.headline)
                     .foregroundStyle(.white)
             }
@@ -519,7 +540,7 @@ private struct ShareExtensionCardView: View {
                         .controlSize(.small)
                         .tint(.white)
                 } else {
-                    Text(viewModel.didSave ? "Done" : "Queue")
+                    Text(viewModel.didSave ? L10n.tr("Done", zh: "完成") : L10n.tr("Queue", zh: "加入队列"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(
                             viewModel.canSubmit
@@ -536,12 +557,12 @@ private struct ShareExtensionCardView: View {
 
     private var noteCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Optional Note")
+            Text(L10n.tr("Optional Note", zh: "补充说明（可选）"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.65))
 
             TextField(
-                "Add instructions or context for your agent...",
+                L10n.tr("Add instructions or context for your agent...", zh: "为智能体补充指令或上下文…"),
                 text: $viewModel.noteText,
                 axis: .vertical
             )
@@ -555,7 +576,7 @@ private struct ShareExtensionCardView: View {
 
     private var sharedSummaryCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Shared Content")
+            Text(L10n.tr("Shared Content", zh: "分享的内容"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.65))
 
@@ -610,7 +631,12 @@ private struct ShareExtensionCardView: View {
                 && viewModel.combinedPreviewText.isEmpty
                 && viewModel.attachments.isEmpty
             {
-                Text("No supported text, URL, image, or file was attached.")
+                Text(
+                    L10n.tr(
+                        "No supported text, URL, image, or file was attached.",
+                        zh: "未附带受支持的文本、链接、图片或文件。"
+                    )
+                )
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.55))
                     .padding(10)

@@ -1691,6 +1691,7 @@ it.effect(
         eventType: "approval_request",
         requestId: "req-apns-cmd-1",
       });
+      expect(detail.actionToken).toBe(fullDelivery?.payload.c.actionToken);
 
       // Verify > 512 KiB encrypted request body (e.g. 600 KiB chunk) passes the raised 4 MiB HTTP limit.
       const largeBytes = Buffer.alloc(600 * 1024, 0x42);

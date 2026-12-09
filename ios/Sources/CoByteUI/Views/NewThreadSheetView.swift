@@ -5,6 +5,8 @@ import SwiftUI
 /// Full thread creation sheet supporting Project, Git Branch / Worktree isolation,
 /// Provider/Model + Reasoning Effort, Permission Mode, and optional initial prompt.
 public struct NewThreadSheetView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let projects: [ProjectSummary]
     public let defaultProjectId: String?
     public let availableModels: [RelayAvailableModel]
@@ -26,7 +28,7 @@ public struct NewThreadSheetView: View {
     @State private var projectDetail: RelayProjectDetailReply?
     @State private var isLoadingDetail = false
     @State private var isCreating = false
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     public init(
         projects: [ProjectSummary],
@@ -78,28 +80,28 @@ public struct NewThreadSheetView: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Text(errorMessage.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
                 }
 
-                Section("Workspace") {
+                Section(L10n.tr("Workspace", zh: "工作区")) {
                     if !projects.isEmpty {
-                        Picker("Project", selection: $selectedProjectId) {
+                        Picker(L10n.tr("Project", zh: "项目"), selection: $selectedProjectId) {
                             ForEach(projects) { project in
                                 Text(project.title).tag(project.id)
                             }
                         }
                     } else {
-                        Text("Default host project will be used.")
+                        Text(L10n.tr("Default host project will be used.", zh: "将使用主机默认项目。"))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
 
-                    Picker("Workspace Mode", selection: $selectedWorktreeMode) {
-                        Text("Local Checkout").tag("local")
-                        Text("Isolated Git Worktree").tag("worktree")
+                    Picker(L10n.tr("Workspace Mode", zh: "工作区模式"), selection: $selectedWorktreeMode) {
+                        Text(L10n.tr("Local Checkout", zh: "本地工作区")).tag("local")
+                        Text(L10n.tr("Isolated Git Worktree", zh: "独立 Git 工作树")).tag("worktree")
                     }
                     .pickerStyle(.segmented)
 
@@ -107,19 +109,19 @@ public struct NewThreadSheetView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Loading branches...")
+                            Text(L10n.tr("Loading branches...", zh: "正在加载分支..."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     } else if !availableBranches.isEmpty {
-                        Picker("Git Branch", selection: $selectedBranch) {
-                            Text("Current (\(projectDetail?.currentBranch ?? "HEAD"))").tag("")
+                        Picker(L10n.tr("Git Branch", zh: "Git 分支"), selection: $selectedBranch) {
+                            Text(L10n.tr("Current (\(projectDetail?.currentBranch ?? "HEAD"))", zh: "当前分支（\(projectDetail?.currentBranch ?? "HEAD")）")).tag("")
                             ForEach(availableBranches, id: \.self) { branch in
                                 Text(branch).tag(branch)
                             }
                         }
                     } else {
-                        TextField("Branch name (optional)", text: $selectedBranch)
+                        TextField(L10n.tr("Branch name (optional)", zh: "分支名称（可选）"), text: $selectedBranch)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
@@ -127,9 +129,9 @@ public struct NewThreadSheetView: View {
                     }
                 }
 
-                Section("Agent & Permissions") {
+                Section(L10n.tr("Agent & Permissions", zh: "代理与权限")) {
                     if !availableModels.isEmpty {
-                        Picker("Model", selection: $selectedModelId) {
+                        Picker(L10n.tr("Model", zh: "模型"), selection: $selectedModelId) {
                             ForEach(availableModels) { item in
                                 Text("\(item.providerLabel) · \(item.name)").tag(item.id)
                             }
@@ -146,7 +148,7 @@ public struct NewThreadSheetView: View {
                            !reasoningOptions.isEmpty
                         {
                             Picker(
-                                selectedModelDescriptor?.reasoningLabel ?? "Reasoning Effort",
+                                selectedModelDescriptor?.reasoningLabel ?? L10n.tr("Reasoning Effort", zh: "推理强度"),
                                 selection: $selectedReasoningEffort
                             ) {
                                 ForEach(reasoningOptions) { option in
@@ -156,33 +158,33 @@ public struct NewThreadSheetView: View {
                         }
                     }
 
-                    Picker("Permission Mode", selection: $selectedRuntimeMode) {
+                    Picker(L10n.tr("Permission Mode", zh: "权限模式"), selection: $selectedRuntimeMode) {
                         ForEach(CollaborationPolicy.RuntimePermissionOption.threadOptions) { option in
                             let allowed = CollaborationPolicy.isThreadRuntimeModeAllowed(
                                 option.id,
                                 deviceAccess: deviceAccess
                             )
-                            Text(allowed ? option.label : "\(option.label) (Full Control Only)")
+                            Text(allowed ? option.label : L10n.tr("\(option.label) (Full Control Only)", zh: "\(option.label)（仅完全控制可用）"))
                                 .tag(option.id)
                                 .disabled(!allowed)
                         }
                     }
                 }
 
-                Section("Title & Initial Prompt (Optional)") {
-                    TextField("Thread title (auto-generated if blank)", text: $threadTitle)
+                Section(L10n.tr("Title & Initial Prompt (Optional)", zh: "标题与初始提示词（可选）")) {
+                    TextField(L10n.tr("Thread title (auto-generated if blank)", zh: "会话标题（留空则自动生成）"), text: $threadTitle)
 
-                    TextField("Start with a prompt right away...", text: $initialPrompt, axis: .vertical)
+                    TextField(L10n.tr("Start with a prompt right away...", zh: "立即输入提示词开始对话..."), text: $initialPrompt, axis: .vertical)
                         .lineLimit(3...6)
                 }
             }
-            .navigationTitle("New Thread")
+            .navigationTitle(L10n.tr("New Thread", zh: "新建会话"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button(L10n.tr("Cancel", zh: "取消")) {
                         onCancel()
                     }
                     .disabled(isCreating)
@@ -195,7 +197,7 @@ public struct NewThreadSheetView: View {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
-                            Text("Create")
+                            Text(L10n.tr("Create", zh: "创建"))
                                 .fontWeight(.semibold)
                         }
                     }
@@ -253,7 +255,7 @@ public struct NewThreadSheetView: View {
             let created = ThreadSummary(
                 id: reply.threadId,
                 projectId: reply.projectId ?? selectedProjectId,
-                title: reply.title ?? (resolvedTitle.isEmpty ? "New thread" : resolvedTitle),
+                title: reply.title ?? (resolvedTitle.isEmpty ? L10n.tr("New thread", zh: "新会话") : resolvedTitle),
                 preview: resolvedPrompt,
                 isRunning: !resolvedPrompt.isEmpty,
                 updatedAtMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)),
@@ -280,7 +282,7 @@ public struct NewThreadSheetView: View {
             CoByteHaptics.success()
             onThreadCreated(created)
         } catch {
-            errorMessage = "Could not create thread: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Could not create thread", zh: "无法创建会话", error: error)
             CoByteHaptics.rigidError()
         }
     }

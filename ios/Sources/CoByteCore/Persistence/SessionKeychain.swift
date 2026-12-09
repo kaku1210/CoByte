@@ -511,6 +511,47 @@ public struct SessionKeychain: Sendable {
         return try loadHost(hostId: activeId)
     }
 
+    /// Loads a full multi-host record matching a `deviceId`, or `nil` when absent.
+    public func loadHost(forDeviceId deviceId: String) throws -> VaultHostRecord? {
+        let trimmed = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let index = try loadOrMigrateIndex()
+        if let match = index.hosts.first(where: { $0.deviceId == trimmed }),
+           let host = try loadHost(hostId: match.hostId)
+        {
+            return host
+        }
+        for summary in index.hosts {
+            if let host = try? loadHost(hostId: summary.hostId), host.session.deviceId == trimmed {
+                return host
+            }
+        }
+        return nil
+    }
+
+    /// Loads all stored multi-host vault records (active host first).
+    public func loadAllHosts() throws -> [VaultHostRecord] {
+        let index = try loadOrMigrateIndex()
+        var orderedIds: [String] = []
+        if let activeId = index.activeHostId {
+            orderedIds.append(activeId)
+        }
+        for summary in index.hosts where !orderedIds.contains(summary.hostId) {
+            orderedIds.append(summary.hostId)
+        }
+
+        var records: [VaultHostRecord] = []
+        var seenHostIds: Set<String> = []
+        for hostId in orderedIds {
+            if let host = try? loadHost(hostId: hostId),
+               seenHostIds.insert(host.hostId).inserted
+            {
+                records.append(host)
+            }
+        }
+        return records
+    }
+
     /// Loads the E2EE `RemoteSession` for a specific `hostId` (used by multi-host switching & NSE decryption).
     public func loadSession(forHostId hostId: String) throws -> RemoteSession? {
         try loadHost(hostId: hostId)?.session

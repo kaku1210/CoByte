@@ -1,3 +1,4 @@
+import CoByteCore
 import SwiftUI
 
 #if os(iOS) && canImport(UIKit)
@@ -47,6 +48,7 @@ public enum TerminalModifierKeyState: Equatable, Hashable, Sendable {
 /// - Row 1: Modifier & control keys (`Esc`, `Ctrl`, `Alt`, `Tab`, arrows with hold auto-repeat, `^C`, `|`, `/`, `-`, `Paste`).
 /// - Row 2: Project script quick-command chips + built-in presets, automatically collapsing when the software keyboard rises.
 internal struct TerminalAccessoryBar: View {
+    @ObservedObject private var language = AppLanguageController.shared
     @Binding var ctrlState: TerminalModifierKeyState
     @Binding var altState: TerminalModifierKeyState
     let quickCommands: [CoByteQuickCommandItem]
@@ -102,16 +104,16 @@ internal struct TerminalAccessoryBar: View {
                         onSpecialKey(.tab)
                     }
 
-                    RepeatingArrowKeyButton(symbol: "arrow.up", accessibilityLabel: "Up Arrow") {
+                    RepeatingArrowKeyButton(symbol: "arrow.up", accessibilityLabel: L10n.tr("Up Arrow", zh: "向上方向键")) {
                         onSpecialKey(.arrowUp)
                     }
-                    RepeatingArrowKeyButton(symbol: "arrow.down", accessibilityLabel: "Down Arrow") {
+                    RepeatingArrowKeyButton(symbol: "arrow.down", accessibilityLabel: L10n.tr("Down Arrow", zh: "向下方向键")) {
                         onSpecialKey(.arrowDown)
                     }
-                    RepeatingArrowKeyButton(symbol: "arrow.left", accessibilityLabel: "Left Arrow") {
+                    RepeatingArrowKeyButton(symbol: "arrow.left", accessibilityLabel: L10n.tr("Left Arrow", zh: "向左方向键")) {
                         onSpecialKey(.arrowLeft)
                     }
-                    RepeatingArrowKeyButton(symbol: "arrow.right", accessibilityLabel: "Right Arrow") {
+                    RepeatingArrowKeyButton(symbol: "arrow.right", accessibilityLabel: L10n.tr("Right Arrow", zh: "向右方向键")) {
                         onSpecialKey(.arrowRight)
                     }
 
@@ -127,7 +129,7 @@ internal struct TerminalAccessoryBar: View {
                     keyCapButton(title: "/") { onLiteralKey("/") }
                     keyCapButton(title: "-") { onLiteralKey("-") }
 
-                    keyCapButton(title: "Paste", systemImage: "doc.on.clipboard") {
+                    keyCapButton(title: L10n.tr("Paste", zh: "粘贴"), systemImage: "doc.on.clipboard") {
                         if let text = readSystemClipboard(), !text.isEmpty {
                             onPaste(text)
                         }
@@ -285,7 +287,12 @@ internal struct TerminalAccessoryBar: View {
             triggerMediumHaptic()
             state.wrappedValue.toggleLock()
         }
-        .accessibilityLabel("\(title) modifier, \(current == .locked ? "locked" : current == .armed ? "armed" : "off")")
+        .accessibilityLabel(
+            L10n.tr(
+                "\(title) modifier, \(current == .locked ? "locked" : current == .armed ? "armed" : "off")",
+                zh: "\(title) 修饰键，\(current == .locked ? "已锁定" : current == .armed ? "已激活" : "已关闭")"
+            )
+        )
     }
 
     // MARK: - Platform Helpers

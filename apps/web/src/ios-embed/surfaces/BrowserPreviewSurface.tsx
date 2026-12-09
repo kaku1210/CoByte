@@ -1,8 +1,16 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import { useState, type Dispatch, type MouseEvent, type SetStateAction } from "react";
 import { Globe, Monitor, RefreshCw, Send, Smartphone } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
 import type { WorkbenchPeekSummary } from "../components/PeekStrip";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import { decodeBase64ToUtf8, type WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -22,14 +30,17 @@ interface PreviewTabItem {
 type ViewportPreset = "mobile" | "desktop";
 
 const VIEWPORT_DIMENSIONS: Readonly<
-  Record<
-    ViewportPreset,
-    { readonly width: number; readonly height: number; readonly label: string }
-  >
+  Record<ViewportPreset, { readonly width: number; readonly height: number }>
 > = {
-  mobile: { width: 390, height: 844, label: "Mobile 390px" },
-  desktop: { width: 1280, height: 800, label: "Desktop 1280px" },
+  mobile: { width: 390, height: 844 },
+  desktop: { width: 1280, height: 800 },
 };
+
+function getViewportLabel(preset: ViewportPreset, locale: IosEmbedLocale): string {
+  return preset === "mobile"
+    ? tr(locale, "Mobile 390px", "移动端 390px")
+    : tr(locale, "Desktop 1280px", "桌面端 1280px");
+}
 
 const QUICK_PORTS = ["5733", "3000", "5173", "8080"] as const;
 
@@ -42,18 +53,19 @@ export function BrowserPreviewSurface({
   readonly context: WorkbenchContextState;
   readonly onUpdatePeek: Dispatch<SetStateAction<WorkbenchPeekSummary>>;
 }) {
+  const locale = resolveIosEmbedLocale(context.locale);
   const [port, setPort] = useState("5733");
   const [pathInput, setPathInput] = useState("/");
   const [viewport, setViewport] = useState<ViewportPreset>("mobile");
   const [tabs, setTabs] = useState<ReadonlyArray<PreviewTabItem>>([]);
   const [activeTabId, setActiveTabId] = useState<string | undefined>(undefined);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
-  const [htmlPreviewText, setHtmlPreviewText] = useState<string | null>(null);
+  const [htmlPreviewText, setHtmlPreviewText] = useState<LocalizedEmbedText | string | null>(null);
   const [lastTap, setLastTap] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const [inputDraft, setInputDraft] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const targetUrl = `http://localhost:${port.trim() || "5733"}${pathInput.startsWith("/") ? pathInput : `/${pathInput}`}`;
 
@@ -133,15 +145,24 @@ export function BrowserPreviewSurface({
         path: "/api/environment",
       });
       if (httpProbe.status >= 200 && httpProbe.status < 400) {
+        const bodyPreview = decodeBase64ToUtf8(httpProbe.bodyBase64).slice(0, 600);
         setHtmlPreviewText(
-          `Connected to host loopback bridge (HTTP ${httpProbe.status}).\nTarget: ${targetUrl}\nViewport: ${dims.width}x${dims.height}\n\n${decodeBase64ToUtf8(httpProbe.bodyBase64).slice(0, 600)}`,
+          l10nText(
+            `Connected to host loopback bridge (HTTP ${httpProbe.status}).\nTarget: ${targetUrl}\nViewport: ${dims.width}x${dims.height}\n\n${bodyPreview}`,
+            `已连接主机本地回环桥接（HTTP ${httpProbe.status}）。\n目标地址：${targetUrl}\n视口尺寸：${dims.width}x${dims.height}\n\n${bodyPreview}`,
+          ),
         );
         setSnapshotUrl(null);
       } else {
-        setError(`Host preview returned HTTP ${httpProbe.status}.`);
+        setError(
+          l10nText(
+            `Host preview returned HTTP ${httpProbe.status}.`,
+            `主机预览返回 HTTP ${httpProbe.status}。`,
+          ),
+        );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -156,10 +177,17 @@ export function BrowserPreviewSurface({
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const dims = VIEWPORT_DIMENSIONS[viewport];
+    const viewportLabelEn = getViewportLabel(viewport, "en");
+    const viewportLabelZh = getViewportLabel(viewport, "zh-Hans");
     const x = Math.round(((event.clientX - rect.left) / rect.width) * dims.width);
     const y = Math.round(((event.clientY - rect.top) / rect.height) * dims.height);
     setLastTap({ x, y });
-    setNotice(`Forwarded tap (${x}, ${y}) to ${dims.label}`);
+    setNotice(
+      l10nText(
+        `Forwarded tap (${x}, ${y}) to ${viewportLabelEn}`,
+        `已向 ${viewportLabelZh} 转发点击（${x}, ${y}）`,
+      ),
+    );
     if (!activeTabId) return;
     try {
       await bridge.rpcCall("preview.input", {
@@ -177,7 +205,12 @@ export function BrowserPreviewSurface({
     const text = inputDraft;
     if (!text) return;
     setInputDraft("");
-    setNotice(`Forwarded text input (${text.length} chars)`);
+    setNotice(
+      l10nText(
+        `Forwarded text input (${text.length} chars)`,
+        `已转发文本输入（${text.length} 个字符）`,
+      ),
+    );
     if (!activeTabId) return;
     try {
       await bridge.rpcCall("preview.input", {
@@ -186,11 +219,12 @@ export function BrowserPreviewSurface({
         text,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     }
   };
 
   const dims = VIEWPORT_DIMENSIONS[viewport];
+  const viewportLabel = getViewportLabel(viewport, locale);
 
   return (
     <div className="flex flex-col gap-3 p-3.5 pb-10">
@@ -202,6 +236,7 @@ export function BrowserPreviewSurface({
           <input
             type="text"
             inputMode="numeric"
+            aria-label={tr(locale, "Port", "端口")}
             value={port}
             onChange={(event) => setPort(event.target.value.replace(/[^0-9]/gu, ""))}
             placeholder="5733"
@@ -209,6 +244,7 @@ export function BrowserPreviewSurface({
           />
           <input
             type="text"
+            aria-label={tr(locale, "Path", "路径")}
             value={pathInput}
             onChange={(event) => setPathInput(event.target.value)}
             placeholder="/"
@@ -216,7 +252,7 @@ export function BrowserPreviewSurface({
           />
           <TouchButton
             variant="primary"
-            ariaLabel="Load preview snapshot"
+            ariaLabel={tr(locale, "Load preview snapshot", "加载预览快照")}
             disabled={loading || !context.isOnline}
             onClick={() => void captureSnapshot()}
           >
@@ -259,10 +295,12 @@ export function BrowserPreviewSurface({
         </div>
       </div>
 
-      {error ? <ErrorBanner message={error} onRetry={() => void captureSnapshot()} /> : null}
+      {error ? (
+        <ErrorBanner locale={locale} message={error} onRetry={() => void captureSnapshot()} />
+      ) : null}
       {notice ? (
         <div className="rounded-xl border border-info/30 bg-info/15 px-3 py-2 text-xs text-info">
-          {notice}
+          {resolveEmbedText(locale, notice)}
         </div>
       ) : null}
 
@@ -287,11 +325,15 @@ export function BrowserPreviewSurface({
 
       <div className="flex flex-col gap-2">
         <SectionTitle
-          title={`Viewport (${dims.width} x ${dims.height})`}
+          title={tr(
+            locale,
+            `Viewport (${dims.width} x ${dims.height})`,
+            `视口（${dims.width} × ${dims.height}）`,
+          )}
           right={
             lastTap ? (
               <PillBadge tone="info">
-                Tap {lastTap.x},{lastTap.y}
+                {tr(locale, `Tap ${lastTap.x},${lastTap.y}`, `点击 ${lastTap.x},${lastTap.y}`)}
               </PillBadge>
             ) : null
           }
@@ -305,7 +347,7 @@ export function BrowserPreviewSurface({
           >
             <img
               src={snapshotUrl}
-              alt="Remote localhost browser preview"
+              alt={tr(locale, "Remote localhost browser preview", "远程 localhost 浏览器预览")}
               className="block h-auto w-full select-none"
             />
           </div>
@@ -316,13 +358,17 @@ export function BrowserPreviewSurface({
             className="rounded-2xl border border-border bg-code p-3.5"
           >
             <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs text-secondary-foreground">
-              {htmlPreviewText}
+              {resolveEmbedText(locale, htmlPreviewText)}
             </pre>
           </div>
         ) : (
           <EmptyState
-            title="Ready to preview localhost"
-            detail={`Tap Refresh to capture ${targetUrl} at ${dims.label} from your host PC.`}
+            title={tr(locale, "Ready to preview localhost", "就绪，可预览 localhost")}
+            detail={tr(
+              locale,
+              `Tap Refresh to capture ${targetUrl} at ${viewportLabel} from your host PC.`,
+              `点击刷新以从主机电脑按 ${viewportLabel} 抓取 ${targetUrl}。`,
+            )}
             action={
               <TouchButton
                 variant="primary"
@@ -330,7 +376,7 @@ export function BrowserPreviewSurface({
                 onClick={() => void captureSnapshot()}
               >
                 <RefreshCw className="h-4 w-4" />
-                Load Snapshot
+                {tr(locale, "Load Snapshot", "加载快照")}
               </TouchButton>
             }
           />
@@ -345,7 +391,7 @@ export function BrowserPreviewSurface({
           onKeyDown={(event) => {
             if (event.key === "Enter") void handleSendText();
           }}
-          placeholder="Forward text input to preview..."
+          placeholder={tr(locale, "Forward text input to preview...", "向预览页面转发文本输入...")}
           className="min-h-11 min-w-0 flex-1 rounded-xl border border-input bg-background px-3 text-foreground placeholder:text-muted-foreground"
         />
         <TouchButton
@@ -354,7 +400,7 @@ export function BrowserPreviewSurface({
           onClick={() => void handleSendText()}
         >
           <Send className="h-4 w-4" />
-          Send
+          {tr(locale, "Send", "发送")}
         </TouchButton>
       </div>
     </div>

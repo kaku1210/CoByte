@@ -8,6 +8,7 @@ import WidgetKit
 struct CoByteRunLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CoByteRunActivityAttributes.self) { context in
+            let _ = AppLanguagePreferences.shared.refreshResolvedLocale()
             CoByteLockScreenLiveActivityView(
                 attributes: context.attributes,
                 state: context.state
@@ -16,6 +17,7 @@ struct CoByteRunLiveActivityWidget: Widget {
             .activityBackgroundTint(Color(red: 0.07, green: 0.09, blue: 0.12))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
+            let _ = AppLanguagePreferences.shared.refreshResolvedLocale()
             let accent = Self.phaseColor(for: context.state)
             let deepLink = Self.threadDeepLinkURL(for: context.attributes.threadId)
 
@@ -30,7 +32,7 @@ struct CoByteRunLiveActivityWidget: Widget {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
-                            Text(context.state.transportBadge)
+                            Text(Self.localizedTransportBadge(context.state.transportBadge))
                                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.65))
                         }
@@ -78,7 +80,7 @@ struct CoByteRunLiveActivityWidget: Widget {
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             if Self.needsAction(context.state) {
-                                Text("Action Needed")
+                                Text(L10n.tr("Action Needed", zh: "需要处理"))
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.24))
                             }
@@ -167,17 +169,36 @@ struct CoByteRunLiveActivityWidget: Widget {
 
     static func shortPhaseLabel(for state: CoByteRunActivityAttributes.ContentState) -> String {
         if needsAction(state) {
-            return "ACT"
+            return L10n.tr("ACT", zh: "待办")
         }
         switch state.phase {
         case CoByteRunActivityPhase.running.rawValue:
-            return "RUN"
+            return L10n.tr("RUN", zh: "运行")
         case CoByteRunActivityPhase.completed.rawValue:
-            return "DONE"
+            return L10n.tr("DONE", zh: "完成")
         case CoByteRunActivityPhase.failed.rawValue:
-            return "ERR"
+            return L10n.tr("ERR", zh: "失败")
         default:
-            return "RUN"
+            return L10n.tr("RUN", zh: "运行")
+        }
+    }
+
+    static func localizedTransportBadge(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "lan":
+            return L10n.tr("LAN", zh: "局域网")
+        case "lan direct":
+            return L10n.tr("LAN Direct", zh: "局域网直连")
+        case "cloud":
+            return L10n.tr("Cloud", zh: "云端直连")
+        case "relay":
+            return L10n.tr("Relay", zh: "中继")
+        case "offline":
+            return L10n.tr("Offline", zh: "离线")
+        case "paused":
+            return L10n.tr("Paused", zh: "已暂停")
+        default:
+            return raw
         }
     }
 
@@ -200,6 +221,7 @@ private struct CoByteLockScreenLiveActivityView: View {
     }
 
     var body: some View {
+        let _ = AppLanguagePreferences.shared.refreshResolvedLocale()
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
@@ -215,7 +237,7 @@ private struct CoByteLockScreenLiveActivityView: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(Color.white.opacity(0.08)))
 
-                Text(state.transportBadge)
+                Text(CoByteRunLiveActivityWidget.localizedTransportBadge(state.transportBadge))
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.75))
                     .padding(.horizontal, 6)
@@ -225,7 +247,7 @@ private struct CoByteLockScreenLiveActivityView: View {
                 Spacer(minLength: 4)
 
                 if needsAction {
-                    Text("⚠ Action Needed")
+                    Text(L10n.tr("⚠ Action Needed", zh: "⚠ 需要处理"))
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(Color(red: 1.0, green: 0.80, blue: 0.26))
                         .padding(.horizontal, 8)

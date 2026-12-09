@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(UserNotifications)
+import UserNotifications
+#endif
 
 /// Notification event categories emitted by the PC host direct APNs sender (`plugins/plugin-remote-gateway/src/apns.ts`).
 public enum APNsPushEventType: String, Codable, Equatable, Hashable, Sendable {
@@ -8,6 +11,21 @@ public enum APNsPushEventType: String, Codable, Equatable, Hashable, Sendable {
     case taskFailed = "task_failed"
     case questionPending = "question_pending"
     case sessionMessage = "session_message"
+
+    public var localizedFallbackTitle: String {
+        switch self {
+        case .approvalRequest:
+            return L10n.tr("Approval Required", zh: "需要审批")
+        case .taskCompleted:
+            return L10n.tr("Task Finished", zh: "任务已完成")
+        case .taskFailed:
+            return L10n.tr("Task Failed", zh: "任务执行失败")
+        case .questionPending:
+            return L10n.tr("Question Pending", zh: "有待回答的问题")
+        case .sessionMessage:
+            return L10n.tr("New Message", zh: "新消息")
+        }
+    }
 }
 
 /// Sensitive notification details decrypted exclusively on the paired iOS device (`c.d`).
@@ -17,19 +35,22 @@ public struct APNsPushDetail: Codable, Equatable, Sendable {
     public let projectId: String?
     public let requestId: String?
     public let summary: String?
+    public let actionToken: String?
 
     public init(
         eventType: APNsPushEventType,
         threadId: String? = nil,
         projectId: String? = nil,
         requestId: String? = nil,
-        summary: String? = nil
+        summary: String? = nil,
+        actionToken: String? = nil
     ) {
         self.eventType = eventType
         self.threadId = threadId
         self.projectId = projectId
         self.requestId = requestId
         self.summary = summary
+        self.actionToken = actionToken
     }
 }
 
@@ -121,6 +142,8 @@ public struct DecryptedPushNotification: Equatable, Sendable {
     public let detail: APNsPushDetail?
     public let actionToken: String?
     public let didDecrypt: Bool
+    public let matchedHostId: String?
+    public let matchedDeviceId: String?
 
     public init(
         title: String,
@@ -129,7 +152,9 @@ public struct DecryptedPushNotification: Equatable, Sendable {
         eventType: String,
         detail: APNsPushDetail?,
         actionToken: String?,
-        didDecrypt: Bool
+        didDecrypt: Bool,
+        matchedHostId: String? = nil,
+        matchedDeviceId: String? = nil
     ) {
         self.title = title
         self.body = body
@@ -138,6 +163,8 @@ public struct DecryptedPushNotification: Equatable, Sendable {
         self.detail = detail
         self.actionToken = actionToken
         self.didDecrypt = didDecrypt
+        self.matchedHostId = matchedHostId
+        self.matchedDeviceId = matchedDeviceId
     }
 }
 
@@ -146,11 +173,40 @@ public struct DecryptedPushNotification: Equatable, Sendable {
 public enum APNsPayloadDecryptor {
     public static let cipherVersion = "cobyte.push.v1"
 
-    public enum Error: Swift.Error, Equatable, Sendable {
+    public enum Error: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
         case unsupportedVersion(Int)
         case invalidBase64URL
         case ciphertextTooShort
         case invalidPayloadJSON
+
+        public func errorDescription(in locale: ResolvedAppLocale) -> String {
+            switch self {
+            case .unsupportedVersion(let version):
+                return L10n.tr(
+                    "Unsupported push payload version (\(version)).",
+                    zh: "不支持的推送负载版本（\(version)）。",
+                    locale: locale
+                )
+            case .invalidBase64URL:
+                return L10n.tr(
+                    "Push payload ciphertext is not valid base64url.",
+                    zh: "推送负载密文不是有效的 base64url。",
+                    locale: locale
+                )
+            case .ciphertextTooShort:
+                return L10n.tr(
+                    "Push payload ciphertext is too short.",
+                    zh: "推送负载密文长度不足。",
+                    locale: locale
+                )
+            case .invalidPayloadJSON:
+                return L10n.tr(
+                    "Decrypted push payload is not valid JSON.",
+                    zh: "解密后的推送负载不是有效的 JSON。",
+                    locale: locale
+                )
+            }
+        }
     }
 
     /// Canonical UTF-8 JSON AAD matching `JSON.stringify(["cobyte.push.v1", deviceId, eventId])`.
@@ -205,14 +261,67 @@ public enum APNsPayloadDecryptor {
         }
     }
 
+    /// Validates that a push action token is 8...128 ASCII base64url characters (`[A-Za-z0-9_-]`).
+    public static func isValidActionTokenFormat(_ raw: String) -> Bool {
+        let utf8 = raw.utf8
+        guard utf8.count >= 8 && utf8.count <= 128 else {
+            return false
+        }
+        for byte in utf8 {
+            let isUpper = byte >= 65 && byte <= 90
+            let isLower = byte >= 97 && byte <= 122
+            let isDigit = byte >= 48 && byte <= 57
+            let isDashOrUnderscore = byte == 45 || byte == 95
+            if !(isUpper || isLower || isDigit || isDashOrUnderscore) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsBytes = Array(lhs.utf8)
+        let rhsBytes = Array(rhs.utf8)
+        guard lhsBytes.count == rhsBytes.count else {
+            return false
+        }
+        var diff: UInt8 = 0
+        for index in 0..<lhsBytes.count {
+            diff |= lhsBytes[index] ^ rhsBytes[index]
+        }
+        return diff == 0
+    }
+
     /// Fail-safe NSE notification processor: decrypts `c.d` when a valid paired session is present,
-    /// and preserves the redacted `aps.alert` title/body without leaking errors if decryption fails.
+    /// and returns a sanitized localized fallback alert without leaking errors or action tokens if decryption fails.
     public static func processNotification(
         payload: APNsWirePayload,
-        session: RemoteSession?
+        session: RemoteSession?,
+        hostId: String? = nil
     ) -> DecryptedPushNotification {
-        let redactedTitle = payload.aps.alert.title
-        let redactedBody = payload.aps.alert.body
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+        let parsedEventType = APNsPushEventType(rawValue: payload.c.eventType)
+        let rawTitle = payload.aps.alert.title
+        let rawBody = payload.aps.alert.body
+
+        func makeFailureResult() -> DecryptedPushNotification {
+            let fallback = resolveFailureAlert(
+                rawTitle: rawTitle,
+                rawBody: rawBody,
+                eventType: parsedEventType
+            )
+            return DecryptedPushNotification(
+                title: fallback.title,
+                body: fallback.body,
+                eventId: payload.c.eventId,
+                eventType: payload.c.eventType,
+                detail: nil,
+                actionToken: nil,
+                didDecrypt: false,
+                matchedHostId: nil,
+                matchedDeviceId: nil
+            )
+        }
 
         guard
             let session,
@@ -222,36 +331,49 @@ public enum APNsPayloadDecryptor {
                 using: session.readKey,
                 deviceId: session.deviceId,
                 eventId: payload.c.eventId
-            )
+            ),
+            payload.c.eventType == detail.eventType.rawValue
         else {
-            return DecryptedPushNotification(
-                title: redactedTitle,
-                body: redactedBody,
-                eventId: payload.c.eventId,
-                eventType: payload.c.eventType,
-                detail: nil,
-                actionToken: payload.c.actionToken,
-                didDecrypt: false
-            )
+            return makeFailureResult()
         }
 
-        let resolvedBody: String
-        if let summary = detail.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !summary.isEmpty
-        {
-            resolvedBody = summary
+        let verifiedActionToken: String?
+        if payload.c.actionToken == nil && detail.actionToken == nil {
+            verifiedActionToken = nil
         } else {
-            resolvedBody = redactedBody
+            guard detail.eventType == .approvalRequest,
+                  let requestId = detail.requestId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !requestId.isEmpty,
+                  let sealedToken = detail.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  Self.isValidActionTokenFormat(sealedToken),
+                  let outerToken = payload.c.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  Self.isValidActionTokenFormat(outerToken),
+                  Self.constantTimeEquals(outerToken, sealedToken)
+            else {
+                return makeFailureResult()
+            }
+            verifiedActionToken = sealedToken
         }
+
+        let resolvedTitle = resolveDecryptedTitle(rawTitle: rawTitle, eventType: detail.eventType)
+        let resolvedBody = resolveDecryptedBody(summary: detail.summary, rawBody: rawBody)
+        let trimmedExplicitHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPayloadHostId = payload.c.hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHostId: String? =
+            (trimmedExplicitHostId?.isEmpty == false)
+                ? trimmedExplicitHostId
+                : ((trimmedPayloadHostId?.isEmpty == false) ? trimmedPayloadHostId : nil)
 
         return DecryptedPushNotification(
-            title: redactedTitle,
+            title: resolvedTitle,
             body: resolvedBody,
             eventId: payload.c.eventId,
             eventType: detail.eventType.rawValue,
             detail: detail,
-            actionToken: payload.c.actionToken,
-            didDecrypt: true
+            actionToken: verifiedActionToken,
+            didDecrypt: true,
+            matchedHostId: resolvedHostId,
+            matchedDeviceId: session.deviceId
         )
     }
 
@@ -261,6 +383,7 @@ public enum APNsPayloadDecryptor {
         payload: APNsWirePayload,
         sessions: [RemoteSession]
     ) -> DecryptedPushNotification {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
         for candidate in sessions {
             let result = processNotification(payload: payload, session: candidate)
             if result.didDecrypt {
@@ -275,41 +398,67 @@ public enum APNsPayloadDecryptor {
     public static func processNotification(
         userInfo: [AnyHashable: Any],
         keychain: SessionKeychain,
-        fallbackTitle: String = "CoByte",
-        fallbackBody: String = "New notification"
+        fallbackTitle: String? = nil,
+        fallbackBody: String? = nil
     ) -> DecryptedPushNotification {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+
         guard let payload = decodeWirePayload(from: userInfo) else {
-            return DecryptedPushNotification(
-                title: fallbackTitle,
-                body: fallbackBody,
-                eventId: "",
-                eventType: "unknown",
-                detail: nil,
-                actionToken: nil,
-                didDecrypt: false
+            return malformedFallbackNotification(
+                fallbackTitle: fallbackTitle,
+                fallbackBody: fallbackBody
             )
         }
 
-        var candidates: [RemoteSession] = []
+        var candidates: [(hostId: String?, session: RemoteSession)] = []
         var seenDeviceIds: Set<String> = []
-        func appendIfUnique(_ session: RemoteSession?) {
+        func appendIfUnique(hostId: String?, session: RemoteSession?) {
             guard let session, seenDeviceIds.insert(session.deviceId).inserted else { return }
-            candidates.append(session)
+            candidates.append((hostId: hostId, session: session))
+        }
+        func appendHostIfUnique(_ host: VaultHostRecord?) {
+            guard let host else { return }
+            appendIfUnique(hostId: host.hostId, session: host.session)
         }
 
-        if let hostId = payload.c.hostId, !hostId.isEmpty {
-            appendIfUnique(try? keychain.loadSession(forHostId: hostId))
-        }
-        if let deviceId = payload.c.deviceId, !deviceId.isEmpty {
-            appendIfUnique(try? keychain.loadSession(forDeviceId: deviceId))
-        }
-        appendIfUnique(try? keychain.loadCurrentSession())
-        if let allSessions = try? keychain.loadAllSessions() {
-            for session in allSessions {
-                appendIfUnique(session)
+        if let hostId = payload.c.hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !hostId.isEmpty {
+            if let host = try? keychain.loadHost(hostId: hostId) {
+                appendHostIfUnique(host)
+            } else {
+                appendIfUnique(hostId: hostId, session: try? keychain.loadSession(forHostId: hostId))
             }
         }
-        return processNotification(payload: payload, sessions: candidates)
+        if let deviceId = payload.c.deviceId?.trimmingCharacters(in: .whitespacesAndNewlines), !deviceId.isEmpty {
+            if let host = try? keychain.loadHost(forDeviceId: deviceId) {
+                appendHostIfUnique(host)
+            } else {
+                appendIfUnique(hostId: nil, session: try? keychain.loadSession(forDeviceId: deviceId))
+            }
+        }
+        appendHostIfUnique(try? keychain.loadActiveHost())
+        if let allHosts = try? keychain.loadAllHosts() {
+            for host in allHosts {
+                appendHostIfUnique(host)
+            }
+        }
+        appendIfUnique(hostId: nil, session: try? keychain.loadCurrentSession())
+        if let allSessions = try? keychain.loadAllSessions() {
+            for session in allSessions {
+                appendIfUnique(hostId: nil, session: session)
+            }
+        }
+
+        for candidate in candidates {
+            let result = processNotification(
+                payload: payload,
+                session: candidate.session,
+                hostId: candidate.hostId
+            )
+            if result.didDecrypt {
+                return result
+            }
+        }
+        return processNotification(payload: payload, session: nil)
     }
 
     /// Parses an APNs `userInfo` dictionary (e.g. from `UNNotificationRequest.content.userInfo`)
@@ -317,21 +466,196 @@ public enum APNsPayloadDecryptor {
     public static func processNotification(
         userInfo: [AnyHashable: Any],
         session: RemoteSession?,
-        fallbackTitle: String = "CoByte",
-        fallbackBody: String = "New notification"
+        fallbackTitle: String? = nil,
+        fallbackBody: String? = nil
     ) -> DecryptedPushNotification {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+
         guard let payload = decodeWirePayload(from: userInfo) else {
-            return DecryptedPushNotification(
-                title: fallbackTitle,
-                body: fallbackBody,
-                eventId: "",
-                eventType: "unknown",
-                detail: nil,
-                actionToken: nil,
-                didDecrypt: false
+            return malformedFallbackNotification(
+                fallbackTitle: fallbackTitle,
+                fallbackBody: fallbackBody
             )
         }
         return processNotification(payload: payload, session: session)
+    }
+
+    #if canImport(UserNotifications)
+    /// Applies processed notification content to a `UNMutableNotificationContent`.
+    /// Always updates `title` and `body` (including localized fallbacks when `didDecrypt == false`),
+    /// while gating interactive categories and action tokens strictly on authenticated decryption.
+    public static func apply(
+        _ result: DecryptedPushNotification,
+        to content: UNMutableNotificationContent
+    ) {
+        content.title = result.title
+        content.body = result.body
+
+        if result.didDecrypt {
+            let resolvedEventType = result.detail?.eventType.rawValue ?? result.eventType
+            let canAssignCategory = !resolvedEventType.isEmpty
+                && resolvedEventType != "unknown"
+                && (resolvedEventType != APNsPushEventType.approvalRequest.rawValue
+                    || (result.actionToken?.isEmpty == false))
+            content.categoryIdentifier = canAssignCategory ? resolvedEventType : ""
+            var updatedUserInfo = content.userInfo
+            if var custom = updatedUserInfo["c"] as? [AnyHashable: Any] {
+                custom["eventId"] = result.eventId
+                custom["eventType"] = resolvedEventType
+                if let actionToken = result.actionToken, !actionToken.isEmpty {
+                    custom["actionToken"] = actionToken
+                } else {
+                    custom.removeValue(forKey: "actionToken")
+                }
+                if let matchedDeviceId = result.matchedDeviceId, !matchedDeviceId.isEmpty {
+                    custom["deviceId"] = matchedDeviceId
+                }
+                if let matchedHostId = result.matchedHostId, !matchedHostId.isEmpty {
+                    custom["hostId"] = matchedHostId
+                }
+                updatedUserInfo["c"] = custom
+                content.userInfo = updatedUserInfo
+            }
+        } else {
+            // Strip interactive categories, action tokens, unverified host hints, and raw ciphertext when decryption fails.
+            content.categoryIdentifier = ""
+            var sanitizedUserInfo = content.userInfo
+            if var custom = sanitizedUserInfo["c"] as? [AnyHashable: Any] {
+                custom.removeValue(forKey: "actionToken")
+                custom.removeValue(forKey: "d")
+                custom.removeValue(forKey: "hostId")
+                custom.removeValue(forKey: "deviceId")
+                sanitizedUserInfo["c"] = custom
+                content.userInfo = sanitizedUserInfo
+            }
+        }
+    }
+    #endif
+
+    private static let explicitPlaceholderTitles: Set<String> = [
+        "",
+        "cobyte",
+        "cobyte update",
+        "cobyte notification",
+    ]
+
+    private static let genericWakeupTitles: Set<String> = [
+        "",
+        "cobyte",
+        "cobyte update",
+        "cobyte notification",
+        "task finished",
+        "task completed",
+        "task failed",
+        "approval required",
+        "approval requested",
+        "question pending",
+        "new message",
+        "new notification",
+    ]
+
+    private static let genericWakeupBodies: Set<String> = [
+        "",
+        "open cobyte to view details.",
+        "open cobyte to view details",
+        "new activity on your cobyte host.",
+        "new activity on your cobyte host",
+        "new notification",
+        "notification",
+        "task completed",
+        "task finished",
+        "task failed",
+        "approval requested",
+        "approval required",
+        "question waiting for your reply",
+        "question pending",
+        "new message",
+    ]
+
+    private static func normalizedAlertText(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func resolveFailureAlert(
+        rawTitle: String,
+        rawBody: String,
+        eventType: APNsPushEventType?
+    ) -> (title: String, body: String) {
+        if L10n.isChinese {
+            return (
+                title: eventType?.localizedFallbackTitle ?? "CoByte 通知",
+                body: "打开 CoByte 查看详情。"
+            )
+        }
+        let normalizedTitle = normalizedAlertText(rawTitle)
+        let title: String
+        if explicitPlaceholderTitles.contains(normalizedTitle) {
+            title = eventType?.localizedFallbackTitle ?? "CoByte"
+        } else {
+            title = rawTitle
+        }
+        let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Open CoByte to view details."
+            : rawBody
+        return (title: title, body: body)
+    }
+
+    private static func resolveDecryptedTitle(
+        rawTitle: String,
+        eventType: APNsPushEventType
+    ) -> String {
+        let normalizedTitle = normalizedAlertText(rawTitle)
+        if explicitPlaceholderTitles.contains(normalizedTitle) {
+            return eventType.localizedFallbackTitle
+        }
+        if L10n.isChinese && genericWakeupTitles.contains(normalizedTitle) {
+            return eventType.localizedFallbackTitle
+        }
+        return rawTitle
+    }
+
+    private static func resolveDecryptedBody(
+        summary: String?,
+        rawBody: String
+    ) -> String {
+        if let summary = summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty
+        {
+            return summary
+        }
+        let normalizedBody = normalizedAlertText(rawBody)
+        if normalizedBody.isEmpty || (L10n.isChinese && genericWakeupBodies.contains(normalizedBody)) {
+            return L10n.tr("Open CoByte to view details.", zh: "打开 CoByte 查看详情。")
+        }
+        return rawBody
+    }
+
+    private static func malformedFallbackNotification(
+        fallbackTitle: String?,
+        fallbackBody: String?
+    ) -> DecryptedPushNotification {
+        let resolvedTitle: String
+        let resolvedBody: String
+        if L10n.isChinese {
+            resolvedTitle = "CoByte 通知"
+            resolvedBody = "新通知"
+        } else {
+            resolvedTitle = (fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? fallbackTitle!
+                : "CoByte"
+            resolvedBody = (fallbackBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? fallbackBody!
+                : "New notification"
+        }
+        return DecryptedPushNotification(
+            title: resolvedTitle,
+            body: resolvedBody,
+            eventId: "",
+            eventType: "unknown",
+            detail: nil,
+            actionToken: nil,
+            didDecrypt: false
+        )
     }
 
     private static func decodeWirePayload(from userInfo: [AnyHashable: Any]) -> APNsWirePayload? {

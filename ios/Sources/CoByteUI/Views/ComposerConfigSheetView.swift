@@ -6,6 +6,8 @@ import SwiftUI
 /// Model & Reasoning Effort, Permission Mode (`runtimeMode`), Collaboration & Subagents,
 /// and Queued Messages Manager with Edit, Cancel, Reorder, and 1-tap "Steer Now (Interrupt & Inject)".
 public struct ComposerConfigSheetView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let threadId: String?
     public let currentRuntimeMode: String
     public let currentModel: RelayModelSummary?
@@ -103,14 +105,14 @@ public struct ComposerConfigSheetView: View {
                             queuedItemRow(item, index: idx)
                         }
                     } header: {
-                        Text("Queued Follow-ups (\(queuedMessages.count))")
+                        Text(L10n.tr("Queued Follow-ups (\(queuedMessages.count))", zh: "排队消息（\(queuedMessages.count)）"))
                     } footer: {
-                        Text("Use Steer Now to interrupt the current agent step and inject a queued instruction immediately.")
+                        Text(L10n.tr("Use Steer Now to interrupt the current agent step and inject a queued instruction immediately.", zh: "点击「立即引导」可中断当前代理步骤，并立即注入一条排队指令。"))
                     }
                 }
 
                 // 2. Permission Mode
-                Section("Permission Mode") {
+                Section(L10n.tr("Permission Mode", zh: "权限模式")) {
                     ForEach(CollaborationPolicy.RuntimePermissionOption.threadOptions) { option in
                         let allowed = CollaborationPolicy.isThreadRuntimeModeAllowed(
                             option.id,
@@ -140,13 +142,13 @@ public struct ComposerConfigSheetView: View {
                 }
 
                 // 3. Model & Reasoning Effort
-                Section("Model & Reasoning") {
+                Section(L10n.tr("Model & Reasoning", zh: "模型与推理")) {
                     if availableModels.isEmpty {
-                        Text("No host models loaded yet.")
+                        Text(L10n.tr("No host models loaded yet.", zh: "尚未加载主机模型。"))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        Picker("Model", selection: $selectedModelId) {
+                        Picker(L10n.tr("Model", zh: "模型"), selection: $selectedModelId) {
                             ForEach(availableModels) { item in
                                 Text("\(item.providerLabel) · \(item.name)").tag(item.id)
                             }
@@ -166,7 +168,7 @@ public struct ComposerConfigSheetView: View {
 
                         if let options = selectedModelDescriptor?.reasoningOptions, !options.isEmpty {
                             Picker(
-                                selectedModelDescriptor?.reasoningLabel ?? "Thinking Effort",
+                                selectedModelDescriptor?.reasoningLabel ?? L10n.tr("Thinking Effort", zh: "思考强度"),
                                 selection: $selectedReasoningEffort
                             ) {
                                 ForEach(options) { option in
@@ -188,7 +190,7 @@ public struct ComposerConfigSheetView: View {
                                 if isUpdatingControl {
                                     ProgressView().controlSize(.small)
                                 }
-                                Text("Apply Model Settings")
+                                Text(L10n.tr("Apply Model Settings", zh: "应用模型设置"))
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
                             }
@@ -198,7 +200,7 @@ public struct ComposerConfigSheetView: View {
                 }
 
                 // 4. Collaboration & Subagents
-                Section("Collaboration") {
+                Section(L10n.tr("Collaboration", zh: "协作")) {
                     Button {
                         CoByteHaptics.selection()
                         onOpenCollaboration()
@@ -227,7 +229,9 @@ public struct ComposerConfigSheetView: View {
                                         .frame(width: 8, height: 8)
                                 }
                                 Label(
-                                    childThreadCount > 0 ? "Subagents (\(childThreadCount))" : "Subagents",
+                                    childThreadCount > 0
+                                        ? L10n.tr("Subagents (\(childThreadCount))", zh: "子代理（\(childThreadCount)）")
+                                        : L10n.tr("Subagents", zh: "子代理"),
                                     systemImage: "square.stack.3d.up"
                                 )
                                 Spacer()
@@ -239,26 +243,26 @@ public struct ComposerConfigSheetView: View {
                     }
                 }
             }
-            .navigationTitle("Run Controls")
+            .navigationTitle(L10n.tr("Run Controls", zh: "运行控制"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { onClose() }
+                    Button(L10n.tr("Done", zh: "完成")) { onClose() }
                 }
             }
             .alert(
-                "Edit Queued Message",
+                L10n.tr("Edit Queued Message", zh: "编辑排队消息"),
                 isPresented: Binding(
                     get: { editingQueuedItem != nil },
                     set: { if !$0 { editingQueuedItem = nil } }
                 ),
                 presenting: editingQueuedItem
             ) { target in
-                TextField("Message", text: $editingQueuedText)
-                Button("Cancel", role: .cancel) { editingQueuedItem = nil }
-                Button("Save") {
+                TextField(L10n.tr("Message", zh: "消息内容"), text: $editingQueuedText)
+                Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) { editingQueuedItem = nil }
+                Button(L10n.tr("Save", zh: "保存")) {
                     let updated = editingQueuedText.trimmingCharacters(in: .whitespacesAndNewlines)
                     editingQueuedItem = nil
                     if !updated.isEmpty {
@@ -286,7 +290,7 @@ public struct ComposerConfigSheetView: View {
                     CoByteHaptics.detentSnap()
                     onManageQueue(.steer, item, nil, nil)
                 } label: {
-                    Label("Steer Now", systemImage: "bolt.fill")
+                    Label(L10n.tr("Steer Now", zh: "立即引导"), systemImage: "bolt.fill")
                         .font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -297,7 +301,7 @@ public struct ComposerConfigSheetView: View {
                     editingQueuedText = item.text
                     editingQueuedItem = item
                 } label: {
-                    Text("Edit")
+                    Text(L10n.tr("Edit", zh: "编辑"))
                         .font(.caption2)
                 }
                 .buttonStyle(.bordered)
@@ -316,6 +320,7 @@ public struct ComposerConfigSheetView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(isReadOnly)
+                    .accessibilityLabel(L10n.tr("Move Up", zh: "上移"))
                 }
 
                 Spacer()
@@ -330,6 +335,7 @@ public struct ComposerConfigSheetView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.red)
                 .disabled(isReadOnly)
+                .accessibilityLabel(L10n.tr("Remove Queued Message", zh: "移除排队消息"))
             }
         }
         .padding(.vertical, 4)

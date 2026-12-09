@@ -2,9 +2,26 @@ import CryptoKit
 import Foundation
 
 public enum KeyDerivation {
-    public enum Error: Swift.Error, Equatable, Sendable {
+    public enum Error: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
         case invalidPublicKeyEncoding
         case invalidPairProof
+
+        public func errorDescription(in locale: ResolvedAppLocale) -> String {
+            switch self {
+            case .invalidPublicKeyEncoding:
+                return L10n.tr(
+                    "Invalid public key encoding during pairing handshake.",
+                    zh: "配对握手期间的公钥编码无效。",
+                    locale: locale
+                )
+            case .invalidPairProof:
+                return L10n.tr(
+                    "Invalid cryptographic pairing proof.",
+                    zh: "加密配对证明无效。",
+                    locale: locale
+                )
+            }
+        }
     }
 
     public static let requestInfo = Data("request".utf8)

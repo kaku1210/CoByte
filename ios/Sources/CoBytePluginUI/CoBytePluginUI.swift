@@ -4,6 +4,7 @@ import SwiftUI
 /// Unified workbench host view mounting either the native interactive PTY terminal or the pre-warmed sandboxed WebCore surfaces.
 public struct CoByteWorkbenchHostView: View {
     @ObservedObject private var connectionManager: AppConnectionManager
+    @ObservedObject private var language = AppLanguageController.shared
     private let context: CoByteWorkbenchContext
     @Binding private var activeTab: CoByteWorkbenchTab
     @Binding private var detentLevel: CoByteSheetDetentLevel
@@ -98,11 +99,11 @@ public struct CoByteWorkbenchHostView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(quickLookError)
+                    Text(quickLookError.text(in: language.resolvedLocale))
                         .font(.caption)
                         .lineLimit(2)
                     Spacer()
-                    Button("Dismiss") {
+                    Button(L10n.tr("Dismiss", zh: "关闭")) {
                         quickLookCoordinator.errorMessage = nil
                     }
                     .font(.caption.weight(.semibold))
@@ -166,7 +167,7 @@ public struct CoByteWorkbenchHostView: View {
                     .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Switch Workbench Detent Size")
+                .accessibilityLabel(L10n.tr("Switch Workbench Detent Size", zh: "切换工作台展开尺寸"))
 
                 Button(action: handleClose) {
                     Image(systemName: "xmark")
@@ -176,7 +177,7 @@ public struct CoByteWorkbenchHostView: View {
                         .background(Circle().fill(Color.primary.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close Workbench")
+                .accessibilityLabel(L10n.tr("Close Workbench", zh: "关闭工作台"))
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -243,7 +244,7 @@ public struct CoByteWorkbenchHostView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10, weight: .bold))
-                    Text("Expand")
+                    Text(L10n.tr("Expand", zh: "展开"))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(.white)
@@ -260,7 +261,7 @@ public struct CoByteWorkbenchHostView: View {
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close Workbench")
+            .accessibilityLabel(L10n.tr("Close Workbench", zh: "关闭工作台"))
         }
         .padding(.horizontal, 12)
         .padding(.top, 10)
@@ -284,7 +285,7 @@ public struct CoByteWorkbenchHostView: View {
             Button {
                 activeTab = .terminal
             } label: {
-                Label("Terminal", systemImage: "terminal")
+                Label(L10n.tr("Terminal", zh: "终端"), systemImage: "terminal")
                     .font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -322,7 +323,7 @@ public struct CoByteWorkbenchHostView: View {
         HStack(spacing: 8) {
             ProgressView()
                 .controlSize(.small)
-            Text("Preparing Quick Look...")
+            Text(L10n.tr("Preparing Quick Look...", zh: "正在准备快速查看…"))
                 .font(.caption.weight(.medium))
         }
         .padding(.horizontal, 14)
@@ -360,11 +361,11 @@ public struct CoByteWorkbenchHostView: View {
     private var detentLabel: String {
         switch detentLevel {
         case .peek:
-            return "Peek"
+            return L10n.tr("Peek", zh: "精简")
         case .half:
-            return "Full"
+            return L10n.tr("Full", zh: "全屏")
         case .large:
-            return "Peek"
+            return L10n.tr("Peek", zh: "精简")
         }
     }
 
@@ -384,13 +385,13 @@ public struct CoByteWorkbenchHostView: View {
             return filePath
         }
         if let branch = context.branch, !branch.isEmpty {
-            return "\(context.projectTitle ?? "Workspace") · \(branch)"
+            return "\(context.projectTitle ?? L10n.tr("Workspace", zh: "工作区")) · \(branch)"
         }
         return context.projectTitle ?? context.worktreePath ?? activeTab.title
     }
 
     private var peekSummarySecondaryText: String {
-        "Tap to expand \(activeTab.title)"
+        L10n.tr("Tap to expand \(activeTab.title)", zh: "轻点展开\(activeTab.title)")
     }
 
     private func handleClose() {

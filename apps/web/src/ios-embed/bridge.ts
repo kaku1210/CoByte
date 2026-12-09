@@ -1,9 +1,11 @@
+import { createLocalizedBridgeError, resolveIosEmbedLocale, type IosEmbedLocale } from "./i18n";
 import {
   DEFAULT_WORKBENCH_CONTEXT,
   isSheetDetentLevel,
   isWorkbenchTab,
   type ContextUpdateInboundMessage,
   type InboundBridgeMessage,
+  type IosEmbedBootstrapEnv,
   type OutboundBridgeMessage,
   type SheetDetentLevel,
   type WorkbenchCiteMessage,
@@ -12,6 +14,10 @@ import {
 } from "./protocol";
 
 export const DEFAULT_BRIDGE_TIMEOUT_MS = 25_000;
+
+export interface BridgeWorkbenchContextState extends WorkbenchContextState {
+  readonly locale: IosEmbedLocale;
+}
 
 export interface BridgeTransport {
   postMessage(payload: OutboundBridgeMessage): void;
@@ -45,7 +51,18 @@ interface WebKitHostWindow {
       };
     };
   };
+  __COBYTE_IOS_ENV__?: IosEmbedBootstrapEnv;
   __COBYTE_IOS_RECEIVE__?: (message: InboundBridgeMessage) => void;
+}
+
+function readBootstrapLocale(
+  target: unknown = typeof window !== "undefined" ? window : undefined,
+): string | undefined {
+  if (!target || typeof target !== "object") return undefined;
+  const raw = (target as WebKitHostWindow).__COBYTE_IOS_ENV__?.locale;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function getWebKitTransport(): BridgeTransport | null {
@@ -73,9 +90,17 @@ function normalizeOptionalString(
 }
 
 function applyContextUpdate(
-  current: WorkbenchContextState,
+  current: BridgeWorkbenchContextState,
   update: ContextUpdateInboundMessage,
-): WorkbenchContextState {
+  fallbackLocale?: string,
+): BridgeWorkbenchContextState {
+  const nextLocale =
+    update.locale === undefined
+      ? current.locale
+      : update.locale === null || update.locale.trim().length === 0
+        ? resolveIosEmbedLocale(fallbackLocale)
+        : resolveIosEmbedLocale(update.locale);
+
   return {
     activeTab: isWorkbenchTab(update.activeTab) ? update.activeTab : current.activeTab,
     detentLevel: isSheetDetentLevel(update.detentLevel) ? update.detentLevel : current.detentLevel,
@@ -91,6 +116,7 @@ function applyContextUpdate(
         : (update.initialHtmlPayload ?? undefined),
     connectionLabel: normalizeOptionalString(update.connectionLabel, current.connectionLabel),
     isOnline: typeof update.isOnline === "boolean" ? update.isOnline : current.isOnline,
+    locale: nextLocale,
   };
 }
 
@@ -99,7 +125,9 @@ export class CobyteIosBridge {
   private readonly listeners = new Set<() => void>();
   private readonly timeoutMs: number;
   private transportOverride: BridgeTransport | null;
-  private context: WorkbenchContextState = DEFAULT_WORKBENCH_CONTEXT;
+  private context: BridgeWorkbenchContextState;
+  private hasExplicitLocale: boolean;
+  private attachedTarget: unknown = undefined;
   private seq = 0;
 
   constructor(options?: {
@@ -109,12 +137,22 @@ export class CobyteIosBridge {
   }) {
     this.transportOverride = options?.transport ?? null;
     this.timeoutMs = options?.timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS;
-    if (options?.initialContext) {
-      this.context = { ...DEFAULT_WORKBENCH_CONTEXT, ...options.initialContext };
-    }
+    const explicitInitialLocale = options?.initialContext?.locale;
+    this.hasExplicitLocale =
+      typeof explicitInitialLocale === "string" && explicitInitialLocale.trim().length > 0;
+    const initialLocale = resolveIosEmbedLocale(explicitInitialLocale ?? readBootstrapLocale());
+    this.context = {
+      ...DEFAULT_WORKBENCH_CONTEXT,
+      ...options?.initialContext,
+      locale: initialLocale,
+    };
   }
 
-  getContext(): WorkbenchContextState {
+  get locale(): IosEmbedLocale {
+    return this.context.locale;
+  }
+
+  getContext(): BridgeWorkbenchContextState {
     return this.context;
   }
 
@@ -133,7 +171,16 @@ export class CobyteIosBridge {
     if (!target || typeof target !== "object") {
       return () => {};
     }
+    this.attachedTarget = target;
     const hostWindow = target as WebKitHostWindow;
+    const envLocale = readBootstrapLocale(target);
+    if (!this.hasExplicitLocale && envLocale !== undefined) {
+      const resolved = resolveIosEmbedLocale(envLocale);
+      if (this.context.locale !== resolved) {
+        this.context = { ...this.context, locale: resolved };
+        this.emitContextChange();
+      }
+    }
     const handler = (message: InboundBridgeMessage) => {
       this.receive(message);
     };
@@ -141,6 +188,9 @@ export class CobyteIosBridge {
     return () => {
       if (hostWindow.__COBYTE_IOS_RECEIVE__ === handler) {
         delete hostWindow.__COBYTE_IOS_RECEIVE__;
+      }
+      if (this.attachedTarget === target) {
+        this.attachedTarget = undefined;
       }
     };
   }
@@ -197,14 +247,26 @@ export class CobyteIosBridge {
   gatewayOp<T = unknown>(op: string, params: Record<string, unknown> = {}): Promise<T> {
     const transport = this.resolveTransport();
     if (!transport) {
-      return Promise.reject(new Error("iOS native cobyteBridge is not connected in this webview."));
+      return Promise.reject(
+        createLocalizedBridgeError(
+          this.context.locale,
+          "iOS native cobyteBridge is not connected in this webview.",
+          "当前 WebView 未连接 iOS 原生 cobyteBridge。",
+        ),
+      );
     }
     this.seq += 1;
     const requestId = `ios-op-${this.seq}`;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
-        reject(new Error(`Bridge request "${op}" timed out after ${this.timeoutMs}ms.`));
+        reject(
+          createLocalizedBridgeError(
+            this.context.locale,
+            `Bridge request "${op}" timed out after ${this.timeoutMs}ms.`,
+            `桥接请求“${op}”已超时（${this.timeoutMs}ms）。`,
+          ),
+        );
       }, this.timeoutMs);
 
       this.pending.set(requestId, {
@@ -248,7 +310,12 @@ export class CobyteIosBridge {
   receive(message: InboundBridgeMessage): void {
     if (!message || typeof message !== "object") return;
     if (message.type === "context.update") {
-      this.context = applyContextUpdate(this.context, message);
+      if (message.locale !== undefined) {
+        this.hasExplicitLocale =
+          typeof message.locale === "string" && message.locale.trim().length > 0;
+      }
+      const fallbackLocale = readBootstrapLocale(this.attachedTarget);
+      this.context = applyContextUpdate(this.context, message, fallbackLocale);
       this.emitContextChange();
       return;
     }
@@ -260,7 +327,15 @@ export class CobyteIosBridge {
       if (message.ok) {
         pending.resolve(message.result);
       } else {
-        pending.reject(new Error(message.error || "Remote gateway operation failed."));
+        pending.reject(
+          message.error
+            ? new Error(message.error)
+            : createLocalizedBridgeError(
+                this.context.locale,
+                "Remote gateway operation failed.",
+                "远程网关操作失败。",
+              ),
+        );
       }
     }
   }
@@ -268,7 +343,9 @@ export class CobyteIosBridge {
   dispose(): void {
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error("Bridge disposed."));
+      entry.reject(
+        createLocalizedBridgeError(this.context.locale, "Bridge disposed.", "桥接已释放。"),
+      );
     }
     this.pending.clear();
   }

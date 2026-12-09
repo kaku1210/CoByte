@@ -30,25 +30,41 @@ public struct NativeQuickLookPreviewItem: Identifiable, Equatable, Sendable {
     }
 }
 
-public enum NativeQuickLookError: Swift.Error, LocalizedError {
+public enum NativeQuickLookError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case notConnected
     case missingTarget
     case missingProjectContext
     case emptyPayload
-    case remoteReadFailed(String)
+    case remoteReadFailed(LocalizedText)
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .notConnected:
-            return "Connect to a CoByte host to preview files."
+            return L10n.tr(
+                "Connect to a CoByte host to preview files.",
+                zh: "请先连接到 CoByte 主机以预览文件。",
+                locale: locale
+            )
         case .missingTarget:
-            return "Quick Look request requires a filePath or attachmentId."
+            return L10n.tr(
+                "Quick Look request requires a filePath or attachmentId.",
+                zh: "快速查看请求需要提供文件路径或附件 ID。",
+                locale: locale
+            )
         case .missingProjectContext:
-            return "Project context is required to read a workspace file."
+            return L10n.tr(
+                "Project context is required to read a workspace file.",
+                zh: "读取工作区文件需要项目上下文。",
+                locale: locale
+            )
         case .emptyPayload:
-            return "The requested file has no previewable content."
+            return L10n.tr(
+                "The requested file has no previewable content.",
+                zh: "请求的文件没有可预览的内容。",
+                locale: locale
+            )
         case .remoteReadFailed(let detail):
-            return detail
+            return detail.localized(in: locale)
         }
     }
 }
@@ -80,7 +96,7 @@ private final class QuickLookTempCleanupBox: @unchecked Sendable {
 public final class NativeQuickLookCoordinator: ObservableObject {
     @Published public var activeItem: NativeQuickLookPreviewItem?
     @Published public var isLoading: Bool = false
-    @Published public var errorMessage: String?
+    @Published public var errorMessage: LocalizedBannerMessage?
 
     private let tempCleanupBox = QuickLookTempCleanupBox()
 
@@ -93,7 +109,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
         connectionManager: AppConnectionManager
     ) async {
         guard let connector = connectionManager.connector else {
-            errorMessage = NativeQuickLookError.notConnected.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: NativeQuickLookError.notConnected)
             return
         }
 
@@ -119,7 +135,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
             isLoading = false
         } catch {
             isLoading = false
-            errorMessage = error.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: error)
         }
     }
 
@@ -157,7 +173,9 @@ public final class NativeQuickLookCoordinator: ObservableObject {
             let data: Data
             if reply.encoding?.lowercased() == "base64" {
                 guard let content = reply.content, let decoded = Data(base64Encoded: content) else {
-                    throw NativeQuickLookError.remoteReadFailed("Failed to decode base64 file content.")
+                    throw NativeQuickLookError.remoteReadFailed(
+                        LocalizedText("Failed to decode base64 file content.", zh: "解码 Base64 文件内容失败。")
+                    )
                 }
                 data = decoded
             } else {
@@ -180,7 +198,10 @@ public final class NativeQuickLookCoordinator: ObservableObject {
             )
             guard (200...299).contains(reply.status), let data = reply.decodedBodyData() else {
                 throw NativeQuickLookError.remoteReadFailed(
-                    "Attachment preview failed (HTTP \(reply.status))."
+                    LocalizedText(
+                        "Attachment preview failed (HTTP \(reply.status)).",
+                        zh: "附件预览失败（HTTP \(reply.status)）。"
+                    )
                 )
             }
             let resolvedName = request.fileName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -278,6 +299,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
 
 /// SwiftUI wrapper presenting native `QLPreviewController` on iOS (and a clean fallback sheet on macOS).
 internal struct NativeQuickLookSheetView: View {
+    @ObservedObject private var language = AppLanguageController.shared
     let item: NativeQuickLookPreviewItem
     let onDismiss: () -> Void
 
@@ -289,7 +311,7 @@ internal struct NativeQuickLookSheetView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done", action: onDismiss)
+                        Button(L10n.tr("Done", zh: "完成"), action: onDismiss)
                     }
                 }
         }
@@ -302,7 +324,7 @@ internal struct NativeQuickLookSheetView: View {
                 Text(item.title)
                     .font(.headline)
                 Spacer()
-                Button("Done", action: onDismiss)
+                Button(L10n.tr("Done", zh: "完成"), action: onDismiss)
             }
             Divider()
             if let text = try? String(contentsOf: item.fileURL, encoding: .utf8) {
@@ -312,7 +334,7 @@ internal struct NativeQuickLookSheetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                Text("Binary file (\(item.byteCount) bytes)")
+                Text(L10n.tr("Binary file (\(item.byteCount) bytes)", zh: "二进制文件（\(item.byteCount) 字节）"))
                     .foregroundStyle(.secondary)
                 Spacer()
             }

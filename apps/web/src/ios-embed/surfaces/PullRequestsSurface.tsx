@@ -1,8 +1,16 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { AlertTriangle, Check, ChevronLeft, MessageSquare, RefreshCw, Send, X } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
 import type { WorkbenchPeekSummary } from "../components/PeekStrip";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import type { WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -72,6 +80,40 @@ function checkStatusTone(status: string): BadgeTone {
   }
 }
 
+function formatPrState(state: "open" | "merged" | "closed", locale: IosEmbedLocale): string {
+  switch (state) {
+    case "open":
+      return tr(locale, "open", "开放");
+    case "merged":
+      return tr(locale, "merged", "已合并");
+    case "closed":
+      return tr(locale, "closed", "已关闭");
+  }
+}
+
+function formatCheckStatus(status: string, locale: IosEmbedLocale): string {
+  switch (status) {
+    case "success":
+    case "passing":
+      return tr(locale, status, "通过");
+    case "failure":
+    case "failing":
+      return tr(locale, status, "失败");
+    case "action-required":
+      return tr(locale, status, "需要处理");
+    case "pending":
+      return tr(locale, status, "进行中");
+    default:
+      return status;
+  }
+}
+
+function formatIssueStateName(name: string | undefined, locale: IosEmbedLocale): string {
+  if (!name || name === "open") return tr(locale, "open", "开放");
+  if (name === "closed") return tr(locale, "closed", "已关闭");
+  return name;
+}
+
 export function PullRequestsSurface({
   bridge,
   context,
@@ -81,17 +123,18 @@ export function PullRequestsSurface({
   readonly context: WorkbenchContextState;
   readonly onUpdatePeek: Dispatch<SetStateAction<WorkbenchPeekSummary>>;
 }) {
+  const locale = resolveIosEmbedLocale(context.locale);
   const [section, setSection] = useState<"prs" | "issues">("prs");
   const [prStateFilter, setPrStateFilter] = useState<"open" | "merged" | "closed">("open");
   const [prs, setPrs] = useState<ReadonlyArray<PrSummaryItem>>([]);
   const [issues, setIssues] = useState<ReadonlyArray<IssueItem>>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const [selectedPr, setSelectedPr] = useState<PrSummaryItem | null>(null);
   const [prChecks, setPrChecks] = useState<ReadonlyArray<PrCheckItem>>([]);
-  const [prLogText, setPrLogText] = useState<string | null>(null);
+  const [prLogText, setPrLogText] = useState<LocalizedEmbedText | string | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -120,7 +163,7 @@ export function PullRequestsSurface({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -141,7 +184,7 @@ export function PullRequestsSurface({
       });
       setIssues(asArray<IssueItem>(res?.issues ?? res?.items ?? res));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -186,7 +229,7 @@ export function PullRequestsSurface({
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(l10nError(err));
         }
       }
     })();
@@ -222,7 +265,7 @@ export function PullRequestsSurface({
         setPrChecks(asArray<PrCheckItem>(checksRes.checks ?? checksRes));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     }
   };
 
@@ -242,8 +285,12 @@ export function PullRequestsSurface({
       );
       setPrLogText(res?.logs ?? res?.text ?? JSON.stringify(res, null, 2));
     } catch (err) {
+      const localizedErr = l10nError(err);
       setPrLogText(
-        `Check: ${check.name}\nStatus: ${check.status}\n${check.description ?? ""}\n${err instanceof Error ? err.message : String(err)}`.trim(),
+        l10nText(
+          `Check: ${check.name}\nStatus: ${check.status}\n${check.description ?? ""}\n${localizedErr.en}`.trim(),
+          `检查项：${check.name}\n状态：${formatCheckStatus(check.status, "zh-Hans")}\n${check.description ?? ""}\n${localizedErr.zh}`.trim(),
+        ),
       );
     } finally {
       setBusyAction(null);
@@ -262,10 +309,23 @@ export function PullRequestsSurface({
         action,
         ...(selectedPr.headSha ? { expectedHeadSha: selectedPr.headSha } : {}),
       });
-      setNotice(`Pull request #${selectedPr.number}: ${action} requested.`);
+      const actionZh =
+        action === "merge"
+          ? "合并"
+          : action === "ready"
+            ? "标记就绪"
+            : action === "close"
+              ? "关闭"
+              : "重新打开";
+      setNotice(
+        l10nText(
+          `Pull request #${selectedPr.number}: ${action} requested.`,
+          `已提交 PR #${selectedPr.number} 的${actionZh}请求。`,
+        ),
+      );
       await loadPullRequests();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -293,9 +353,16 @@ export function PullRequestsSurface({
         });
       }
       setCommentDraft("");
-      setNotice(`Submitted ${verdict} on PR #${selectedPr.number}.`);
+      const verdictZh =
+        verdict === "approve" ? "批准" : verdict === "comment" ? "评论" : "请求修改";
+      setNotice(
+        l10nText(
+          `Submitted ${verdict} on PR #${selectedPr.number}.`,
+          `已向 PR #${selectedPr.number} 提交${verdictZh}。`,
+        ),
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -332,9 +399,10 @@ export function PullRequestsSurface({
         body: commentDraft.trim(),
       });
       setCommentDraft("");
-      setNotice(`Posted comment on ${selectedIssue.displayKey ?? selectedIssue.key}.`);
+      const issueKey = selectedIssue.displayKey ?? selectedIssue.key;
+      setNotice(l10nText(`Posted comment on ${issueKey}.`, `已在 ${issueKey} 发表评论。`));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -352,10 +420,17 @@ export function PullRequestsSurface({
         ...(selectedIssue.scope ? { scope: selectedIssue.scope } : {}),
         state: stateName,
       });
-      setNotice(`Moved ${selectedIssue.displayKey ?? selectedIssue.key} to ${stateName}.`);
+      const issueKey = selectedIssue.displayKey ?? selectedIssue.key;
+      const localizedStateZh = formatIssueStateName(stateName, "zh-Hans");
+      setNotice(
+        l10nText(
+          `Moved ${issueKey} to ${stateName}.`,
+          `已将 ${issueKey} 移至${localizedStateZh}。`,
+        ),
+      );
       await loadIssues();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -365,8 +440,12 @@ export function PullRequestsSurface({
     return (
       <div className="p-4">
         <EmptyState
-          title="No active project"
-          detail="Open a repository project thread to review pull requests, CI checks, and issues."
+          title={tr(locale, "No active project", "暂无活动项目")}
+          detail={tr(
+            locale,
+            "Open a repository project thread to review pull requests, CI checks, and issues.",
+            "请打开仓库项目会话，以审查 PR、查看 CI 检查与管理议题。",
+          )}
         />
       </div>
     );
@@ -378,17 +457,17 @@ export function PullRequestsSurface({
         <div className="flex items-center justify-between gap-2">
           <TouchButton variant="ghost" compact onClick={() => setSelectedPr(null)}>
             <ChevronLeft className="h-4 w-4" />
-            Pull Requests
+            {tr(locale, "Pull Requests", "PR 列表")}
           </TouchButton>
           <PillBadge tone={selectedPr.state === "open" ? "success" : "neutral"}>
-            #{selectedPr.number} {selectedPr.state}
+            #{selectedPr.number} {formatPrState(selectedPr.state, locale)}
           </PillBadge>
         </div>
 
-        {error ? <ErrorBanner message={error} /> : null}
+        {error ? <ErrorBanner locale={locale} message={error} /> : null}
         {notice ? (
           <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-            {notice}
+            {resolveEmbedText(locale, notice)}
           </div>
         ) : null}
 
@@ -399,9 +478,15 @@ export function PullRequestsSurface({
               <span className="font-mono">{selectedPr.headRefName}</span>
             ) : null}
             {selectedPr.baseRefName ? (
-              <span className="font-mono">into {selectedPr.baseRefName}</span>
+              <span className="font-mono">
+                {tr(locale, `into ${selectedPr.baseRefName}`, `合入 ${selectedPr.baseRefName}`)}
+              </span>
             ) : null}
-            {selectedPr.author?.login ? <span>by @{selectedPr.author.login}</span> : null}
+            {selectedPr.author?.login ? (
+              <span>
+                {tr(locale, `by @${selectedPr.author.login}`, `作者 @${selectedPr.author.login}`)}
+              </span>
+            ) : null}
           </div>
           {selectedPr.body ? (
             <div className="mt-1 whitespace-pre-wrap rounded-xl bg-background p-3 text-xs text-secondary-foreground">
@@ -411,10 +496,16 @@ export function PullRequestsSurface({
         </div>
 
         <div className="flex flex-col gap-2">
-          <SectionTitle title={`CI Checks (${prChecks.length})`} />
+          <SectionTitle
+            title={tr(locale, `CI Checks (${prChecks.length})`, `CI 检查 (${prChecks.length})`)}
+          />
           {prChecks.length === 0 ? (
             <div className="rounded-xl border border-border bg-card px-3.5 py-3 text-xs text-muted-foreground">
-              No CI checks reported for this pull request.
+              {tr(
+                locale,
+                "No CI checks reported for this pull request.",
+                "该 PR 暂无 CI 检查记录。",
+              )}
             </div>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
@@ -432,7 +523,9 @@ export function PullRequestsSurface({
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <PillBadge tone={checkStatusTone(check.status)}>{check.status}</PillBadge>
+                    <PillBadge tone={checkStatusTone(check.status)}>
+                      {formatCheckStatus(check.status, locale)}
+                    </PillBadge>
                     {check.status === "failure" || check.status === "action-required" ? (
                       <TouchButton
                         variant="secondary"
@@ -440,7 +533,7 @@ export function PullRequestsSurface({
                         disabled={busyAction !== null}
                         onClick={() => void inspectFailingLog(check)}
                       >
-                        Logs
+                        {tr(locale, "Logs", "日志")}
                       </TouchButton>
                     ) : null}
                   </div>
@@ -453,26 +546,35 @@ export function PullRequestsSurface({
         {prLogText ? (
           <div className="flex flex-col gap-1.5">
             <SectionTitle
-              title="Failure Tail"
+              title={tr(locale, "Failure Tail", "失败日志尾部")}
               right={
-                <TouchButton variant="ghost" compact onClick={() => setPrLogText(null)}>
+                <TouchButton
+                  variant="ghost"
+                  compact
+                  ariaLabel={tr(locale, "Close logs", "关闭日志")}
+                  onClick={() => setPrLogText(null)}
+                >
                   <X className="h-3.5 w-3.5" />
                 </TouchButton>
               }
             />
             <pre className="max-h-64 overflow-auto touch-pan-x touch-pan-y rounded-xl border border-border bg-code p-3 font-mono text-xs text-error">
-              {prLogText}
+              {resolveEmbedText(locale, prLogText)}
             </pre>
           </div>
         ) : null}
 
         <div className="flex flex-col gap-2.5 rounded-2xl border border-border bg-card p-3.5">
-          <SectionTitle title="Review & Actions" />
+          <SectionTitle title={tr(locale, "Review & Actions", "审查与操作")} />
           <textarea
             rows={2}
             value={commentDraft}
             onChange={(event) => setCommentDraft(event.target.value)}
-            placeholder="Optional review note or comment..."
+            placeholder={tr(
+              locale,
+              "Optional review note or comment...",
+              "可选的审查说明或评论...",
+            )}
             className="w-full resize-none rounded-xl border border-input bg-background p-3 text-foreground placeholder:text-muted-foreground"
           />
           <div className="flex flex-wrap gap-2">
@@ -482,7 +584,7 @@ export function PullRequestsSurface({
               onClick={() => void submitPrReview("approve")}
             >
               <Check className="h-4 w-4" />
-              Approve
+              {tr(locale, "Approve", "批准")}
             </TouchButton>
             <TouchButton
               variant="secondary"
@@ -490,7 +592,7 @@ export function PullRequestsSurface({
               onClick={() => void submitPrReview("comment")}
             >
               <MessageSquare className="h-4 w-4" />
-              Comment
+              {tr(locale, "Comment", "评论")}
             </TouchButton>
             <TouchButton
               variant="secondary"
@@ -498,7 +600,7 @@ export function PullRequestsSurface({
               onClick={() => void submitPrReview("request-changes")}
             >
               <AlertTriangle className="h-4 w-4" />
-              Request Changes
+              {tr(locale, "Request Changes", "请求修改")}
             </TouchButton>
             {selectedPr.state === "open" ? (
               <TouchButton
@@ -506,7 +608,7 @@ export function PullRequestsSurface({
                 disabled={busyAction !== null}
                 onClick={() => void runPrAction("merge")}
               >
-                Merge PR
+                {tr(locale, "Merge PR", "合并 PR")}
               </TouchButton>
             ) : null}
           </div>
@@ -525,17 +627,17 @@ export function PullRequestsSurface({
         <div className="flex items-center justify-between gap-2">
           <TouchButton variant="ghost" compact onClick={() => setSelectedIssue(null)}>
             <ChevronLeft className="h-4 w-4" />
-            Issues
+            {tr(locale, "Issues", "议题列表")}
           </TouchButton>
           <PillBadge tone={selectedIssue.state?.category === "closed" ? "neutral" : "success"}>
             {selectedIssue.displayKey ?? selectedIssue.key}
           </PillBadge>
         </div>
 
-        {error ? <ErrorBanner message={error} /> : null}
+        {error ? <ErrorBanner locale={locale} message={error} /> : null}
         {notice ? (
           <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-            {notice}
+            {resolveEmbedText(locale, notice)}
           </div>
         ) : null}
 
@@ -555,19 +657,19 @@ export function PullRequestsSurface({
                 disabled={busyAction !== null}
                 onClick={() => void updateIssueState(st.name)}
               >
-                {st.name}
+                {formatIssueStateName(st.name, locale)}
               </TouchButton>
             ))}
           </div>
         </div>
 
         <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3.5">
-          <SectionTitle title="Post Comment" />
+          <SectionTitle title={tr(locale, "Post Comment", "发表评论")} />
           <textarea
             rows={2}
             value={commentDraft}
             onChange={(event) => setCommentDraft(event.target.value)}
-            placeholder="Write a comment..."
+            placeholder={tr(locale, "Write a comment...", "输入评论内容...")}
             className="w-full resize-none rounded-xl border border-input bg-background p-3 text-foreground placeholder:text-muted-foreground"
           />
           <TouchButton
@@ -576,7 +678,7 @@ export function PullRequestsSurface({
             onClick={() => void submitIssueComment()}
           >
             <Send className="h-4 w-4" />
-            Send Comment
+            {tr(locale, "Send Comment", "发送评论")}
           </TouchButton>
         </div>
       </div>
@@ -588,15 +690,15 @@ export function PullRequestsSurface({
       <div className="flex items-center justify-between gap-2">
         <SegmentedTabs
           items={[
-            { id: "prs", label: "Pull Requests", badge: prs.length },
-            { id: "issues", label: "Issues", badge: issues.length },
+            { id: "prs", label: tr(locale, "Pull Requests", "PR"), badge: prs.length },
+            { id: "issues", label: tr(locale, "Issues", "议题"), badge: issues.length },
           ]}
           active={section}
           onChange={setSection}
         />
         <TouchButton
           variant="secondary"
-          ariaLabel="Refresh"
+          ariaLabel={tr(locale, "Refresh", "刷新")}
           disabled={loading || !context.isOnline}
           onClick={() => void (section === "prs" ? loadPullRequests() : loadIssues())}
         >
@@ -613,7 +715,7 @@ export function PullRequestsSurface({
               compact
               onClick={() => setPrStateFilter(stateKey)}
             >
-              {stateKey}
+              {formatPrState(stateKey, locale)}
             </TouchButton>
           ))}
         </div>
@@ -621,6 +723,7 @@ export function PullRequestsSurface({
 
       {error ? (
         <ErrorBanner
+          locale={locale}
           message={error}
           onRetry={() => void (section === "prs" ? loadPullRequests() : loadIssues())}
         />
@@ -629,8 +732,16 @@ export function PullRequestsSurface({
       {section === "prs" ? (
         prs.length === 0 && !loading ? (
           <EmptyState
-            title={`No ${prStateFilter} pull requests`}
-            detail="Connect GitHub or GitLab on your host PC to review PRs and CI logs from iOS."
+            title={tr(
+              locale,
+              `No ${prStateFilter} pull requests`,
+              `暂无${formatPrState(prStateFilter, locale)}的 PR`,
+            )}
+            detail={tr(
+              locale,
+              "Connect GitHub or GitLab on your host PC to review PRs and CI logs from iOS.",
+              "在主机电脑上连接 GitHub 或 GitLab 后，即可在 iOS 上审查 PR 并查看 CI 日志。",
+            )}
           />
         ) : (
           <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
@@ -646,14 +757,18 @@ export function PullRequestsSurface({
                     #{pr.number} {pr.title}
                   </span>
                   {pr.checksState ? (
-                    <PillBadge tone={checkStatusTone(pr.checksState)}>{pr.checksState}</PillBadge>
+                    <PillBadge tone={checkStatusTone(pr.checksState)}>
+                      {formatCheckStatus(pr.checksState, locale)}
+                    </PillBadge>
                   ) : null}
                 </div>
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   {pr.headRefName ? (
                     <span className="truncate font-mono">{pr.headRefName}</span>
                   ) : null}
-                  {pr.draft ? <PillBadge tone="neutral">Draft</PillBadge> : null}
+                  {pr.draft ? (
+                    <PillBadge tone="neutral">{tr(locale, "Draft", "草稿")}</PillBadge>
+                  ) : null}
                 </div>
               </button>
             ))}
@@ -661,8 +776,12 @@ export function PullRequestsSurface({
         )
       ) : issues.length === 0 && !loading ? (
         <EmptyState
-          title="No open issues"
-          detail="Configure an issue tracker on your host project to browse and update issues here."
+          title={tr(locale, "No open issues", "暂无开放议题")}
+          detail={tr(
+            locale,
+            "Configure an issue tracker on your host project to browse and update issues here.",
+            "在主机项目中配置议题跟踪器后，即可在此浏览并更新议题。",
+          )}
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
@@ -680,9 +799,11 @@ export function PullRequestsSurface({
                 </PillBadge>
               </div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{issue.state?.name ?? "open"}</span>
+                <span>{formatIssueStateName(issue.state?.name, locale)}</span>
                 {issue.commentCount !== undefined ? (
-                  <span>{issue.commentCount} comments</span>
+                  <span>
+                    {tr(locale, `${issue.commentCount} comments`, `${issue.commentCount} 条评论`)}
+                  </span>
                 ) : null}
               </div>
             </button>

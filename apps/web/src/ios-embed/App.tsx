@@ -1,10 +1,9 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Maximize2, Minimize2, Wifi, WifiOff, X } from "lucide-react";
 import { sharedIosBridge, type CobyteIosBridge } from "./bridge";
 import { PeekStrip, type WorkbenchPeekSummary } from "./components/PeekStrip";
 import { EmptyState, PillBadge, TouchButton } from "./components/UiPrimitives";
-import { WORKBENCH_TAB_TITLES } from "./protocol";
+import { getWorkbenchTabTitle, resolveIosEmbedLocale, tr } from "./i18n";
 import { BrowserPreviewSurface } from "./surfaces/BrowserPreviewSurface";
 import { ControlCenterSurface } from "./surfaces/ControlCenterSurface";
 import { FilesSurface } from "./surfaces/FilesSurface";
@@ -19,6 +18,7 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
     () => bridge.getContext(),
     () => bridge.getContext(),
   );
+  const locale = resolveIosEmbedLocale(context.locale);
 
   const [peekSummary, setPeekSummary] = useState<WorkbenchPeekSummary>({});
 
@@ -30,6 +30,13 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
       detach();
     };
   }, [bridge]);
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Syncs document.documentElement.lang with the live iOS bridge locale for WebKit accessibility and CJK glyph rendering.
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = locale;
+    }
+  }, [locale]);
 
   const isPeek = context.detentLevel === "peek";
   const isLarge = context.detentLevel === "large";
@@ -60,8 +67,12 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
         return (
           <div className="p-4">
             <EmptyState
-              title="Native iOS Terminal Active"
-              detail="Interactive PTY terminal sessions render in SwiftUI native view for hardware keyboard and ANSI performance."
+              title={tr(locale, "Native iOS Terminal Active", "iOS 原生终端已启用")}
+              detail={tr(
+                locale,
+                "Interactive PTY terminal sessions render in SwiftUI native view for hardware keyboard and ANSI performance.",
+                "交互式 PTY 终端会话使用 SwiftUI 原生视图渲染，以提供完整的硬件键盘与 ANSI 性能体验。",
+              )}
             />
           </div>
         );
@@ -83,11 +94,13 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-sm font-semibold text-foreground">
-                {WORKBENCH_TAB_TITLES[context.activeTab]}
+                {getWorkbenchTabTitle(context.activeTab, locale)}
               </h1>
               <PillBadge tone={context.isOnline ? "success" : "warning"}>
                 {context.isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-                {context.isOnline ? (context.connectionLabel ?? "Connected") : "Offline"}
+                {context.isOnline
+                  ? (context.connectionLabel ?? tr(locale, "Connected", "已连接"))
+                  : tr(locale, "Offline", "离线")}
               </PillBadge>
             </div>
             {context.projectTitle || context.branch ? (
@@ -101,7 +114,7 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
             <TouchButton
               variant="ghost"
               compact
-              ariaLabel="Collapse to peek"
+              ariaLabel={tr(locale, "Collapse to peek", "收起为迷你条")}
               onClick={() => bridge.setDetent("peek")}
             >
               <ChevronDown className="h-4 w-4" />
@@ -109,7 +122,11 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
             <TouchButton
               variant="ghost"
               compact
-              ariaLabel={isLarge ? "Switch to half sheet" : "Expand to full sheet"}
+              ariaLabel={
+                isLarge
+                  ? tr(locale, "Switch to half sheet", "切换为半屏面板")
+                  : tr(locale, "Expand to full sheet", "展开为全屏面板")
+              }
               onClick={() => bridge.setDetent(isLarge ? "half" : "large")}
             >
               {isLarge ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -117,7 +134,7 @@ export function App({ bridge = sharedIosBridge }: { readonly bridge?: CobyteIosB
             <TouchButton
               variant="ghost"
               compact
-              ariaLabel="Close workbench"
+              ariaLabel={tr(locale, "Close workbench", "关闭工作台")}
               onClick={() => bridge.close()}
             >
               <X className="h-4 w-4" />

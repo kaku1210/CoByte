@@ -20,7 +20,12 @@ public extension RelayClientConnector {
         transport mode: RelayTransportMode? = nil
     ) async throws -> RelayMediaUploadChunkReply {
         guard chunkIndex >= 0, totalChunks > 0, chunkIndex < totalChunks else {
-            throw RelayClientConnectorError.invalidConfiguration("Invalid media chunk bounds (\(chunkIndex)/\(totalChunks)).")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText(
+                    "Invalid media chunk bounds (\(chunkIndex)/\(totalChunks)).",
+                    zh: "媒体分片范围无效（\(chunkIndex)/\(totalChunks)）。"
+                )
+            )
         }
         let params: [String: RelayJSONValue] = [
             "uploadId": .string(uploadId),
@@ -52,14 +57,20 @@ public extension RelayClientConnector {
     ) async throws -> RelayMediaUploadResult {
         let trimmedName = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
-            throw RelayClientConnectorError.invalidConfiguration("Attachment fileName must not be empty.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("Attachment fileName must not be empty.", zh: "附件文件名不能为空。")
+            )
         }
         let trimmedMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMime.isEmpty else {
-            throw RelayClientConnectorError.invalidConfiguration("Attachment mimeType must not be empty.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("Attachment mimeType must not be empty.", zh: "附件 MIME 类型不能为空。")
+            )
         }
         guard !data.isEmpty else {
-            throw RelayClientConnectorError.invalidConfiguration("Attachment data must not be empty.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("Attachment data must not be empty.", zh: "附件数据不能为空。")
+            )
         }
 
         let boundedChunkSize = min(
@@ -90,7 +101,12 @@ public extension RelayClientConnector {
         }
 
         guard let finalReply = lastReply, finalReply.completed, !finalReply.attachmentId.isEmpty else {
-            throw RelayClientConnectorError.malformedResponse("Host did not finalize media.upload attachment.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText(
+                    "Host did not finalize media.upload attachment.",
+                    zh: "主机未完成媒体附件上传确认。"
+                )
+            )
         }
         return RelayMediaUploadResult(
             uploadId: finalReply.uploadId ?? uploadId,
@@ -229,8 +245,12 @@ public extension RelayClientConnector {
         do {
             return try JSONDecoder().decode(RelayQueueManageReply.self, from: data)
         } catch {
+            let reason = LocalizedText.fromError(error)
             throw RelayClientConnectorError.malformedResponse(
-                "Failed to decode RelayQueueManageReply: \(error.localizedDescription)"
+                LocalizedText(
+                    "Failed to decode RelayQueueManageReply: \(reason.en)",
+                    zh: "解码队列管理回复失败：\(reason.zh)"
+                )
             )
         }
     }

@@ -96,6 +96,8 @@ private struct BottomSentinelMaxYKey: PreferenceKey {
 }
 
 public struct MessageStreamView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let threadId: String?
     public let threadTitle: String
     public let messages: [StreamMessage]
@@ -156,7 +158,7 @@ public struct MessageStreamView: View {
     @State private var isUpdatingControl = false
     @State private var resolvingDecisionIds: Set<String> = []
     @State private var observedOutboxItems: [PersistentOutboxItem] = []
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     // Scroll pinning state (strict < 80pt threshold)
     @State private var isPinnedToBottom = true
@@ -325,7 +327,7 @@ public struct MessageStreamView: View {
     }
 
     private var modelSummaryLabel: String {
-        let modelName = currentModel?.model ?? "Model"
+        let modelName = currentModel?.model ?? L10n.tr("Model", zh: "模型")
         if let effort = currentModel?.reasoningEffort, !effort.isEmpty {
             return "\(modelName) · \(effort)"
         }
@@ -352,12 +354,12 @@ public struct MessageStreamView: View {
         VStack(spacing: 0) {
             if let errorMessage {
                 HStack(spacing: 8) {
-                    Text(errorMessage)
+                    Text(errorMessage.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if effectiveConnector != nil {
-                        Button("Retry") {
+                        Button(L10n.tr("Retry", zh: "重试")) {
                             Task { _ = await refreshThreadState(forceFull: false) }
                         }
                         .buttonStyle(.bordered)
@@ -370,13 +372,18 @@ public struct MessageStreamView: View {
             }
 
             if isSupervisedDeviceBlockedByThreadPermission {
-                Text("This thread uses \(permissionLabel) permissions. Pair with Full control on desktop or create a supervised thread to send messages.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-                    .background(Color.orange.opacity(0.1))
+                Text(
+                    L10n.tr(
+                        "This thread uses \(permissionLabel) permissions. Pair with Full control on desktop or create a supervised thread to send messages.",
+                        zh: "当前会话使用「\(permissionLabel)」权限。请在桌面端以完全控制模式配对，或新建受监管会话以发送消息。"
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.1))
             }
 
             // Full-Width 120Hz Block-Frozen Message Stream
@@ -395,11 +402,11 @@ public struct MessageStreamView: View {
                                             if isLoadingOlderHistory {
                                                 HStack(spacing: 6) {
                                                     ProgressView().controlSize(.small)
-                                                    Text("Loading earlier messages...")
+                                                    Text(L10n.tr("Loading earlier messages...", zh: "正在加载更早的消息..."))
                                                 }
                                                 .font(.caption)
                                             } else {
-                                                Label("Load Earlier Messages", systemImage: "arrow.up.circle")
+                                                Label(L10n.tr("Load Earlier Messages", zh: "加载更早的消息"), systemImage: "arrow.up.circle")
                                                     .font(.caption.weight(.medium))
                                             }
                                         }
@@ -414,15 +421,15 @@ public struct MessageStreamView: View {
                                 if isLoading && !hasHydratedThread && displayedMessages.isEmpty {
                                     HStack(spacing: 10) {
                                         ProgressView()
-                                        Text("Syncing conversation...")
+                                        Text(L10n.tr("Syncing conversation...", zh: "正在同步会话..."))
                                             .foregroundStyle(.secondary)
                                     }
                                     .padding(.vertical, 12)
                                 } else if displayedMessages.isEmpty && visibleOutboxItems.isEmpty {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text("Ready to collaborate.")
+                                        Text(L10n.tr("Ready to collaborate.", zh: "随时开始协作。"))
                                             .font(.headline)
-                                        Text("Type a prompt, use / for commands, or @ to cite project files.")
+                                        Text(L10n.tr("Type a prompt, use / for commands, or @ to cite project files.", zh: "输入提示词，使用 / 调用命令，或使用 @ 引用项目文件。"))
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)
                                     }
@@ -471,9 +478,13 @@ public struct MessageStreamView: View {
                                     if isWorkInProgress {
                                         HStack(spacing: 8) {
                                             ProgressView().controlSize(.small)
-                                            Text(isThreadRunning ? "Working..." : "Collaborating across subtasks...")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                            Text(
+                                                isThreadRunning
+                                                    ? L10n.tr("Working...", zh: "正在处理...")
+                                                    : L10n.tr("Collaborating across subtasks...", zh: "正在跨子任务协作...")
+                                            )
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                         }
                                         .padding(.vertical, 4)
                                         .id("cobyte-running-indicator")
@@ -522,8 +533,11 @@ public struct MessageStreamView: View {
                                     proxy.scrollTo("cobyte-bottom-sentinel", anchor: .bottom)
                                 }
                             } label: {
-                                Label(isWorkInProgress ? "Jump to Live" : "Latest", systemImage: "arrow.down")
-                                    .font(.caption.weight(.semibold))
+                                Label(
+                                    isWorkInProgress ? L10n.tr("Jump to Live", zh: "跳至实时输出") : L10n.tr("Latest", zh: "最新消息"),
+                                    systemImage: "arrow.down"
+                                )
+                                .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
                                     .background(Capsule().fill(Color.accentColor))
@@ -581,7 +595,9 @@ public struct MessageStreamView: View {
                 isSending: isSending,
                 isStopping: isStoppingThread,
                 isDisabled: isReadOnlyDevice || isSupervisedDeviceBlockedByThreadPermission,
-                disabledPlaceholder: isReadOnlyDevice ? "Read-only pairing" : "Permission restricted",
+                disabledPlaceholder: isReadOnlyDevice
+                    ? L10n.tr("Read-only pairing", zh: "只读配对")
+                    : L10n.tr("Permission restricted", zh: "权限受限"),
                 connector: effectiveConnector,
                 onSend: { text, attachmentIds in
                     submitComposerMessage(text: text, attachmentIds: attachmentIds)
@@ -597,7 +613,7 @@ public struct MessageStreamView: View {
                 } : nil
             )
         }
-        .navigationTitle(threadTitle)
+        .navigationTitle(threadTitle == "Messages" ? L10n.tr("Messages", zh: "消息") : threadTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -618,7 +634,7 @@ public struct MessageStreamView: View {
                                 .font(.caption.monospacedDigit())
                         }
                     }
-                    .accessibilityLabel("Subagents")
+                    .accessibilityLabel(L10n.tr("Subagents", zh: "子代理"))
                 }
 
                 if let onOpenWorkbench {
@@ -629,7 +645,7 @@ public struct MessageStreamView: View {
                     } label: {
                         Image(systemName: "wrench.and.screwdriver")
                     }
-                    .accessibilityLabel("Open Workbench")
+                    .accessibilityLabel(L10n.tr("Open Workbench", zh: "打开工作台"))
                 }
             }
         }
@@ -703,20 +719,25 @@ public struct MessageStreamView: View {
             subagentsSheet
         }
         .alert(
-            "Rollback to Checkpoint?",
+            L10n.tr("Rollback to Checkpoint?", zh: "回滚到检查点？"),
             isPresented: Binding(
                 get: { checkpointPendingRollback != nil },
                 set: { if !$0 { checkpointPendingRollback = nil } }
             ),
             presenting: checkpointPendingRollback
         ) { checkpoint in
-            Button("Cancel", role: .cancel) { checkpointPendingRollback = nil }
-            Button("Rollback", role: .destructive) {
+            Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) { checkpointPendingRollback = nil }
+            Button(L10n.tr("Rollback", zh: "回滚"), role: .destructive) {
                 checkpointPendingRollback = nil
                 Task { await rollbackToCheckpoint(checkpoint) }
             }
         } message: { checkpoint in
-            Text("Restore workspace files to checkpoint \"\(checkpoint.title)\"? Uncommitted changes after this checkpoint may be reverted.")
+            Text(
+                L10n.tr(
+                    "Restore workspace files to checkpoint \"\(checkpoint.title)\"? Uncommitted changes after this checkpoint may be reverted.",
+                    zh: "要将工作区文件恢复到检查点“\(checkpoint.title)”吗？此检查点之后未提交的更改可能会被还原。"
+                )
+            )
         }
         .onAppear {
             if let threadId, let draftStore {
@@ -763,14 +784,18 @@ public struct MessageStreamView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
-            let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
-            if pushedThreadId == nil || pushedThreadId == threadId {
+            guard notificationMatchesActiveHost(notification.userInfo) else { return }
+            let pushedThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if pushedThreadId == nil || pushedThreadId?.isEmpty == true || pushedThreadId == threadId {
                 Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationReceived)) { notification in
-            let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
-            if pushedThreadId == nil || pushedThreadId == threadId {
+            guard notificationMatchesActiveHost(notification.userInfo) else { return }
+            let pushedThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if pushedThreadId == nil || pushedThreadId?.isEmpty == true || pushedThreadId == threadId {
                 Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
@@ -784,7 +809,7 @@ public struct MessageStreamView: View {
     @ViewBuilder
     private func fullWidthMessageRow(_ message: StreamMessage) -> some View {
         ContextualSwipeRow(
-            actionTitle: "Quote",
+            actionTitle: L10n.tr("Quote", zh: "引用"),
             actionIcon: "quote.bubble.fill",
             actionTint: .accentColor,
             onAction: {
@@ -820,9 +845,13 @@ public struct MessageStreamView: View {
                 // Full-width assistant / system row with zero spacer waste
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text(message.role == .assistant ? (currentModel?.model ?? "Assistant") : "System")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Text(
+                            message.role == .assistant
+                                ? (currentModel?.model ?? L10n.tr("Assistant", zh: "助手"))
+                                : L10n.tr("System", zh: "系统")
+                        )
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         if let created = message.createdAtMs, created > 0 {
                             Text(CoByteDateFormatters.shared.shortTime(fromMs: created))
                                 .font(.caption2)
@@ -865,10 +894,10 @@ public struct MessageStreamView: View {
                 if isRefreshingSubagents && displayedChildThreads.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("Loading subagents...").foregroundStyle(.secondary)
+                        Text(L10n.tr("Loading subagents...", zh: "正在加载子代理...")).foregroundStyle(.secondary)
                     }
                 } else if displayedChildThreads.isEmpty {
-                    Text("No subagents or sidechats in this conversation yet.")
+                    Text(L10n.tr("No subagents or sidechats in this conversation yet.", zh: "此会话中暂无子代理或旁白会话。"))
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(displayedChildThreads) { child in
@@ -901,7 +930,10 @@ public struct MessageStreamView: View {
                                     }
                                 }
                                 if !child.preview.isEmpty {
-                                    Text(child.preview)
+                                    let previewText = (child.isRunning && (child.preview == "Running..." || child.preview == "运行中..."))
+                                        ? L10n.tr("Running...", zh: "运行中...")
+                                        : child.preview
+                                    Text(previewText)
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(2)
@@ -913,11 +945,11 @@ public struct MessageStreamView: View {
                     }
                 }
             }
-            .navigationTitle("Subagents")
+            .navigationTitle(L10n.tr("Subagents", zh: "子代理"))
             .refreshable { await refreshChildThreads() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { isSubagentsSheetPresented = false }
+                    Button(L10n.tr("Done", zh: "完成")) { isSubagentsSheetPresented = false }
                 }
             }
         }
@@ -1151,7 +1183,7 @@ public struct MessageStreamView: View {
             return false
         } catch {
             if !hasHydratedThread {
-                errorMessage = error.localizedDescription
+                errorMessage = LocalizedBannerMessage(error: error)
             }
             return false
         }
@@ -1226,7 +1258,7 @@ public struct MessageStreamView: View {
                 isThreadRunning = true
             }
         } catch {
-            errorMessage = "Failed to queue message: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to queue message", zh: "消息入队失败", error: error)
             if draftText.isEmpty { draftText = text }
             CoByteHaptics.rigidError()
         }
@@ -1259,7 +1291,7 @@ public struct MessageStreamView: View {
         } catch {
             syncedMessages.removeAll { $0.id == commandId }
             if draftText.isEmpty { draftText = text }
-            errorMessage = "Failed to send message: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to send message", zh: "消息发送失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1287,7 +1319,7 @@ public struct MessageStreamView: View {
             _ = try await connector.stopThread(threadId: threadId)
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = "Failed to stop run: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to stop run", zh: "停止运行失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1315,7 +1347,7 @@ public struct MessageStreamView: View {
                 proxy.scrollTo(anchorId, anchor: .top)
             }
         } catch {
-            errorMessage = "Failed to load earlier messages: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to load earlier messages", zh: "加载更早消息失败", error: error)
         }
     }
 
@@ -1336,7 +1368,7 @@ public struct MessageStreamView: View {
             onRespondApproval?(ApprovalPrompt(id: card.id, text: card.text, isHostApproval: false), allow)
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = "Approval response failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Approval response failed", zh: "审批提交失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1352,7 +1384,7 @@ public struct MessageStreamView: View {
             await persistThreadCacheAsync()
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = "Failed to submit answer: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to submit answer", zh: "提交回答失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1373,7 +1405,7 @@ public struct MessageStreamView: View {
             await persistThreadCacheAsync()
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = "Secret submission failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Secret submission failed", zh: "提交密钥失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1393,7 +1425,7 @@ public struct MessageStreamView: View {
             onRespondApproval?(ApprovalPrompt(id: item.requestId, text: item.summary, isHostApproval: true), approve)
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = "Host approval failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Host approval failed", zh: "主机审批失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1412,7 +1444,7 @@ public struct MessageStreamView: View {
             _ = await refreshThreadState(forceFull: false)
         } catch {
             currentRuntimeMode = previous
-            errorMessage = "Permission update failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Permission update failed", zh: "权限更新失败", error: error)
         }
     }
 
@@ -1441,7 +1473,7 @@ public struct MessageStreamView: View {
             _ = await refreshThreadState(forceFull: false)
         } catch {
             currentModel = previous
-            errorMessage = "Model update failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Model update failed", zh: "模型更新失败", error: error)
         }
     }
 
@@ -1472,12 +1504,12 @@ public struct MessageStreamView: View {
                 childRuntimeMode: update.childRuntimeMode,
                 planReview: update.planReview,
                 deliveryReview: update.deliveryReview,
-                preferredLocale: Locale.preferredLanguages.first
+                preferredLocale: AppLanguagePreferences.shared.resolvedLocale.rawValue
             )
             _ = await refreshThreadState(forceFull: false)
         } catch {
             currentCoordinator = previous
-            errorMessage = "Collaboration update failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Collaboration update failed", zh: "协作配置更新失败", error: error)
         }
     }
 
@@ -1504,7 +1536,7 @@ public struct MessageStreamView: View {
             }
             CoByteHaptics.success()
         } catch {
-            errorMessage = "Queue action failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Queue action failed", zh: "队列操作失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1524,7 +1556,7 @@ public struct MessageStreamView: View {
             CoByteHaptics.success()
             _ = await refreshThreadState(forceFull: true)
         } catch {
-            errorMessage = "Checkpoint rollback failed: \(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(prefix: "Checkpoint rollback failed", zh: "检查点回滚失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1558,12 +1590,25 @@ public struct MessageStreamView: View {
     }
 
     @MainActor
+    private func notificationMatchesActiveHost(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        PushNotificationActionRouter.notificationMatchesActiveHost(
+            userInfo: userInfo,
+            activeHostId: connectionManager?.activeHost?.hostId,
+            activeDeviceId: connectionManager?.activeHost?.deviceId
+        )
+    }
+
+    @MainActor
     private func updateForegroundPushFocus(isVisible: Bool) {
         guard let threadId, !threadId.isEmpty else { return }
         if isVisible && scenePhase == .active {
-            pushPreferences.activeForegroundThreadId = threadId
-        } else if pushPreferences.activeForegroundThreadId == threadId {
-            pushPreferences.activeForegroundThreadId = nil
+            pushPreferences.setActiveForegroundContext(
+                threadId: threadId,
+                hostId: connectionManager?.activeHost?.hostId,
+                deviceId: connectionManager?.activeHost?.deviceId
+            )
+        } else {
+            pushPreferences.clearActiveForegroundContext(ifThreadId: threadId)
         }
     }
 

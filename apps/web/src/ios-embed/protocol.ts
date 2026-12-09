@@ -8,7 +8,15 @@ export type WorkbenchTab =
   | "serverSettings"
   | "htmlArtifact";
 
+export type WorkbenchTabId = WorkbenchTab;
+
 export type SheetDetentLevel = "peek" | "half" | "large";
+
+export interface IosEmbedBootstrapEnv {
+  readonly platform?: string | undefined;
+  readonly version?: string | undefined;
+  readonly locale?: string | undefined;
+}
 
 export interface WorkbenchContextState {
   readonly activeTab: WorkbenchTab;
@@ -22,6 +30,7 @@ export interface WorkbenchContextState {
   readonly initialHtmlPayload?: string | undefined;
   readonly connectionLabel?: string | undefined;
   readonly isOnline: boolean;
+  readonly locale?: string | undefined;
 }
 
 export interface BridgeReadyMessage {
@@ -83,7 +92,10 @@ export interface ContextUpdateInboundMessage {
   readonly initialHtmlPayload?: string | null | undefined;
   readonly connectionLabel?: string | null | undefined;
   readonly isOnline?: boolean | undefined;
+  readonly locale?: string | null | undefined;
 }
+
+export type ContextUpdatePayload = ContextUpdateInboundMessage;
 
 export interface BridgeReplyInboundMessage {
   readonly type: "bridge.reply";
@@ -99,17 +111,6 @@ export const DEFAULT_WORKBENCH_CONTEXT: WorkbenchContextState = {
   activeTab: "gitDiff",
   detentLevel: "half",
   isOnline: true,
-};
-
-export const WORKBENCH_TAB_TITLES: Readonly<Record<WorkbenchTab, string>> = {
-  gitDiff: "Git & Diff",
-  terminal: "Terminal",
-  files: "Files",
-  pullRequests: "PRs & Issues",
-  browserPreview: "Preview",
-  controlCenter: "Control Center",
-  serverSettings: "Server Settings",
-  htmlArtifact: "Artifact",
 };
 
 const VALID_TABS: ReadonlySet<string> = new Set<WorkbenchTab>([

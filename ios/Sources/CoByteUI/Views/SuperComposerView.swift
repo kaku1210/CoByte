@@ -16,13 +16,17 @@ public struct SuperComposerView: View {
         public let command: String
         public let summary: String
 
-        public static let defaults: [SlashCommandItem] = [
-            SlashCommandItem(id: "plan", command: "/plan", summary: "Plan before editing"),
-            SlashCommandItem(id: "review", command: "/review", summary: "Review recent changes"),
-            SlashCommandItem(id: "compact", command: "/compact", summary: "Summarize & compact context"),
-            SlashCommandItem(id: "clear", command: "/clear", summary: "Clear current draft"),
-        ]
+        public static var defaults: [SlashCommandItem] {
+            [
+                SlashCommandItem(id: "plan", command: "/plan", summary: L10n.tr("Plan before editing", zh: "编辑前先制定计划")),
+                SlashCommandItem(id: "review", command: "/review", summary: L10n.tr("Review recent changes", zh: "审查近期变更")),
+                SlashCommandItem(id: "compact", command: "/compact", summary: L10n.tr("Summarize & compact context", zh: "总结并压缩上下文")),
+                SlashCommandItem(id: "clear", command: "/clear", summary: L10n.tr("Clear current draft", zh: "清空当前草稿")),
+            ]
+        }
     }
+
+    @ObservedObject private var language = AppLanguageController.shared
 
     @Binding public var draftText: String
     @FocusState.Binding public var isFocused: Bool
@@ -46,7 +50,7 @@ public struct SuperComposerView: View {
     @State private var uploadedAttachments: [RelayMediaUploadResult] = []
     @State private var isUploadingAttachment = false
     @State private var uploadProgress: Double = 0
-    @State private var uploadError: String?
+    @State private var uploadError: LocalizedBannerMessage?
     @State private var isFileImporterPresented = false
     @State private var mentionResults: [RelayFsSearchResult] = []
     @State private var mentionSearchTask: Task<Void, Never>?
@@ -153,7 +157,11 @@ public struct SuperComposerView: View {
                 attachmentMenuButton
 
                 TextField(
-                    isDisabled ? disabledPlaceholder : "Message CoByte...",
+                    isDisabled
+                        ? (disabledPlaceholder == "Message CoByte..."
+                            ? L10n.tr("Message CoByte...", zh: "向 CoByte 发送消息...")
+                            : disabledPlaceholder)
+                        : L10n.tr("Message CoByte...", zh: "向 CoByte 发送消息..."),
                     text: $draftText,
                     axis: .vertical
                 )
@@ -185,7 +193,7 @@ public struct SuperComposerView: View {
                             .frame(width: 34, height: 36)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(dictation.isRecording ? "Stop Dictation" : "Start Dictation")
+                    .accessibilityLabel(dictation.isRecording ? L10n.tr("Stop Dictation", zh: "停止语音输入") : L10n.tr("Start Dictation", zh: "开始语音输入"))
                 }
 
                 // Stop Run Button (when running)
@@ -208,7 +216,7 @@ public struct SuperComposerView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isStopping || isDisabled)
-                    .accessibilityLabel("Stop Run")
+                    .accessibilityLabel(L10n.tr("Stop Run", zh: "停止运行"))
                 }
 
                 // Explicit Send Button (so Return inserts newline cleanly on iOS!)
@@ -231,7 +239,7 @@ public struct SuperComposerView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .accessibilityLabel("Send Message")
+                .accessibilityLabel(L10n.tr("Send Message", zh: "发送消息"))
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
@@ -308,12 +316,15 @@ public struct SuperComposerView: View {
                         isFocused = false
                         onOpenConfigSheet()
                     } label: {
-                        Label("\(queuedCount) Queued · Steer", systemImage: "bolt.circle.fill")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(Color.orange.opacity(0.16)))
-                            .foregroundStyle(.orange)
+                        Label(
+                            L10n.tr("\(queuedCount) Queued · Steer", zh: "\(queuedCount) 条排队 · 立即引导"),
+                            systemImage: "bolt.circle.fill"
+                        )
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.orange.opacity(0.16)))
+                        .foregroundStyle(.orange)
                     }
                     .buttonStyle(.plain)
                 }
@@ -324,7 +335,7 @@ public struct SuperComposerView: View {
                         isFocused = false
                         onOpenWorkbench(.terminal)
                     } label: {
-                        Label("Terminal", systemImage: "terminal")
+                        Label(L10n.tr("Terminal", zh: "终端"), systemImage: "terminal")
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
@@ -338,7 +349,7 @@ public struct SuperComposerView: View {
                         isFocused = false
                         onOpenWorkbench(.gitDiff)
                     } label: {
-                        Label("Diff", systemImage: "arrow.triangle.branch")
+                        Label(L10n.tr("Diff", zh: "差异"), systemImage: "arrow.triangle.branch")
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
@@ -359,14 +370,14 @@ public struct SuperComposerView: View {
             Button {
                 isPhotosPickerPresented = true
             } label: {
-                Label("Photo Library", systemImage: "photo.on.rectangle")
+                Label(L10n.tr("Photo Library", zh: "相册"), systemImage: "photo.on.rectangle")
             }
             #endif
 
             Button {
                 isFileImporterPresented = true
             } label: {
-                Label("Choose File", systemImage: "doc")
+                Label(L10n.tr("Choose File", zh: "选择文件"), systemImage: "doc")
             }
         } label: {
             Image(systemName: "plus.circle.fill")
@@ -375,7 +386,7 @@ public struct SuperComposerView: View {
                 .frame(width: 34, height: 36)
         }
         .disabled(isDisabled || connector == nil || isUploadingAttachment)
-        .accessibilityLabel("Attach Image or File")
+        .accessibilityLabel(L10n.tr("Attach Image or File", zh: "添加图片或文件"))
     }
 
     private var slashMenuStrip: some View {
@@ -439,7 +450,7 @@ public struct SuperComposerView: View {
                 HStack(spacing: 8) {
                     ProgressView(value: uploadProgress)
                         .frame(width: 110)
-                    Text("Encrypting & uploading \(Int(uploadProgress * 100))%...")
+                    Text(L10n.tr("Encrypting & uploading \(Int(uploadProgress * 100))%...", zh: "正在加密上传 \(Int(uploadProgress * 100))%..."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -476,7 +487,7 @@ public struct SuperComposerView: View {
             }
 
             if let err = uploadError ?? dictation.errorMessage {
-                Text(err)
+                Text(err.text(in: language.resolvedLocale))
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .padding(.horizontal, 12)
@@ -493,7 +504,9 @@ public struct SuperComposerView: View {
             dictation.stop()
         }
         let ids = uploadedAttachments.map(\.attachmentId)
-        let textToSend = trimmed.isEmpty ? "Attached \(ids.count) \(ids.count == 1 ? "file" : "files")." : trimmed
+        let textToSend = trimmed.isEmpty
+            ? L10n.tr("Attached \(ids.count) \(ids.count == 1 ? "file" : "files").", zh: "已附加 \(ids.count) 个文件。")
+            : trimmed
         uploadedAttachments = []
         uploadError = nil
         mentionResults = []
@@ -561,7 +574,7 @@ public struct SuperComposerView: View {
         defer { isUploadingAttachment = false }
         do {
             guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
-                uploadError = "Selected photo could not be read."
+                uploadError = LocalizedBannerMessage("Selected photo could not be read.", zh: "无法读取所选照片。")
                 return
             }
             let mimeType = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
@@ -580,7 +593,7 @@ public struct SuperComposerView: View {
             uploadedAttachments.append(result)
             CoByteHaptics.success()
         } catch {
-            uploadError = "Photo upload failed: \(error.localizedDescription)"
+            uploadError = LocalizedBannerMessage(prefix: "Photo upload failed", zh: "照片上传失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -589,7 +602,7 @@ public struct SuperComposerView: View {
     private func handleFileImport(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
-            uploadError = "File selection failed: \(error.localizedDescription)"
+            uploadError = LocalizedBannerMessage(prefix: "File selection failed", zh: "文件选择失败", error: error)
         case .success(let urls):
             guard let url = urls.first, let connector else { return }
             Task { @MainActor in
@@ -623,7 +636,7 @@ public struct SuperComposerView: View {
                     uploadedAttachments.append(uploaded)
                     CoByteHaptics.success()
                 } catch {
-                    uploadError = "File upload failed: \(error.localizedDescription)"
+                    uploadError = LocalizedBannerMessage(prefix: "File upload failed", zh: "文件上传失败", error: error)
                     CoByteHaptics.rigidError()
                 }
             }
