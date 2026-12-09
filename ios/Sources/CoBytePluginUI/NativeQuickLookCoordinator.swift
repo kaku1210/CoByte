@@ -7,26 +7,29 @@ import QuickLook
 import UIKit
 #endif
 
-/// Represents a protected temporary file prepared for native Quick Look presentation.
+/// Represents a protected temporary or cached-lease file prepared for native Quick Look presentation.
 public struct NativeQuickLookPreviewItem: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let fileURL: URL
     public let directoryURL: URL
     public let title: String
     public let byteCount: Int
+    public let isCachedLease: Bool
 
     public init(
         id: UUID = UUID(),
         fileURL: URL,
         directoryURL: URL,
         title: String,
-        byteCount: Int
+        byteCount: Int,
+        isCachedLease: Bool = false
     ) {
         self.id = id
         self.fileURL = fileURL
         self.directoryURL = directoryURL
         self.title = title
         self.byteCount = byteCount
+        self.isCachedLease = isCachedLease
     }
 }
 
@@ -69,29 +72,52 @@ public enum NativeQuickLookError: Swift.Error, Equatable, Sendable, CoByteLocali
     }
 }
 
-/// Thread-safe tracker ensuring temporary Quick Look directories are deleted even if the coordinator is deallocated mid-preview.
+/// Thread-safe tracker ensuring temporary Quick Look directories are deleted and cached file leases are released
+/// even if the coordinator is deallocated mid-preview.
 private final class QuickLookTempCleanupBox: @unchecked Sendable {
     private let lock = NSLock()
     private var directoryURL: URL?
+    private var activeLease: MediaCacheFileLease?
 
-    func track(_ url: URL?) {
+    func trackTempDirectory(_ url: URL?) {
         lock.lock()
-        let previous = directoryURL
+        let previousDir = directoryURL
+        let previousLease = activeLease
         directoryURL = url
+        activeLease = nil
         lock.unlock()
-        if let previous, previous != url {
-            try? FileManager.default.removeItem(at: previous)
+
+        previousLease?.release()
+        if let previousDir, previousDir != url {
+            try? FileManager.default.removeItem(at: previousDir)
         }
     }
 
+    func trackLease(_ lease: MediaCacheFileLease?) {
+        lock.lock()
+        let previousDir = directoryURL
+        let previousLease = activeLease
+        directoryURL = nil
+        activeLease = lease
+        lock.unlock()
+
+        previousLease?.release()
+        if let previousDir {
+            try? FileManager.default.removeItem(at: previousDir)
+        }
+    }
+
+    func clear() {
+        trackTempDirectory(nil)
+    }
+
     deinit {
-        track(nil)
+        clear()
     }
 }
 
-/// Fetches remote workspace files (`fs.ops` `read`) or attachments (`rpc.http`) over E2EE,
-/// writes them to a file-protected temp location (`completeUntilFirstUserAuthentication`),
-/// and cleans up immediately on dismissal.
+/// Fetches remote workspace files (`fs.ops` `read`) or attachments (`LocalMediaCache` / `media.chunk`) over E2EE,
+/// presents leased cached files directly (or protected temp files when uncached), and cleans up on dismissal.
 @MainActor
 public final class NativeQuickLookCoordinator: ObservableObject {
     @Published public var activeItem: NativeQuickLookPreviewItem?
@@ -102,12 +128,31 @@ public final class NativeQuickLookCoordinator: ObservableObject {
 
     nonisolated public init() {}
 
-    /// Loads the requested file/attachment over E2EE and prepares a protected temp file for `QLPreviewController`.
+    /// Loads the requested file/attachment (offline-first for attachments) and prepares a preview for `QLPreviewController`.
     public func openPreview(
         request: WebCoreQuickLookRequest,
         context: CoByteWorkbenchContext,
         connectionManager: AppConnectionManager
     ) async {
+        if let attachmentId = request.attachmentId, !attachmentId.isEmpty {
+            let resolvedName = request.fileName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? request.fileName!
+                : attachmentId
+            let item = RelayAttachmentItem(
+                id: attachmentId,
+                name: resolvedName,
+                mimeType: request.mimeType ?? "application/octet-stream",
+                sizeBytes: 0
+            )
+            await openAttachmentPreview(
+                item: item,
+                threadId: context.threadId ?? "",
+                scope: connectionManager.activeCacheScope,
+                connector: connectionManager.connector
+            )
+            return
+        }
+
         guard let connector = connectionManager.connector else {
             errorMessage = LocalizedBannerMessage(error: NativeQuickLookError.notConnected)
             return
@@ -128,7 +173,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
                 mimeType: request.mimeType
             )
 
-            tempCleanupBox.track(item.directoryURL)
+            tempCleanupBox.trackTempDirectory(item.directoryURL)
             activeItem = item
             isLoading = false
         } catch is CancellationError {
@@ -139,17 +184,68 @@ public final class NativeQuickLookCoordinator: ObservableObject {
         }
     }
 
-    /// Dismisses the active Quick Look item and immediately deletes its temporary file directory.
+    /// Loads an attachment offline-first through `MediaTransferCoordinator`, presenting a pinned `LocalMediaCache`
+    /// lease directly whenever possible so `QLPreviewController` opens without extra disk copies.
+    public func openAttachmentPreview(
+        item: RelayAttachmentItem,
+        threadId: String,
+        scope: String,
+        connector: RelayClientConnector?
+    ) async {
+        isLoading = true
+        errorMessage = nil
+
+        do {
+            let (bytes, lease) = try await MediaTransferCoordinator.shared.loadOriginal(
+                item: item,
+                scope: scope,
+                threadId: threadId,
+                connector: connector
+            )
+            guard !bytes.isEmpty else {
+                lease?.release()
+                throw NativeQuickLookError.emptyPayload
+            }
+            if let lease {
+                let preview = NativeQuickLookPreviewItem(
+                    fileURL: lease.fileURL,
+                    directoryURL: lease.fileURL.deletingLastPathComponent(),
+                    title: Self.sanitizeFileName(item.name, mimeType: item.mimeType),
+                    byteCount: bytes.count,
+                    isCachedLease: true
+                )
+                tempCleanupBox.trackLease(lease)
+                activeItem = preview
+            } else {
+                let tempItem = try writeProtectedTempFile(
+                    bytes: bytes,
+                    preferredName: item.name,
+                    mimeType: item.mimeType
+                )
+                tempCleanupBox.trackTempDirectory(tempItem.directoryURL)
+                activeItem = tempItem
+            }
+            isLoading = false
+        } catch is CancellationError {
+            isLoading = false
+        } catch {
+            isLoading = false
+            errorMessage = LocalizedBannerMessage(error: error)
+        }
+    }
+
+    /// Dismisses the active Quick Look item, releasing any cached file lease and deleting ephemeral temp directories.
     public func dismissAndCleanup() {
         if let item = activeItem {
             Self.cleanup(item)
         }
-        tempCleanupBox.track(nil)
+        tempCleanupBox.clear()
         activeItem = nil
     }
 
-    /// Removes the temporary Quick Look folder from disk.
+    /// Removes the temporary Quick Look folder from disk (never removes shared `LocalMediaCache` directories).
     public static func cleanup(_ item: NativeQuickLookPreviewItem) {
+        guard !item.isCachedLease else { return }
         try? FileManager.default.removeItem(at: item.directoryURL)
     }
 
@@ -298,12 +394,17 @@ public final class NativeQuickLookCoordinator: ObservableObject {
 }
 
 /// SwiftUI wrapper presenting native `QLPreviewController` on iOS (and a clean fallback sheet on macOS).
-internal struct NativeQuickLookSheetView: View {
+public struct NativeQuickLookSheetView: View {
     @ObservedObject private var language = AppLanguageController.shared
-    let item: NativeQuickLookPreviewItem
-    let onDismiss: () -> Void
+    public let item: NativeQuickLookPreviewItem
+    public let onDismiss: () -> Void
 
-    var body: some View {
+    public init(item: NativeQuickLookPreviewItem, onDismiss: @escaping () -> Void) {
+        self.item = item
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
         #if os(iOS) && canImport(QuickLook) && canImport(UIKit)
         NavigationStack {
             QLPreviewControllerRepresentable(fileURL: item.fileURL)
@@ -316,7 +417,7 @@ internal struct NativeQuickLookSheetView: View {
                 }
         }
         .onDisappear {
-            NativeQuickLookCoordinator.cleanup(item)
+            onDismiss()
         }
         #else
         VStack(spacing: 12) {
@@ -342,7 +443,7 @@ internal struct NativeQuickLookSheetView: View {
         .padding()
         .frame(minWidth: 420, minHeight: 320)
         .onDisappear {
-            NativeQuickLookCoordinator.cleanup(item)
+            onDismiss()
         }
         #endif
     }

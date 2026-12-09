@@ -104,6 +104,11 @@ struct CoByteApp: App {
         do {
             try keychain.deleteCurrentSession()
             LocalSnapshotCache.shared.clearAll()
+            HotThreadTracker.shared.clearAll()
+            Task {
+                await MediaTransferCoordinator.shared.cancelAll()
+                await LocalMediaCache.shared.clearAllAsync()
+            }
             connector = nil
             activeSession = nil
             messages = []

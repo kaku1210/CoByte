@@ -75,6 +75,7 @@ public final class CockpitShellStore: ObservableObject {
 
     private var eventStreamTask: Task<Void, Never>?
     private var observedScope: String?
+    private weak var observedConnectionManager: AppConnectionManager?
 
     public init() {}
 
@@ -174,6 +175,8 @@ public final class CockpitShellStore: ObservableObject {
         snapshotCache: LocalSnapshotCache,
         scope: String
     ) {
+        observedConnectionManager = connectionManager
+        observedScope = scope
         eventStreamTask?.cancel()
         eventStreamTask = Task { @MainActor [weak self] in
             let stream = connectionManager.subscribeEvents()
@@ -186,7 +189,11 @@ public final class CockpitShellStore: ObservableObject {
                        || payload.removedThreadIds != nil
                        || payload.hostApprovals != nil
                 {
-                    self.applyStreamPayload(payload)
+                    self.applyStreamPayload(
+                        payload,
+                        scope: scope,
+                        connector: connectionManager.connector ?? fallbackConnector
+                    )
                     await self.persistShellAsync(snapshotCache: snapshotCache, scope: scope)
                 } else {
                     await self.refreshShell(
@@ -245,7 +252,7 @@ public final class CockpitShellStore: ObservableObject {
                 afterApprovalVersion: !forceFull ? lastApprovalVersion : nil,
                 omitCatalog: omitCatalog
             )
-            applyShellReply(snapshot)
+            applyShellReply(snapshot, scope: scope, connector: connector)
             errorMessage = nil
             await persistShellAsync(snapshotCache: snapshotCache, scope: scope)
             return true
@@ -324,9 +331,24 @@ public final class CockpitShellStore: ObservableObject {
         coordinatorTemplates = cached.coordinatorTemplates
         hostApprovals = cached.hostApprovals
         hasLoaded = true
+        if let scope = observedScope {
+            for thread in threads {
+                HotThreadTracker.shared.recordShellThreadState(
+                    scope: scope,
+                    threadId: thread.id,
+                    isRunning: thread.isRunning,
+                    isArchived: thread.archived
+                )
+            }
+        }
     }
 
-    private func applyShellReply(_ snapshot: RelayShellSnapshotReply) {
+    private func applyShellReply(
+        _ snapshot: RelayShellSnapshotReply,
+        scope: String,
+        connector: RelayClientConnector?
+    ) {
+        let previousById = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
         lastShellSequence = max(lastShellSequence, snapshot.seq)
         if let av = snapshot.approvalVersion {
             lastApprovalVersion = av
@@ -348,20 +370,33 @@ public final class CockpitShellStore: ObservableObject {
         }
         if snapshot.unchanged != true, let rawThreads = snapshot.threads {
             let mapped = rawThreads.map(ThreadSummary.init(from:))
+            let removed = snapshot.removedThreadIds ?? []
             if snapshot.delta == true {
                 threads = Self.mergeThreads(
                     existing: threads,
                     updates: mapped,
-                    removedIds: snapshot.removedThreadIds ?? []
+                    removedIds: removed
                 )
             } else {
                 threads = Self.sortThreads(mapped)
             }
+            updateHotThreadTracking(
+                previousById: previousById,
+                updatedThreads: mapped,
+                removedIds: removed,
+                scope: scope,
+                connector: connector
+            )
         }
         hasLoaded = true
     }
 
-    private func applyStreamPayload(_ payload: RelayStreamEventPayload) {
+    private func applyStreamPayload(
+        _ payload: RelayStreamEventPayload,
+        scope: String,
+        connector: RelayClientConnector?
+    ) {
+        let previousById = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
         lastShellSequence = max(lastShellSequence, payload.seq)
         if let av = payload.approvalVersion {
             lastApprovalVersion = av
@@ -372,21 +407,73 @@ public final class CockpitShellStore: ObservableObject {
         if let approvals = payload.hostApprovals {
             hostApprovals = approvals
         }
+        let removed = payload.removedThreadIds ?? []
         if let rawThreads = payload.threads {
+            let mapped = rawThreads.map(ThreadSummary.init(from:))
             threads = Self.mergeThreads(
                 existing: threads,
-                updates: rawThreads.map(ThreadSummary.init(from:)),
-                removedIds: payload.removedThreadIds ?? []
+                updates: mapped,
+                removedIds: removed
             )
-        } else if let removed = payload.removedThreadIds, !removed.isEmpty {
+            updateHotThreadTracking(
+                previousById: previousById,
+                updatedThreads: mapped,
+                removedIds: removed,
+                scope: scope,
+                connector: connector
+            )
+        } else if !removed.isEmpty {
             threads = Self.mergeThreads(
                 existing: threads,
                 updates: [],
                 removedIds: removed
             )
+            HotThreadTracker.shared.removeThreads(scope: scope, threadIds: removed)
         }
         hasLoaded = true
         errorMessage = nil
+    }
+
+    private func updateHotThreadTracking(
+        previousById: [String: ThreadSummary],
+        updatedThreads: [ThreadSummary],
+        removedIds: [String],
+        scope: String,
+        connector: RelayClientConnector?
+    ) {
+        let tracker = observedConnectionManager?.hotThreadTracker ?? HotThreadTracker.shared
+        let coordinator = observedConnectionManager?.mediaTransferCoordinator ?? MediaTransferCoordinator.shared
+        if !removedIds.isEmpty {
+            tracker.removeThreads(scope: scope, threadIds: removedIds)
+        }
+        let networkPath = observedConnectionManager?.networkPath ?? NetworkPathSnapshot()
+        let routeMode = observedConnectionManager?.activeRouteMode ?? .relay
+        let foregroundId = tracker.foregroundThreadId(scope: scope)
+
+        for thread in updatedThreads {
+            let previous = previousById[thread.id]
+            tracker.recordShellThreadState(
+                scope: scope,
+                threadId: thread.id,
+                isRunning: thread.isRunning,
+                isArchived: thread.archived
+            )
+            guard !thread.archived, thread.id != foregroundId else { continue }
+            let completedTurn = (previous?.isRunning == true) && !thread.isRunning
+            let advancedTimestamp = (previous != nil) && thread.updatedAtMs > (previous?.updatedAtMs ?? 0)
+            if completedTurn || advancedTimestamp {
+                Task {
+                    await coordinator.scheduleNonForegroundHotThreadSync(
+                        threadId: thread.id,
+                        immediate: completedTurn,
+                        scope: scope,
+                        connector: connector,
+                        networkPath: networkPath,
+                        routeMode: routeMode
+                    )
+                }
+            }
+        }
     }
 
     public func persistShellAsync(snapshotCache: LocalSnapshotCache, scope: String) async {

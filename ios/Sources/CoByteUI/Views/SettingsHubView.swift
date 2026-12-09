@@ -7,7 +7,7 @@ import UIKit
 #endif
 
 /// Dedicated `Settings` dock surface providing quick entry into Workbench Control Center &
-/// Server Settings, local APNs push preferences, LAN Direct controls, cache management, and unpairing.
+/// Server Settings, local APNs push preferences, LAN Direct controls, media cache controls, and unpairing.
 public struct SettingsHubView: View {
     @ObservedObject public var connectionManager: AppConnectionManager
     @ObservedObject public var shellStore: CockpitShellStore
@@ -25,6 +25,14 @@ public struct SettingsHubView: View {
     @State private var pushStatusNotice: LocalizedBannerMessage?
     @State private var cacheClearedNotice = false
     @State private var isConfirmingUnpair = false
+
+    @State private var mediaStats: MediaCacheScopeStats = .empty
+    @State private var mediaCacheCap: MediaCacheCapOption = MediaCachePreferences.shared.maxCacheOption
+    @State private var cellularPrefetchCap: CellularPrefetchCapOption = MediaCachePreferences.shared.cellularPrefetchOption
+    @State private var mediaCacheBanner: LocalizedBannerMessage?
+    @State private var isTrimmingMediaCache = false
+    @State private var isCustomTrimAlertPresented = false
+    @State private var customTrimMegabytesText = "100"
 
     public init(
         connectionManager: AppConnectionManager,
@@ -67,6 +75,21 @@ public struct SettingsHubView: View {
                 zh: "CoByte 界面与内置工作台已固定为 English。"
             )
         }
+    }
+
+    private var mediaCacheUsedValueText: String {
+        let used = MediaCacheFormatting.formatMegabytes(mediaStats.totalBytes)
+        let cap = mediaCacheCap.shortCapLabel(in: language.resolvedLocale)
+        return "\(used) / \(cap)"
+    }
+
+    private var cellularUsageValueText: String {
+        if cellularPrefetchCap == .thumbnailsOnly {
+            return cellularPrefetchCap.localizedTitle(in: language.resolvedLocale)
+        }
+        let used = MediaCacheFormatting.formatMegabytes(mediaStats.cellularPrefetchUsed24hBytes)
+        let cap = cellularPrefetchCap.shortCapLabel(in: language.resolvedLocale)
+        return "\(used) / \(cap)"
     }
 
     public var body: some View {
@@ -164,7 +187,7 @@ public struct SettingsHubView: View {
                 )
             }
 
-            Section(L10n.tr("Networking & Storage", zh: "网络与存储")) {
+            Section(L10n.tr("Networking", zh: "网络连接")) {
                 Toggle(
                     isOn: Binding(
                         get: { connectionManager.lanDirectEnabled },
@@ -176,6 +199,109 @@ public struct SettingsHubView: View {
                 ) {
                     Label(L10n.tr("Private LAN Direct", zh: "局域网直连优先"), systemImage: "wifi")
                 }
+            }
+
+            Section(L10n.tr("Storage & Media Cache", zh: "存储与媒体缓存")) {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent {
+                        Text(mediaCacheUsedValueText)
+                            .font(.callout.monospacedDigit())
+                    } label: {
+                        Label(L10n.tr("Media Cache Used", zh: "已用附件缓存"), systemImage: "internaldrive")
+                    }
+                    let origStr = MediaCacheFormatting.formatMegabytes(mediaStats.originalsBytes)
+                    let thumbStr = MediaCacheFormatting.formatMegabytes(mediaStats.thumbnailsBytes)
+                    Text(
+                        L10n.tr(
+                            "Originals \(origStr) · Thumbnails \(thumbStr)",
+                            zh: "原件 \(origStr) · 缩略图 \(thumbStr)"
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                LabeledContent {
+                    Text(cellularUsageValueText)
+                        .font(.callout.monospacedDigit())
+                } label: {
+                    Label(
+                        L10n.tr("Cellular Auto-Prefetch (24h)", zh: "蜂窝自动预取（24 小时）"),
+                        systemImage: "antenna.radiowaves.left.and.right"
+                    )
+                }
+
+                Picker(
+                    selection: Binding(
+                        get: { mediaCacheCap },
+                        set: { handleCacheCapChanged($0) }
+                    )
+                ) {
+                    ForEach(MediaCacheCapOption.allCases) { option in
+                        Text(option.localizedTitle(in: language.resolvedLocale)).tag(option)
+                    }
+                } label: {
+                    Label(L10n.tr("Cache Limit", zh: "附件缓存上限"), systemImage: "externaldrive.badge.timemachine")
+                }
+
+                Picker(
+                    selection: Binding(
+                        get: { cellularPrefetchCap },
+                        set: { handleCellularCapChanged($0) }
+                    )
+                ) {
+                    ForEach(CellularPrefetchCapOption.allCases) { option in
+                        Text(option.localizedTitle(in: language.resolvedLocale)).tag(option)
+                    }
+                } label: {
+                    Label(L10n.tr("Cellular Prefetch Cap", zh: "蜂窝活跃预取上限"), systemImage: "cellularbars")
+                }
+
+                Menu {
+                    Button("50 MB") {
+                        Task { await trimMediaCache(toMegabytes: 50) }
+                    }
+                    Button("100 MB") {
+                        Task { await trimMediaCache(toMegabytes: 100) }
+                    }
+                    Button("200 MB") {
+                        Task { await trimMediaCache(toMegabytes: 200) }
+                    }
+                    Divider()
+                    Button(L10n.tr("Custom Size (MB)…", zh: "自定义保留容量 (MB)…")) {
+                        customTrimMegabytesText = "100"
+                        isCustomTrimAlertPresented = true
+                    }
+                } label: {
+                    HStack {
+                        Label(
+                            L10n.tr("Trim Cache to Target Size…", zh: "按最近访问清理至指定容量…"),
+                            systemImage: "scissors"
+                        )
+                        Spacer()
+                        if isTrimmingMediaCache {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(isTrimmingMediaCache)
+
+                if let mediaCacheBanner, !mediaCacheBanner.isEmpty {
+                    Text(mediaCacheBanner.text(in: language.resolvedLocale))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button(role: .destructive) {
+                    CoByteHaptics.warning()
+                    Task { await trimMediaCache(toMegabytes: 0) }
+                } label: {
+                    Label(
+                        L10n.tr("Clear All Media Cache (0 MB)", zh: "清空全部附件缓存（0 MB）"),
+                        systemImage: "trash"
+                    )
+                }
+                .disabled(isTrimmingMediaCache)
 
                 Button {
                     CoByteHaptics.selection()
@@ -185,7 +311,10 @@ public struct SettingsHubView: View {
                     }
                 } label: {
                     HStack {
-                        Label(L10n.tr("Clear Local Snapshot Cache", zh: "清除本地快照缓存"), systemImage: "arrow.triangle.2.circlepath")
+                        Label(
+                            L10n.tr("Clear Local Snapshot Cache", zh: "清除本地会话文本快照"),
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
                         Spacer()
                         if cacheClearedNotice {
                             Text(L10n.tr("Cleared", zh: "已清除"))
@@ -238,10 +367,98 @@ public struct SettingsHubView: View {
             }
         }
         .navigationTitle(L10n.tr("Settings", zh: "设置"))
+        .alert(
+            L10n.tr("Trim Cache to Target Size", zh: "清理缓存至指定容量"),
+            isPresented: $isCustomTrimAlertPresented
+        ) {
+            TextField(L10n.tr("Target MB (e.g. 100)", zh: "目标容量 MB（例如 100）"), text: $customTrimMegabytesText)
+                #if os(iOS)
+                .keyboardType(.numberPad)
+                #endif
+            Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) {}
+            Button(L10n.tr("Trim", zh: "开始清理")) {
+                let parsed = Int64(customTrimMegabytesText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
+                if parsed >= 0 {
+                    Task { await trimMediaCache(toMegabytes: parsed) }
+                } else {
+                    mediaCacheBanner = LocalizedBannerMessage(
+                        "Enter a non-negative integer in MB.",
+                        zh: "请输入大于或等于 0 的整数（MB）。"
+                    )
+                }
+            }
+        } message: {
+            Text(
+                L10n.tr(
+                    "Oldest least-recently-used attachments will be evicted first while preserving active conversations and thumbnails when possible.",
+                    zh: "将按最近访问时间优先清理冷会话旧附件，尽可能保留当前活跃会话与缩略图。"
+                )
+            )
+        }
         .onAppear {
             pushNotificationsEnabled = pushPreferences.isPushEnabled
+            mediaCacheCap = MediaCachePreferences.shared.maxCacheOption
+            cellularPrefetchCap = MediaCachePreferences.shared.cellularPrefetchOption
+        }
+        .task(id: cacheScope) {
+            await refreshMediaStats()
         }
     }
+
+    // MARK: - Media Cache Actions
+
+    @MainActor
+    private func refreshMediaStats() async {
+        mediaStats = await connectionManager.mediaCache.stats(scope: cacheScope)
+    }
+
+    private func handleCacheCapChanged(_ next: MediaCacheCapOption) {
+        CoByteHaptics.selection()
+        mediaCacheCap = next
+        MediaCachePreferences.shared.maxCacheOption = next
+        Task { @MainActor in
+            let currentStats = await connectionManager.mediaCache.stats(scope: cacheScope)
+            if currentStats.totalBytes > next.bytes {
+                await trimMediaCache(toTargetBytes: next.bytes)
+            } else {
+                mediaStats = currentStats
+            }
+        }
+    }
+
+    private func handleCellularCapChanged(_ next: CellularPrefetchCapOption) {
+        CoByteHaptics.selection()
+        cellularPrefetchCap = next
+        MediaCachePreferences.shared.cellularPrefetchOption = next
+    }
+
+    @MainActor
+    private func trimMediaCache(toMegabytes megabytes: Int64) async {
+        let clampedMB = max(0, min(megabytes, 100_000))
+        await trimMediaCache(toTargetBytes: clampedMB * 1024 * 1024)
+    }
+
+    @MainActor
+    private func trimMediaCache(toTargetBytes targetBytes: Int64) async {
+        guard !isTrimmingMediaCache else { return }
+        isTrimmingMediaCache = true
+        defer { isTrimmingMediaCache = false }
+
+        let context = connectionManager.hotThreadTracker.evictionContext(
+            scope: cacheScope,
+            maxCacheBytes: MediaCachePreferences.shared.maxCacheBytes
+        )
+        let result = await connectionManager.mediaCache.trim(
+            scope: cacheScope,
+            toTargetBytes: targetBytes,
+            context: context
+        )
+        mediaStats = await connectionManager.mediaCache.stats(scope: cacheScope)
+        mediaCacheBanner = MediaCacheFormatting.trimBannerMessage(result: result, targetBytes: targetBytes)
+        CoByteHaptics.success()
+    }
+
+    // MARK: - Push Notification Toggle
 
     private func handlePushToggleChanged(_ nextEnabled: Bool) {
         guard !isUpdatingPushSetting else { return }
