@@ -1,6 +1,6 @@
 # CoByte V2 客户端 UI 视觉、空间拓扑与跨端架构规范（定稿归档）
 
-> **定稿状态**：已由维护者逐轮视觉打磨拍板锁版（2026-12-08）· 开发分支：`feat/web-ui-v2`
+> **定稿状态**：已由维护者逐轮拍板锁版（2026-12-09 — 宏观宪法 + 区块 1–7 与统一四手势语法）· 开发分支：`feat/web-ui-v2`
 > **英文主规范（Primary English Spec）**：[web-ui-v2-design-spec.md](./web-ui-v2-design-spec.md)
 > **OpenSpec 变更归档包**：[openspec/changes/cobyte-web-ui-v2/](../../openspec/changes/cobyte-web-ui-v2/)
 
@@ -13,7 +13,7 @@
 
 ### 1.1 空间拓扑代差 ——「会话与全组件平权的一等公民」
 
-- **彻底废除 V1 四层割裂套娃容器**：打破旧版 V1（外置 `Sidebar.tsx` → `DockviewAdapter.tsx` → 内嵌 `RightPanelTabs.tsx` → 底部 `ThreadTerminalDrawer.tsx`）的硬编码层级边界。
+- **彻底废除 V1 四层割裂套娃容器**：打破旧版 V1（外置 `apps/web/src/components/Sidebar.tsx` → `apps/web/src/routes/_chat.tsx` 挂载的 `apps/web/src/components/workspace/WorkspaceDockShell.tsx` `dockview` 壳 → 内嵌 `apps/web/src/components/RightPanelTabs.tsx` → 底部 `apps/web/src/components/ThreadTerminalDrawer.tsx`）的硬编码层级边界。
 - **100% 全节点平权**：**每一个并行 AI 会话（`session:<threadId>`）** 与 **`会话目录`（`session-directory`）、`终端`（`terminal`）、`Diff`（`diff`）、`预览`（`preview`）、`项目文件`（`files`）、`设置`（`settings`）、`插件面板`（`plugin-dock`）** 全部作为一等公民进入同一棵 `@cobyte/client-runtime/state/workspace-layout` 递归二分分屏树（`DockSplitNode | DockGroupNode`）+ 无框悬浮层（`floats[]`）。
 - **多代理空间即监控**：支持在单张画布同时开启并操控 **4 个甚至更多实时 AI 会话**（例如：左列上下拼装 `会话目录 + 终端`，右侧三列并排且其中一列合页叠放 2 个会话，外加独立撕出的无框毛玻璃悬浮会话小窗）。
 
@@ -41,7 +41,7 @@
 | :--------------- | :----------------------------------------------------------------- | :------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `appearanceMode` | `'system' \| 'light' \| 'dark'`                                    | `'system'`          | **默认跟随系统/宿主昼夜**（实时监听 Electron `nativeTheme` 与 CSS `prefers-color-scheme: dark`，辅以宿主 `:root` 亮度/`data-theme` 兜底）：白昼自动渲染 `daylight-ice`，夜间自动无缝切入 `darkMaterial`（默认 `obsidian-aurora`）；手选浅/深即锁定。 |
 | `lightMaterial`  | `'daylight-ice'`                                                   | `'daylight-ice'`    | **默认浅色**：**白昼冰晶**（Arc × Craft 清透彩光毛玻璃底壳 + `94%` 银白镜面受光棱 + 4 阶 100% 实心冷调宣纸色阶）。                                                                                                                                   |
-| `darkMaterial`   | `'obsidian-aurora' \| 'titanium-obsidian' \| 'nebula-translucent'` | `'obsidian-aurora'` | **默认深色锁死为 `obsidian-aurora`（黑曜极光琉璃）**；另外两款 **`titanium-obsidian`（钛金微光黑檀）** 与 **`nebula-translucent`（星云流体半透）** 完整保留在「设置 → 布局与外观 → 深色材质风格」中供随时切换。                                      |
+| `darkMaterial`   | `'obsidian-aurora' \| 'titanium-obsidian' \| 'nebula-translucent'` | `'obsidian-aurora'` | **默认深色锁死为 `obsidian-aurora`（黑曜极光琉璃）**；另外两款 **`titanium-obsidian`（钛金微光黑檀）** 与 **`nebula-translucent`（星云流体半透）** 完整保留在「设置 → 外观与布局（Appearance & Layout）→ 深色材质风格」中供随时切换。                |
 
 ### 2.2 四款内置材质光学推导规范
 
@@ -134,50 +134,55 @@
    - 复用并升级 `@cobyte/client-runtime/state/workspace-layout`（持久化键 `cobyte:workspace-dock-layout:v2`，与 V1 键互不污染），使以下全部节点共享同一棵 `DockLayoutNode` 分屏树与 `floats[]` 悬浮层：
      - `session`（`session:<environmentId>:<threadId>` 或草稿会话）——支持 **N 个并行 AI 会话实例** 通过零卸载 Portal 同时上屏；
      - `session-directory` —— **`会话目录` 作为完全平权的可移动/可分屏树节点**；
-     - `terminal`（终端）、`diff`（代码变更）、`preview`（内置预览）、`files`（项目文件）、`settings`（单画布五分组设置）、`plugin-dock`（插件扩展面板，及既有 `quick-commands` / `workspace-scratchpad` / `workspace-inspector`）。
-2. **`会话目录` 绝不硬编码在分屏树外部 + `Arc 悬浮目录抽屉` 模式（`⌘B`）**：
-   - 在常规停靠模式（`directoryMode: 'docked'`）下，`会话目录` 的正下方、正上方、左右两侧或同组内均可自由拼装 `终端`、`预览`、`项目文件` 乃至任意 `会话`；
-   - 按 `⌘B`（Windows/Linux `Ctrl+B`）或切换预设可一键进入 **`Arc 悬浮目录抽屉` 模式（`directoryMode: 'arc-drawer'`）**：`会话目录` 从主分屏树抽离为左侧 `186px` 悬停/点击滑出的毛玻璃浮层（移出 `240ms` 延迟优雅收起），让多列并行会话 100% 占满全窗宽度。
+     - `terminal`（终端）、`diff`（代码变更）、`preview`（内置预览）、`files`（项目文件）、`settings`（就地铺展 7 分类纸面设置，可 `[◫ 并排对照外观]` 缩为分屏列）、`plugin-dock`（插件扩展面板，及既有 `quick-commands` / `workspace-scratchpad` / `workspace-inspector`）。
+2. **`会话目录` 绝不硬编码在分屏树外部 + `Arc 悬浮目录抽屉` 模式（`⌘B` / `8px` 左边缘触发）**：
+   - 在常规停靠模式（`directoryMode: 'docked'`，默认宽 `220px`、`tone-1`）下，`会话目录` 的正下方、正上方、左右两侧或同组内均可自由拼装 `终端`、`预览`、`项目文件` 乃至任意 `会话`；
+   - 按 `⌘B`（Windows/Linux `Ctrl+B`）、点悬停才露的 `◧` 收起图标或切换预设可一键进入 **`Arc 悬浮目录抽屉` 模式（`directoryMode: 'arc-drawer'`）**：`会话目录` 从主分屏树抽离为左侧 `8px` 边缘热区滑出的 `220px` 毛玻璃浮层（移出 `240ms` 延迟优雅收起），让多列并行会话 100% 占满全窗宽度。
 
-### 3.2 五种 Unity 级自由拖拽落点与精确几何判定
+### 3.2 五种 Unity 级自由拖拽落点、交互区排除与确定性命中优先级
 
-在面板标题微眉/胶囊、`会话目录` 列表行，或 **按住 `Alt` 键在任意面板空白处** 按下并移动超过 `5px`（`Math.hypot(dx, dy) > 5`）即进入拖拽编排：
+在面板标题微眉/胶囊、`会话目录` 列表行，或 **按住 `Alt` 键在面板非交互主体区**（`Alt + pointerdown`，严格**排除**编辑器/输入框、活动文本选区、按钮、链接、菜单与滚动条）按下并移动超过 `5px`（`Math.hypot(dx, dy) > 5`）即进入拖拽编排。
 
-| 落点类型                    | 几何命中判定公式                                                                     | 视觉反馈提示                       | 分屏树结构变换                                                                                       |
-| :-------------------------- | :----------------------------------------------------------------------------------- | :--------------------------------- | :--------------------------------------------------------------------------------------------------- |
-| **1. 中央合页叠入（`⊕`）**  | `.panel-group` 内圈 `min(rx, 1 - rx, ry, 1 - ry) > 0.25`                             | 面板内圈高亮环（`⊕ 合页叠入此处`） | 将面板并入目标 `DockGroupNode.panelIds` 并置为激活项（支持多会话同列合页，或会话与 Diff/终端合页）。 |
-| **2. 面板四向局部拆屏**     | `.panel-group` 外缘 `<= 25%` 边缘带（取最小边距方向 `left / right / top / bottom`）  | `46%` 半屏磁吸预览卡               | 将目标 `DockGroupNode` 拆为 `50/50` 的 `DockSplitNode`（左右横拆或上下纵拆）。                       |
-| **3. 全窗极边根级停靠**     | `.dock-arena` 最外圈 `14px`（`EDGE_BAND = 14`）顶/底/左/右热区                       | `23%–24%` 全窗通宽或全高预览带     | 在根节点外包裹 `25% / 75%` 根级 `DockSplitNode`（例如跨越目录与会话下方的 100% 全窗通宽底栏终端）。  |
-| **4. 撕成独立无框悬浮窗**   | 拖至顶栏悬浮热区胶囊（`ev.clientY <= pillRect.bottom + 4`）或点面板右上角悬停 `↗` 钮 | 顶栏提示胶囊点亮强调色内环         | 从 `root` 移出并推入 `floats[]`（`15px` 圆角毛玻璃小窗，支持自由拖拽、右下角缩放、一键 `↙` 归位）。  |
-| **5. `Alt` 任意空白处直拖** | 按住 `Alt` 在任意已停靠或悬浮面板非交互区按下拖动                                    | 跟随光标的磨砂胶囊幽灵卡           | 无需寻找顶部标题栏，直接复用上述智能呼吸缝与全部四向/根级/悬浮落点。                                 |
+- **确定性拖拽命中优先级**：
+  1. **划选纯文本拖拽（优先级 1）**：原生 `text/plain`（不含 `application/x-cobyte-v2-object` 手柄 MIME）**严禁**触发智能呼吸缝或分屏停靠，也**严禁**劫持为死胶囊；直接作为可编辑纯字符落入输入框光标处。
+  2. **V2 UI 对象手柄拖拽（优先级 2）**：携带 `application/x-cobyte-v2-object`（顶部源资源缩略图/胶囊、目录行、`Edit` 文件行、子代理行、Diff 行号槽手柄）时，只要指针位于激活的 `.composer-drop-zone` 内，**输入框引用/附件投放绝对优先于面板空间停靠区**；位于 `.composer-drop-zone` 外部时，再依次按 5 种空间停靠区解析（顶部悬浮窗 → `14px` 根级极边 → `<= 25%` 四向拆屏 → `> 25%` 中央合页）。
 
-### 3.3 `Layout ▾` 空间预设与零卸载 Portal 宿主不变量
+| 落点类型                    | 几何命中判定公式                                                                                   | 视觉反馈提示                       | 分屏树结构变换                                                                                       |
+| :-------------------------- | :------------------------------------------------------------------------------------------------- | :--------------------------------- | :--------------------------------------------------------------------------------------------------- |
+| **1. 中央合页叠入（`⊕`）**  | `.panel-group` 内圈 `min(rx, 1 - rx, ry, 1 - ry) > 0.25`（位于 `.composer-drop-zone` 外）          | 面板内圈高亮环（`⊕ 合页叠入此处`） | 将面板并入目标 `DockGroupNode.panelIds` 并置为激活项（支持多会话同列合页，或会话与 Diff/终端合页）。 |
+| **2. 面板四向局部拆屏**     | `.panel-group` 外缘 `<= 25%` 边缘带（取最小边距方向 `left / right / top / bottom`，输入区外）      | `46%` 半屏磁吸预览卡               | 将目标 `DockGroupNode` 拆为 `50/50` 的 `DockSplitNode`（左右横拆或上下纵拆）。                       |
+| **3. 全窗极边根级停靠**     | `.dock-arena` 最外圈 `14px`（`EDGE_BAND = 14`）顶/底/左/右热区                                     | `23%–24%` 全窗通宽或全高预览带     | 在根节点外包裹 `25% / 75%` 根级 `DockSplitNode`（例如跨越目录与会话下方的 100% 全窗通宽底栏终端）。  |
+| **4. 撕成独立无框悬浮窗**   | 拖过 `.dock-arena` 顶部撕出阈值或点面板右上角悬停 `↗` 钮                                           | 顶缘悬浮落点提示点亮强调色内环     | 从 `root` 移出并推入 `floats[]`（`15px` 圆角毛玻璃小窗，支持自由拖拽、右下角缩放、一键 `↙` 归位）。  |
+| **5. `Alt` 任意空白处直拖** | 按住 `Alt` 严格在面板非交互主体区按下拖动（排除编辑器/输入框、文本选区、按钮、链接、菜单、滚动条） | 跟随光标的磨砂胶囊幽灵卡           | 无需寻找顶部标题栏，直接复用上述智能呼吸缝与全部四向/根级/悬浮落点。                                 |
 
-- **内置空间预设**：
+### 3.3 内置空间预设（`◫`）与零卸载 Portal 宿主不变量
+
+- **内置空间预设**（通过左目录底栏 `◫` 或 `⌘K` 唤起）：
   1. `underdir`（**默认推荐：目录 + 下置终端**）：左列 `25%` 上下拼装 `会话目录 (62%) + [终端, 预览] (38%)`，右侧 `75%` 并排三列会话（`[s1, s2]` | `[s3]` | `[s4, diff]`）。
   2. `standard`（**经典左目录 + 三列会话 + 底栏工作台**）：左侧 `23%` 全高 `会话目录`，右侧上部 `78%` 三列并行会话、下部 `22%` `[终端, Diff, 预览]`。
   3. `drawer`（**Arc 悬浮目录抽屉 + 100% 全宽并行会话**）：`会话目录` 化为侧滑毛玻璃抽屉，主画布 100% 通宽承载多列会话与底部工具台。
   4. 快捷单双四列预设：`focus`（单列沉浸）、`pair`（双列对照）、`wall`（2×2 四列盯盘墙）。
 - **零卸载（Zero-Unmount Portal）铁律**：所有已打开的会话、终端与预览实例均通过按面板 ID 锚定的 `React.createPortal` 稳定宿主槽位挂载；执行拆分、合页、撕成悬浮窗、归位或切换预设时，**严禁触发会话组件卸载重挂**，确保流式输出不中断、终端缓冲区不丢失、输入框草稿零清空。
 
-### 3.4 去灰槽会话标题（① 纸面水墨微眉 + ③ 智能聚散融合）
+### 3.4 去灰槽 `36px` 会话标题（① 纸面水墨微眉 + ③ 智能聚散融合）
 
-- **100% 砍掉通宽灰底标签槽与“主对话”类废话通用标题**：直显真实会话名称 + `6px` 状态呼吸点（绿 `run` 运行中 · 冰蓝 `think` 思考中 · 琥珀 `approval` 待审批 · 珊瑚红 `error` 异常 · 浅灰 `idle` 待命）。
-- **单面板/单会话列（`tabs.length === 1`）**：无胶囊框、无底槽，状态点 + 会话名如杂志水墨微眉直印在纸面左上角（静置 `--tab-off`，聚焦或悬停时提亮至 `--ink`）。
-- **多会话/多组件合页列（`tabs.length >= 2`）**：左上角自动凝聚轻盈微雾圆角胶囊底轨（`--tab-strip-bg`），当前激活项浮起为**水滴胶囊**（浅色纯白微投影丸）或**烟熏晶丸**（深色 `10%` 微浮晶丸 + `24%` 顶缘银丝），点按秒切、按住直拖揪出。
+- **100% 砍掉通宽灰底标签槽与“主对话”类废话通用标题**：直显真实会话名称 + `6px` 6 态语义状态点（翡翠绿 `running` 运行中 · 冰蓝 `thinking` 思考中 · 琥珀 `approval/question` 待审批/待答 · 珊瑚红 `error` 异常 · 柔白微光 `unread completed` 未读完成 · 淡灰 `idle` 待命）。
+- **单面板/单会话列（`tabs.length === 1`）**：无胶囊框、无底槽；左侧为 `6px` 状态点 + `13px` 粗体标题（双击就地重命名；子代理/Side Chat 列前置 `← Parent ⁄` 面包屑）+ 小一号等宽分支触发 `⑂ branch · #PR ✓ ▾`；右侧静置 100% 留白，仅当存在活跃子任务/后台进程/Side Chat 时露极简符号计数徽标（`↳ 2`、`>_ 1`、`💬 1`）。
+- **多会话/多组件合页列（`tabs.length >= 2`）**：凝聚烟熏晶丸/水滴胶囊轨（后台标签保留实时状态点、单标签尾悬停极小 `×`、拖拽标签即拆列）+ 轨旁唯一一枚激活会话 `⑂ branch ▾`。
 
 ### 3.5 右上角隐身辅助胶囊（`② hover-aux`）与「收起 ≠ 销毁」生命周期
 
-- 面板右上角 `[↗ 撕成浮窗]` 与 `[× 收起回目录待命]`（浮窗态为 `[↙ 停靠回画布]`）纯图标微胶囊平时 **`opacity: 0; pointer-events: none` 完全隐身**，仅当鼠标移入该面板时 `140ms` 轻盈浮现。
-- **「收起 ≠ 销毁（Park ≠ Destroy）」铁律**：点击 `×` 仅将该会话从画布收起回 `会话目录` 待命（Park off-canvas），后台模型推理、子代理执行与消息流继续运行，**严禁删除、终止或归档会话**（当画布仅剩最后 1 个停靠面板时隐藏 `×`，防止画布塌陷为空）。
+- 面板右上角工具组（`[🔍 页内查找 ⌘F]` 悬浮不挤版搜索丸、`[⋯]`、`[↗ / ↙]`、`[× Park 收起回目录]`）静置时 **`opacity: 0; pointer-events: none` 完全隐身**，仅在列悬停时 `140ms` 轻盈浮现（活态符号徽标 `↳ 2` / `>_ 1` / `💬 1` 则常驻可见）。
+- **「收起 ≠ 销毁（Park ≠ Destroy）」铁律与末面板退出规则**：点击 `×` 仅将该会话从画布收起回 `会话目录` 待命（Park off-canvas），后台模型推理、子代理执行与消息流继续运行，**严禁删除、终止或归档会话**。`×` **仅在画布剩余最后一个主顶级面板时隐藏**，避免画布变空；若画布仅剩的面板是 **Side Chat**（或子代理面板），`×` 保持可用并将该槽位导航恢复回其 `parentThreadId` 主会话（若父会话已删除则落回干净的新会话草稿），绝不困死用户。Side Chat 关闭严格遵循三态并发安全规则：① 未发送的纯本地草稿直接丢弃本地状态；② 已在服务端创建的 `forkSideChat` 线程从分屏树卸载，并将清理委托给 V1 服务端权威的 `deleteThread({ threadId, onlyIfUnused: true })`（`useRightPanelSurfaceClose.ts:72-84` → `Orchestrator.ts:18479-18490` 持锁校验），防止另一客户端并发发消息时被误删；③ 已使用（含消息或运行记录）的 Side Chat 收起离屏，随时可从父头 `💬 N` 或目录缩进子行恢复。
 
-### 3.6 极简零徽章会话目录（Zero-Badge Session Directory）
+### 3.6 极简会话目录（`220px` `tone-1` · 动态活态符号徽标 + 双向焦点同步）
 
-- **严禁堆砌任何鸡肋图章与计数标签**：会话目录行尾**严禁**出现微缩网格图章、`1·叠 / 通宽` 位置标签或 `4/6 上屏` 计数胶囊。
-- 目录行仅保留 **`5.5px` 状态呼吸点 + 单行会话标题**，纯粹依靠三级克制排版表达全部空间与焦点状态：
+- **严禁堆砌静态鸡肋图章与计数标签**：目录行**严禁**出现微缩网格图章、`1·叠 / 通宽` 位置标签或 `4/6 上屏` 计数胶囊。
+- 会话行保留 **`6px` 6 态状态点 + 单行标题**，依靠三级克制字重表达空间与焦点状态：
   1. **未上屏待命会话（`.sess-row.off`）**：浅墨色（`--ink-3`）+ 普通字重（`font-weight: 440`），状态点柔化（`opacity: 0.45`）；单击在最近聚焦组打开，按住可拖入画布任意方位。
-  2. **已在画布打开的会话（`.sess-row.open`，含分屏与浮窗）**：主墨色/亮冷白（`--ink`）+ **加粗字重（`font-weight: 650`）**，零多余后缀。
-  3. **当前鼠标/键盘焦点所在会话（`.sess-row.focused`）**：全局**唯一一道柔和圆角底色高亮**（`background: var(--accent-soft)` + `--accent` 强调色字重 `680`），当鼠标滑过、点击或用快捷键（`⌥⌘[` / `⌥⌘]`）切换右侧画布任意会话面板时实时双向联动跟随。
+  2. **已在画布打开的会话（`.sess-row.open`，含分屏与浮窗）**：主墨色/亮冷白（`--ink`）+ **加粗字重（`font-weight: 650`）**，零静态后缀。
+  3. **当前鼠标/键盘焦点所在会话（`.sess-row.focused`）**：全局**唯一一道柔和圆角底色高亮**（`background: var(--accent-soft)` + `--accent` 字重 `680`），与右侧画布会话面板实时双向联动。
+- **仅活态才显的尾部动态符号徽标**：仅当存在运行中子代理、后台脚本/进程或 Side Chat 时，行尾显示 `↳ N · >_ M · 💬 K`（单击即在下方展开缩进子行，详见 §7.3 区块 1）。
 
 ---
 
@@ -202,38 +207,63 @@
 
 每个 `.panel-group` 声明 `container-type: inline-size`，按面板实际宽度确定性降级，确保 4~5 列并排绝不挤爆：
 
-| 面板内联宽度    | 自适应档位             | 确定性布局与保底规则                                                                    |
-| :-------------- | :--------------------- | :-------------------------------------------------------------------------------------- |
-| `>= 560px`      | **完整态（Full）**     | 完整微眉/胶囊轨、悬停动作簇、代码行号、完整底部输入条。                                 |
-| `400px – 559px` | **紧凑态（Compact）**  | 标题弹性截断、隐藏代码行号、底部输入条收为 `40px` 单行紧凑模式。                        |
-| `280px – 399px` | **微缩态（Micro）**    | 头部保留状态点 + `96px` 标题；代码块字号微降 `1px` 加横向渐隐滚动；**输入框永不折叠**。 |
-| `180px – 279px` | **竖向胶囊栏（Rail）** | 自动收为竖向会话胶囊侧轨（竖排标题 + 状态呼吸点），点击以 Peek 方式临时展开交互。       |
-| `< 180px`       | **引擎硬下限拒绝**     | 分屏引擎锁定 `180px` 最小列宽下限，过窄拆分拖拽自动温和引导转为 `⊕` 合页叠入。          |
+| 面板内联宽度    | 自适应档位             | 确定性布局与保底规则                                                                                                               |
+| :-------------- | :--------------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
+| `>= 560px`      | **完整态（Full）**     | 完整 `36px` 微眉/胶囊轨、悬停动作簇、代码行号、完整底栏（`+`、`Model ▾`、`💬`、`↑`）。                                             |
+| `400px – 559px` | **紧凑态（Compact）**  | 标题弹性截断、隐藏代码行号、底部输入条收为 `40px` 单行紧凑模式。                                                                   |
+| `280px – 399px` | **微缩态（Micro）**    | 头部保留状态点 + `96px` 标题；宽度 `< 340px` 时 `💬` Side Chat 收进 `+`；代码块字号微降 `1px` 加横向渐隐滚动；**输入框永不折叠**。 |
+| `180px – 279px` | **竖向胶囊栏（Rail）** | 自动收为竖向会话胶囊侧轨（竖排标题 + 状态呼吸点），点击以 Peek 方式临时展开交互。                                                  |
+| `< 180px`       | **引擎硬下限拒绝**     | 分屏引擎锁定 `180px` 最小列宽下限，过窄拆分拖拽自动温和引导转为 `⊕` 合页叠入。                                                     |
 
-### 4.3 后台合页待审批就地提醒（In-Place Approval Ribbon）
+### 4.3 两类严格分离的审批契约（`PluginApprovalStore` vs `ProviderApprovalDecision`）与配额冷却条
 
-- 当叠在合页后台的会话触发高危操作审批（`PluginApprovalStore` 10 分钟 TTL，遵循 `AGENTS.md` §5 仅限本地主会话授权原则）时，**严禁弹出全窗遮罩 Modal 打断其他并行列输入**。
-- 仅在该列头部下方就地浮现 **`28px` 琥珀色毛玻璃窄缎带**，直显待批会话名、权限摘要、10 分钟倒计时环与 `[批准]` / `[拒绝]` 按钮。
+V2 **严禁弹出全窗遮罩 Modal 打断其他并行列输入**，且必须严格区分两套截然不同的服务端审批契约，**绝不混为一谈**：
 
-### 4.4 设置页瘦身（20 页 → 1 画布 5 分组）与插件 UI 槽位材质驯化
+1. **控制面高危操作审批（`PluginApprovalStore`，`apps/server/src/plugins/BuiltinPluginRuntime.ts:372-388`，`resolveApproval`）**：
+   - 管控特权控制面变更（防火墙策略、启用未批本地插件、高危设置、Provider 变更、旧数据导入、存储清理、隧道/终端宿主控制，遵循 `AGENTS.md` §5）：**10 分钟 TTL**、仅限本地活跃主会话发起、经已鉴权人类宿主通过 `hostMutationExecutor` 原子执行，并写入防篡改哈希链审计日志。
+   - **仅渲染一次性 `[Approve]`（`approve`）与 `[Reject]`（`reject`）操作——严禁出现 `Always allow` 或任何会话级放行开关**。
+   - **激活标签页**：紧贴输入框正上方渲染 **`30px` 琥珀色控制面审批条**（无审批时 `0px`）。
+   - **后台合页标签页**：仅在该列头部下方就地浮现 **`28px` 琥珀色毛玻璃窄缎带**，直显待批会话名、动作摘要、10 分钟倒计时环与一次性 `[Approve]` / `[Reject]` 按钮。
+   - 激活列 `30px` 审批条、后台合页列顶 `28px` 审批条，以及设置分类 6（`Privacy & Firewall`）特权审批队列，**基于同一服务端 `requestId` 实时双向同步**。
+2. **Provider 运行时工具/命令审批（`ProviderApprovalDecision`，`apps/web/src/components/chat/ComposerPendingApprovalActions.tsx:29-39`）**：
+   - 管控单回合内 Agent 工具或终端命令执行请求。
+   - 渲染 **`[Approve]`（`accept`）**、按 Provider 能力门控的 **`[Always allow ▾]`（仅当当前 Provider 选项支持 `acceptForSession` 时才显示）** 与 **`[Decline]`（`decline`，按需含 `Cancel`）**。
+3. **配额冷却条**：限流时在同一输入框顶部槽位渲染 **冰蓝配额冷却条**（`Switch to fallback / Snooze`）。
 
-- **单画布五分组设置页（`⌘,` 顶置实时过滤）**：将 V1 分散的约 20 个设置子页收敛为 **1 张干净纸面画布 + 5 大分组**：
-  1. **通用**（语言、工作区默认行为、启动与更新频道）
-  2. **智能体与 Provider**（核心与插件 Provider 连接、Coordinator 路由、`$ai-review` 模型绑定）
-  3. **插件**（内置与已安装插件列表及行内就地配置，告别深层二级迷宫）
-  4. **布局与外观**（`appearanceMode` 昼夜自适应、`daylight-ice` + 3 款深色材质选择、毛玻璃性能档位、空间预设、快捷键）
-  5. **隐私与安全**（Egress Guard 出网防火墙、哈希链审计日志，以及不可关闭的 **零商业遥测锁定徽章**）
+### 4.4 就地 7 分类纸面设置（`⌘,`）、旧深链/作用域/锚点解析器与插件 UI 材质驯化
+
+- **就地纸面设置（无暗底遮罩 Modal + 左侧 7 短分类）**：将 `apps/web/src/routes/_chat.settings.tsx`、V1 分散的 25 个设置子路由文件与原 `CoByte Control Center` 弹窗 100% 吸收为在右侧工作区直接就地铺展的干净纸面（左侧 `会话目录` 保持可见，`Esc` 或 `← Back` 立即返回；右上 `[◫ 并排对照外观]` 可缩为右侧分屏列与实时对话/代码并排调参）。
+- **确定性旧设置深链、`?scope=`、`#hash` 与历史别名解析器（`_chat.settings.tsx:190-198`）**：将全部 25 条旧 `/settings/<subroute>` 路径及历史别名（**`integrations` → 分类 2 `Models & Agents` 浏览器与集成区**；**`beta` / `labs` → 分类 7 `Storage, Diagnostics & Updates` Labs 区**）确定性映射到 V2 的 7 个分类，同时无损保留 `?scope=`（及 `?project=` / `?machine=` / `?checkout=` / `?environmentId=` 作用域参数，自动预激活对应的机器/项目/工作树覆写目标）与 `#hash` 控件定位滚动聚焦，确保既有快捷键、书签与内部链接永不失效。
+- **左侧 7 短分类**（单条 `40px` 顶栏承载 `← Back (Esc)`、跨分类模糊搜索与 `[◫ 并排对照外观]`）：
+  1. **通用与工作区（General & Workspace）**
+  2. **模型与智能体（Models & Agents）**
+  3. **外观与布局（Appearance & Layout）**
+  4. **插件与扩展（Plugins & Extensions）**（行内手风琴配置 + 热重载 + `ui-slots-v01` 宿主）
+  5. **机器人与远程（Bots & Remote）**
+  6. **隐私与防火墙（Privacy & Firewall）**（不可关闭的 **🔒 零商业遥测锁定徽章**、Egress Guard L1、与输入框/列顶审批条同一 `requestId` 同步的 10 分钟 TTL 一次性 `[Approve]`/`[Reject]` `PluginApprovalStore` 审批队列及哈希链审计日志）
+  7. **存储、诊断与更新（Storage, Diagnostics & Updates）**
+- **无按钮框摘要行与零静置作用域噪音**：未覆写行不显示灰色 `Inherit Global` 徽章（悬停才露 `Set for project ▾`，仅覆写行显冰蓝 `Only <project> ×`）；Provider 与插件摘要行去掉末尾 `[Configure ▾]` 按钮框，点击整行任意处即就地展开配置手风琴（详见 §7.9 区块 7）。
 - **插件 UI 材质驯化**：挂载于 `plugin-dock` 的 `@cobyte/plugin-ui-renderer`（严格零 `effect` 依赖）自动继承宿主 `--pg-bg`、`--ink-*`、`--code-bg` 与圆角阶梯 Token，确保第三方/官方插件只组合语义组件而不破坏纸面与毛玻璃一致性。
 
-### 4.5 移动端远程舱语义投影（`Stage-Strip` 水滴会话胶卷）
+### 4.5 移动端远程舱 V1 兼容 `Stage-Strip` 水滴会话胶卷
 
-- 手机远程访问桌面多列工作区（`apps/remote` / `mobile-shell/`）时，不硬缩多列像素，自动将桌面在屏会话映射为顶部横向 **水滴会话胶卷（Stage-Strip）**，点按任一水滴胶囊即可 **1:1 全屏接管该并行会话**，并配快捷胶囊召唤 `终端` / `Diff` 与微缩桌面布局指示。
+- 手机远程访问工作区（`apps/remote` / `mobile-shell/`）时，不硬缩桌面多列像素，而是呈现顶部横向 **水滴会话胶卷（Stage-Strip）**：
+  - **V1 Wire 兼容状态来源**：由于桌面端 `cobyte:workspace-dock-layout:v2` 保存在桌面客户端本地存储以保证 100% 兼容 V1 Server Wire Schema，`apps/remote` 直接从 **V1 Server 既有同步的线程壳流（thread shell stream）** 确定性派生 `Stage-Strip`（将活跃/运行中/待审批/未读的非完结会话按实时活跃度、置顶状态与最近时间排序），并结合远程端本地 `cobyte:remote-stage-strip:v1` 的置顶/选中状态实现 1:1 接管与断线重连恢复——**不声称**通过 V1 Wire 跨设备投影桌面端本地分屏树像素几何。
+  - 点按任一水滴胶囊即可 **1:1 全屏接管该并行会话**（带 `run`/`think`/`approval`/`error`/`idle` 实时状态点，以及底栏快捷胶囊召唤 `终端` / `Diff`）。
 
-### 4.6 100% 彻底剔除 V1 旧界面 + 开发期「双客户端共连单 V1 Server」零中断架构
+### 4.6 100% 彻底剔除 V1 旧界面、分阶段原子接缝切换表与「双客户端共连单 V1 Server」零中断架构
 
 - **代码库 100% 彻底剔除 V1（零 `V1 ⇄ V2` 开关、零双轨残留）**：
   - **彻底取消 `V1 ⇄ V2` 切换按钮与 `apps/web/src/v2/` 双套路由并存方案**，杜绝新旧组件耦合导致的历史包袱。
-  - 在 `feat/web-ui-v2` 分支中直接就地重塑 `apps/web/src/`，将旧版 V1 沉重的 `Sidebar.tsx`、`RightPanelTabs.tsx`、`ThreadTerminalDrawer.tsx`、20 页杂乱旧设置页及灰黑 `1px` 边框套娃容器 **100% 彻底剔除、一点不留**；同时将 [seam-ledger.json](../../seam-ledger.json) 中的 `ui-slots-v01` 插件 UI 槽位一步迁移绑定到 V2 的无框纸面宿主组件上（同步更新 `seam-ledger.json` 映射以通过 `node scripts/check-seams.ts --base develop`）。
+  - 真实 V1 源码拓扑：`apps/web/src/routes/_chat.tsx` 当前挂载 `apps/web/src/components/workspace/WorkspaceDockShell.tsx`（内含 `dockview` 版 `PluginDockPanelHost`），并存在 `apps/web/src/components/Sidebar.tsx`（`AppSidebarLayout.tsx`）、`apps/web/src/components/RightPanelTabs.tsx`（`chat/RightPanelSurfaceContent.tsx`）、`apps/web/src/components/ThreadTerminalDrawer.tsx`、`apps/web/src/routes/_chat.settings.tsx` + 25 个旧设置子路由文件（`SettingsSidebarNav.tsx`）及 `CoByteControlCenterModal.tsx`。
+  - **分阶段原子接缝（`ui-slots-v01`）与宿主切换总表**：每一次 [seam-ledger.json](../../seam-ledger.json) 锚点迁移、入口切换与旧宿主删除都在**同一阶段提交内原子完成**，杜绝双挂载或中间阶段门禁断裂：
+
+| 阶段        | 就地宿主切换与旧文件彻底删除                                                                                                                                                                                                                                                                                                                | `seam-ledger.json` `ui-slots-v01` 原子锚点状态                                                                                                                           | 必过提交门禁                                                        |
+| :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------ |
+| **Phase 1** | 将 `apps/web/src/routes/_chat.tsx` 挂载的 `apps/web/src/components/workspace/WorkspaceDockShell.tsx` 就地从 `dockview` 重塑为 V2 `UnifiedDockTree` + 零卸载 Portal 宿主；既有聊天时间轴、状态栏与设置宿主继续挂载在 V2 Portal 槽内运行。                                                                                                    | 在同一次提交中将 `dockPanel`（`PluginDockPanelHost`）锚点原子迁至 V2 `plugin-dock` 宿主（零双挂载）；`timelineCard`、`statusBarItem`、`settingsSection` 保持完好可用。   | `node scripts/check-seams.ts --base develop` PASS、`typecheck` PASS |
+| **Phase 2** | 落地 V2 `Session Directory`、`36px` 会话头、`Messages Timeline`、`Slim Composer` 与 `34px` 辅助面板；在同一次提交内删除已替代的 `apps/web/src/components/Sidebar.tsx`（`AppSidebarLayout.tsx`）、`apps/web/src/components/RightPanelTabs.tsx`（`chat/RightPanelSurfaceContent.tsx`）与 `apps/web/src/components/ThreadTerminalDrawer.tsx`。 | 在同一次提交中将 `timelineCard`（`PluginTimelineCardHost`）与 `statusBarItem`（`PluginStatusBarStrip`）锚点原子迁至 V2 时间轴/输入框宿主（`settingsSection` 保持完好）。 | `check-seams.ts` + `vp run knip:check` + `i18n-check.ts` PASS       |
+| **Phase 3** | 用 V2 就地 7 分类纸面设置（含旧深链/`?scope=`/`#hash`/别名解析器）替代并删除 `apps/web/src/routes/_chat.settings.tsx`、25 个旧设置子路由文件、`SettingsSidebarNav.tsx` 与 `CoByteControlCenterModal.tsx`。                                                                                                                                  | 在同一次提交中将 `settingsSection`（`PluginSettingsSidebarGroup`）锚点原子迁至分类 4（`Plugins & Extensions`）；4 个 `ui-slots-v01` 全部落位 V2 无框宿主。               | `check-seams.ts` + `vp run knip:check` + 全量门禁 PASS              |
+
 - **开发与实测期「双客户端共连单 V1 Server」零中断方案**：
   - 维护者日常保持正式版 V1 `CoByte.exe` 常驻运行，独占托管本地 `apps/server`（`127.0.0.1:3773`）与 `~/.cobyte/userdata/statev2.sqlite` 数据库；
   - `feat/web-ui-v2` 仅启动 **纯血 V2 Web 客户端**（利用 [apps/web/vite.config.ts](../../apps/web/vite.config.ts) 现成支持的 `COBYTE_SINGLE_ORIGIN_DEV=1` + `COBYTE_PORT=3773` 单源反向代理，或通过 CoByte 原生远程/环境配对直连运行中的 V1 Server，**绝不直接打开或读写 `statev2.sqlite`**）；
@@ -244,9 +274,9 @@
 
 ## 5. `feat/web-ui-v2` 分阶段开发与验收路线（Phase 1–3）
 
-1. **Phase 1 · 底座、材质引擎与 V2 主壳就地重塑**：扩展 `@cobyte/client-runtime/state/workspace-layout` V2 全节点平权分屏树 + `floats[]` + `directoryMode`；落地纯客户端持久化的昼夜自适应与 `1 浅 + 3 深` 材质引擎（默认浅 `daylight-ice` / 默认深 `obsidian-aurora` + 可选 `titanium-obsidian`、`nebula-translucent`，100% 兼容 V1 Server Wire Schema）；就地重塑 `apps/web/src/` 主工作区外壳（剔除 V1 外置侧栏/右栏/底栏套娃框架）、智能呼吸缝、零卸载 Portal 宿主、Electron `mica` / `under-window` 原生底座及 `seam-ledger.json` `ui-slots-v01` 新宿主映射，跑通 `COBYTE_SINGLE_ORIGIN_DEV=1 COBYTE_PORT=3773` 双客户端共连单 V1 Server 联调链路。
-2. **Phase 2 · 多会话并行核心表面与旧组件清零**：落地去灰槽水墨微眉/智能聚散胶囊头、右上角隐身操作胶囊（`Park ≠ Destroy`）、极简零徽章会话目录（停靠节点 + `⌘B` Arc 抽屉 + 三级字重焦点双向联动）、杂志风无卡片多会话流 + 永不折叠 Slim Composer、5 级 Container Queries（`180px` 硬下限 + 竖向胶囊侧轨）、`28px` 琥珀色就地审批缎带与 10 语种 i18n 同步，彻底清除被替代的 V1 聊天外框残留文件（`knip:check` 零死代码）。
-3. **Phase 3 · 单画布设置、生态驯化与跨端打磨**：用单画布 5 分组设置页（`⌘,` 实时搜索 + 零遥测锁定徽章）100% 替换剔除 V1 旧版 20 页分散设置页；完成插件 UI 槽位材质继承、3 项灵魂微交互（墨晕 / 卡片低语 / 极光跟随）及移动端 `Stage-Strip` 水滴会话胶卷投影，全量通过高刷帧率、`knip:check`、接缝与零遥测门禁验收。
+1. **Phase 1 · 底座、材质引擎与 `WorkspaceDockShell` 原地切换**：扩展 `@cobyte/client-runtime/state/workspace-layout` V2 全节点平权分屏树 + `floats[]` + `directoryMode`；落地纯客户端持久化的昼夜自适应与 `1 浅 + 3 深` 材质引擎（默认浅 `daylight-ice` / 默认深 `obsidian-aurora` + 可选 `titanium-obsidian`、`nebula-translucent`，100% 兼容 V1 Server Wire Schema）；将 `apps/web/src/routes/_chat.tsx` 挂载的 `apps/web/src/components/workspace/WorkspaceDockShell.tsx` 就地从 `dockview` 重塑为 V2 `UnifiedDockTree` + 零卸载 Portal 宿主、智能呼吸缝与 Electron `mica` / `under-window` 原生底座，并在同一次提交中将 `seam-ledger.json` 的 `dockPanel`（`PluginDockPanelHost`）锚点原子迁至 V2 `plugin-dock` 宿主（既有聊天时间轴、状态栏与设置宿主继续在 Portal 槽内运行，`check-seams.ts` PASS），跑通 `COBYTE_SINGLE_ORIGIN_DEV=1 COBYTE_PORT=3773` 双客户端共连单 V1 Server 联调链路。
+2. **Phase 2 · 多会话并行核心表面（区块 1–6、四手势语法）、时间轴/状态栏接缝切换与旧框架删除**：落地零独立顶栏（Win/Linux `138px` 右上避让 / macOS `72px` 左上避让 / `⌘K`）、区块 1 `220px` 会话目录（`30px` 顶栏 + `32px` 底栏 + 活态 `↳ N · >_ M · 💬 K` 展开子行 + `⌘B`/`8px` Arc 抽屉 + 批量条与右键菜单）、区块 2 `36px` 去灰槽头与精简双微菜单（`⑂ branch ▾` + 4 行 `⋯` 含 `Note · Servers · Automations ▸`）及 3 态并发安全 Side Chat（含末面板回父会话退出与 `onlyIfUnused: true` 服务端校验）、区块 3 零空库草稿态与 `160ms` 隔离丸带、区块 4 杂志纸面流/`Edit` 行/置底 `25px` 任务条与严格分离的 `PluginApprovalStore`（仅一次性 `[Approve]`/`[Reject]`）vs `ProviderApprovalDecision`（`[Approve]`/按能力门控 `[Always allow ▾]`/`[Decline]`）审批条、区块 5 Slim Composer + 双层附件标注（`refCount` 计数、`×` 原子清悬空引用、100% V1 Wire 映射）与四手势拖拽优先级（`.composer-drop-zone` 优先 + `Alt` 非交互区排除）+ 四合一单列浮卡（`~260px` 8 行、快捷 `⚡` Fast 与 `All Models / Model Traits & Parallel ▸` 100% 扩展特性）、区块 6 `34px` `Terminal/Diff/Preview` 头、5 级 Container Queries（`180px` 硬下限）与 10 语种 i18n 同步；在同一提交中原子迁移 `timelineCard` 与 `statusBarItem` `ui-slots-v01` 锚点并删除 `apps/web/src/components/Sidebar.tsx`（`AppSidebarLayout.tsx`）、`apps/web/src/components/RightPanelTabs.tsx`（`chat/RightPanelSurfaceContent.tsx`）与 `apps/web/src/components/ThreadTerminalDrawer.tsx`（`check-seams.ts` + `knip:check` PASS）。
+3. **Phase 3 · 区块 7 就地 7 分类设置切换、生态驯化与 V1 兼容移动端 `Stage-Strip`**：用就地 7 分类纸面设置（`⌘,` `40px` 单顶栏 + `[◫ 并排对照外观]` + 旧深链/`?scope=`/`#hash`/别名解析器 + 无按钮框手风琴行 + 零遥测锁定徽章 + 同步的分类 6 `PluginApprovalStore` 队列）在同一提交中 100% 替换并删除 `apps/web/src/routes/_chat.settings.tsx`、25 个旧设置子路由文件、`SettingsSidebarNav.tsx` 与 `CoByteControlCenterModal.tsx`，并原子将 `settingsSection`（`PluginSettingsSidebarGroup`）锚点迁至分类 4（`Plugins & Extensions`）；完成插件 UI 槽位材质继承、3 项灵魂微交互（墨晕 / 卡片低语 / 极光跟随）及基于 V1 Server 线程壳流 + `cobyte:remote-stage-strip:v1` 派生的移动端 `Stage-Strip` 水滴会话胶卷，全量通过高刷帧率、`knip:check`、接缝与零遥测门禁验收。
 
 ---
 
@@ -265,7 +295,7 @@
 
 ### 6.2 连运行中 `develop` Server（`127.0.0.1:3773`）双端并行实测协议
 
-- 代码库不保留任何 `V1 ⇄ V2` 切换开关或双套并存路由：在 `feat/web-ui-v2` 上一步到位就地重构 `apps/web/src/`，彻底移除 V1 旧侧栏、旧右栏、旧底栏与 20 页旧设置，并同步迁移更新 [seam-ledger.json](../../seam-ledger.json) 的 `ui-slots-v01` 接缝宿主。
+- 代码库不保留任何 `V1 ⇄ V2` 切换开关或双套并存路由：在 `feat/web-ui-v2` 上按 §4.6 原子分阶段表就地重构 `apps/web/src/`，彻底移除 V1 旧侧栏、旧右栏、旧底栏与 25 个旧设置子路由文件，并同步迁移更新 [seam-ledger.json](../../seam-ledger.json) 的 `ui-slots-v01` 接缝宿主。
 - 实测时仅启动纯血 V2 Web 客户端，通过单源代理无损接入维护者正在运行的 `develop` 版 Server（`127.0.0.1:3773`）（或通过远程环境配对接入）：
   ```powershell
   $env:COBYTE_SINGLE_ORIGIN_DEV = "1"
@@ -283,67 +313,177 @@
 
 ---
 
-## 7. V2 第一版（v1.0 可直接替代版）全页面与控件解剖、V1 全量承接矩阵与待拍板选项
+## 7. V2 定稿微结构规范 —— 区块 1–7 与统一四手势交互语法（2026-12-09 锁版）
 
-既然 V2 已明确 **“不留 `V1 ⇄ V2` 切换开关、做好后一步替换 `develop`”**，第一版（v1.0）必须 **100% 零阉割承接 V1 全部高频真实功能**，在完全复用底层状态与 RPC 基座的前提下，将 V1 叠床架屋的常驻横条与 `1px` 灰框彻底重塑为 **「平时静如一张纸，点按才浮出毛玻璃气泡」** 的渐进披露交互。
+既然 V2 已明确 **“不留 `V1 ⇄ V2` 切换开关、做好后一步替换 `develop`”**，第一版（v1.0）必须 **100% 零阉割承接 V1 全部高频真实功能**，同时彻底剔除独立顶栏、冗长状态丸、套娃弹窗与重复行尾按钮（`View Diff ▸`、`Configure ▾`、`Edit`），以 **统一的四手势微控件语法** 承载于温润的纸面/云母画布之上。
 
-- **随分支归档的完整 V1→V2 源码级控件台账与 11 份多状态对比 HTML 原型（跨设备拉取分支即可直接打开体验）**：
-  - V1 全量控件（含精确 `file:line`）→ V2 第一版承接总台账：[v1-to-v2-full-control-inventory.md](../../openspec/changes/cobyte-web-ui-v2/v1-to-v2-full-control-inventory.md)
-  - 11 份设计演进与多状态 HTML 对比总目录（`01`–`11`）：[prototypes/README.md](../../openspec/changes/cobyte-web-ui-v2/prototypes/README.md)
-  - **3 个待拍板细节（方案 A ⇄ 方案 B 实时切换）+ 第一版 5 大运行态/窄列自适应同屏对比**：[11-v2-options-and-states-comparison.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/11-v2-options-and-states-comparison.html)
-  - 第一版全页面、顶栏/右键菜单、三栏模型选择器、协同/AI Review 浮层与 1 画布 5 分组设置交互展厅：[10-v2-page-controls-anatomy-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/10-v2-page-controls-anatomy-showroom.html)
+- **随分支归档的源码级控件台账与交互原型**：
+  - V1 全量控件（含精确 `file:line`）→ V2 定稿承接总台账：[v1-to-v2-full-control-inventory.md](../../openspec/changes/cobyte-web-ui-v2/v1-to-v2-full-control-inventory.md)
   - 空间分屏树、智能呼吸缝与 `1 浅 + 3 深` 光学材质基准展厅：[09-v2-spatial-material-showroom.html](../../openspec/changes/cobyte-web-ui-v2/prototypes/09-v2-spatial-material-showroom.html)
+  - 历史原型演进目录（`01`–`11`）：[prototypes/README.md](../../openspec/changes/cobyte-web-ui-v2/prototypes/README.md)
 
-### 7.1 五大核心界面与微控件交互解剖
+### 7.1 统一四手势交互语法（全局微控件铁律）
 
-1. **顶栏玻璃胶囊带（Window Topbar · `28px–32px`）**：
-   - 唯一系统窗口控制点安全区（macOS 左上交通灯 / Windows 右上 WCO）；
-   - `⌘B` 目录抽屉触发胶囊（仅在 `Arc 悬浮目录抽屉` 模式下显现）；
-   - `项目 · 机器 ▾` 快切胶囊（切换项目作用域、本机/远程链接机器、添加或克隆项目）；
-   - `+ 新会话 ▾` 胶囊：单击在当前焦点组新建会话（`Shift+Click` 直接拆出新并排列）；点右侧小箭头浮出 **新建会话隔离策略气泡**（`执行机器：本机 / 远程 VPS / 自动均衡` · `工作区模式：本地 Local / 独立 Worktree` · `基线分支 / PR 检出` —— 替代 V1 常驻占高的 `BranchToolbar.tsx`）；
-   - 按需状态微丸（`审批 N` 或 `更新就绪` —— 数量为 `0` 时完全隐身）；
-   - `⌘K` 液态玻璃全局命令面板与 `Layout ▾` 空间菜单（`underdir / standard / drawer / focus / pair / wall` 预设 + 一键召唤 `终端 / Diff / 预览 / 项目文件 / 设置 / 插件面板`）。
-2. **Slim Composer 单行紧凑控制条与毛玻璃浮层簇（窄至 `280px` 亦永不折叠消失）**：
-   - 复用 `ComposerPromptEditorTiptap` 富文本编辑器，底部浓缩为单行胶囊栏：
-     - **左侧触发簇**：`+`（文件/图片/视频附件、目录拖入自动转 WSL 路径、桌面 SnapShot 粘贴）、`@`（文件/目录/跨机器会话/远程机器/模型）、`/`（内置 `/model` `/clear` `/compact` `/side` `/btw` 与 Provider 命令）、`$`（Skills）、`#`（PR 引用）；
-     - **`Model · Effort ▾` 模型胶囊**（如 `Opus 5.5 · High ▾`）：点开 **三栏毛玻璃模型与特征浮层**（底层复用 `ProviderModelPicker.tsx` 与 `ComposerModelEffort.tsx`）—— **左栏**：Provider 实例 + `★ 1–9` 收藏快捷键 + 自动负载均衡；**中栏**：模糊搜索模型列表（草稿态支持 `Shift+Click` 多模型并行开跑）；**右栏**：推理强度（`Low / Med / High / XHigh / Max / Ultrathink`）、`Standard / Fast` 服务档位、以及 `Default / Plan` 交互模式；
-     - **`Collab · Auto ▾` 协同胶囊**：点开 **多代理协同与双行 AI Review 浮层**（底层复用 `CoordinatorModeControl.tsx`）—— 策略（`Off / Auto / Split`）、角色模板（如 `Gemini-Fable-GPT` 及 L0/L1/L2 模型覆写、条件专家路由、限流兜底模型）与独立双行 AI Review（`设计定稿时` / `功能交付前`：`Off / Auto / Single / Deep`）；
-     - **`Permission ▾` 权限胶囊**：4 档运行权限（`Full Access` / `Auto` / `Auto-Edit` / `Supervised`）；
-     - **运行态排队胶囊与动态主按钮**：Agent 执行中在输入框上方轻浮 `排队 · N` 微丸（悬停支持 `立即插队 Steer / 编辑 / 取消`，复用 `QueuedRunsControl.tsx`），右侧主按钮按状态动态切换 `发送 / 插队 / 入队 / 停止 (■)`。
-3. **会话面板头、`分支 · PR` 工作台微浮层与纸面消息流微交互**：
-   - **彻底废除 V1 常驻占屏的 15 项 `ThreadDetailsPanel` 右侧详情栏**：平时仅在单列水墨微眉或合页胶囊轨旁露一枚极克制的 **`feat/web-ui-v2 · PR #42 ✓ ▾` 上下文微印**，点开即浮出 **毛玻璃会话与 Git 工作台气泡**：
-     - 切分支 / 开启或迁移 Worktree；
-     - `Open in Cursor / VS Code`（含本机与 SSH 远端，复用 `OpenInPicker.tsx`）+ 项目快捷脚本（`dev / test / build` 及 `cobyte.json` 导入，复用 `ProjectScriptsControl.tsx`）；
-     - Git 快捷动作（`Commit / Push / Pull / Create PR`、关联 PR 的 CI 检查与合并/盯盘、关联 Issue）；
-     - 子代理血缘树（升级 L1 / Merge-back / 停止子代理）、本会话 Token 与费用账单（`TaskAccountingCard` + 上下文窗口占用率）及任务清单（`ThreadTaskList`）。
-   - **右上角悬停隐身胶囊（静置 `opacity: 0`）**：`[🔍 页内查找 ⌘F]` `[⋯ 会话菜单]` `[↗ 撕成浮窗]` `[× 收起回目录 Park]`。
-   - **列内局部 `28px` 琥珀色就地审批窄缎带**：严格限制在触发审批的当前会话列头部下方（绝不横跨左侧目录或弹窗打断隔壁并行列），直显 10 分钟倒计时与 `[批准] / [拒绝]`（遇到配额限流时同位承载 `UsageLimitRecoveryBanner` 一键切兜底模型）。
-   - **杂志纸面消息流微控件**：悬停消息浮现 `复制 / 回滚检查点 Revert / 分叉 Fork / 引用回复`；划选 AI 文本浮现 `引用 Cite / 拆子任务 Split / 升级 L1`；工具流、子代理组与 `ProposedPlanCard` 均无框内联展开。
-4. **极简零徽章会话目录与右键生命周期菜单（严分 `Delete` 与 `× Park`）**：
-   - 顶部内嵌纸面搜索 + 多机器筛选（`SidebarDeviceFilter`）；项目分组折叠行（悬停露 `+` 新建会话；右键项目：新建会话/复制路径/添加子项目/移动层级/置顶/项目设置）；底部极简 `归档 / 已完结` 折叠抽屉。
-   - 会话行严守 **`状态呼吸点 + 会话名` 零徽章铁律**（未上屏 `440` 浅墨、已上屏 `650` 加粗、焦点唯一 `--accent-soft` 底色）；**右键会话行** 弹出毛玻璃生命周期菜单（重命名、智能重新生成标题、置顶 Pin、稍后提醒 Snooze、完结 Settle、在此分支新建、移至项目、复制路径/分支/ID、归档 Archive、彻底删除 Delete，复用 `useThreadActionMenu.ts`），与画布右上角 `×`（仅收起待命，后台继续运行）语义边界绝对清晰。
+区块 1–7 全部界面严格遵循四条一致的微交互法则：
 
-### 7.2 V1（25 个设置子页 + Control Center 5 大 Tab）→ V2「1 画布 + 5 分组」零遗漏承接表
+1. **静置极简信标（Minimal Resting Beacons）**：静置表面仅露 `6px` 状态点、紧凑 `38×38px` 方形缩略图 / `24px` 短胶囊或纯符号+计数微徽标（`↳ 2`、`>_ 1`、`💬 1`），彻底消灭冗长文字状态丸与重复行尾按钮（`View Diff ▸`、`Configure ▾`、`Edit`）。
+2. **悬停 = 详情预览 + 次级动作（Hover = Detail Preview + Secondary Actions）**：悬停即浮出贴合语义的毛玻璃预览卡：
+   - 已导入的输入框缩略图 / 标注胶囊：高清大图 + 完整标注说明 + `[↳ 插入光标处] [✎ 编辑]`；
+   - 消息流 `Edit` 文件行：6 行内联 Diff 预览；
+   - `>_ 1` 徽标：3 行实时终端输出尾部；
+   - `↳ 2` 徽标：实时子代理状态摘要；
+   - `Queued · N` 胶囊：完整排队提示词列表 + `[⚡ Steer 插队]`。
+3. **直击 = 主动作 / 编辑（Direct Click = Primary / Edit Action，1-Click）**：
+   - 输入框缩略图 / 标注胶囊 → 直接打开涂鸦标注画布或行内备注编辑器；
+   - 已发送的用户提示词正文 → 直接就地编辑并重发；
+   - `Queued · N` 胶囊 → 将最新一条排队消息弹出回输入框编辑；
+   - `Edit` 文件行 → 直接在 `Diff` 面板中打开该文件；
+   - `>_ 1` / `💬 1` / `↳ N` 徽标 → 直接打开或恢复终端、Side Chat 或子代理视图；
+   - 设置页 Provider / 插件摘要行任意位置 → 直接展开其行内配置手风琴。
+4. **拖拽严格分流、交互区排除、多引用计数（`refCount`）与 V1 Wire 映射**：
+   - **`Alt + pointerdown` 交互区排除**：`Alt` 拖拽面板主体**仅在面板非交互主体区触发**，严格排除编辑器/输入框、活动文本选区、按钮、链接、菜单与滚动条。
+   - **纯文本划选拖拽（优先级 1）**：从消息、代码块、终端或 Diff 拖拽划选纯文本（原生 `text/plain` 且不含 `application/x-cobyte-v2-object` 手柄 MIME），**严禁**触发空间分屏，也**严禁**劫持为不可编辑的死胶囊；100% 保留系统原生纯文本光标落字供立刻逐字符编辑（结构化引用统一走划选浮条的 `Cite` 动作）。
+   - **UI 对象手柄拖拽（优先级 2）**：拖拽非文本 UI 对象（`application/x-cobyte-v2-object`，含输入框顶部缩略图/标注胶囊、目录会话行、整条 `Edit` 文件行、子代理行或 Diff 行号槽手柄）时，只要指针位于激活的 `.composer-drop-zone` 内，**输入框引用/附件投放绝对优先于面板空间停靠区**；位于 `.composer-drop-zone` 外时，再按 5 种空间停靠区解析（悬浮窗 → `14px` 根级极边 → `<= 25%` 四向拆屏 → `> 25%` 中央合页）。
+   - **多引用计数（`refCount`）与零悬空引用清理**：落入句子即按 `contextId` 创建/关联 **第一层顶部源资源 + 第二层句内光标引用丸**（`cobyte-context://` Markdown 链接）。只要 `countInlineRefs(contextId) >= 1`，第一层顶部源资源的 `↳` 标记即保持点亮；在单枚句内引用丸上按 `Backspace` 仅移除该枚句内指针并递减 `refCount`，**仅当 `refCount` 归 `0` 时 `↳` 才熄灭**。点击第一层顶部源资源上的 `×` 则彻底删除附件/上下文记录**并原子清理编辑器中全部关联该 `contextId` 的第二层 `cobyte-context://` 句内节点**，确保绝不发送或持久化任何悬空引用。
+   - **100% V1 Wire 映射（`packages/contracts/src/orchestrationV2.ts:2981-2983` & `packages/contracts/src/composerContext.ts:299-319`）**：第一层上传媒体/文件序列化进 `attachments[]`；`context` 采用 `OrchestrationMessageContext`（`{ version: 1, records: [...] }`），包含预览/Diff/引用/线程记录以及与上传后 `attachmentId` 绑定的 `image`/`file` 上下文记录（复用 `useComposerSend.ts` 附件 ID 重绑定路径）；第二层句内引用丸通过 `formatInlineContextReference`（`packages/shared/src/composerContextReferences.ts:146-153`）以 `cobyte-context://` Markdown 链接格式写入 `text`（`[Image: ...; ref=...]` 与 `<cobyte_context version="1">` 仅属于后续 `projectComposerContextForProvider` 第 `402-435` 行的 Provider 投影阶段，绝不直接写入消息 wire 字段），确保 V1 Server Schema 解码、共连 V1 桌面端渲染与直击消息编辑重发的无损双层水合还原。
 
-吸顶毛玻璃头完整保留 **`全局 / 本机 / 项目 / 工作树` 四轴作用域切换器** 与 **`⌘,` 实时模糊全搜**（复用 `settingsSearch.ts` 直搜全部设置项、快捷键、Provider 与插件）：
+### 7.2 零独立窗口顶栏（Zero Independent Window Topbar）
 
-| V2 五大设置分组                        | 100% 吸收合并的 V1 原设置路由与 Control Center 模块                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| :------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **1. 通用与工作区**                    | `general`（10 语种语言、通知、高危确认项、JSON 导入导出、Win Defender 排除项、恢复默认）、`chat`（发送快捷键、富文本、下一句建议、追问排队/插队、工具折叠、屏幕阅读器）、`projects`（项目名称/图标/脚本/多仓库/工作树布局）、`source-control` & `diffs`（并排/叠放 Diff、自动拉取、合并方式、GitHub/GitLab 账号授权、Issue 追踪、PR 模板与审查指南）、`worktrees`（目录、远端基线、分支命名、自动清理规则）、`keybindings`（快捷键实时录制与 `when` 条件）、`snap-shot`（桌面截屏快捷键与权限）、`archived`（已归档会话管理）。                                                 |
-| **2. 智能体与模型**                    | `providers`（按机器管理 Provider 实例卡、OAuth / `secretRef` 零明文密钥、模型收藏/隐藏/排序、自定义模型、CLI 更新、外部压缩、用量与文本生成模型）、`threads`（默认与兜底模型、默认运行权限与工作树模式、协同角色模板 `Gemini-Fable-GPT`、AI Review 单轮/深度评审模型绑定、限流自动恢复/休眠、自动完结）、`browser`（Agent 浏览器权限、多 Profile 与 Cookie 导入、录屏配置）、`scheduled-tasks`（定时与 Webhook 任务及投递日志）。                                                                                                                                               |
-| **3. 插件、机器人与同步**              | 100% 融合原 **CoByte Control Center**（`CoByteControlCenterModal.tsx`）：`plugins`（内置与 Ed25519 签名市场插件安装/启停/回退/卸载、行内配置 + 热重载、接缝 `ui-slots-v01` 插件设置入口）、`bots`（官方 IM 通道与 NapCatQQ、`SOUL.md`、记忆与决策门）、`xray`（`official.context-xray` 指标与 Token Watchdog 配置）、`sync`（便携配置 Git 同步）、`import`（签名只读旧工作区数据迁移器）。                                                                                                                                                                                      |
-| **4. 布局与外观**                      | `appearance`（`appearanceMode` 跟随昼夜/浅色/深色、`白昼冰晶` + 默认深色 `黑曜极光琉璃` + 可选 `钛金微光黑檀` / `星云流体半透` 可视卡片切换、`Auto/T2/T1/T0` 毛玻璃性能档、对比度与透光度微调、界面/代码/终端字体字号与换行、`ThemeEditorHost` 主题编辑器入口）+ 空间布局预设。                                                                                                                                                                                                                                                                                                 |
-| **5. 隐私、安全与系统**                | **🔒 零商业遥测锁定徽章（不可关闭的品牌承诺）**、**Egress Guard L1 出网防火墙** + `Run EgressProof`、**10 分钟 TTL 特权审批队列**与哈希链审计历史、`access` & `connections`（网络暴露、Tailscale HTTPS、WSL 后端、Relay 宿主网关与扫码配对、已授权设备、链接环境、负载均衡、PR 路由）、`tunnel`（独立外部隧道与 Hysteria2/frpc 一键包）、`about`（版本与 Stable/Beta/Nightly/Internal 四频道切换、快捷本地更新、CLI 命令、开源许可、重开 `/welcome`）、`maintenance` & `diagnostics`（后台活动档位、防休眠、SQLite 空间回收、日志保留策略、CPU/RAM/子进程树与本地 Span 诊断）。 |
-| **保留在分屏画布外的系统级独立守护页** | 首次启动引导 `/welcome`（`FirstRunGate.tsx`）、未鉴权配对 `/pair`、外部代理授权 `/connect-agent`、跨路由主题编辑器 `ThemeEditorHost.tsx`、首次旧数据迁移提示 `LegacyMigrationStartupPrompt.tsx`，以及添加项目、Worktree 脚本审批、SSH 密码、通用确认与外部隧道告警宿主。                                                                                                                                                                                                                                                                                                        |
+- **彻底废除独立全局窗口顶栏**：整张窗口即全节点平权分屏画布。
+- **原生窗口控制点避让安全区**：
+  - Windows / Linux：最右上角面板自动预留 `138px` 右上原生窗口控制点（WCO）避让区；
+  - macOS：最左上角面板自动预留 `72px` 左上原生红黄绿交通灯避让区。
+- **全局命令面板**：`⌘K`（`Ctrl+K`）作为跨全画布的全局命令入口。
 
-### 7.3 待维护者在后续设备拍板的 3 个微交互选项（未改选时默认按推荐项 A 落地）
+### 7.3 区块 1 —— 左侧会话目录（默认宽 `220px`、`tone-1`，可停靠或 `⌘B` / `8px` 左边缘 Arc 抽屉）
 
-1. **选项 1 —— 设置页（`⌘,`）默认唤起形态**：
-   - **方案 A（推荐默认）**：默认以 **居中大尺寸毛玻璃浮层** 弹出，右上角带 `[◫ 嵌入分屏列]` 按钮（需要边调材质/字体边对比会话时一键嵌入分屏树）。
-   - **方案 B**：默认直接在画布右侧 **作为一等平权分屏列展开**（右上角带 `[↗ 撕成浮层]`）。
-2. **选项 2 —— 原右侧 15 项会话详情的收纳粒度**：
-   - **方案 A（推荐默认）**：彻底取消常驻详情侧栏，平时仅在会话标题旁露一枚 **`feat/web-ui-v2 · PR #42 ✓ ▾` 微胶囊**，点开浮出「分支 / Open in Editor / 脚本 / Git / 子代理血缘与 Token 账单」工作台气泡（需要长盯任务树时可单独揪出面板）。
-   - **方案 B**：除头部微胶囊外，在 `Layout ▾` 中额外保留一个可常驻停靠的 `会话检查器（Inspector）` 面板项。
-3. **选项 3 —— 模型 + 推理强度 + `Default / Plan` 模式整合方式**：
-   - **方案 A（推荐默认）**：将 **左栏 Provider 实例（`★ 1–9` 收藏）｜中栏模型模糊搜索（`Shift+Click` 多模型并行草稿）｜右栏 Effort 推理强度 + Fast + `Default / Plan` 模式** 整合在 **同一个三栏毛玻璃浮层** 内一次点选完成。
-   - **方案 B**：将 `Default / Plan` 交互模式从三栏浮层拆出，作为独立微胶囊并排放在 Slim Composer 底栏上。
+- **顶部（`30px`，`drag-region`）**：
+  - 搜索丸（`/` 或 `⌘P`，过滤项目、标题与消息全文片段）；
+  - 尾部内嵌 `🖥 N` 机器筛选在 **单机环境下占 `0px` 完全隐藏**，仅在连接 `>= 2` 台机器时显现；
+  - `+` 新建会话按钮（`Shift+Click` 直接拆出新列）；
+  - 悬停才现的 `◧` 收起为 Arc 抽屉图标（静置隐身）；
+  - 添加/克隆项目保持低频收纳（拖入文件夹、项目右键菜单、多机器菜单底栏）。
+- **中部目录树**：
+  - 条件性 `Pinned` 置顶组（为空时 `0px`）；
+  - 项目分组头（`▾ name`，悬停露 `+`，完整项目右键上下文菜单）；
+  - 会话行：`6px` 6 态状态点（翡翠绿 `running`、冰蓝 `thinking`、琥珀 `approval/question`、珊瑚红 `error`、柔白微光 `unread completed`、淡灰 `idle`）+ 三级字重（`440` / `650` / `--accent-soft 680`）+ 行尾动态符号徽标 **`↳ N · >_ M · 💬 K`**（**仅当**存在活跃子代理、后台进程/脚本或 Side Chat 时显现，点击在下方展开缩进子行）；
+  - 按项目折叠的 `▸ Settled · N`；
+  - 条件性 `Scratch / No Project` 组；
+  - `Shift/Ctrl` 多选触发底部批量操作条（`Settle / Archive / Delete`）；
+  - 完整右键生命周期菜单（`Split right`、`New on branch`、`Pin`、`Settle`、`Snooze`、`Mark unread`、`Rename / F2`、`AI Regenerate title`、`Move project`、`Copy`、`Archive`、`Delete`），与画布 `×`（`Park ≠ Destroy`）边界清晰。
+- **底部（`32px`）**：
+  - 底栏上方条件性 `26px` 更新就绪或 5 秒撤销胶囊（静置 `0px`）；
+  - 左侧：`Archive · N` 上滑抽屉；
+  - 右侧：4 枚幽灵图标 —— `>_`（终端）、`±`（Diff）、`◫`（布局预设与 PR/Issues 入口）、`⚙`（设置 `⌘,`）。
+
+### 7.4 区块 2 —— 会话列 `36px` 去灰槽头、精简 7 行双微菜单与 Side Chat
+
+- **单会话头（`36px`，`tabs.length === 1`）**：
+  - 左侧：`6px` 状态点 + `13px` 粗体标题（双击就地重命名；子代理/Side Chat 列前置 `← Parent ⁄` 面包屑）+ 小一号等宽分支触发 `⑂ branch · #PR ✓ ▾`。
+  - 右侧：**静置 100% 留白**，仅当存在活跃工作/Side Chat 时显现极简符号徽标（`↳ 2`、`>_ 1`、`💬 1`）；列悬停时淡入 `[🔍 Find ⌘F]`（不挤版的悬浮搜索丸）、`[⋯]`、`[↗ / ↙]`、`[× Park]`。
+- **多标签合页头（`>= 2` 标签）**：
+  - 烟熏晶丸 / 水滴胶囊轨（后台标签保留实时状态点、单标签尾悬停极小 `×`、拖拽标签即拆列）+ 轨旁唯一一枚当前激活会话 `⑂ branch ▾`。
+- **精简双微菜单（共约 7 行，零分组标题、零重复项）**：
+  - 彻底替代 V1 15 项常驻 `ThreadDetailsPanel` 与早期 19 行菜单，杜绝重复的 Rename / Fork / Archive / Lineage / Tasks 入口：
+  1. **`⑂ branch ▾`（纯 Git 工作台，3–4 行）**：
+     - 顶部元信息：`Worktree / Local · Copy path`；
+     - `N files +X -Y · Open Diff`；
+     - `Switch branch ▸`（仅 Local 态额外出现 `Move to Worktree`）；
+     - 并排 `[Commit] [Push ↑N]` 双按钮；
+     - 条件性 `● PR #N · CI state`（无关联 PR 时 `0px`）。
+  2. **`⋯`（编辑器、脚本、线程工具与用量脚注，4 条紧凑行）**：
+     - `Open in Cursor (⌘O · ▸)`（本机与 SSH 编辑器，复用 `OpenInPicker.tsx`）；
+     - 项目快捷脚本（`● dev · Stop` / `▸ Run test`，复用 `ProjectScriptsControl.tsx`）；
+     - `Note · Servers · Automations ▸`（单条干净二级展开项，完整收纳 `ThreadDetailsPanel.tsx:296-313` 中的线程笔记 `note`、开发服务 `servers` 与线程自动化 `automations`，同时支持 `⌘K` 命令面板直达）；
+     - 弱化底部脚注：`Context 42% (84k) · $0.18 ▸`（点击查看分模型账单 `TaskAccountingCard`）。
+- **Side Chat 空间生命周期、末面板退出与 3 态并发安全关闭**：
+  - 默认在父会话紧邻右侧作为等权分屏列展开（`~58% : 42%`；若画布已有 `>= 3` 列则合页叠入），带 **紫罗兰顶丝**、标题 `← Parent ⁄ ● Side Chat · title` 及 `[↩ Merge back]` + `[×]`。
+  - **三种触发方式**：① 划选浮条 `Ask Side Chat`，② `/btw` 或 `/side` 斜杠命令，③ 输入框发送钮 `↑` 紧左侧的专属 `💬` 幽灵图标（列宽 `< 340px` 时收折进 `+`）。
+  - **末面板退出规则**：`×` **仅在最后一个主顶级面板时隐藏**；若画布仅剩的停靠面板是 Side Chat（或子代理面板），`×` 保持激活并将该槽位导航恢复回其 `parentThreadId` 主会话（若父会话已删除则落回干净的新会话草稿），绝不困死用户且不致画布变空。
+  - **3 态关闭与并发安全**：① 未发送的纯本地草稿直接丢弃本地状态；② 已在服务端创建的 `forkSideChat` 线程从分屏树卸载，并将清理委托给 V1 服务端权威的 `deleteThread({ threadId, onlyIfUnused: true })`（`useRightPanelSurfaceClose.ts:72-84` → `Orchestrator.ts:18479-18490` 持锁校验），防止另一客户端并发发消息时被误删；③ 已使用的 Side Chat（含消息或运行记录）收起离屏，随时可通过父会话头部 `💬 N` 或左目录父会话下的缩进子行恢复。
+
+### 7.5 区块 3 —— 新会话空白草稿态
+
+- **首条发送前零空库写入**：打开新会话草稿在发出第一条消息前不创建数据库空线程。
+- **纯净纸面中心与贴底锚定输入框**：画布中央 100% 留白（零 Logo 墙、零引导卡片），Slim Composer 始终锚定在列底，发送首句时零纵向跳动。
+- **草稿头**：显示 `idle 点 + New Session · project-name ▾`（点 `project-name` 切换目标项目；草稿态不显示头部分支触发器）。
+- **渐进隔离丸带（位于输入框上方 `8px`）**：
+  - 单行胶囊带：`🖥 Machine ▾`（单机环境 `0px`）+ `Local · branch ▾` **或** `⑂ Worktree ▾` + `base: origin/develop ▾`（支持 `#PR` 检出）。
+  - 发出第一条消息后在 **`160ms`** 内平滑收拢为 `0px`。
+
+### 7.6 区块 4 —— 消息时间轴与输入框上方固定微缎带
+
+- **用户提示词块**：左对齐无头像 `--ask-bg` 色块（`> 8` 行自动折叠）；顶部为紧凑 `38×38px` 缩略图 / `24px` 标注胶囊 + 句内锚点；**直击正文**就地编辑并重发；悬停右上浮现纯图标 `↩ · ❐`。
+- **只读工具/思考折叠 vs 改写文件 `Edit` 显露行**：
+  - 只读工具与思考过程折为 **1 行摘要**（点击沿 `1.5px` 左侧细线展开）；
+  - 修改文件的 `Edit` 行保持直接显露（`Edit File.tsx +34 -12`，**零行尾按钮文字**；悬停 = 6 行内联 Diff 预览，直击 = 打开 `Diff`，拖拽 = 引用进输入框）。
+- **AI 正文与内联富块**：
+  - AI 正文直印纸面；划选文本浮出 `Cite`（含行内备注输入）、`Ask Side Chat`、`Split Subtask`；
+  - 回合末尾悬停动作：`❐ · 💬 · ⑂`；
+  - 无边框代码块（`❐`，Shell 代码块附 `▸ Run`）；
+  - 单行子代理与 `$ai-review` 摘要行；
+  - `Plan` 方案卡带 `[✓ Approve & Start Implementation]`，确认后自动切回 `Default`；
+  - 行内选项卡与 `🔒` 零明文 `request_secret` 卡。
+- **紧贴输入框上方固定微缎带（静置 `0px`）**：
+  1. **`25px` 线程任务进度微条**：`✓ 3/5 · step... [Expand ▴]`，任务全部完成后自动隐藏；
+  2. **`30px` 琥珀审批条（两类审批契约严格分离）**及 **冰蓝配额冷却条**（`Switch to fallback / Snooze`）：
+     - **控制面高危审批（`PluginApprovalStore`，`BuiltinPluginRuntime.ts:372-388`）**：**仅渲染一次性 `[Approve]` / `[Reject]`**（**严禁** `Always allow` 或会话级放行），10 分钟 TTL、仅限本地主会话发起，并与后台合页列顶 `28px` 审批条及设置分类 6 `Privacy & Firewall` 队列基于同一 `requestId` 同步；
+     - **Provider 运行时工具/命令审批（`ProviderApprovalDecision`，`ComposerPendingApprovalActions.tsx:29-39`）**：渲染 **`[Approve]`**、按 Provider 能力门控的 **`[Always allow ▾]`**（仅当该 Provider 支持 `acceptForSession` 时显示）与 **`[Decline]`**。
+
+### 7.7 区块 5 —— Slim Composer、双层富附件/标注模型与四合一单列浮卡
+
+- **双层富附件与标注模型**：
+  - **第一层 · 顶部紧凑源资源架**：`38×38px` 图片缩略图与 `24px` Preview / Diff / Quote 标注胶囊；只要 `countInlineRefs(contextId) >= 1` 即点亮 `↳` 徽标；点击第一层顶部源资源的 `×` 才会删除附件/记录，**并原子移除编辑器中全部关联该 `contextId` 的第二层 `cobyte-context://` 句内节点**，杜绝悬空引用。
+  - **第二层 · 句内光标引用丸**：拖拽顶部源资源或 UI 对象手柄（`application/x-cobyte-v2-object`）落入 `.composer-drop-zone` 即插入绑定 `contextId` 的 `cobyte-context://` 句内节点；按 `Backspace` 仅移除该枚句内指针并递减 `refCount`，顶部源资源保持完好（**仅当 `refCount` 归 `0` 时 `↳` 熄灭**）。
+  - **100% V1 Wire 映射（`packages/contracts/src/orchestrationV2.ts:2981-2983` & `composerContext.ts:299-319`）**：第一层上传媒体/文件写入 `attachments[]`，结构化预览/Diff/引用/线程及绑定 `attachmentId` 的 `image`/`file` 记录写入 `context: { version: 1, records: [...] }`（复用 `useComposerSend.ts` 附件 ID 重绑定），第二层句内丸通过 `formatInlineContextReference` 以 `cobyte-context://` Markdown 链接写入 `text`（`[Image: ...; ref=...]` 与 `<cobyte_context>` 仅属于 `projectComposerContextForProvider` 投影阶段），确保 V1 Server 与 V1 桌面端无缝兼容且点击消息重发可无损双层还原。
+  - **悬停与直击**：悬停显示高清预览 + 完整备注 + `[↳ 插入光标处] [✎ 编辑]`；直击图片/截图打开可二次编辑的 **涂鸦标注画布**（方框、箭头、文字、马赛克、撤销），直击标注胶囊打开行内备注编辑。
+- **静置底栏**：
+  - 左：`+`（`Upload`、`SnapShot markup`、`Draft Stash`）+ `Model ▾`（默认仅显 `Opus 5.5 ▾`，仅非默认项附短后缀如 `· Plan`）；
+  - 右：`💬` Side Chat 幽灵图标（`< 340px` 折入 `+`）+ `↑` 发送；
+  - 上下文占比 `< 75%` 隐藏，`>= 75%` 显示琥珀 `78% · Compact`；
+  - 完整保留 `@`、`/`、`$`、`#` 触发菜单与 `PromptSuggestionControl`（`Tab` 采纳）。
+- **运行态分离控制**：
+  - 将 `Queued · N` 胶囊与 `■` 停止按钮清晰分离（悬停 `Queued · N` = 预览全部排队消息 + `[⚡ Steer]`；直击 = 弹出最新排队消息回输入框编辑）；
+  - 运行中输入文字时显示 `↵ Queue` + `⚡`（`⌘Enter` Steer）+ `■` 停止。
+- **四合一单列浮卡（`~260px`，8 行）**：
+  - 彻底取代早期三栏模型浮层与三胶囊底栏：
+    1. 3–4 个星标常用模型（`⌘1..3` 快捷键），**仅在当前选中行**内联展示主 `Med | High | Max` 推理强度切换（当 Provider 支持时同位附紧凑 `⚡` Fast 开关）；
+    2. **`All Models / Model Traits & Parallel ▸`**（二级展开复用 `ProviderModelPicker.tsx` 模糊搜索、草稿态 `Shift+Click` 多模型并行，**并 100% 完整承载 `ComposerModelEffort.tsx` 与 `TraitsPicker.tsx` 中的全部 Provider 扩展特性**：`serviceTier`/`fastMode`、`ultracode`、`thinking` 布尔开关、`contextWindow` 及 Provider `agent`/会话选项）；
+    3. 极细分割线；
+    4. `Mode (⇧Tab)`：`[Default | Plan]`；
+    5. `Collab`：`[Off | Auto | Split]` + `⚙▸`（二级面板承载角色模板、L0/L1/L2 覆写与双行 AI Review）；
+    6. `Permissions`：`Full Access ▸`（4 档权限子菜单）。
+
+### 7.8 区块 6 —— 等权辅助面板（`Terminal` · `Diff` · `Preview`）`34px` 去灰槽头
+
+- **Terminal（`34px` 头）**：烟熏晶丸 Shell 标签轨 + `+`；悬停现 `Clear · ↗ · ×`（收起保持进程与缓冲不丢失）；划选错误日志浮现 `↳ Send to session`。
+- **Diff（`34px` 头）**：无边框 `Uncommitted · N files +X -Y ▾`（悬停预览文件列表，点击切换范围或跳转文件）；悬停现 `Split ⇄ Unified · ↗ · ×`；行号槽 `+` 一键向当前会话输入框追加代码标注。
+- **Preview（`34px` 头）**：`← → ↻` 导航 + 紧凑 URL 胶囊（`↗` 外开）+ `✎ Annotate`（DOM/裁切涂鸦标注直发目标会话列作为第一层附件）+ `Viewport ▾` + `×`。
+
+### 7.9 区块 7 —— `⌘,` 设置表面（就地纸面 + 左侧 7 短分类 + 无按钮框行）与 V1 零遗漏承接表
+
+- **就地纸面呈现与旧深链/作用域/锚点/历史别名解析器**：直接在右侧工作区就地展开，**无暗底模态遮罩**（左侧 `会话目录` 保持可见，`Esc` 或 `← Back` 秒返）；点击右上 **`[◫ Side-by-Side Appearance]`** 即缩为右侧等权分屏列，与实时对话/代码并排调优外观。内置确定性路由/深链解析器（替代 `_chat.settings.tsx:190-198`），将全部 25 条旧 `/settings/<subroute>` 路径及历史别名（**`integrations` → 分类 2 `Models & Agents` 浏览器与集成区**；**`beta` / `labs` → 分类 7 `Storage, Diagnostics & Updates` Labs 区**）映射至 V2 七大分类，同时保留 `?scope=`（及 `?project=`/`?machine=`/`?checkout=`/`?environmentId=`，自动预激活对应机器/项目/工作树覆写目标）与 `#hash` 控件定位聚焦。
+- **单条 `40px` 顶栏**：`← Back (Esc)` + 跨分类模糊搜索（`settingsSearch.ts`）+ `[◫ Side-by-Side Appearance]`。
+- **无按钮框摘要行与干净作用域覆写**：
+  - 未覆写表单行**零静置灰色 `Inherit Global` 徽章**（悬停才露 `Set for project ▾`，仅覆写行显冰蓝 `Only <project> ×`）；
+  - Provider 与插件摘要行去掉 `[Configure ▾]` 按钮框，点击整行任意处直接展开行内配置手风琴。
+- **左侧纯文字 7 短分类（100% 吸收原 25 个设置子页 + 历史别名 + 5 标签 `CoByte Control Center` 弹窗）**：
+
+| V2 七大设置分类（区块 7）              | 100% 吸收合并的 V1 原设置路由与 Control Center 模块                                                                                                                                                                                                                                                                                                                                                                                                        |
+| :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. General & Workspace**             | `general`（10 语种语言、通知、高危确认、JSON 导入导出、Win Defender 排除、恢复默认）、`chat`（发送快捷键、富文本、下句建议、排队/插队、工具折叠、无障碍）、`projects`（项目图标/名称/脚本/多仓/工作树布局）、`source-control` & `diffs`（并排/统一 Diff、自动拉取、合并方式、SCM 鉴权、Issue、PR 模板与审查指南）、`worktrees`、`keybindings`、`snap-shot`、`archived`。                                                                                   |
+| **2. Models & Agents**                 | `providers`（按机器排列的无按钮框手风琴 Provider 卡、OAuth / `secretRef` 零明文认证、自定义模型、星标/隐藏/排序、CLI 更新、外部压缩、用量与文本生成模型）、`threads`（默认与兜底模型、默认权限与工作树模式、协同模板 `Gemini-Fable-GPT`、AI Review 单轮/深度模型绑定、限流自动恢复/休眠、自动完结）、`browser` 及历史别名 `integrations`（浏览器与集成：Agent 浏览器、Profile 与 Cookie 导入、录屏）、`scheduled-tasks`（定时与 Webhook 任务及投递日志）。 |
+| **3. Appearance & Layout**             | `appearance`（`appearanceMode: system / light / dark`、`白昼冰晶` + 默认深色 `黑曜极光琉璃` + 可选 `钛金微光黑檀` / `星云流体半透` 可视卡片、`Auto/T2/T1/T0` 毛玻璃档位、对比度与透光度、界面/代码/提示词/终端字体字号与换行、`ThemeEditorHost` 入口）+ 空间布局预设（`underdir / standard / drawer / focus / pair / wall`）。                                                                                                                             |
+| **4. Plugins & Extensions**            | 吸收 Control Center `plugins` 与 `xray`：内置与 Ed25519 签名插件目录（无按钮框手风琴行安装/启停/回退/卸载、行内配置 + 热重载、`ui-slots-v01` `PluginSettingsSidebarGroup`），以及 `official.context-xray` 指标与 Token Watchdog 配置。                                                                                                                                                                                                                     |
+| **5. Bots & Remote**                   | 吸收 Control Center `bots` 与 `sync` + V1 `access`、`connections`、`tunnel`：官方 IM 通道与 NapCatQQ（`SOUL.md`、记忆、决策门）、Git 便携配置同步、网络暴露、Tailscale HTTPS、WSL 后端、Relay 宿主网关与扫码配对、已授权客户端、链接环境、负载均衡、PR 路由及独立外部隧道（Hysteria2/frpc）。                                                                                                                                                              |
+| **6. Privacy & Firewall**              | **🔒 零商业遥测锁定徽章（不可关闭的品牌承诺）**、**Egress Guard L1 出网防火墙** + `Run EgressProof`、**10 分钟 TTL 特权 `PluginApprovalStore` 审批队列**（仅一次性 `[Approve]`/`[Reject]`、严禁 `Always allow`，与激活列 `30px` 与后台合页列顶 `28px` 审批条基于同一 `requestId` 同步）及防篡改哈希链审计日志。                                                                                                                                            |
+| **7. Storage, Diagnostics & Updates**  | 吸收 Control Center `import` + V1 `maintenance`、`storage`、`diagnostics`、`about`、`open-source-licenses`、`labs` 及历史别名 `beta`（Labs 区）：后台活动档位、防休眠、SQLite 空间回收、产物/日志保留、CPU/RAM/进程树与本地 Span 诊断、版本与 Stable/Beta/Nightly/Internal 更新轨道、快捷本地更新、CLI 命令、开源许可、重开 `/welcome` 与签名只读旧工作区迁移器（`~/.cobyte/`）。                                                                          |
+| **保留在分屏画布外的系统级独立守护页** | `/welcome`（`FirstRunGate.tsx`）、`/pair`（`PairingRouteSurface.tsx`）、`/connect-agent`（`ConnectAgentSurface.tsx`）、`ThemeEditorHost.tsx`、`LegacyMigrationStartupPrompt.tsx`、`AddProjectToMachineDialog.tsx`、`WorktreeLayoutApprovalDialogHost.tsx`、`SshPasswordPromptDialog.tsx`、`ConfirmDialogHost.tsx`、`ConnectDeviceApprovalCoordinator.tsx`、`ExternalTunnelAlertBanner.tsx`、`WindowsDefenderExclusionsPrompt.tsx`。                        |
+
+### 7.10 既往 3 项待定微交互选项定稿结论（2026-12-09 全部拍板锁版）
+
+早期草案中的 3 项开放选项已全部拍板锁版，不再存在未决分歧：
+
+1. **`⌘,` 设置页呈现方式** → **锁定为区块 7 就地纸面 + 左侧 7 短分类**：在右侧工作区直接就地展开（无暗底模态遮罩，保留左目录可见），完整解析全部 25 条旧 `/settings/<subroute>` 路径 + `?scope=` / `#hash` + 历史别名（`integrations`、`beta`/`labs`），并由右上 `[◫ Side-by-Side Appearance]` 一键缩为并排分屏列。
+2. **会话详情与 Git 工作台收纳方式** → **锁定为区块 2 精简双微菜单（约 7–8 行）**：零常驻详情侧栏、零 19 行巨型浮层；`⑂ branch ▾`（3–4 行纯 Git）+ `⋯`（4 条紧凑行：编辑器、脚本、`Note · Servers · Automations ▸`、用量脚注）+ 头部活态徽标（`↳ 2`、`>_ 1`、`💬 1`）+ 输入框上方 `25px` 任务进度微条。
+3. **模型 + 推理强度 + 模式 + 协同 + 权限分组方式** → **锁定为区块 5 四合一单列浮卡（`~260px`，8 行）**：底栏仅留单枚 `Model ▾` 静置触发器（非默认项带短后缀如 `· Plan`），选中行内联展示主 `Effort`（支持时附紧凑 `⚡` Fast 开关），全部 Provider 扩展特性在 `All Models / Model Traits & Parallel ▸` 二级展开中 100% 暴露。
