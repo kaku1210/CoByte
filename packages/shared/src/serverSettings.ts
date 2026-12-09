@@ -494,8 +494,28 @@ export function applyServerSettingsPatch(
     };
   }
   const next = deepMerge(current, patchForMerge);
+  const patchedExternalTunnelHealthUrl = patch.externalTunnel?.healthUrl;
+  const isExternalTunnelEnvUrl = (rawUrl: string): boolean => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return /\/\.well-known\/(?:cobyte|t3)\/environment$/i.test(
+        parsed.pathname.replace(/\/+$/, ""),
+      );
+    } catch {
+      const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? "";
+      return /\/\.well-known\/(?:cobyte|t3)\/environment$/i.test(withoutQuery.replace(/\/+$/, ""));
+    }
+  };
+  const nextExternalTunnel =
+    patchedExternalTunnelHealthUrl !== undefined &&
+    !isExternalTunnelEnvUrl(next.externalTunnel.healthUrl)
+      ? { ...next.externalTunnel, allowLegacyHealthFallback: false }
+      : next.externalTunnel;
   const nextWithReplacementsBase = {
     ...next,
+    externalTunnel: nextExternalTunnel,
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

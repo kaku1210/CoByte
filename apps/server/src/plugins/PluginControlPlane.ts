@@ -342,7 +342,7 @@ export interface PluginControlPlaneService {
     readonly relativeAssetPath: string;
   }) => Effect.Effect<
     | { readonly ok: true; readonly filePath: string; readonly expectedSha256?: string | undefined }
-    | { readonly ok: false; readonly status: 400 | 403 | 404; readonly message: string }
+    | { readonly ok: false; readonly status: 400 | 403 | 404 | 409; readonly message: string }
   >;
   readonly onPluginsSynced: (
     listener: (state: { readonly enabledByPlugin: Readonly<Record<string, boolean>> }) => void,
@@ -630,6 +630,7 @@ function scanPluginsDirectory(
   pluginsDir: string | undefined,
   options: {
     readonly layer: "bundled" | "user";
+    readonly catalogVerified?: boolean | undefined;
     readonly officialDigest?: (id: string, version: string) => string | undefined;
     readonly activeVersionsByPlugin?: Readonly<Record<string, string>> | undefined;
   },
@@ -722,16 +723,37 @@ function scanPluginsDirectory(
         continue;
       }
       const digest =
-        activeVersions[parsed.id] === parsed.version
+        options.layer === "bundled"
           ? options.officialDigest?.(parsed.id, parsed.version)
-          : undefined;
+          : activeVersions[parsed.id] === parsed.version
+            ? options.officialDigest?.(parsed.id, parsed.version)
+            : undefined;
+      const versionDirOk =
+        options.layer === "bundled"
+          ? dir.name === parsed.id
+          : dir.name === parsed.id && NodePath.basename(pluginRoot) === parsed.version;
       const officialTreeDigest =
+        (options.layer !== "bundled" || options.catalogVerified === true) &&
         digest &&
-        dir.name === parsed.id &&
-        NodePath.basename(pluginRoot) === parsed.version &&
+        versionDirOk &&
         isAuthenticInstallation(pluginRoot, digest)
           ? digest
           : undefined;
+      if (options.layer === "bundled" && officialTreeDigest === undefined) {
+        errors.push({
+          pluginId: parsed.id,
+          tag: "BundledIntegrityError",
+          file: manifestPath,
+          line: 1,
+          column: 1,
+          message:
+            options.catalogVerified !== true
+              ? `Bundled plugin "${parsed.id}" rejected: signed official catalog is missing or failed Ed25519 signature verification.`
+              : !digest
+                ? `Bundled plugin "${parsed.id}@${parsed.version}" rejected: missing verified official catalog entry or treeSha256.`
+                : `Bundled plugin "${parsed.id}@${parsed.version}" rejected: treeSha256 integrity verification failed.`,
+        });
+      }
       discovered.push({
         manifest:
           options.layer === "user"
@@ -1039,15 +1061,23 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           userOverride.officialTreeDigest !== undefined ||
           (yield* approvals.isLocalPluginApproved(id, userOverride.permissionsFingerprint));
       }
-      const effective = userOverride && overrideApproved ? userOverride : bundled;
+      const bundledAuthentic = Boolean(
+        registry !== undefined &&
+        bundled.officialTreeDigest !== undefined &&
+        isAuthenticInstallation(bundled.sourcePath, bundled.officialTreeDigest),
+      );
+      const useOverride = Boolean(userOverride && overrideApproved);
+      const effective = useOverride ? userOverride! : bundled;
+      const approved = useOverride ? true : bundledAuthentic;
       const defaultEnabled = bundled.manifest.defaultEnabled !== false;
       const explicitEnabled = st.enabledByPlugin[id];
-      const effectiveEnabled = explicitEnabled !== undefined ? explicitEnabled : defaultEnabled;
+      const effectiveEnabled =
+        approved && (explicitEnabled !== undefined ? explicitEnabled : defaultEnabled);
       resolved.push({
         effective,
         bundled,
-        overridden: Boolean(userOverride && overrideApproved),
-        approved: true,
+        overridden: useOverride,
+        approved,
         effectiveEnabled,
       });
     }
@@ -1283,7 +1313,11 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       }
     }
 
-    const bundledScan = scanPluginsDirectory(options.bundledPluginsDir, { layer: "bundled" });
+    const bundledScan = scanPluginsDirectory(options.bundledPluginsDir, {
+      layer: "bundled",
+      catalogVerified: registry !== undefined,
+      officialDigest: (id, version) => officialAsset(id, version)?.asset.treeSha256,
+    });
     const userScan = scanPluginsDirectory(options.pluginsDir, {
       layer: "user",
       activeVersionsByPlugin: nextActiveVersions,
@@ -1307,6 +1341,9 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     const nextRestartRequired = new Set<string>(prevState.restartRequiredPluginIds);
     const approvedEnabledSources: Array<PluginKernel.HotReloadPluginSource> = [];
     for (const item of dynamicPlugins) {
+      if (item.effective.layer === "bundled" && !item.approved) {
+        degraded.add(item.effective.manifest.id);
+      }
       if (item.effectiveEnabled) {
         approvedEnabledSources.push({
           manifest: item.effective.manifest,
@@ -2369,25 +2406,22 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
 
   const resolveOfficialPluginRoot: PluginControlPlaneService["resolveOfficialPluginRoot"] =
     Effect.fn("PluginControlPlane.resolveOfficialPluginRoot")(function* (id) {
+      if (registry === undefined) {
+        return undefined;
+      }
       const st = yield* Ref.get(stateRef);
       if (st.degradedLocalPluginIds.has(id)) {
         return undefined;
       }
       const dynamicPlugins = yield* resolveDynamicPlugins(st);
       const resolved = dynamicPlugins.find((p) => p.effective.manifest.id === id);
-      if (!resolved || !resolved.effectiveEnabled) {
+      if (!resolved || !resolved.approved || !resolved.effectiveEnabled) {
         return undefined;
       }
-      if (resolved.effective.layer === "bundled") {
-        return resolved.effective.sourcePath;
-      }
-      if (!resolved.effective.officialTreeDigest) {
-        return undefined;
-      }
-      return isAuthenticInstallation(
-        resolved.effective.sourcePath,
-        resolved.effective.officialTreeDigest,
-      )
+      const digest =
+        resolved.effective.officialTreeDigest ??
+        officialAsset(id, resolved.effective.manifest.version)?.asset.treeSha256;
+      return Boolean(digest && isAuthenticInstallation(resolved.effective.sourcePath, digest))
         ? resolved.effective.sourcePath
         : undefined;
     });
@@ -2568,15 +2602,33 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     if (!matched) {
       return { ok: false as const, status: 404 as const, message: "Plugin not found." };
     }
-    if (!matched.effectiveEnabled) {
-      return { ok: false as const, status: 403 as const, message: "Plugin is disabled." };
-    }
     if (matched.effective.manifest.version !== input.version) {
       return {
         ok: false as const,
         status: 404 as const,
         message: "Requested plugin version does not match active version.",
       };
+    }
+    if (matched.effective.layer === "bundled") {
+      if (registry === undefined || matched.effective.officialTreeDigest === undefined) {
+        return {
+          ok: false as const,
+          status: 403 as const,
+          message: "Bundled plugin failed catalog signature or integrity verification.",
+        };
+      }
+      if (
+        !isAuthenticInstallation(matched.effective.sourcePath, matched.effective.officialTreeDigest)
+      ) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          message: "Bundled plugin failed treeSha256 integrity verification.",
+        };
+      }
+    }
+    if (!matched.approved || !matched.effectiveEnabled) {
+      return { ok: false as const, status: 403 as const, message: "Plugin is disabled." };
     }
 
     const assetRoot = NodePath.resolve(matched.effective.sourcePath, "client");

@@ -401,6 +401,15 @@ export function ExternalTunnelSettings() {
     }
   };
 
+  const hasEntryPath = Boolean(status?.entryPath.trim());
+  const isExternallyHealthy = !status?.running && status?.healthState === "healthy";
+  const autoStartPaused = Boolean(status?.autoStartPaused);
+  const canStart =
+    hasEntryPath && !status?.running && (status?.healthState !== "healthy" || autoStartPaused);
+  const canStop = Boolean(
+    status?.running || (hasEntryPath && !autoStartPaused && status?.healthState === "healthy"),
+  );
+
   return (
     <SettingsPageContainer>
       <div className="space-y-6">
@@ -506,11 +515,16 @@ export function ExternalTunnelSettings() {
             )}
           >
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={status?.running ? "success" : "secondary"}>
+              <Badge variant={status?.running || isExternallyHealthy ? "success" : "secondary"}>
                 {status?.running
                   ? gt("Running (PID {pid})", { pid: status.pid ?? 0 })
-                  : gt("Stopped")}
+                  : isExternallyHealthy
+                    ? gt("Active (external)")
+                    : gt("Stopped")}
               </Badge>
+              {autoStartPaused ? (
+                <Badge variant="secondary">{gt("Auto-start paused")}</Badge>
+              ) : null}
               <Badge variant={healthBadgeVariant(status?.healthState ?? "unknown")}>
                 {status?.healthState ?? "unknown"}
                 {status?.healthLatencyMs !== null && status?.healthLatencyMs !== undefined
@@ -537,7 +551,7 @@ export function ExternalTunnelSettings() {
               <Button
                 type="button"
                 size="sm"
-                disabled={!canMaintain || actionBusy !== null || status?.running}
+                disabled={!canMaintain || actionBusy !== null || !canStart}
                 onClick={() => void handleAction("start")}
               >
                 {actionBusy === "start" ? (
@@ -551,7 +565,7 @@ export function ExternalTunnelSettings() {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!canMaintain || actionBusy !== null || !status?.running}
+                disabled={!canMaintain || actionBusy !== null || !canStop}
                 onClick={() => void handleAction("stop")}
               >
                 {actionBusy === "stop" ? (
