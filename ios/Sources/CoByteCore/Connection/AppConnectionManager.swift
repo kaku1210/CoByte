@@ -432,7 +432,7 @@ public final class AppConnectionManager: ObservableObject {
         let normalizedDeviceId = (trimmedDeviceId?.isEmpty == false) ? trimmedDeviceId : nil
 
         guard normalizedHostId != nil || normalizedDeviceId != nil else {
-            return activeHost.map { ($0, false) }
+            return nil
         }
 
         if let current = activeHost {
@@ -498,19 +498,21 @@ public final class AppConnectionManager: ObservableObject {
         fallbackTitle: String? = nil,
         fallbackBody: String? = nil
     ) async throws -> PushNotificationNavigationTarget? {
-        let decrypted = APNsPayloadDecryptor.processNotification(
+        guard let authenticated = PushNotificationActionRouter.resolveAuthenticatedHost(
             userInfo: userInfo,
-            keychain: keychain,
-            fallbackTitle: fallbackTitle,
-            fallbackBody: fallbackBody
-        )
-        guard decrypted.didDecrypt else {
+            keychain: keychain
+        ) else {
+            return nil
+        }
+        let targetHostId = authenticated.host.hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetDeviceId = authenticated.host.session.deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetHostId.isEmpty || !targetDeviceId.isEmpty else {
             return nil
         }
 
         let activation = try await activateHostMatching(
-            hostId: decrypted.matchedHostId,
-            deviceId: decrypted.matchedDeviceId
+            hostId: targetHostId.isEmpty ? nil : targetHostId,
+            deviceId: targetDeviceId.isEmpty ? nil : targetDeviceId
         )
         guard let activation else {
             return nil
@@ -519,7 +521,7 @@ public final class AppConnectionManager: ObservableObject {
         return PushNotificationNavigationTarget(
             hostId: activation.host.hostId,
             deviceId: activation.host.deviceId,
-            threadId: decrypted.detail?.threadId,
+            threadId: authenticated.decrypted.detail?.threadId,
             switchedHost: activation.switchedHost
         )
     }

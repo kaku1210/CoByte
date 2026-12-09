@@ -158,7 +158,7 @@ public struct MessageStreamView: View {
     @State private var isUpdatingControl = false
     @State private var resolvingDecisionIds: Set<String> = []
     @State private var observedOutboxItems: [PersistentOutboxItem] = []
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     // Scroll pinning state (strict < 80pt threshold)
     @State private var isPinnedToBottom = true
@@ -354,7 +354,7 @@ public struct MessageStreamView: View {
         VStack(spacing: 0) {
             if let errorMessage {
                 HStack(spacing: 8) {
-                    Text(errorMessage)
+                    Text(errorMessage.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -784,16 +784,18 @@ public struct MessageStreamView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
-            guard matchesNotificationHost(notification.userInfo) else { return }
-            let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
-            if pushedThreadId == nil || pushedThreadId == threadId {
+            guard notificationMatchesActiveHost(notification.userInfo) else { return }
+            let pushedThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if pushedThreadId == nil || pushedThreadId?.isEmpty == true || pushedThreadId == threadId {
                 Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationReceived)) { notification in
-            guard matchesNotificationHost(notification.userInfo) else { return }
-            let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
-            if pushedThreadId == nil || pushedThreadId == threadId {
+            guard notificationMatchesActiveHost(notification.userInfo) else { return }
+            let pushedThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if pushedThreadId == nil || pushedThreadId?.isEmpty == true || pushedThreadId == threadId {
                 Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
@@ -1181,7 +1183,7 @@ public struct MessageStreamView: View {
             return false
         } catch {
             if !hasHydratedThread {
-                errorMessage = error.localizedDescription
+                errorMessage = LocalizedBannerMessage(error: error)
             }
             return false
         }
@@ -1256,7 +1258,7 @@ public struct MessageStreamView: View {
                 isThreadRunning = true
             }
         } catch {
-            errorMessage = L10n.tr("Failed to queue message: \(error.localizedDescription)", zh: "消息入队失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to queue message", zh: "消息入队失败", error: error)
             if draftText.isEmpty { draftText = text }
             CoByteHaptics.rigidError()
         }
@@ -1289,7 +1291,7 @@ public struct MessageStreamView: View {
         } catch {
             syncedMessages.removeAll { $0.id == commandId }
             if draftText.isEmpty { draftText = text }
-            errorMessage = L10n.tr("Failed to send message: \(error.localizedDescription)", zh: "消息发送失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to send message", zh: "消息发送失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1317,7 +1319,7 @@ public struct MessageStreamView: View {
             _ = try await connector.stopThread(threadId: threadId)
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = L10n.tr("Failed to stop run: \(error.localizedDescription)", zh: "停止运行失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to stop run", zh: "停止运行失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1345,7 +1347,7 @@ public struct MessageStreamView: View {
                 proxy.scrollTo(anchorId, anchor: .top)
             }
         } catch {
-            errorMessage = L10n.tr("Failed to load earlier messages: \(error.localizedDescription)", zh: "加载更早消息失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to load earlier messages", zh: "加载更早消息失败", error: error)
         }
     }
 
@@ -1366,7 +1368,7 @@ public struct MessageStreamView: View {
             onRespondApproval?(ApprovalPrompt(id: card.id, text: card.text, isHostApproval: false), allow)
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = L10n.tr("Approval response failed: \(error.localizedDescription)", zh: "审批提交失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Approval response failed", zh: "审批提交失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1382,7 +1384,7 @@ public struct MessageStreamView: View {
             await persistThreadCacheAsync()
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = L10n.tr("Failed to submit answer: \(error.localizedDescription)", zh: "提交回答失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to submit answer", zh: "提交回答失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1403,7 +1405,7 @@ public struct MessageStreamView: View {
             await persistThreadCacheAsync()
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = L10n.tr("Secret submission failed: \(error.localizedDescription)", zh: "提交密钥失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Secret submission failed", zh: "提交密钥失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1423,7 +1425,7 @@ public struct MessageStreamView: View {
             onRespondApproval?(ApprovalPrompt(id: item.requestId, text: item.summary, isHostApproval: true), approve)
             _ = await refreshThreadState(forceFull: false)
         } catch {
-            errorMessage = L10n.tr("Host approval failed: \(error.localizedDescription)", zh: "主机审批失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Host approval failed", zh: "主机审批失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1442,7 +1444,7 @@ public struct MessageStreamView: View {
             _ = await refreshThreadState(forceFull: false)
         } catch {
             currentRuntimeMode = previous
-            errorMessage = L10n.tr("Permission update failed: \(error.localizedDescription)", zh: "权限更新失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Permission update failed", zh: "权限更新失败", error: error)
         }
     }
 
@@ -1471,7 +1473,7 @@ public struct MessageStreamView: View {
             _ = await refreshThreadState(forceFull: false)
         } catch {
             currentModel = previous
-            errorMessage = L10n.tr("Model update failed: \(error.localizedDescription)", zh: "模型更新失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Model update failed", zh: "模型更新失败", error: error)
         }
     }
 
@@ -1507,7 +1509,7 @@ public struct MessageStreamView: View {
             _ = await refreshThreadState(forceFull: false)
         } catch {
             currentCoordinator = previous
-            errorMessage = L10n.tr("Collaboration update failed: \(error.localizedDescription)", zh: "协作配置更新失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Collaboration update failed", zh: "协作配置更新失败", error: error)
         }
     }
 
@@ -1534,7 +1536,7 @@ public struct MessageStreamView: View {
             }
             CoByteHaptics.success()
         } catch {
-            errorMessage = L10n.tr("Queue action failed: \(error.localizedDescription)", zh: "队列操作失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Queue action failed", zh: "队列操作失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1554,7 +1556,7 @@ public struct MessageStreamView: View {
             CoByteHaptics.success()
             _ = await refreshThreadState(forceFull: true)
         } catch {
-            errorMessage = L10n.tr("Checkpoint rollback failed: \(error.localizedDescription)", zh: "检查点回滚失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Checkpoint rollback failed", zh: "检查点回滚失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1588,27 +1590,12 @@ public struct MessageStreamView: View {
     }
 
     @MainActor
-    private func matchesNotificationHost(_ userInfo: [AnyHashable: Any]?) -> Bool {
-        guard let userInfo else { return true }
-        let targetHostId = (userInfo[CoByteUINotifications.hostIdUserInfoKey] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetDeviceId = (userInfo[CoByteUINotifications.deviceIdUserInfoKey] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let targetHostId, !targetHostId.isEmpty {
-            guard let activeHostId = connectionManager?.activeHost?.hostId,
-                  activeHostId == targetHostId
-            else {
-                return false
-            }
-        }
-        if let targetDeviceId, !targetDeviceId.isEmpty {
-            guard let activeDeviceId = connectionManager?.activeHost?.deviceId,
-                  activeDeviceId == targetDeviceId
-            else {
-                return false
-            }
-        }
-        return true
+    private func notificationMatchesActiveHost(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        PushNotificationActionRouter.notificationMatchesActiveHost(
+            userInfo: userInfo,
+            activeHostId: connectionManager?.activeHost?.hostId,
+            activeDeviceId: connectionManager?.activeHost?.deviceId
+        )
     }
 
     @MainActor

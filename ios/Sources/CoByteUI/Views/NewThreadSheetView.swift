@@ -28,7 +28,7 @@ public struct NewThreadSheetView: View {
     @State private var projectDetail: RelayProjectDetailReply?
     @State private var isLoadingDetail = false
     @State private var isCreating = false
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     public init(
         projects: [ProjectSummary],
@@ -80,7 +80,7 @@ public struct NewThreadSheetView: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Text(errorMessage.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -282,7 +282,7 @@ public struct NewThreadSheetView: View {
             CoByteHaptics.success()
             onThreadCreated(created)
         } catch {
-            errorMessage = L10n.tr("Could not create thread: \(error.localizedDescription)", zh: "无法创建会话：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Could not create thread", zh: "无法创建会话", error: error)
             CoByteHaptics.rigidError()
         }
     }

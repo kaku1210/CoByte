@@ -13,7 +13,7 @@ public struct QRScannerSheetView: View {
 
     @ObservedObject private var language = AppLanguageController.shared
     @State private var torchEnabled = false
-    @State private var statusHintOverride: String?
+    @State private var statusHintOverride: LocalizedBannerMessage?
     @State private var permissionDenied = false
 
     public init(
@@ -25,9 +25,10 @@ public struct QRScannerSheetView: View {
     }
 
     private var displayedStatusHint: String {
-        statusHintOverride ?? L10n.tr(
+        statusHintOverride?.text(in: language.resolvedLocale) ?? L10n.tr(
             "Point your camera at the CoByte desktop pairing QR code.",
-            zh: "请将相机对准 CoByte 桌面端的配对二维码。"
+            zh: "请将相机对准 CoByte 桌面端的配对二维码。",
+            locale: language.resolvedLocale
         )
     }
 
@@ -90,7 +91,7 @@ public struct QRScannerSheetView: View {
     private func handleScannedPayload(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.looksLikePairingLink(trimmed) else {
-            statusHintOverride = L10n.tr(
+            statusHintOverride = LocalizedBannerMessage(
                 "QR detected, but it is not a CoByte pairing link.",
                 zh: "已识别到二维码，但不是 CoByte 配对链接。"
             )
@@ -134,7 +135,7 @@ public struct QRScannerSheetView: View {
                 if let clip = CoByteClipboard.readString(), !clip.isEmpty {
                     handleScannedPayload(clip)
                 } else {
-                    statusHintOverride = L10n.tr("Clipboard is empty.", zh: "剪贴板为空。")
+                    statusHintOverride = LocalizedBannerMessage("Clipboard is empty.", zh: "剪贴板为空。")
                     CoByteHaptics.warning()
                 }
             } label: {
@@ -218,7 +219,7 @@ private struct AVQRCameraRepresentable: UIViewControllerRepresentable {
     @Binding var torchEnabled: Bool
     let onCodeDetected: (String) -> Void
     let onPermissionDenied: () -> Void
-    let onCameraError: (String) -> Void
+    let onCameraError: (LocalizedBannerMessage) -> Void
 
     func makeUIViewController(context: Context) -> QRCameraViewController {
         let controller = QRCameraViewController()
@@ -236,7 +237,7 @@ private struct AVQRCameraRepresentable: UIViewControllerRepresentable {
 private final class QRCameraViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCodeDetected: ((String) -> Void)?
     var onPermissionDenied: (() -> Void)?
-    var onCameraError: ((String) -> Void)?
+    var onCameraError: ((LocalizedBannerMessage) -> Void)?
 
     private let captureSession = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "eat.didyou.cobyte.qr-scanner")
@@ -315,7 +316,7 @@ private final class QRCameraViewController: UIViewController, AVCaptureMetadataO
                     self.captureSession.commitConfiguration()
                     DispatchQueue.main.async {
                         self.onCameraError?(
-                            L10n.tr(
+                            LocalizedBannerMessage(
                                 "Camera unavailable on this device. Paste the link below.",
                                 zh: "当前设备无法使用相机，请在下方粘贴链接。"
                             )
@@ -330,7 +331,7 @@ private final class QRCameraViewController: UIViewController, AVCaptureMetadataO
                     self.captureSession.commitConfiguration()
                     DispatchQueue.main.async {
                         self.onCameraError?(
-                            L10n.tr(
+                            LocalizedBannerMessage(
                                 "Unable to initialize QR metadata scanner.",
                                 zh: "无法初始化二维码扫描器。"
                             )

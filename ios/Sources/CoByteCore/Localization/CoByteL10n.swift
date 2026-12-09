@@ -281,14 +281,10 @@ public struct LocalizedText: Equatable, Hashable, Sendable, ExpressibleByStringL
     }
 
     public static func fromError(_ error: Swift.Error) -> LocalizedText {
-        if let localizable = error as? CoByteLocalizableError {
-            return LocalizedText(
-                localizable.errorDescription(in: .en),
-                zh: localizable.errorDescription(in: .zhHans)
-            )
-        }
-        let desc = error.localizedDescription
-        return LocalizedText(desc, zh: desc)
+        LocalizedText(
+            L10n.errorText(error, locale: .en),
+            zh: L10n.errorText(error, locale: .zhHans)
+        )
     }
 
     @inline(__always)
@@ -303,6 +299,67 @@ public struct LocalizedText: Equatable, Hashable, Sendable, ExpressibleByStringL
 
     public var description: String {
         localized
+    }
+}
+
+/// Deferred bilingual banner message for stored SwiftUI `@State` / `@Published` errors and status notices.
+/// Resolves both optional prefix and detail at render time so displayed banners update across live EN/中文 toggles.
+public struct LocalizedBannerMessage: Equatable, Hashable, Sendable {
+    public let prefix: LocalizedText?
+    public let detail: LocalizedText
+
+    public init(prefix: LocalizedText? = nil, detail: LocalizedText) {
+        self.prefix = prefix
+        self.detail = detail
+    }
+
+    public init(_ message: LocalizedText) {
+        self.prefix = nil
+        self.detail = message
+    }
+
+    public init(_ en: String, zh: String) {
+        self.prefix = nil
+        self.detail = LocalizedText(en, zh: zh)
+    }
+
+    public init(error: any Error) {
+        self.prefix = nil
+        self.detail = LocalizedText(
+            L10n.errorText(error, locale: .en),
+            zh: L10n.errorText(error, locale: .zhHans)
+        )
+    }
+
+    public init(prefix enPrefix: String, zh zhPrefix: String, error: any Error) {
+        self.prefix = LocalizedText(enPrefix, zh: zhPrefix)
+        self.detail = LocalizedText(
+            L10n.errorText(error, locale: .en),
+            zh: L10n.errorText(error, locale: .zhHans)
+        )
+    }
+
+    public init(prefix enPrefix: String, zh zhPrefix: String, detail: LocalizedText) {
+        self.prefix = LocalizedText(enPrefix, zh: zhPrefix)
+        self.detail = detail
+    }
+
+    public var isEmpty: Bool {
+        let prefixEmpty = prefix?.isEmpty ?? true
+        return prefixEmpty && detail.isEmpty
+    }
+
+    public func text(in locale: ResolvedAppLocale = AppLanguagePreferences.shared.resolvedLocale) -> String {
+        let renderedDetail = detail.localized(in: locale)
+        guard let prefix, !prefix.isEmpty else {
+            return renderedDetail
+        }
+        let renderedPrefix = prefix.localized(in: locale)
+        if renderedDetail.isEmpty {
+            return renderedPrefix
+        }
+        let separator = locale == .zhHans ? "：" : ": "
+        return "\(renderedPrefix)\(separator)\(renderedDetail)"
     }
 }
 
@@ -337,5 +394,12 @@ public enum L10n {
     @inline(__always)
     public static func tr(_ en: String, zh: String, locale: ResolvedAppLocale) -> String {
         locale == .zhHans ? zh : en
+    }
+
+    public static func errorText(_ error: any Error, locale: ResolvedAppLocale) -> String {
+        if let localizable = error as? CoByteLocalizableError {
+            return localizable.errorDescription(in: locale)
+        }
+        return error.localizedDescription
     }
 }

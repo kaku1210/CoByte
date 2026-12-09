@@ -16,7 +16,7 @@ public struct HostsManagementView: View {
     @State private var isSwitchingHostId: String?
     @State private var isProbingLan = false
     @State private var hostPendingRemoval: VaultHostSummary?
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     public init(
         connectionManager: AppConnectionManager,
@@ -36,7 +36,7 @@ public struct HostsManagementView: View {
         List {
             if let errorMessage {
                 Section {
-                    Text(errorMessage)
+                    Text(errorMessage.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
@@ -276,7 +276,7 @@ public struct HostsManagementView: View {
             CoByteHaptics.success()
             onHostSwitched?(host)
         } catch {
-            errorMessage = L10n.tr("Failed to switch host: \(error.localizedDescription)", zh: "切换主机失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to switch host", zh: "切换主机失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -291,7 +291,7 @@ public struct HostsManagementView: View {
                 onAllHostsRemoved?()
             }
         } catch {
-            errorMessage = L10n.tr("Failed to unpair host: \(error.localizedDescription)", zh: "取消配对主机失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to unpair host", zh: "取消配对主机失败", error: error)
             CoByteHaptics.rigidError()
         }
     }

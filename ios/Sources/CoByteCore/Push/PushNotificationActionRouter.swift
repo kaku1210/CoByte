@@ -11,6 +11,17 @@ public struct AuthenticatedPushAction: Equatable, Sendable {
     }
 }
 
+/// Plan computed for an incoming foreground push notification before posting internal UI events or presenting a banner.
+public struct ForegroundPushHandlingPlan: Equatable, Sendable {
+    public let postedUserInfo: [String: String]?
+    public let shouldPresentBanner: Bool
+
+    public init(postedUserInfo: [String: String]?, shouldPresentBanner: Bool) {
+        self.postedUserInfo = postedUserInfo
+        self.shouldPresentBanner = shouldPresentBanner
+    }
+}
+
 /// Authenticated result produced when dispatching a lock-screen push notification quick action (`Allow` / `Deny`).
 public struct PushQuickActionDispatchResult: Equatable, Sendable {
     public let hostId: String?
@@ -76,6 +87,92 @@ public enum PushNotificationActionRouter {
         return nil
     }
 
+    /// Resolves foreground notification handling strictly after authenticated decryption and paired-host lookup.
+    /// Unauthenticated notifications never emit an internal UI refresh event and never suppress active-thread banners.
+    public static func resolveForegroundNotificationPlan(
+        userInfo: [AnyHashable: Any],
+        keychain: SessionKeychain,
+        preferences: PushNotificationPreferences = .shared
+    ) -> ForegroundPushHandlingPlan {
+        guard let authenticated = resolveAuthenticatedHost(userInfo: userInfo, keychain: keychain) else {
+            return ForegroundPushHandlingPlan(
+                postedUserInfo: nil,
+                shouldPresentBanner: preferences.isPushEnabled
+            )
+        }
+        var posted: [String: String] = [
+            "hostId": authenticated.host.hostId,
+            "deviceId": authenticated.host.session.deviceId,
+        ]
+        let targetThreadId = authenticated.decrypted.detail?.threadId?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let targetThreadId, !targetThreadId.isEmpty {
+            posted["threadId"] = targetThreadId
+        }
+        let shouldPresentBanner = preferences.shouldPresentForegroundAlert(
+            forThreadId: (targetThreadId?.isEmpty == false) ? targetThreadId : nil,
+            hostId: authenticated.host.hostId,
+            deviceId: authenticated.host.session.deviceId
+        )
+        return ForegroundPushHandlingPlan(
+            postedUserInfo: posted,
+            shouldPresentBanner: shouldPresentBanner
+        )
+    }
+
+    /// Resolves tap-routing `userInfo` strictly after authenticated decryption and paired-host lookup.
+    /// Returns `nil` when decryption fails or no paired host matches.
+    public static func resolveNotificationTapUserInfo(
+        userInfo: [AnyHashable: Any],
+        keychain: SessionKeychain
+    ) -> [String: String]? {
+        guard let authenticated = resolveAuthenticatedHost(userInfo: userInfo, keychain: keychain) else {
+            return nil
+        }
+        var posted: [String: String] = [
+            "hostId": authenticated.host.hostId,
+            "deviceId": authenticated.host.session.deviceId,
+        ]
+        let targetThreadId = authenticated.decrypted.detail?.threadId?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let targetThreadId, !targetThreadId.isEmpty {
+            posted["threadId"] = targetThreadId
+        }
+        return posted
+    }
+
+    /// Strict active-host matcher for internal push notification events.
+    /// Returns `false` whenever both incoming `hostId` and `deviceId` are missing or empty.
+    public static func notificationMatchesActiveHost(
+        userInfo: [AnyHashable: Any]?,
+        activeHostId: String?,
+        activeDeviceId: String?
+    ) -> Bool {
+        guard let userInfo else { return false }
+        let targetHostId = (userInfo["hostId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetDeviceId = (userInfo["deviceId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasHostId = targetHostId?.isEmpty == false
+        let hasDeviceId = targetDeviceId?.isEmpty == false
+        guard hasHostId || hasDeviceId else {
+            return false
+        }
+        if let targetHostId, !targetHostId.isEmpty {
+            let normalizedActiveHostId = activeHostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let normalizedActiveHostId, !normalizedActiveHostId.isEmpty, normalizedActiveHostId == targetHostId else {
+                return false
+            }
+        }
+        if let targetDeviceId, !targetDeviceId.isEmpty {
+            let normalizedActiveDeviceId = activeDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let normalizedActiveDeviceId, !normalizedActiveDeviceId.isEmpty, normalizedActiveDeviceId == targetDeviceId else {
+                return false
+            }
+        }
+        return true
+    }
+
     /// Dispatches a lock-screen quick approval (`Allow` / `Deny`) strictly to the matched paired host.
     /// Returns `nil` without performing any network request if decryption fails, no paired host matches,
     /// or `eventId` / `actionToken` is missing.
@@ -117,15 +214,21 @@ public enum PushNotificationActionRouter {
     ) async throws -> PushQuickActionDispatchResult? {
         let decrypted = authenticated.decrypted
         let matchedHost = authenticated.host
-        guard decrypted.didDecrypt else {
+        guard decrypted.didDecrypt,
+              decrypted.detail?.eventType == .approvalRequest
+        else {
             return nil
         }
         let eventId = decrypted.eventId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !eventId.isEmpty,
+              eventId.count <= 128,
               let actionToken = decrypted.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !actionToken.isEmpty
+              APNsPayloadDecryptor.isValidActionTokenFormat(actionToken)
         else {
             return nil
+        }
+        if let actionStore, await actionStore.hasConsumed(eventId: eventId, actionToken: actionToken) {
+            throw PushActionTokenError.alreadyConsumed(eventId: eventId)
         }
 
         let targetConnector: RelayClientConnector

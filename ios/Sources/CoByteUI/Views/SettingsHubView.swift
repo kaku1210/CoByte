@@ -22,7 +22,7 @@ public struct SettingsHubView: View {
     @State private var pushNotificationsEnabled: Bool
     @State private var isUpdatingPushSetting = false
     @State private var pushSystemPermissionDenied = false
-    @State private var pushStatusNotice: String?
+    @State private var pushStatusNotice: LocalizedBannerMessage?
     @State private var cacheClearedNotice = false
     @State private var isConfirmingUnpair = false
 
@@ -144,7 +144,7 @@ public struct SettingsHubView: View {
                         #endif
                     }
                 } else if let pushStatusNotice, !pushStatusNotice.isEmpty {
-                    Text(pushStatusNotice)
+                    Text(pushStatusNotice.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -262,8 +262,8 @@ public struct SettingsHubView: View {
             case .updated(let enabled):
                 pushNotificationsEnabled = enabled
                 pushStatusNotice = enabled
-                    ? L10n.tr("Push notifications enabled.", zh: "推送通知已开启。")
-                    : L10n.tr("Push notifications turned off.", zh: "推送通知已关闭。")
+                    ? LocalizedBannerMessage("Push notifications enabled.", zh: "推送通知已开启。")
+                    : LocalizedBannerMessage("Push notifications turned off.", zh: "推送通知已关闭。")
                 CoByteHaptics.success()
             case .systemPermissionDenied:
                 pushNotificationsEnabled = false

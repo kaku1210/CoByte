@@ -132,14 +132,14 @@ private struct ContextQuickSwitcherSheet: View {
 
     @State private var isSwitchingHostId: String?
     @State private var isCheckingOutBranch: String?
-    @State private var statusError: String?
+    @State private var statusError: LocalizedBannerMessage?
 
     var body: some View {
         NavigationStack {
             List {
                 if let statusError {
                     Section {
-                        Text(statusError)
+                        Text(statusError.text(in: language.resolvedLocale))
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -324,7 +324,7 @@ private struct ContextQuickSwitcherSheet: View {
             CoByteHaptics.success()
             onDismiss()
         } catch {
-            statusError = L10n.tr("Failed to switch host: \(error.localizedDescription)", zh: "切换主机失败：\(error.localizedDescription)")
+            statusError = LocalizedBannerMessage(prefix: "Failed to switch host", zh: "切换主机失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -347,7 +347,7 @@ private struct ContextQuickSwitcherSheet: View {
             CoByteHaptics.success()
             onDismiss()
         } catch {
-            statusError = L10n.tr("Branch checkout failed: \(error.localizedDescription)", zh: "切换分支失败：\(error.localizedDescription)")
+            statusError = LocalizedBannerMessage(prefix: "Branch checkout failed", zh: "切换分支失败", error: error)
             CoByteHaptics.rigidError()
         }
     }

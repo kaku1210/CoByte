@@ -12,7 +12,7 @@ import Speech
 public final class SpeechDictationController: ObservableObject {
     @Published public private(set) var isRecording = false
     @Published public private(set) var liveTranscript = ""
-    @Published public private(set) var errorMessage: String?
+    @Published public private(set) var errorMessage: LocalizedBannerMessage?
 
     public var isSupported: Bool {
         #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
@@ -49,7 +49,7 @@ public final class SpeechDictationController: ObservableObject {
         guard let recognizer = SFSpeechRecognizer(locale: preferredLocale) ?? SFSpeechRecognizer(),
               recognizer.isAvailable
         else {
-            errorMessage = L10n.tr(
+            errorMessage = LocalizedBannerMessage(
                 "Speech recognition is currently unavailable on this device.",
                 zh: "此设备当前无法使用语音识别。"
             )
@@ -59,7 +59,7 @@ public final class SpeechDictationController: ObservableObject {
 
         let authStatus = await requestSpeechAuthorization()
         guard authStatus == .authorized else {
-            errorMessage = L10n.tr(
+            errorMessage = LocalizedBannerMessage(
                 "Enable Speech Recognition in iOS Settings to dictate messages.",
                 zh: "请在 iOS 设置中开启「语音识别」权限以使用语音输入。"
             )
@@ -69,7 +69,7 @@ public final class SpeechDictationController: ObservableObject {
 
         let micGranted = await requestMicrophonePermission()
         guard micGranted else {
-            errorMessage = L10n.tr(
+            errorMessage = LocalizedBannerMessage(
                 "Enable Microphone access in iOS Settings to dictate messages.",
                 zh: "请在 iOS 设置中开启「麦克风」权限以使用语音输入。"
             )
@@ -106,32 +106,33 @@ public final class SpeechDictationController: ObservableObject {
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let formatted = result?.bestTranscription.formattedString
                 let isFinal = result?.isFinal ?? false
-                let errText = error?.localizedDescription
+                let errBanner = error.map { LocalizedBannerMessage(error: $0) }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if let formatted {
                         self.liveTranscript = formatted
                         self.onTranscriptUpdate?(formatted)
                     }
-                    if isFinal || errText != nil {
-                        if let errText, self.isRecording {
-                            self.errorMessage = errText
+                    if isFinal || errBanner != nil {
+                        if let errBanner, self.isRecording {
+                            self.errorMessage = errBanner
                         }
                         self.stop()
                     }
                 }
             }
         } catch {
-            errorMessage = L10n.tr(
-                "Could not start dictation: \(error.localizedDescription)",
-                zh: "无法启动语音输入：\(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(
+                prefix: "Could not start dictation",
+                zh: "无法启动语音输入",
+                error: error
             )
             stop()
             CoByteHaptics.rigidError()
         }
         #else
         _ = onTranscript
-        errorMessage = L10n.tr(
+        errorMessage = LocalizedBannerMessage(
             "Voice dictation is available on iOS devices.",
             zh: "语音输入仅在 iOS 设备上可用。"
         )

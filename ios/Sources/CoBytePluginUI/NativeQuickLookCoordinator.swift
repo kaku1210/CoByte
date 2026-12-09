@@ -96,7 +96,7 @@ private final class QuickLookTempCleanupBox: @unchecked Sendable {
 public final class NativeQuickLookCoordinator: ObservableObject {
     @Published public var activeItem: NativeQuickLookPreviewItem?
     @Published public var isLoading: Bool = false
-    @Published public var errorMessage: String?
+    @Published public var errorMessage: LocalizedBannerMessage?
 
     private let tempCleanupBox = QuickLookTempCleanupBox()
 
@@ -109,7 +109,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
         connectionManager: AppConnectionManager
     ) async {
         guard let connector = connectionManager.connector else {
-            errorMessage = NativeQuickLookError.notConnected.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: NativeQuickLookError.notConnected)
             return
         }
 
@@ -135,7 +135,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
             isLoading = false
         } catch {
             isLoading = false
-            errorMessage = error.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: error)
         }
     }
 

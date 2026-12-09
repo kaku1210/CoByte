@@ -60,7 +60,7 @@ public actor ActionTokenStore {
             throw PushActionTokenError.invalidEventId
         }
         let trimmedToken = actionToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty, trimmedToken.count <= 128 else {
+        guard APNsPayloadDecryptor.isValidActionTokenFormat(trimmedToken) else {
             throw PushActionTokenError.invalidActionToken
         }
 

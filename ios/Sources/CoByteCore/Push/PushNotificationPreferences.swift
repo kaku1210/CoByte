@@ -144,6 +144,12 @@ public final class PushNotificationPreferences: @unchecked Sendable {
         let targetHost = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetDevice = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let hasHost = targetHost?.isEmpty == false
+        let hasDevice = targetDevice?.isEmpty == false
+        guard hasHost || hasDevice else {
+            return true
+        }
+
         if let targetHost, !targetHost.isEmpty {
             guard let currentHost, !currentHost.isEmpty, currentHost == targetHost else {
                 return true

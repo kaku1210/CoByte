@@ -259,7 +259,7 @@ public struct ThreadsListView: View {
     @State private var standaloneDeviceAccess: String?
     @State private var standaloneHasLoaded = false
     @State private var standaloneIsLoading = false
-    @State private var standaloneError: String?
+    @State private var standaloneError: LocalizedBannerMessage?
 
     @State private var selectedProjectFilterId: String?
     @State private var activeFilter: ThreadListFilter = .active
@@ -270,7 +270,7 @@ public struct ThreadsListView: View {
     @State private var threadBeingRenamed: ThreadSummary?
     @State private var renameDraftText = ""
     @State private var threadPendingDeletion: ThreadSummary?
-    @State private var actionNotice: String?
+    @State private var actionNotice: LocalizedBannerMessage?
     @State private var shellRevision: UInt64 = 0
 
     public init(
@@ -394,7 +394,7 @@ public struct ThreadsListView: View {
         shellStore?.isLoading ?? standaloneIsLoading
     }
 
-    private var currentErrorMessage: String? {
+    private var currentErrorMessage: LocalizedBannerMessage? {
         shellStore?.errorMessage ?? standaloneError
     }
 
@@ -404,7 +404,7 @@ public struct ThreadsListView: View {
             if let errorMsg = currentErrorMessage {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(errorMsg)
+                        Text(errorMsg.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
                         Button(L10n.tr("Retry", zh: "重试")) {
@@ -420,7 +420,7 @@ public struct ThreadsListView: View {
             if let actionNotice {
                 Section {
                     HStack {
-                        Text(actionNotice)
+                        Text(actionNotice.text(in: language.resolvedLocale))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -1061,7 +1061,7 @@ public struct ThreadsListView: View {
             onThreadsUpdated?(standaloneThreads)
         } catch {
             if !standaloneHasLoaded {
-                standaloneError = error.localizedDescription
+                standaloneError = LocalizedBannerMessage(error: error)
             }
         }
     }
@@ -1088,7 +1088,7 @@ public struct ThreadsListView: View {
             }
             await performRefresh(forceFull: true)
         } catch {
-            actionNotice = L10n.tr("Action failed: \(error.localizedDescription)", zh: "操作失败：\(error.localizedDescription)")
+            actionNotice = LocalizedBannerMessage(prefix: "Action failed", zh: "操作失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1101,7 +1101,7 @@ public struct ThreadsListView: View {
             CoByteHaptics.warning()
             await performRefresh(forceFull: true)
         } catch {
-            actionNotice = L10n.tr("Failed to stop run: \(error.localizedDescription)", zh: "停止运行失败：\(error.localizedDescription)")
+            actionNotice = LocalizedBannerMessage(prefix: "Failed to stop run", zh: "停止运行失败", error: error)
             CoByteHaptics.rigidError()
         }
     }

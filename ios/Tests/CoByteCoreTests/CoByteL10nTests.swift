@@ -136,7 +136,8 @@ final class CoByteL10nTests: XCTestCase {
             threadId: "thr-42",
             projectId: "proj-7",
             requestId: "req-9",
-            summary: "Allow git push to origin/main"
+            summary: "Allow git push to origin/main",
+            actionToken: "tok-one-time-secret"
         )
         let validCiphertext = try APNsPayloadDecryptor.encryptDetail(
             detail,
@@ -407,7 +408,8 @@ final class CoByteL10nTests: XCTestCase {
             threadId: "thr-host-a-99",
             projectId: "proj-host-a",
             requestId: "req-host-a-7",
-            summary: "Host A requests permission to deploy"
+            summary: "Host A requests permission to deploy",
+            actionToken: "tok-host-a-secret"
         )
         let hostACiphertext = try APNsPayloadDecryptor.encryptDetail(
             hostADetail,
@@ -716,7 +718,8 @@ final class CoByteL10nTests: XCTestCase {
             eventType: .approvalRequest,
             threadId: "thr-host-a-approve",
             requestId: "req-a-1",
-            summary: "Approve deploy on Host A"
+            summary: "Approve deploy on Host A",
+            actionToken: "tok-host-a-only"
         )
         let hostAApprovalCiphertext = try APNsPayloadDecryptor.encryptDetail(
             hostAApprovalDetail,
@@ -1209,5 +1212,691 @@ final class CoByteL10nTests: XCTestCase {
 
         AppLanguagePreferences.shared.setting = .en
         XCTAssertEqual((configError as? LocalizedError)?.errorDescription, configEnDescription)
+    }
+
+    @MainActor
+    func testForegroundAndTapNotificationGatingRequiresAuthenticatedDecryptionAndHostMatch() async throws {
+        final class MemoryKeychainStorage: KeychainStorage, @unchecked Sendable {
+            private let lock = NSLock()
+            private var store: [String: Data] = [:]
+
+            func save(data: Data, service: String, account: String, accessible: String) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                store["\(service)::\(account)"] = data
+            }
+
+            func load(service: String, account: String) throws -> Data? {
+                lock.lock()
+                defer { lock.unlock() }
+                return store["\(service)::\(account)"]
+            }
+
+            func delete(service: String, account: String) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                store.removeValue(forKey: "\(service)::\(account)")
+            }
+        }
+
+        final class StaticPathMonitor: NetworkPathObserving, @unchecked Sendable {
+            let currentSnapshot = NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            func start(onChange: @escaping @Sendable (NetworkPathSnapshot) -> Void) {}
+            func stop() {}
+        }
+
+        final class CountingTransport: RelayTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private let sessionsByHost: [String: RemoteSession]
+            private var _hostsCalled: [String] = []
+            private var _opsCalled: [(host: String, op: String, threadId: String?)] = []
+
+            init(sessionsByHost: [String: RemoteSession]) {
+                self.sessionsByHost = sessionsByHost
+            }
+
+            var hostsCalled: [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return _hostsCalled
+            }
+
+            var opsCalled: [(host: String, op: String, threadId: String?)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return _opsCalled
+            }
+
+            func resetCounts() {
+                lock.lock()
+                _hostsCalled.removeAll()
+                _opsCalled.removeAll()
+                lock.unlock()
+            }
+
+            func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+                let host = request.url.host ?? ""
+                lock.lock()
+                _hostsCalled.append(host)
+                lock.unlock()
+
+                guard let session = sessionsByHost[host] else {
+                    return RelayHTTPResponse(statusCode: 404, body: Data())
+                }
+                let wire: RemoteRequest
+                let compact: Bool
+                if request.body.first == RequestFrame.tag.rawValue {
+                    wire = try FrameDecoder.decodeRequestFrame(from: request.body).toRemoteRequest()
+                    compact = true
+                } else {
+                    wire = try JSONDecoder().decode(RemoteRequest.self, from: request.body)
+                    compact = false
+                }
+                let plaintext = try Envelope.openRequest(
+                    readKey: session.writeKey,
+                    identityPublicKey: session.identity.publicKey,
+                    request: wire
+                )
+                let json = (try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any]) ?? [:]
+                let op = json["op"] as? String ?? ""
+                let rawParams = json["params"] as? [String: Any] ?? [:]
+                let tid = rawParams["threadId"] as? String
+                lock.lock()
+                _opsCalled.append((host: host, op: op, threadId: tid))
+                lock.unlock()
+
+                let replyPlaintext: Data
+                switch op {
+                case "hb":
+                    replyPlaintext = Data(#"{"seq":1}"#.utf8)
+                case "sync.thread":
+                    replyPlaintext = Data(#"{"seq":2,"messages":[{"id":"m1","role":"assistant","text":"ok"}]}"#.utf8)
+                default:
+                    replyPlaintext = Data(#"{"ok":true}"#.utf8)
+                }
+
+                let sealedReply = try Envelope.sealReply(
+                    writeKey: session.readKey,
+                    request: wire,
+                    plaintext: replyPlaintext
+                )
+                let responseBody = compact
+                    ? FrameEncoder.encode(try ReplyFrame(reply: sealedReply))
+                    : try JSONEncoder().encode(sealedReply)
+                return RelayHTTPResponse(
+                    statusCode: 200,
+                    headers: ["content-type": compact ? "application/octet-stream" : "application/json"],
+                    body: responseBody
+                )
+            }
+
+            func openEventStream(
+                _ request: RelayHTTPRequest,
+                idleTimeout: TimeInterval
+            ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        let storage = MemoryKeychainStorage()
+        let keychain = SessionKeychain(
+            service: "eat.didyou.cobyte.tests.gating.\(UUID().uuidString)",
+            accessibility: SessionKeychain.lockScreenAccessibility,
+            storage: storage
+        )
+
+        let keyA = SymmetricKey(data: Data(repeating: 0xA1, count: 32))
+        let keyB = SymmetricKey(data: Data(repeating: 0xB2, count: 32))
+        let sessionA = RemoteSession(
+            deviceId: "aaaa1111-1111-4111-8111-111111111111",
+            signingKey: GoldenVector.signingKey,
+            writeKey: keyA,
+            readKey: keyA,
+            identity: P256.Signing.PrivateKey()
+        )
+        let sessionB = RemoteSession(
+            deviceId: "bbbb2222-2222-4222-8222-222222222222",
+            signingKey: GoldenVector.signingKey,
+            writeKey: keyB,
+            readKey: keyB,
+            identity: P256.Signing.PrivateKey()
+        )
+        let recordA = VaultHostRecord(
+            hostId: "host-a",
+            label: "Host A",
+            relayURL: URL(string: "https://host-a.cobyte.test")!,
+            routeToken: "cobyte-route-token-host-a-0123456789abcdef",
+            session: sessionA
+        )
+        let recordB = VaultHostRecord(
+            hostId: "host-b",
+            label: "Host B",
+            relayURL: URL(string: "https://host-b.cobyte.test")!,
+            routeToken: "cobyte-route-token-host-b-0123456789abcdef",
+            session: sessionB
+        )
+        try keychain.saveHost(recordA, makeActive: true)
+        try keychain.saveHost(recordB, makeActive: true)
+
+        let transport = CountingTransport(
+            sessionsByHost: [
+                "host-a.cobyte.test": sessionA,
+                "host-b.cobyte.test": sessionB,
+            ]
+        )
+        let outboxFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cobyte-gating-outbox-\(UUID().uuidString).json")
+        let manager = AppConnectionManager(
+            keychain: keychain,
+            outbox: PersistentOutbox(storageURL: outboxFile, keychainStorage: MemoryKeychainStorage()),
+            snapshotCache: LocalSnapshotCache(rootDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("cobyte-gating-cache-\(UUID().uuidString)")),
+            pathMonitor: StaticPathMonitor(),
+            transportFactory: { transport },
+            lanDirectEnabled: false
+        )
+        defer { manager.shutdown() }
+        await manager.bootstrap()
+        XCTAssertEqual(manager.activeHost?.hostId, "host-b")
+        transport.resetCounts()
+
+        let prefs = PushNotificationPreferences(defaults: try XCTUnwrap(isolatedDefaults))
+        prefs.isPushEnabled = true
+        prefs.setActiveForegroundContext(threadId: "thr-shared", hostId: "host-b", deviceId: sessionB.deviceId)
+
+        // 1) Missing host identity in internal userInfo never matches active host or suppresses active thread.
+        XCTAssertFalse(
+            PushNotificationActionRouter.notificationMatchesActiveHost(
+                userInfo: nil,
+                activeHostId: "host-b",
+                activeDeviceId: sessionB.deviceId
+            )
+        )
+        XCTAssertFalse(
+            PushNotificationActionRouter.notificationMatchesActiveHost(
+                userInfo: ["threadId": "thr-shared"],
+                activeHostId: "host-b",
+                activeDeviceId: sessionB.deviceId
+            )
+        )
+        XCTAssertFalse(
+            PushNotificationActionRouter.notificationMatchesActiveHost(
+                userInfo: ["hostId": "  ", "deviceId": ""],
+                activeHostId: "host-b",
+                activeDeviceId: sessionB.deviceId
+            )
+        )
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thr-shared", hostId: nil, deviceId: nil))
+        XCTAssertNil(try await manager.activateHostMatching(hostId: nil, deviceId: nil))
+
+        // 2) Undecryptable / wrong-key notification produces nil postedUserInfo, nil tap userInfo,
+        // nil routeNotificationTap, 0 requests on both Host A and Host B, and leaves Host B active.
+        let wrongKey = SymmetricKey(data: Data(repeating: 0xFE, count: 32))
+        let wrongCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(eventType: .taskCompleted, threadId: "thr-shared", summary: "Spoofed"),
+            using: wrongKey,
+            deviceId: "cccc3333-3333-4333-8333-333333333333",
+            eventId: "evt-wrong-key"
+        )
+        let wrongUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-wrong-key",
+                "eventType": APNsPushEventType.taskCompleted.rawValue,
+                "d": wrongCiphertext,
+                "hostId": "host-b",
+                "deviceId": sessionB.deviceId,
+            ],
+        ]
+
+        let wrongForegroundPlan = PushNotificationActionRouter.resolveForegroundNotificationPlan(
+            userInfo: wrongUserInfo,
+            keychain: keychain,
+            preferences: prefs
+        )
+        XCTAssertNil(wrongForegroundPlan.postedUserInfo)
+        XCTAssertTrue(wrongForegroundPlan.shouldPresentBanner)
+        XCTAssertNil(PushNotificationActionRouter.resolveNotificationTapUserInfo(userInfo: wrongUserInfo, keychain: keychain))
+        let wrongRoute = try await manager.routeNotificationTap(userInfo: wrongUserInfo)
+        XCTAssertNil(wrongRoute)
+        XCTAssertEqual(manager.activeHost?.hostId, "host-b")
+        XCTAssertTrue(transport.hostsCalled.isEmpty, "Unauthenticated notification must send 0 requests to Host A and Host B")
+
+        // 3) Authenticated Host A notification while Host B is active:
+        // Foreground plan emits Host A identity (rejected by Host B active predicate -> 0 requests to Host B);
+        // Tap switches to Host A and queries only Host A.
+        let hostACiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(eventType: .taskCompleted, threadId: "thr-shared", summary: "Host A finished"),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-host-a-fg"
+        )
+        let hostAUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-host-a-fg",
+                "eventType": APNsPushEventType.taskCompleted.rawValue,
+                "d": hostACiphertext,
+            ],
+        ]
+
+        let hostAPlan = PushNotificationActionRouter.resolveForegroundNotificationPlan(
+            userInfo: hostAUserInfo,
+            keychain: keychain,
+            preferences: prefs
+        )
+        XCTAssertEqual(
+            hostAPlan.postedUserInfo,
+            [
+                "hostId": "host-a",
+                "deviceId": sessionA.deviceId,
+                "threadId": "thr-shared",
+            ]
+        )
+        XCTAssertTrue(hostAPlan.shouldPresentBanner, "Host A alert must not be suppressed by active Host B thread")
+        XCTAssertFalse(
+            PushNotificationActionRouter.notificationMatchesActiveHost(
+                userInfo: hostAPlan.postedUserInfo,
+                activeHostId: manager.activeHost?.hostId,
+                activeDeviceId: manager.activeHost?.deviceId
+            ),
+            "Host B view must reject Host A foreground event"
+        )
+        XCTAssertTrue(transport.hostsCalled.isEmpty)
+
+        let tapUserInfo = PushNotificationActionRouter.resolveNotificationTapUserInfo(
+            userInfo: hostAUserInfo,
+            keychain: keychain
+        )
+        XCTAssertEqual(tapUserInfo?["hostId"], "host-a")
+        XCTAssertEqual(tapUserInfo?["deviceId"], sessionA.deviceId)
+        XCTAssertEqual(tapUserInfo?["threadId"], "thr-shared")
+
+        let routed = try await manager.routeNotificationTap(userInfo: hostAUserInfo)
+        XCTAssertEqual(routed?.hostId, "host-a")
+        XCTAssertEqual(routed?.deviceId, sessionA.deviceId)
+        XCTAssertEqual(routed?.threadId, "thr-shared")
+        XCTAssertEqual(routed?.switchedHost, true)
+        XCTAssertEqual(manager.activeHost?.hostId, "host-a")
+
+        let hostAConnector = try XCTUnwrap(manager.connector)
+        _ = try await hostAConnector.fetchThreadSnapshot(threadId: "thr-shared")
+        XCTAssertFalse(transport.hostsCalled.contains("host-b.cobyte.test"), "Host B must receive 0 requests on Host A tap")
+        XCTAssertTrue(transport.opsCalled.contains(where: { $0.host == "host-a.cobyte.test" && $0.op == "sync.thread" && $0.threadId == "thr-shared" }))
+    }
+
+    func testActionTokenCryptographicIntegrityAndZeroOutboundRequestsOnTampering() async throws {
+        final class MemoryKeychainStorage: KeychainStorage, @unchecked Sendable {
+            private let lock = NSLock()
+            private var store: [String: Data] = [:]
+
+            func save(data: Data, service: String, account: String, accessible: String) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                store["\(service)::\(account)"] = data
+            }
+
+            func load(service: String, account: String) throws -> Data? {
+                lock.lock()
+                defer { lock.unlock() }
+                return store["\(service)::\(account)"]
+            }
+
+            func delete(service: String, account: String) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                store.removeValue(forKey: "\(service)::\(account)")
+            }
+        }
+
+        final class RecordingTransport: RelayTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private let session: RemoteSession
+            private var _ops: [(op: String, decision: String?, token: String?)] = []
+
+            init(session: RemoteSession) {
+                self.session = session
+            }
+
+            var ops: [(op: String, decision: String?, token: String?)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return _ops
+            }
+
+            func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+                let wire: RemoteRequest
+                let compact: Bool
+                if request.body.first == RequestFrame.tag.rawValue {
+                    wire = try FrameDecoder.decodeRequestFrame(from: request.body).toRemoteRequest()
+                    compact = true
+                } else {
+                    wire = try JSONDecoder().decode(RemoteRequest.self, from: request.body)
+                    compact = false
+                }
+                let plaintext = try Envelope.openRequest(
+                    readKey: session.writeKey,
+                    identityPublicKey: session.identity.publicKey,
+                    request: wire
+                )
+                let json = (try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any]) ?? [:]
+                let op = json["op"] as? String ?? ""
+                let params = json["params"] as? [String: Any] ?? [:]
+                lock.lock()
+                _ops.append((op: op, decision: params["decision"] as? String, token: params["actionToken"] as? String))
+                lock.unlock()
+
+                let sealedReply = try Envelope.sealReply(
+                    writeKey: session.readKey,
+                    request: wire,
+                    plaintext: Data(#"{"ok":true}"#.utf8)
+                )
+                let body = compact
+                    ? FrameEncoder.encode(try ReplyFrame(reply: sealedReply))
+                    : try JSONEncoder().encode(sealedReply)
+                return RelayHTTPResponse(
+                    statusCode: 200,
+                    headers: ["content-type": compact ? "application/octet-stream" : "application/json"],
+                    body: body
+                )
+            }
+
+            func openEventStream(
+                _ request: RelayHTTPRequest,
+                idleTimeout: TimeInterval
+            ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        let storage = MemoryKeychainStorage()
+        let keychain = SessionKeychain(
+            service: "eat.didyou.cobyte.tests.token-integrity.\(UUID().uuidString)",
+            accessibility: SessionKeychain.lockScreenAccessibility,
+            storage: storage
+        )
+
+        let keyA = SymmetricKey(data: Data(repeating: 0x31, count: 32))
+        let keyB = SymmetricKey(data: Data(repeating: 0x42, count: 32))
+        let sessionA = RemoteSession(
+            deviceId: "1111aaaa-1111-4111-8111-111111111111",
+            signingKey: GoldenVector.signingKey,
+            writeKey: keyA,
+            readKey: keyA,
+            identity: P256.Signing.PrivateKey()
+        )
+        let sessionB = RemoteSession(
+            deviceId: "2222bbbb-2222-4222-8222-222222222222",
+            signingKey: GoldenVector.signingKey,
+            writeKey: keyB,
+            readKey: keyB,
+            identity: P256.Signing.PrivateKey()
+        )
+        let recordA = VaultHostRecord(
+            hostId: "host-a",
+            label: "Host A",
+            relayURL: URL(string: "https://host-a.cobyte.test")!,
+            routeToken: "cobyte-route-token-host-a-0123456789abcdef",
+            session: sessionA
+        )
+        let recordB = VaultHostRecord(
+            hostId: "host-b",
+            label: "Host B",
+            relayURL: URL(string: "https://host-b.cobyte.test")!,
+            routeToken: "cobyte-route-token-host-b-0123456789abcdef",
+            session: sessionB
+        )
+        try keychain.saveHost(recordA, makeActive: true)
+        try keychain.saveHost(recordB, makeActive: true)
+
+        let transportA = RecordingTransport(session: sessionA)
+        let transportB = RecordingTransport(session: sessionB)
+        let activeHostBConnector = try RelayClientConnector(
+            configuration: recordB.makeConfiguration(),
+            session: sessionB,
+            transport: transportB
+        )
+        let actionStore = ActionTokenStore()
+
+        // Case 1: Tampered outer payload.c.actionToken (valid ciphertext for Host A with sealed token).
+        let sealedApprovalCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .approvalRequest,
+                threadId: "thr-a-1",
+                requestId: "req-a-1",
+                summary: "Run migration",
+                actionToken: "tok_sealed_host_a_12345"
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-tampered-tok"
+        )
+        let tamperedOuterTokenUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-tampered-tok",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": sealedApprovalCiphertext,
+                "actionToken": "tok_TAMPERED_outer_99999",
+            ],
+        ]
+        let tamperedDecrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: tamperedOuterTokenUserInfo,
+            keychain: keychain
+        )
+        XCTAssertTrue(tamperedDecrypted.didDecrypt)
+        XCTAssertNil(tamperedDecrypted.actionToken)
+        #if canImport(UserNotifications)
+        let tamperedContent = UNMutableNotificationContent()
+        tamperedContent.userInfo = tamperedOuterTokenUserInfo
+        tamperedContent.categoryIdentifier = APNsPushEventType.approvalRequest.rawValue
+        APNsPayloadDecryptor.apply(tamperedDecrypted, to: tamperedContent)
+        XCTAssertEqual(tamperedContent.categoryIdentifier, "")
+        XCTAssertNil((tamperedContent.userInfo["c"] as? [AnyHashable: Any])?["actionToken"])
+        #endif
+
+        // Case 2: Injected outer actionToken when detail.actionToken == nil.
+        let unsealedTokenCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .approvalRequest,
+                threadId: "thr-a-2",
+                requestId: "req-a-2",
+                summary: "Approval without sealed token",
+                actionToken: nil
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-injected-tok"
+        )
+        let injectedTokenUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-injected-tok",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": unsealedTokenCiphertext,
+                "actionToken": "tok_injected_outer_12345",
+            ],
+        ]
+        let injectedDecrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: injectedTokenUserInfo,
+            keychain: keychain
+        )
+        XCTAssertTrue(injectedDecrypted.didDecrypt)
+        XCTAssertNil(injectedDecrypted.actionToken)
+
+        // Case 3: eventType mismatch (task_completed ciphertext with outer approval_request + actionToken).
+        let mismatchedTypeCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .taskCompleted,
+                threadId: "thr-a-3",
+                requestId: "req-a-3",
+                summary: "Task done",
+                actionToken: "tok_mismatch_type_12345"
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-type-mismatch"
+        )
+        let mismatchedTypeUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-type-mismatch",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": mismatchedTypeCiphertext,
+                "actionToken": "tok_mismatch_type_12345",
+            ],
+        ]
+        let mismatchedDecrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: mismatchedTypeUserInfo,
+            keychain: keychain
+        )
+        XCTAssertFalse(mismatchedDecrypted.didDecrypt)
+        XCTAssertNil(mismatchedDecrypted.actionToken)
+
+        // All 3 invalid cases must send 0 outbound requests to Host A and Host B.
+        for badUserInfo in [tamperedOuterTokenUserInfo, injectedTokenUserInfo, mismatchedTypeUserInfo] {
+            let result = try await PushNotificationActionRouter.dispatchLockScreenAction(
+                userInfo: badUserInfo,
+                decision: .allow,
+                keychain: keychain,
+                activeConnector: activeHostBConnector,
+                activeHostId: "host-b",
+                actionStore: actionStore,
+                transportFactory: { transportA }
+            )
+            XCTAssertNil(result)
+        }
+        XCTAssertEqual(transportA.ops.count, 0)
+        XCTAssertEqual(transportB.ops.count, 0)
+
+        // Case 4: Valid Allow and Deny with matching sealed actionToken dispatch strictly to Host A.
+        for (index, decision) in [PushActionDecision.allow, PushActionDecision.deny].enumerated() {
+            let eventId = "evt-valid-\(index)"
+            let token = "tok_valid_host_a_\(index)_abcdef"
+            let validCiphertext = try APNsPayloadDecryptor.encryptDetail(
+                APNsPushDetail(
+                    eventType: .approvalRequest,
+                    threadId: "thr-a-valid",
+                    requestId: "req-a-valid-\(index)",
+                    summary: "Approve action \(index)",
+                    actionToken: token
+                ),
+                using: keyA,
+                deviceId: sessionA.deviceId,
+                eventId: eventId
+            )
+            let validUserInfo: [AnyHashable: Any] = [
+                "aps": [
+                    "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                    "mutable-content": 1,
+                    "category": APNsPushEventType.approvalRequest.rawValue,
+                ],
+                "c": [
+                    "v": 1,
+                    "eventId": eventId,
+                    "eventType": APNsPushEventType.approvalRequest.rawValue,
+                    "d": validCiphertext,
+                    "actionToken": token,
+                ],
+            ]
+            let dispatched = try await PushNotificationActionRouter.dispatchLockScreenAction(
+                userInfo: validUserInfo,
+                decision: decision,
+                keychain: keychain,
+                activeConnector: activeHostBConnector,
+                activeHostId: "host-b",
+                actionStore: actionStore,
+                transportFactory: { transportA }
+            )
+            let unwrapped = try XCTUnwrap(dispatched)
+            XCTAssertEqual(unwrapped.hostId, "host-a")
+            XCTAssertEqual(unwrapped.deviceId, sessionA.deviceId)
+            XCTAssertFalse(unwrapped.usedActiveConnector)
+        }
+
+        XCTAssertEqual(transportA.ops.count, 2)
+        XCTAssertEqual(transportA.ops[0].op, "push.action.consume")
+        XCTAssertEqual(transportA.ops[0].decision, "allow")
+        XCTAssertEqual(transportA.ops[1].op, "push.action.consume")
+        XCTAssertEqual(transportA.ops[1].decision, "deny")
+        XCTAssertEqual(transportB.ops.count, 0)
+    }
+
+    func testLocalizedBannerMessageSwitchesPrefixAndDetailAcrossLiveLanguageToggles() {
+        // 1) Client-constructed RelayClientConnectorError wrapped once in LocalizedBannerMessage.
+        AppLanguagePreferences.shared.setting = .en
+        let clientBanner = LocalizedBannerMessage(
+            prefix: "Failed to send message",
+            zh: "消息发送失败",
+            error: RelayClientConnectorError.unauthorized
+        )
+
+        let clientEn = clientBanner.text(in: .en)
+        XCTAssertEqual(
+            clientEn,
+            "Failed to send message: Relay route or session temporarily unauthorized (HTTP 401)."
+        )
+        XCTAssertEqual(clientBanner.text(), clientEn)
+
+        AppLanguagePreferences.shared.setting = .zhHans
+        let clientZh = clientBanner.text(in: .zhHans)
+        XCTAssertEqual(
+            clientZh,
+            "消息发送失败：中继路由或会话暂时未授权（HTTP 401）。"
+        )
+        XCTAssertEqual(clientBanner.text(), clientZh)
+        XCTAssertFalse(clientZh.contains("Failed to send message"))
+        XCTAssertFalse(clientZh.contains("temporarily unauthorized"))
+
+        AppLanguagePreferences.shared.setting = .en
+        XCTAssertEqual(clientBanner.text(), clientEn)
+
+        // 2) Server-mapped RelayClientConnectorError wrapped once in LocalizedBannerMessage.
+        let serverError = RelayClientConnector.mapHTTPStatusError(
+            statusCode: 401,
+            headers: [:],
+            body: Data(#"{"error":"Invalid device signature"}"#.utf8)
+        )
+        let serverBanner = LocalizedBannerMessage(
+            prefix: "Could not load attachment",
+            zh: "无法加载附件",
+            error: serverError
+        )
+
+        let serverEn = serverBanner.text(in: .en)
+        XCTAssertTrue(serverEn.hasPrefix("Could not load attachment: "))
+        XCTAssertTrue(serverEn.contains("Relay rejected device proof (invalid_signature): Invalid device signature"))
+
+        AppLanguagePreferences.shared.setting = .zhHans
+        let serverZh = serverBanner.text(in: .zhHans)
+        XCTAssertTrue(serverZh.hasPrefix("无法加载附件："))
+        XCTAssertTrue(serverZh.contains("主机拒绝了设备签名证明（invalid_signature）：设备签名无效。"))
+        XCTAssertFalse(serverZh.contains("Could not load attachment"))
+        XCTAssertFalse(serverZh.contains("Invalid device signature"))
+
+        AppLanguagePreferences.shared.setting = .en
+        XCTAssertEqual(serverBanner.text(), serverEn)
     }
 }

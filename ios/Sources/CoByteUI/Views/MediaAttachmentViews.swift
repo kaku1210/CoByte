@@ -253,7 +253,7 @@ public struct MediaLightboxSheetView: View {
 
     @State private var fullData: Data?
     @State private var progress: Double = 0
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
     @State private var shareFileURL: URL?
@@ -321,7 +321,7 @@ public struct MediaLightboxSheetView: View {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.largeTitle)
                             .foregroundStyle(.orange)
-                        Text(errorMessage)
+                        Text(errorMessage.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
@@ -364,7 +364,7 @@ public struct MediaLightboxSheetView: View {
     @MainActor
     private func downloadChunks() async {
         guard let connector else {
-            errorMessage = L10n.tr("No active host connection.", zh: "当前没有活跃的主机连接。")
+            errorMessage = LocalizedBannerMessage("No active host connection.", zh: "当前没有活跃的主机连接。")
             return
         }
         do {
@@ -383,7 +383,7 @@ public struct MediaLightboxSheetView: View {
             try? bytes.write(to: tempURL, options: .atomic)
             shareFileURL = tempURL
         } catch {
-            errorMessage = L10n.tr("Could not load attachment: \(error.localizedDescription)", zh: "无法加载附件：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Could not load attachment", zh: "无法加载附件", error: error)
         }
     }
 }

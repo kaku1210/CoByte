@@ -213,7 +213,7 @@ public struct PrewarmedWebCoreSurfaceView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(loadError)
+                    Text(loadError.text(in: language.resolvedLocale))
                         .font(.caption)
                         .lineLimit(2)
                     Spacer()

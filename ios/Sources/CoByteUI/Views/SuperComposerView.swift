@@ -50,7 +50,7 @@ public struct SuperComposerView: View {
     @State private var uploadedAttachments: [RelayMediaUploadResult] = []
     @State private var isUploadingAttachment = false
     @State private var uploadProgress: Double = 0
-    @State private var uploadError: String?
+    @State private var uploadError: LocalizedBannerMessage?
     @State private var isFileImporterPresented = false
     @State private var mentionResults: [RelayFsSearchResult] = []
     @State private var mentionSearchTask: Task<Void, Never>?
@@ -487,7 +487,7 @@ public struct SuperComposerView: View {
             }
 
             if let err = uploadError ?? dictation.errorMessage {
-                Text(err)
+                Text(err.text(in: language.resolvedLocale))
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .padding(.horizontal, 12)
@@ -574,7 +574,7 @@ public struct SuperComposerView: View {
         defer { isUploadingAttachment = false }
         do {
             guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
-                uploadError = L10n.tr("Selected photo could not be read.", zh: "无法读取所选照片。")
+                uploadError = LocalizedBannerMessage("Selected photo could not be read.", zh: "无法读取所选照片。")
                 return
             }
             let mimeType = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
@@ -593,7 +593,7 @@ public struct SuperComposerView: View {
             uploadedAttachments.append(result)
             CoByteHaptics.success()
         } catch {
-            uploadError = L10n.tr("Photo upload failed: \(error.localizedDescription)", zh: "照片上传失败：\(error.localizedDescription)")
+            uploadError = LocalizedBannerMessage(prefix: "Photo upload failed", zh: "照片上传失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -602,7 +602,7 @@ public struct SuperComposerView: View {
     private func handleFileImport(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
-            uploadError = L10n.tr("File selection failed: \(error.localizedDescription)", zh: "文件选择失败：\(error.localizedDescription)")
+            uploadError = LocalizedBannerMessage(prefix: "File selection failed", zh: "文件选择失败", error: error)
         case .success(let urls):
             guard let url = urls.first, let connector else { return }
             Task { @MainActor in
@@ -636,7 +636,7 @@ public struct SuperComposerView: View {
                     uploadedAttachments.append(uploaded)
                     CoByteHaptics.success()
                 } catch {
-                    uploadError = L10n.tr("File upload failed: \(error.localizedDescription)", zh: "文件上传失败：\(error.localizedDescription)")
+                    uploadError = LocalizedBannerMessage(prefix: "File upload failed", zh: "文件上传失败", error: error)
                     CoByteHaptics.rigidError()
                 }
             }

@@ -10,13 +10,13 @@ struct CoByteApp: App {
     @State private var activeSession: RemoteSession?
     @State private var connector: RelayClientConnector?
     @State private var messages: [StreamMessage] = []
-    @State private var persistenceError: String?
+    @State private var persistenceError: LocalizedBannerMessage?
 
     init() {
         let store = SessionKeychain()
         var restoredSession: RemoteSession?
         var restoredConnector: RelayClientConnector?
-        var initialError: String?
+        var initialError: LocalizedBannerMessage?
         do {
             restoredSession = try store.loadCurrentSession()
             if let session = restoredSession {
@@ -27,7 +27,7 @@ struct CoByteApp: App {
                     )
                 } else {
                     restoredSession = nil
-                    initialError = L10n.tr(
+                    initialError = LocalizedBannerMessage(
                         "Saved session is missing relay endpoint metadata. Pair again to reconnect.",
                         zh: "已保存的会话缺少中继端点元数据，请重新配对以恢复连接。"
                     )
@@ -36,9 +36,10 @@ struct CoByteApp: App {
         } catch {
             restoredSession = nil
             restoredConnector = nil
-            initialError = L10n.tr(
-                "Failed to load saved session: \(error.localizedDescription)",
-                zh: "加载已保存的会话失败：\(error.localizedDescription)"
+            initialError = LocalizedBannerMessage(
+                prefix: "Failed to load saved session",
+                zh: "加载已保存的会话失败",
+                error: error
             )
         }
         _activeSession = State(initialValue: restoredSession)
@@ -85,9 +86,10 @@ struct CoByteApp: App {
             activeSession = session
             persistenceError = nil
         } catch {
-            persistenceError = L10n.tr(
-                "Failed to save session to Keychain: \(error.localizedDescription)",
-                zh: "保存会话到钥匙串失败：\(error.localizedDescription)"
+            persistenceError = LocalizedBannerMessage(
+                prefix: "Failed to save session to Keychain",
+                zh: "保存会话到钥匙串失败",
+                error: error
             )
         }
     }
@@ -107,9 +109,10 @@ struct CoByteApp: App {
             messages = []
             persistenceError = nil
         } catch {
-            persistenceError = L10n.tr(
-                "Failed to delete session from Keychain: \(error.localizedDescription)",
-                zh: "从钥匙串删除会话失败：\(error.localizedDescription)"
+            persistenceError = LocalizedBannerMessage(
+                prefix: "Failed to delete session from Keychain",
+                zh: "从钥匙串删除会话失败",
+                error: error
             )
         }
     }

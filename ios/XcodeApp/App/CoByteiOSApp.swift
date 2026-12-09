@@ -220,38 +220,22 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let content = notification.request.content
-        let decrypted = APNsPayloadDecryptor.processNotification(
+        let plan = PushNotificationActionRouter.resolveForegroundNotificationPlan(
             userInfo: content.userInfo,
             keychain: CoBytePushConstants.makeSharedKeychain(),
-            fallbackTitle: content.title,
-            fallbackBody: content.body
+            preferences: .shared
         )
-        let targetThreadId = decrypted.detail?.threadId
-        let matchedHostId = decrypted.matchedHostId
-        let matchedDeviceId = decrypted.matchedDeviceId
-        DispatchQueue.main.async {
-            var userInfo: [AnyHashable: Any] = [:]
-            if let targetThreadId, !targetThreadId.isEmpty {
-                userInfo[CoByteUINotifications.threadIdUserInfoKey] = targetThreadId
+        if let postedUserInfo = plan.postedUserInfo {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: CoByteUINotifications.pushNotificationReceived,
+                    object: nil,
+                    userInfo: postedUserInfo
+                )
             }
-            if let matchedHostId, !matchedHostId.isEmpty {
-                userInfo[CoByteUINotifications.hostIdUserInfoKey] = matchedHostId
-            }
-            if let matchedDeviceId, !matchedDeviceId.isEmpty {
-                userInfo[CoByteUINotifications.deviceIdUserInfoKey] = matchedDeviceId
-            }
-            NotificationCenter.default.post(
-                name: CoByteUINotifications.pushNotificationReceived,
-                object: nil,
-                userInfo: userInfo
-            )
         }
 
-        if PushNotificationPreferences.shared.shouldPresentForegroundAlert(
-            forThreadId: targetThreadId,
-            hostId: matchedHostId,
-            deviceId: matchedDeviceId
-        ) {
+        if plan.shouldPresentBanner {
             completionHandler([.banner, .list, .sound])
         } else {
             completionHandler([])
@@ -309,31 +293,17 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             return
         }
 
-        let decrypted = APNsPayloadDecryptor.processNotification(
+        if let tapUserInfo = PushNotificationActionRouter.resolveNotificationTapUserInfo(
             userInfo: content.userInfo,
-            keychain: CoBytePushConstants.makeSharedKeychain(),
-            fallbackTitle: content.title,
-            fallbackBody: content.body
-        )
-        let targetThreadId = decrypted.detail?.threadId
-        let matchedHostId = decrypted.matchedHostId
-        let matchedDeviceId = decrypted.matchedDeviceId
-        DispatchQueue.main.async {
-            var userInfo: [AnyHashable: Any] = [:]
-            if let targetThreadId, !targetThreadId.isEmpty {
-                userInfo[CoByteUINotifications.threadIdUserInfoKey] = targetThreadId
+            keychain: CoBytePushConstants.makeSharedKeychain()
+        ) {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: CoByteUINotifications.pushNotificationOpened,
+                    object: nil,
+                    userInfo: tapUserInfo
+                )
             }
-            if let matchedHostId, !matchedHostId.isEmpty {
-                userInfo[CoByteUINotifications.hostIdUserInfoKey] = matchedHostId
-            }
-            if let matchedDeviceId, !matchedDeviceId.isEmpty {
-                userInfo[CoByteUINotifications.deviceIdUserInfoKey] = matchedDeviceId
-            }
-            NotificationCenter.default.post(
-                name: CoByteUINotifications.pushNotificationOpened,
-                object: nil,
-                userInfo: userInfo
-            )
         }
         completionHandler()
     }
@@ -374,7 +344,7 @@ struct CoByteiOSApp: App {
 
     @State private var activeSession: RemoteSession?
     @State private var connector: RelayClientConnector?
-    @State private var persistenceError: String?
+    @State private var persistenceError: LocalizedBannerMessage?
 
     init() {
         let store = CoBytePushConstants.makeSharedKeychain()
@@ -382,7 +352,7 @@ struct CoByteiOSApp: App {
 
         var restoredSession: RemoteSession?
         var restoredConnector: RelayClientConnector?
-        var initialError: String?
+        var initialError: LocalizedBannerMessage?
         do {
             restoredSession = try store.loadCurrentSession()
             if let session = restoredSession {
@@ -393,7 +363,7 @@ struct CoByteiOSApp: App {
                     )
                 } else {
                     restoredSession = nil
-                    initialError = L10n.tr(
+                    initialError = LocalizedBannerMessage(
                         "Saved session is missing relay endpoint metadata. Pair again to reconnect.",
                         zh: "已保存的会话缺少中继端点元数据，请重新配对以恢复连接。"
                     )
@@ -402,9 +372,10 @@ struct CoByteiOSApp: App {
         } catch {
             restoredSession = nil
             restoredConnector = nil
-            initialError = L10n.tr(
-                "Failed to load saved session: \(error.localizedDescription)",
-                zh: "加载已保存的会话失败：\(error.localizedDescription)"
+            initialError = LocalizedBannerMessage(
+                prefix: "Failed to load saved session",
+                zh: "加载已保存的会话失败",
+                error: error
             )
         }
 
@@ -474,9 +445,10 @@ struct CoByteiOSApp: App {
                 await CoBytePushCoordinator.shared.updateConnector(currentConnector)
             }
         } catch {
-            persistenceError = L10n.tr(
-                "Failed to save session to Keychain: \(error.localizedDescription)",
-                zh: "保存会话到钥匙串失败：\(error.localizedDescription)"
+            persistenceError = LocalizedBannerMessage(
+                prefix: "Failed to save session to Keychain",
+                zh: "保存会话到钥匙串失败",
+                error: error
             )
         }
     }
@@ -500,9 +472,10 @@ struct CoByteiOSApp: App {
             activeSession = nil
             persistenceError = nil
         } catch {
-            persistenceError = L10n.tr(
-                "Failed to delete session from Keychain: \(error.localizedDescription)",
-                zh: "从钥匙串删除会话失败：\(error.localizedDescription)"
+            persistenceError = LocalizedBannerMessage(
+                prefix: "Failed to delete session from Keychain",
+                zh: "从钥匙串删除会话失败",
+                error: error
             )
         }
     }

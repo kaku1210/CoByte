@@ -13,7 +13,7 @@ public struct TasksHubView: View {
     public let onRefresh: () async -> Void
 
     @State private var resolvingIds: Set<String> = []
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     public init(
         connectionManager: AppConnectionManager,
@@ -49,7 +49,7 @@ public struct TasksHubView: View {
         List {
             if let errorMessage {
                 Section {
-                    Text(errorMessage)
+                    Text(errorMessage.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
@@ -238,7 +238,7 @@ public struct TasksHubView: View {
             CoByteHaptics.warning()
             await onRefresh()
         } catch {
-            errorMessage = L10n.tr("Failed to stop thread: \(error.localizedDescription)", zh: "停止对话失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Failed to stop thread", zh: "停止对话失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -270,7 +270,7 @@ public struct TasksHubView: View {
             CoByteHaptics.success()
             await onRefresh()
         } catch {
-            errorMessage = L10n.tr("Host approval failed: \(error.localizedDescription)", zh: "主机审批失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Host approval failed", zh: "主机审批失败", error: error)
             CoByteHaptics.rigidError()
         }
     }

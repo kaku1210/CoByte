@@ -90,8 +90,8 @@ private final class ShareExtensionViewModel: ObservableObject {
     @Published var isLoadingItems = true
     @Published var isSaving = false
     @Published var didSave = false
-    @Published var warningMessage: String?
-    @Published var errorMessage: String?
+    @Published var warningMessage: LocalizedBannerMessage?
+    @Published var errorMessage: LocalizedBannerMessage?
 
     var combinedPreviewText: String {
         extractedTexts
@@ -219,7 +219,7 @@ private final class ShareExtensionViewModel: ObservableObject {
         extractedURLString = foundURL
         attachments = files
         if skippedLargeFiles > 0 {
-            warningMessage = L10n.tr(
+            warningMessage = LocalizedBannerMessage(
                 "Skipped \(skippedLargeFiles) file(s) larger than 25 MB.",
                 zh: "已跳过 \(skippedLargeFiles) 个超过 25 MB 的文件。"
             )
@@ -264,9 +264,10 @@ private final class ShareExtensionViewModel: ObservableObject {
             return true
         } catch {
             isSaving = false
-            errorMessage = L10n.tr(
-                "Could not queue shared item: \(error.localizedDescription)",
-                zh: "无法将分享内容加入队列：\(error.localizedDescription)"
+            errorMessage = LocalizedBannerMessage(
+                prefix: "Could not queue shared item",
+                zh: "无法将分享内容加入队列",
+                error: error
             )
             return false
         }
@@ -472,7 +473,7 @@ private struct ShareExtensionCardView: View {
                         }
 
                         if let warning = viewModel.warningMessage {
-                            Text(warning)
+                            Text(warning.text(in: language.resolvedLocale))
                                 .font(.caption)
                                 .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.24))
                                 .padding(10)
@@ -481,7 +482,7 @@ private struct ShareExtensionCardView: View {
                         }
 
                         if let error = viewModel.errorMessage {
-                            Text(error)
+                            Text(error.text(in: language.resolvedLocale))
                                 .font(.caption)
                                 .foregroundStyle(Color(red: 0.98, green: 0.42, blue: 0.42))
                                 .padding(10)

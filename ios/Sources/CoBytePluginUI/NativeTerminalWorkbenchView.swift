@@ -48,7 +48,7 @@ public final class NativeTerminalSessionController: ObservableObject {
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var exitCode: Int?
     @Published public private(set) var isConnecting: Bool = false
-    @Published public private(set) var errorMessage: String?
+    @Published public private(set) var errorMessage: LocalizedBannerMessage?
     @Published public private(set) var outputRevision: UInt64 = 0
 
     @Published public var ctrlState: TerminalModifierKeyState = .off
@@ -107,11 +107,11 @@ public final class NativeTerminalSessionController: ObservableObject {
     ) async {
         guard !isConnecting else { return }
         guard let connector = connectionManager.connector else {
-            errorMessage = L10n.tr("Not connected to a CoByte host.", zh: "尚未连接到 CoByte 主机。")
+            errorMessage = LocalizedBannerMessage("Not connected to a CoByte host.", zh: "尚未连接到 CoByte 主机。")
             return
         }
         guard context.projectId != nil || context.threadId != nil else {
-            errorMessage = L10n.tr(
+            errorMessage = LocalizedBannerMessage(
                 "Open a project or thread to start a terminal session.",
                 zh: "请先打开一个项目或会话，以启动终端。"
             )
@@ -143,7 +143,7 @@ public final class NativeTerminalSessionController: ObservableObject {
         } catch {
             isConnecting = false
             isRunning = false
-            errorMessage = error.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: error)
         }
     }
 
@@ -180,7 +180,7 @@ public final class NativeTerminalSessionController: ObservableObject {
             )
             applyReply(reply)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: error)
         }
     }
 
@@ -233,7 +233,7 @@ public final class NativeTerminalSessionController: ObservableObject {
             ) {
                 applyReply(reply)
             } else {
-                errorMessage = error.localizedDescription
+                errorMessage = LocalizedBannerMessage(error: error)
             }
         }
     }
@@ -347,7 +347,7 @@ public final class NativeTerminalSessionController: ObservableObject {
                     if case RelayClientConnectorError.httpError(let status, _) = error, status == 404 {
                         self.isRunning = false
                         self.sessionId = nil
-                        self.errorMessage = L10n.tr(
+                        self.errorMessage = LocalizedBannerMessage(
                             "Terminal session expired on host.",
                             zh: "主机上的终端会话已过期。"
                         )
@@ -510,7 +510,7 @@ public struct NativeTerminalWorkbenchView: View {
                 let tailLines = controller.lastTwoNonEmptyLines
                 if tailLines.isEmpty {
                     Text(
-                        controller.errorMessage ?? (
+                        controller.errorMessage?.text(in: language.resolvedLocale) ?? (
                             controller.isConnecting
                                 ? L10n.tr("Opening remote PTY session...", zh: "正在打开远程终端会话…")
                                 : L10n.tr("Terminal ready — tap Expand to interact", zh: "终端已就绪 — 轻点展开以交互")
@@ -580,7 +580,7 @@ public struct NativeTerminalWorkbenchView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
-                    Text(errorMessage)
+                    Text(errorMessage.text(in: language.resolvedLocale))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Color.orange.opacity(0.95))
                         .lineLimit(2)

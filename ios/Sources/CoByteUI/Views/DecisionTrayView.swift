@@ -58,7 +58,7 @@ public struct DecisionTrayView: View {
     @State private var activeIndex: Int = 0
     @State private var expandedDiffIds: Set<String> = []
     @State private var warnedUrgentIds: Set<String> = []
-    @State private var biometricErrorMessage: String?
+    @State private var biometricErrorMessage: LocalizedBannerMessage?
 
     // Ephemeral question & secret form states (never written to disk or UserDefaults)
     @State private var singleSelections: [String: String] = [:]
@@ -194,7 +194,7 @@ public struct DecisionTrayView: View {
             }
 
             if let biometricErrorMessage {
-                Text(biometricErrorMessage)
+                Text(biometricErrorMessage.text(in: language.resolvedLocale))
                     .font(.caption2)
                     .foregroundStyle(.red)
             }

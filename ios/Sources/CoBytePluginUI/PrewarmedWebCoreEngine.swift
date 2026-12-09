@@ -69,7 +69,7 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
 
     @Published public private(set) var isPrewarmed: Bool = false
     @Published public private(set) var isBridgeReady: Bool = false
-    @Published public private(set) var loadError: String?
+    @Published public private(set) var loadError: LocalizedBannerMessage?
 
     private var cachedWebView: WKWebView?
     private var loadedEntryURL: URL?
@@ -231,7 +231,7 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
         } else {
             loadedEntryURL = nil
             allowedReadAccessRoot = nil
-            loadError = L10n.tr(
+            loadError = LocalizedBannerMessage(
                 "Bundled WebCore asset (ios-embed.html) was not found in CoBytePluginUI resources.",
                 zh: "在 CoBytePluginUI 资源中未找到内置的 WebCore 资源（ios-embed.html）。"
             )
@@ -322,11 +322,11 @@ public final class PrewarmedWebCoreEngine: NSObject, ObservableObject, WKScriptM
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Swift.Error) {
-        loadError = error.localizedDescription
+        loadError = LocalizedBannerMessage(error: error)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Swift.Error) {
-        loadError = error.localizedDescription
+        loadError = LocalizedBannerMessage(error: error)
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -373,7 +373,7 @@ public final class PrewarmedWebCoreEngine: ObservableObject {
     public static let shared = PrewarmedWebCoreEngine()
     @Published public private(set) var isPrewarmed: Bool = false
     @Published public private(set) var isBridgeReady: Bool = false
-    @Published public private(set) var loadError: String? = L10n.tr(
+    @Published public private(set) var loadError: LocalizedBannerMessage? = LocalizedBannerMessage(
         "WebKit is unavailable on this platform.",
         zh: "当前平台不支持 WebKit。"
     )

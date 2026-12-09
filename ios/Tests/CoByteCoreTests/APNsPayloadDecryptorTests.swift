@@ -109,13 +109,49 @@ final class APNsPayloadDecryptorTests: XCTestCase {
             )
         )
 
-        // Valid paired session decrypts summary.
+        // Valid paired session decrypts summary, while ignoring unsealed outer actionToken on non-approval events.
         let decrypted = APNsPayloadDecryptor.processNotification(payload: payload, session: session)
         XCTAssertTrue(decrypted.didDecrypt)
         XCTAssertEqual(decrypted.title, "Task finished")
         XCTAssertEqual(decrypted.body, "Done")
         XCTAssertEqual(decrypted.detail?.threadId, "t-1")
-        XCTAssertEqual(decrypted.actionToken, "tok-one-time")
+        XCTAssertNil(decrypted.actionToken)
+
+        // Valid approval_request with matching sealed actionToken preserves verified actionToken.
+        let approvalDetail = APNsPushDetail(
+            eventType: .approvalRequest,
+            threadId: "t-approve-1",
+            requestId: "req-approve-1",
+            summary: "Allow command execution",
+            actionToken: "tok-one-time-valid"
+        )
+        let approvalCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            approvalDetail,
+            using: session.readKey,
+            deviceId: session.deviceId,
+            eventId: "evt-approve-valid"
+        )
+        let approvalPayload = APNsWirePayload(
+            aps: APNsWireAPS(
+                alert: APNsWireAlert(
+                    title: "CoByte Update",
+                    body: "Open CoByte to view details."
+                ),
+                mutableContent: 1,
+                sound: "default",
+                category: APNsPushEventType.approvalRequest.rawValue
+            ),
+            c: APNsWireCustomPayload(
+                v: 1,
+                eventId: "evt-approve-valid",
+                eventType: APNsPushEventType.approvalRequest.rawValue,
+                d: approvalCiphertext,
+                actionToken: "tok-one-time-valid"
+            )
+        )
+        let approvalDecrypted = APNsPayloadDecryptor.processNotification(payload: approvalPayload, session: session)
+        XCTAssertTrue(approvalDecrypted.didDecrypt)
+        XCTAssertEqual(approvalDecrypted.actionToken, "tok-one-time-valid")
 
         // Missing session falls back safely to redacted alert.
         let noSession = APNsPayloadDecryptor.processNotification(payload: payload, session: nil)
@@ -210,5 +246,19 @@ final class APNsPayloadDecryptorTests: XCTestCase {
         await store.clear()
         let consumedAfterClear = await store.hasConsumed(eventId: "evt-approve-1", actionToken: "token-xyz")
         XCTAssertFalse(consumedAfterClear)
+
+        // Malformed tokens (too short or non-base64url chars) are rejected before consumption.
+        for badToken in ["short", "bad token!", "tok/with+slash"] {
+            do {
+                _ = try await store.prepareConsumeParams(
+                    eventId: "evt-approve-bad",
+                    actionToken: badToken,
+                    decision: .allow
+                )
+                XCTFail("Expected invalidActionToken for '\(badToken)'")
+            } catch let error as PushActionTokenError {
+                XCTAssertEqual(error, .invalidActionToken)
+            }
+        }
     }
 }

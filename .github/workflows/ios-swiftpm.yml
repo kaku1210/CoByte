@@ -83,8 +83,36 @@ jobs:
             -project ios/XcodeApp/CoByte.xcodeproj \
             -scheme CoByte \
             -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath /tmp/cobyte-ios-derived \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Verify localized Info.plist and InfoPlist.strings in all 4 built bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="/tmp/cobyte-ios-derived/Build/Products/Debug-iphonesimulator/CoByte.app"
+          BUNDLES=(
+            "$APP_BUNDLE"
+            "$APP_BUNDLE/PlugIns/CoByteNotificationService.appex"
+            "$APP_BUNDLE/PlugIns/CoByteWidgetExtension.appex"
+            "$APP_BUNDLE/PlugIns/CoByteShareExtension.appex"
+          )
+          for bundle in "${BUNDLES[@]}"; do
+            echo "=== Verifying bundle: $(basename "$bundle") ==="
+            test -d "$bundle"
+            PLIST="$bundle/Info.plist"
+            test -f "$PLIST"
+            LOCALIZATIONS=$(plutil -extract CFBundleLocalizations xml1 -o - "$PLIST")
+            grep -q "<string>en</string>" <<< "$LOCALIZATIONS"
+            grep -q "<string>zh-Hans</string>" <<< "$LOCALIZATIONS"
+            for lang in en zh-Hans; do
+              STRINGS_FILE="$bundle/$lang.lproj/InfoPlist.strings"
+              test -s "$STRINGS_FILE"
+              plutil -lint "$STRINGS_FILE"
+            done
+            echo "PASS: $(basename "$bundle") (CFBundleLocalizations=[en, zh-Hans], en.lproj & zh-Hans.lproj InfoPlist.strings verified)"
+          done
 
       - name: Upload failure diagnostics
         if: failure()

@@ -99,7 +99,7 @@ public struct CoByteWorkbenchHostView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(quickLookError)
+                    Text(quickLookError.text(in: language.resolvedLocale))
                         .font(.caption)
                         .lineLimit(2)
                     Spacer()

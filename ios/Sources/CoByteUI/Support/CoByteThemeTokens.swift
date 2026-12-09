@@ -94,7 +94,7 @@ enum CoByteTheme {
 public enum BiometricAuthOutcome: Equatable, Sendable {
     case authenticated
     case cancelled
-    case failed(String)
+    case failed(LocalizedBannerMessage)
 }
 
 /// Guards high-risk host control-plane approvals behind FaceID / TouchID / Device Passcode.
@@ -102,7 +102,7 @@ public enum BiometricAuthGate {
     public static func authenticate(reason: String) async -> BiometricAuthOutcome {
         #if canImport(LocalAuthentication)
         let context = LAContext()
-        context.localizedCancelTitle = "Cancel"
+        context.localizedCancelTitle = L10n.tr("Cancel", zh: "取消")
         var authError: NSError?
         let policy: LAPolicy = .deviceOwnerAuthentication
         guard context.canEvaluatePolicy(policy, error: &authError) else {
@@ -110,7 +110,15 @@ public enum BiometricAuthGate {
             // Simulator without enrolled passcode allows approval verification in dev builds.
             return .authenticated
             #else
-            return .failed(authError?.localizedDescription ?? "Device authentication is unavailable.")
+            if let authError {
+                return .failed(LocalizedBannerMessage(error: authError))
+            }
+            return .failed(
+                LocalizedBannerMessage(
+                    "Device authentication is unavailable.",
+                    zh: "设备身份验证不可用。"
+                )
+            )
             #endif
         }
 
@@ -126,9 +134,18 @@ public enum BiometricAuthGate {
                     continuation.resume(returning: .cancelled)
                     return
                 }
-                continuation.resume(
-                    returning: .failed(error?.localizedDescription ?? "Authentication failed.")
-                )
+                if let error {
+                    continuation.resume(returning: .failed(LocalizedBannerMessage(error: error)))
+                } else {
+                    continuation.resume(
+                        returning: .failed(
+                            LocalizedBannerMessage(
+                                "Authentication failed.",
+                                zh: "身份验证失败。"
+                            )
+                        )
+                    )
+                }
             }
         }
         #else

@@ -37,7 +37,7 @@ public struct ProjectsListView: View {
     @State private var loadingDetailIds: Set<String> = []
     @State private var lastShellSequence: UInt64 = 0
     @State private var isLoading = false
-    @State private var errorMessage: String?
+    @State private var errorMessage: LocalizedBannerMessage?
     @State private var shellRevision: UInt64 = 0
 
     public init(
@@ -75,7 +75,7 @@ public struct ProjectsListView: View {
             if let errorMessage {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(errorMessage)
+                        Text(errorMessage.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
                         Button(L10n.tr("Retry", zh: "重试")) {
@@ -293,7 +293,7 @@ public struct ProjectsListView: View {
         } catch RelayClientConnectorError.cancelled {
             return false
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = LocalizedBannerMessage(error: error)
             return false
         }
     }

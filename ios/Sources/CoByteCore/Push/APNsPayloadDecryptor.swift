@@ -35,19 +35,22 @@ public struct APNsPushDetail: Codable, Equatable, Sendable {
     public let projectId: String?
     public let requestId: String?
     public let summary: String?
+    public let actionToken: String?
 
     public init(
         eventType: APNsPushEventType,
         threadId: String? = nil,
         projectId: String? = nil,
         requestId: String? = nil,
-        summary: String? = nil
+        summary: String? = nil,
+        actionToken: String? = nil
     ) {
         self.eventType = eventType
         self.threadId = threadId
         self.projectId = projectId
         self.requestId = requestId
         self.summary = summary
+        self.actionToken = actionToken
     }
 }
 
@@ -258,6 +261,37 @@ public enum APNsPayloadDecryptor {
         }
     }
 
+    /// Validates that a push action token is 8...128 ASCII base64url characters (`[A-Za-z0-9_-]`).
+    public static func isValidActionTokenFormat(_ raw: String) -> Bool {
+        let utf8 = raw.utf8
+        guard utf8.count >= 8 && utf8.count <= 128 else {
+            return false
+        }
+        for byte in utf8 {
+            let isUpper = byte >= 65 && byte <= 90
+            let isLower = byte >= 97 && byte <= 122
+            let isDigit = byte >= 48 && byte <= 57
+            let isDashOrUnderscore = byte == 45 || byte == 95
+            if !(isUpper || isLower || isDigit || isDashOrUnderscore) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsBytes = Array(lhs.utf8)
+        let rhsBytes = Array(rhs.utf8)
+        guard lhsBytes.count == rhsBytes.count else {
+            return false
+        }
+        var diff: UInt8 = 0
+        for index in 0..<lhsBytes.count {
+            diff |= lhsBytes[index] ^ rhsBytes[index]
+        }
+        return diff == 0
+    }
+
     /// Fail-safe NSE notification processor: decrypts `c.d` when a valid paired session is present,
     /// and returns a sanitized localized fallback alert without leaking errors or action tokens if decryption fails.
     public static func processNotification(
@@ -278,7 +312,8 @@ public enum APNsPayloadDecryptor {
                 using: session.readKey,
                 deviceId: session.deviceId,
                 eventId: payload.c.eventId
-            )
+            ),
+            payload.c.eventType == detail.eventType.rawValue
         else {
             let fallback = resolveFailureAlert(
                 rawTitle: rawTitle,
@@ -307,13 +342,27 @@ public enum APNsPayloadDecryptor {
                 ? trimmedExplicitHostId
                 : ((trimmedPayloadHostId?.isEmpty == false) ? trimmedPayloadHostId : nil)
 
+        let verifiedActionToken: String? = {
+            guard detail.eventType == .approvalRequest,
+                  let requestId = detail.requestId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !requestId.isEmpty,
+                  let sealedToken = detail.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  Self.isValidActionTokenFormat(sealedToken),
+                  let outerToken = payload.c.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  Self.constantTimeEquals(outerToken, sealedToken)
+            else {
+                return nil
+            }
+            return sealedToken
+        }()
+
         return DecryptedPushNotification(
             title: resolvedTitle,
             body: resolvedBody,
             eventId: payload.c.eventId,
             eventType: detail.eventType.rawValue,
             detail: detail,
-            actionToken: payload.c.actionToken,
+            actionToken: verifiedActionToken,
             didDecrypt: true,
             matchedHostId: resolvedHostId,
             matchedDeviceId: session.deviceId
@@ -436,15 +485,19 @@ public enum APNsPayloadDecryptor {
 
         if result.didDecrypt {
             let resolvedEventType = result.detail?.eventType.rawValue ?? result.eventType
-            if !resolvedEventType.isEmpty, resolvedEventType != "unknown" {
-                content.categoryIdentifier = resolvedEventType
-            }
+            let canAssignCategory = !resolvedEventType.isEmpty
+                && resolvedEventType != "unknown"
+                && (resolvedEventType != APNsPushEventType.approvalRequest.rawValue
+                    || (result.actionToken?.isEmpty == false))
+            content.categoryIdentifier = canAssignCategory ? resolvedEventType : ""
             var updatedUserInfo = content.userInfo
             if var custom = updatedUserInfo["c"] as? [AnyHashable: Any] {
                 custom["eventId"] = result.eventId
                 custom["eventType"] = resolvedEventType
                 if let actionToken = result.actionToken, !actionToken.isEmpty {
                     custom["actionToken"] = actionToken
+                } else {
+                    custom.removeValue(forKey: "actionToken")
                 }
                 if let matchedDeviceId = result.matchedDeviceId, !matchedDeviceId.isEmpty {
                     custom["deviceId"] = matchedDeviceId

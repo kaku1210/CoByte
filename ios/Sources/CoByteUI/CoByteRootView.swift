@@ -15,12 +15,25 @@ private struct PendingDeepLinkTarget: Equatable {
     let threadId: String
     let hostId: String?
     let deviceId: String?
+    let requireHostIdentity: Bool
+
+    init(
+        threadId: String,
+        hostId: String?,
+        deviceId: String?,
+        requireHostIdentity: Bool = false
+    ) {
+        self.threadId = threadId
+        self.hostId = hostId
+        self.deviceId = deviceId
+        self.requireHostIdentity = requireHostIdentity
+    }
 }
 
 public enum PushToggleOutcome: Equatable, Sendable {
     case updated(enabled: Bool)
     case systemPermissionDenied
-    case failed(String)
+    case failed(LocalizedBannerMessage)
 }
 
 public enum CoByteRoute: Hashable, Sendable {
@@ -41,7 +54,7 @@ public struct CoByteRootView: View {
     public let snapshotCache: LocalSnapshotCache
     public let cacheScope: String?
     public let pushPreferences: PushNotificationPreferences
-    public let statusBanner: String?
+    public let statusBanner: LocalizedBannerMessage?
     public let onCompletePairing: (RemoteSession, RemoteInvite) -> Void
     public let onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)?
     public let onSendMessage: (ThreadSummary, String) -> Void
@@ -82,7 +95,7 @@ public struct CoByteRootView: View {
     @State private var isHandlingDeepLinkHostSwitch = false
     @State private var pendingShareInboxOpen = false
     @State private var isConsumingShareInbox = false
-    @State private var ecosystemNoticeBanner: String?
+    @State private var ecosystemNoticeBanner: LocalizedBannerMessage?
 
     public init(
         hasActiveSession: Bool = true,
@@ -95,7 +108,7 @@ public struct CoByteRootView: View {
         snapshotCache: LocalSnapshotCache = .shared,
         cacheScope: String? = nil,
         pushPreferences: PushNotificationPreferences = .shared,
-        statusBanner: String? = nil,
+        statusBanner: LocalizedBannerMessage? = nil,
         onCompletePairing: @escaping (RemoteSession, RemoteInvite) -> Void = { _, _ in },
         onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)? = nil,
         onSendMessage: @escaping (ThreadSummary, String) -> Void = { _, _ in },
@@ -237,7 +250,7 @@ public struct CoByteRootView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if let statusBanner, !statusBanner.isEmpty {
-                    Text(statusBanner)
+                    Text(statusBanner.text(in: language.resolvedLocale))
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .padding(.horizontal, 14)
@@ -249,7 +262,7 @@ public struct CoByteRootView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "tray.and.arrow.down.fill")
                             .font(.caption.weight(.semibold))
-                        Text(ecosystemNoticeBanner)
+                        Text(ecosystemNoticeBanner.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .lineLimit(2)
                         Spacer(minLength: 4)
@@ -462,26 +475,36 @@ public struct CoByteRootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
-            guard let targetThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String,
-                  !targetThreadId.isEmpty
+            guard let targetThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !targetThreadId.isEmpty
             else {
                 return
             }
-            let targetHostId = notification.userInfo?[CoByteUINotifications.hostIdUserInfoKey] as? String
-            let targetDeviceId = notification.userInfo?[CoByteUINotifications.deviceIdUserInfoKey] as? String
+            let rawHostId = (notification.userInfo?[CoByteUINotifications.hostIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawDeviceId = (notification.userInfo?[CoByteUINotifications.deviceIdUserInfoKey] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetHostId = (rawHostId?.isEmpty == false) ? rawHostId : nil
+            let targetDeviceId = (rawDeviceId?.isEmpty == false) ? rawDeviceId : nil
+            guard targetHostId != nil || targetDeviceId != nil else {
+                return
+            }
             if isEffectiveSessionActive && connectionManager.isBootstrapped {
                 Task { @MainActor in
                     await handleDeepLinkToThread(
                         targetThreadId: targetThreadId,
                         hostId: targetHostId,
-                        deviceId: targetDeviceId
+                        deviceId: targetDeviceId,
+                        requireHostIdentity: true
                     )
                 }
             } else {
                 pendingDeepLinkTarget = PendingDeepLinkTarget(
                     threadId: targetThreadId,
                     hostId: targetHostId,
-                    deviceId: targetDeviceId
+                    deviceId: targetDeviceId,
+                    requireHostIdentity: true
                 )
             }
         }
@@ -829,7 +852,8 @@ public struct CoByteRootView: View {
             await handleDeepLinkToThread(
                 targetThreadId: pendingTarget.threadId,
                 hostId: pendingTarget.hostId,
-                deviceId: pendingTarget.deviceId
+                deviceId: pendingTarget.deviceId,
+                requireHostIdentity: pendingTarget.requireHostIdentity
             )
         } else if startInMessageStream,
                   navigationPath.isEmpty,
@@ -906,12 +930,17 @@ public struct CoByteRootView: View {
     private func handleDeepLinkToThread(
         targetThreadId: String,
         hostId: String? = nil,
-        deviceId: String? = nil
+        deviceId: String? = nil,
+        requireHostIdentity: Bool = false
     ) async {
         let trimmedHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDeviceId = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedHostId = (trimmedHostId?.isEmpty == false) ? trimmedHostId : nil
         let normalizedDeviceId = (trimmedDeviceId?.isEmpty == false) ? trimmedDeviceId : nil
+
+        if requireHostIdentity && normalizedHostId == nil && normalizedDeviceId == nil {
+            return
+        }
 
         var switchedHost = false
         if normalizedHostId != nil || normalizedDeviceId != nil {
@@ -1089,7 +1118,9 @@ public struct CoByteRootView: View {
             draftStore.appendSnippet(combinedText, to: currentThread.id)
             ShareInboxQueue.shared.cleanupFiles(for: payloads)
             CoByteHaptics.success()
-            showEcosystemNotice(L10n.tr("Shared content added to composer draft.", zh: "已将分享内容添加到输入框草稿。"))
+            showEcosystemNotice(
+                LocalizedBannerMessage("Shared content added to composer draft.", zh: "已将分享内容添加到输入框草稿。")
+            )
             return
         }
 
@@ -1099,7 +1130,7 @@ public struct CoByteRootView: View {
     }
 
     @MainActor
-    private func showEcosystemNotice(_ message: String) {
+    private func showEcosystemNotice(_ message: LocalizedBannerMessage) {
         ecosystemNoticeBanner = message
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_500_000_000)
@@ -1284,8 +1315,8 @@ private struct DeepLinkPairingSheet: View {
     @State private var pendingPair: KeyDerivation.PairResult?
     @State private var isPairing = false
     @State private var isConfirming = false
-    @State private var statusMessage: String?
-    @State private var errorMessage: String?
+    @State private var statusMessage: LocalizedBannerMessage?
+    @State private var errorMessage: LocalizedBannerMessage?
     @State private var showFullPairingView = false
 
     init(
@@ -1426,7 +1457,7 @@ private struct DeepLinkPairingSheet: View {
                         .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
 
                         if let statusMessage {
-                            Text(statusMessage)
+                            Text(statusMessage.text(in: language.resolvedLocale))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .padding(12)
@@ -1435,7 +1466,7 @@ private struct DeepLinkPairingSheet: View {
                         }
 
                         if let errorMessage {
-                            Text(errorMessage)
+                            Text(errorMessage.text(in: language.resolvedLocale))
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                                 .padding(12)
@@ -1477,7 +1508,7 @@ private struct DeepLinkPairingSheet: View {
             pendingPair = result
             CoByteHaptics.lightImpact()
             let target = link.hostLabel ?? link.endpointURL.host ?? link.endpointURL.absoluteString
-            statusMessage = L10n.tr(
+            statusMessage = LocalizedBannerMessage(
                 "PairHello accepted by \(target). Approve the matching SAS on the host, then confirm.",
                 zh: "\(target) 已接受配对请求。请在主机端核对并批准一致的 SAS 验证码，然后确认。"
             )
@@ -1485,7 +1516,7 @@ private struct DeepLinkPairingSheet: View {
             parsedLink = nil
             activeConnector = nil
             pendingPair = nil
-            errorMessage = L10n.tr("Pairing failed: \(error.localizedDescription)", zh: "配对失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Pairing failed", zh: "配对失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1526,13 +1557,13 @@ private struct DeepLinkPairingSheet: View {
             onCompletePairing(pendingPair.session, parsedLink.invite)
             onDismiss()
         } catch RelayClientConnectorError.conflict(_) {
-            errorMessage = L10n.tr(
+            errorMessage = LocalizedBannerMessage(
                 "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again.",
                 zh: "请先在电脑主机端确认一致的 6 位 SAS 验证码，然后再点击「确认配对」。"
             )
             CoByteHaptics.warning()
         } catch {
-            errorMessage = L10n.tr("Confirmation failed: \(error.localizedDescription)", zh: "确认失败：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Confirmation failed", zh: "确认失败", error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -1567,8 +1598,8 @@ private struct ShareInboxComposerSheet: View {
     @State private var newThreadTitle = ""
     @State private var promptText: String
     @State private var isSubmitting = false
-    @State private var uploadProgressText: String?
-    @State private var errorMessage: String?
+    @State private var uploadProgressText: LocalizedBannerMessage?
+    @State private var errorMessage: LocalizedBannerMessage?
 
     private var allAttachments: [SharedInboxFile] {
         payloads.flatMap(\.attachments)
@@ -1620,7 +1651,7 @@ private struct ShareInboxComposerSheet: View {
             Form {
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Text(errorMessage.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -1687,7 +1718,7 @@ private struct ShareInboxComposerSheet: View {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(uploadProgressText)
+                            Text(uploadProgressText.text(in: language.resolvedLocale))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -1752,7 +1783,7 @@ private struct ShareInboxComposerSheet: View {
         do {
             var attachmentIds: [String] = []
             for (index, file) in allAttachments.enumerated() {
-                uploadProgressText = L10n.tr(
+                uploadProgressText = LocalizedBannerMessage(
                     "Encrypting & uploading \(file.fileName) (\(index + 1)/\(allAttachments.count))...",
                     zh: "正在加密并上传 \(file.fileName)（\(index + 1)/\(allAttachments.count)）…"
                 )
@@ -1771,7 +1802,7 @@ private struct ShareInboxComposerSheet: View {
                 : trimmedPrompt
 
             if destinationMode == .existingThread, let thread = selectedThread {
-                uploadProgressText = L10n.tr("Sending message...", zh: "正在发送消息…")
+                uploadProgressText = LocalizedBannerMessage("Sending message...", zh: "正在发送消息…")
                 _ = try await connector.sendMessage(
                     threadId: thread.id,
                     text: finalText,
@@ -1782,7 +1813,7 @@ private struct ShareInboxComposerSheet: View {
                 return
             }
 
-            uploadProgressText = L10n.tr("Creating thread...", zh: "正在创建对话…")
+            uploadProgressText = LocalizedBannerMessage("Creating thread...", zh: "正在创建对话…")
             let trimmedTitle = newThreadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let createdReply = try await connector.createThread(
                 projectId: selectedProjectId.isEmpty ? nil : selectedProjectId,
@@ -1805,7 +1836,7 @@ private struct ShareInboxComposerSheet: View {
             CoByteHaptics.success()
             onSentToThread(createdSummary)
         } catch {
-            errorMessage = L10n.tr("Could not send shared content: \(error.localizedDescription)", zh: "无法发送分享内容：\(error.localizedDescription)")
+            errorMessage = LocalizedBannerMessage(prefix: "Could not send shared content", zh: "无法发送分享内容", error: error)
             CoByteHaptics.rigidError()
         }
     }
