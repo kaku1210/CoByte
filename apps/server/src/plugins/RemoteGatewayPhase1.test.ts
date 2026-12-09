@@ -6286,8 +6286,50 @@ it.effect(
           expect(rePaired.status).toBe(200);
           expect(credentialExchangeCount).toBe(beforePairExchange + 1);
           expect(enableSpy.mock.calls.length).toBe(enableCallsBefore + 1);
+          expect(
+            (yield* Effect.promise(() => postControl(retry.origin, { action: "pause" }))).status,
+          ).toBe(200);
           yield* Scope.close(retry.scope, Exit.void);
         }
+
+        const reloadHost = yield* bootInstance(false);
+        expect(yield* reloadHost.plane.isPluginEnabled("builtin.remote-gateway")).toBe(false);
+        const reloadCode = yield* environmentAuth.issuePairingCredential({
+          label: "Pair across disabled reloadFromDisk",
+        });
+        const reloadKeys = yield* Effect.promise(makeKeys);
+        const beforeReloadExchange = credentialExchangeCount;
+        const enableBeforeReload = enableSpy.mock.calls.length;
+        const enteredLoadDevices = Promise.withResolvers<void>();
+        const releaseLoadDevices = Promise.withResolvers<void>();
+        blockedRead = {
+          name: apnsMeta,
+          wait: () => {
+            enteredLoadDevices.resolve();
+            return releaseLoadDevices.promise;
+          },
+        };
+        const inFlightReloadPair = fetch(`${reloadHost.origin}/v1/remote/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: reloadCode.credential,
+            clientPublicKey: reloadKeys.clientPublicKey,
+            clientSigningKey: reloadKeys.clientSigningKey,
+          }),
+        });
+        try {
+          yield* Effect.promise(() => enteredLoadDevices.promise);
+          yield* reloadHost.plane.reloadFromDisk({ reason: "disabled-reload-during-pair-test" });
+          expect(yield* reloadHost.plane.isPluginEnabled("builtin.remote-gateway")).toBe(false);
+        } finally {
+          releaseLoadDevices.resolve();
+        }
+        const reloadPairResponse = yield* Effect.promise(() => inFlightReloadPair);
+        expect(reloadPairResponse.status).toBe(200);
+        expect(credentialExchangeCount).toBe(beforeReloadExchange + 1);
+        expect(enableSpy.mock.calls.length).toBe(enableBeforeReload + 1);
+        yield* Scope.close(reloadHost.scope, Exit.void);
       } finally {
         enableSpy.mockRestore();
       }

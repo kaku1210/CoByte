@@ -2286,6 +2286,7 @@ const routes = Effect.gen(function* () {
 
   let pluginSyncDisabled = false;
   let pendingAutoResume = false;
+  let activeLifecyclePendingFirstDisable = false;
   // Accessed only with the lifecycle permit held. A failed wipe must precede any restore.
   let pendingRevocation: { relayUrl: string | null } | undefined;
   const writeVerifiedSecret = async (name: string, value: string | null) => {
@@ -2702,10 +2703,15 @@ const routes = Effect.gen(function* () {
     return current;
   };
 
+  const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
+  pluginSyncDisabled = !shouldAutoResume;
+  // An enabled lifecycle begins before startup storage reads can publish a gateway.
+  activeLifecyclePendingFirstDisable = shouldAutoResume;
+
   const unsubscribe = plane.onPluginsSynced((state) => {
     const nextDisabled = !state.enabledByPlugin[id];
     const transitionedToDisabled = nextDisabled && !pluginSyncDisabled;
-    if (nextDisabled && internalPluginDisableDepth === 0) {
+    if (transitionedToDisabled && internalPluginDisableDepth === 0) {
       disableSignalEpoch++;
     }
     pluginSyncDisabled = nextDisabled;
@@ -2722,10 +2728,6 @@ const routes = Effect.gen(function* () {
     }),
   );
 
-  const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
-  pluginSyncDisabled = !shouldAutoResume;
-  // An enabled lifecycle begins before startup storage reads can publish a gateway.
-  let activeLifecyclePendingFirstDisable = shouldAutoResume;
   if (shouldAutoResume) {
     pendingAutoResume = true;
     let resolveLocalReady!: () => void;
