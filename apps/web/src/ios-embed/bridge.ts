@@ -1,4 +1,4 @@
-import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "./i18n";
+import { createLocalizedBridgeError, resolveIosEmbedLocale, type IosEmbedLocale } from "./i18n";
 import {
   DEFAULT_WORKBENCH_CONTEXT,
   isSheetDetentLevel,
@@ -248,12 +248,10 @@ export class CobyteIosBridge {
     const transport = this.resolveTransport();
     if (!transport) {
       return Promise.reject(
-        new Error(
-          tr(
-            this.context.locale,
-            "iOS native cobyteBridge is not connected in this webview.",
-            "当前 WebView 未连接 iOS 原生 cobyteBridge。",
-          ),
+        createLocalizedBridgeError(
+          this.context.locale,
+          "iOS native cobyteBridge is not connected in this webview.",
+          "当前 WebView 未连接 iOS 原生 cobyteBridge。",
         ),
       );
     }
@@ -263,12 +261,10 @@ export class CobyteIosBridge {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(
-          new Error(
-            tr(
-              this.context.locale,
-              `Bridge request "${op}" timed out after ${this.timeoutMs}ms.`,
-              `桥接请求“${op}”已超时（${this.timeoutMs}ms）。`,
-            ),
+          createLocalizedBridgeError(
+            this.context.locale,
+            `Bridge request "${op}" timed out after ${this.timeoutMs}ms.`,
+            `桥接请求“${op}”已超时（${this.timeoutMs}ms）。`,
           ),
         );
       }, this.timeoutMs);
@@ -332,10 +328,13 @@ export class CobyteIosBridge {
         pending.resolve(message.result);
       } else {
         pending.reject(
-          new Error(
-            message.error ||
-              tr(this.context.locale, "Remote gateway operation failed.", "远程网关操作失败。"),
-          ),
+          message.error
+            ? new Error(message.error)
+            : createLocalizedBridgeError(
+                this.context.locale,
+                "Remote gateway operation failed.",
+                "远程网关操作失败。",
+              ),
         );
       }
     }
@@ -344,7 +343,9 @@ export class CobyteIosBridge {
   dispose(): void {
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error(tr(this.context.locale, "Bridge disposed.", "桥接已释放。")));
+      entry.reject(
+        createLocalizedBridgeError(this.context.locale, "Bridge disposed.", "桥接已释放。"),
+      );
     }
     this.pending.clear();
   }

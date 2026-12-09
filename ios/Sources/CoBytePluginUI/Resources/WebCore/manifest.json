@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "entry": "ios-embed.html",
   "format": "self-contained-html",
-  "totalSizeBytes": 824151,
+  "totalSizeBytes": 824434,
   "maxSizeBytes": 1572864,
   "forbiddenPackagesExcluded": ["@betteroffice", "pdfjs-dist", "sql.js"],
   "files": [
     {
       "path": "ios-embed.html",
-      "sizeBytes": 824151,
-      "sha256": "c63fcd88368153afca985fa493d82a15387ec4d40baa7a6607f54336341690ab"
+      "sizeBytes": 824434,
+      "sha256": "65bd57220c5d55dea5f3191539e2f17eaf248f9868302535e917d925d0eef57f"
     }
   ]
 }

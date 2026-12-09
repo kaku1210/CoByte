@@ -2,7 +2,15 @@ import { useState, type Dispatch, type MouseEvent, type SetStateAction } from "r
 import { Globe, Monitor, RefreshCw, Send, Smartphone } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
 import type { WorkbenchPeekSummary } from "../components/PeekStrip";
-import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "../i18n";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import { decodeBase64ToUtf8, type WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -52,12 +60,12 @@ export function BrowserPreviewSurface({
   const [tabs, setTabs] = useState<ReadonlyArray<PreviewTabItem>>([]);
   const [activeTabId, setActiveTabId] = useState<string | undefined>(undefined);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
-  const [htmlPreviewText, setHtmlPreviewText] = useState<string | null>(null);
+  const [htmlPreviewText, setHtmlPreviewText] = useState<LocalizedEmbedText | string | null>(null);
   const [lastTap, setLastTap] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const [inputDraft, setInputDraft] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const targetUrl = `http://localhost:${port.trim() || "5733"}${pathInput.startsWith("/") ? pathInput : `/${pathInput}`}`;
 
@@ -139,8 +147,7 @@ export function BrowserPreviewSurface({
       if (httpProbe.status >= 200 && httpProbe.status < 400) {
         const bodyPreview = decodeBase64ToUtf8(httpProbe.bodyBase64).slice(0, 600);
         setHtmlPreviewText(
-          tr(
-            locale,
+          l10nText(
             `Connected to host loopback bridge (HTTP ${httpProbe.status}).\nTarget: ${targetUrl}\nViewport: ${dims.width}x${dims.height}\n\n${bodyPreview}`,
             `已连接主机本地回环桥接（HTTP ${httpProbe.status}）。\n目标地址：${targetUrl}\n视口尺寸：${dims.width}x${dims.height}\n\n${bodyPreview}`,
           ),
@@ -148,15 +155,14 @@ export function BrowserPreviewSurface({
         setSnapshotUrl(null);
       } else {
         setError(
-          tr(
-            locale,
+          l10nText(
             `Host preview returned HTTP ${httpProbe.status}.`,
             `主机预览返回 HTTP ${httpProbe.status}。`,
           ),
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -171,15 +177,15 @@ export function BrowserPreviewSurface({
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const dims = VIEWPORT_DIMENSIONS[viewport];
-    const viewportLabel = getViewportLabel(viewport, locale);
+    const viewportLabelEn = getViewportLabel(viewport, "en");
+    const viewportLabelZh = getViewportLabel(viewport, "zh-Hans");
     const x = Math.round(((event.clientX - rect.left) / rect.width) * dims.width);
     const y = Math.round(((event.clientY - rect.top) / rect.height) * dims.height);
     setLastTap({ x, y });
     setNotice(
-      tr(
-        locale,
-        `Forwarded tap (${x}, ${y}) to ${viewportLabel}`,
-        `已向 ${viewportLabel} 转发点击（${x}, ${y}）`,
+      l10nText(
+        `Forwarded tap (${x}, ${y}) to ${viewportLabelEn}`,
+        `已向 ${viewportLabelZh} 转发点击（${x}, ${y}）`,
       ),
     );
     if (!activeTabId) return;
@@ -200,8 +206,7 @@ export function BrowserPreviewSurface({
     if (!text) return;
     setInputDraft("");
     setNotice(
-      tr(
-        locale,
+      l10nText(
         `Forwarded text input (${text.length} chars)`,
         `已转发文本输入（${text.length} 个字符）`,
       ),
@@ -214,7 +219,7 @@ export function BrowserPreviewSurface({
         text,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     }
   };
 
@@ -295,7 +300,7 @@ export function BrowserPreviewSurface({
       ) : null}
       {notice ? (
         <div className="rounded-xl border border-info/30 bg-info/15 px-3 py-2 text-xs text-info">
-          {notice}
+          {resolveEmbedText(locale, notice)}
         </div>
       ) : null}
 
@@ -353,7 +358,7 @@ export function BrowserPreviewSurface({
             className="rounded-2xl border border-border bg-code p-3.5"
           >
             <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs text-secondary-foreground">
-              {htmlPreviewText}
+              {resolveEmbedText(locale, htmlPreviewText)}
             </pre>
           </div>
         ) : (

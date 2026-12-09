@@ -11,7 +11,15 @@ import {
   Sliders,
 } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
-import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "../i18n";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import type { WorkbenchContextState } from "../protocol";
 import {
   ErrorBanner,
@@ -226,8 +234,8 @@ export function ServerSettingsSurface({
   const [tunnelStatus, setTunnelStatus] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const loadSettings = async () => {
     setLoading(true);
@@ -244,7 +252,7 @@ export function ServerSettingsSurface({
         setProviders(configRes.providers);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -267,7 +275,7 @@ export function ServerSettingsSurface({
         if (configRes?.providers) setProviders(configRes.providers);
         setError(null);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) setError(l10nError(err));
       }
     })();
     return () => {
@@ -275,16 +283,16 @@ export function ServerSettingsSurface({
     };
   }, [bridge, context.isOnline]);
 
-  const patchSettings = async (patch: Record<string, unknown>, label: string) => {
+  const patchSettings = async (patch: Record<string, unknown>, label: LocalizedEmbedText) => {
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
       const updated = await bridge.rpcCall<RedactedSettingsPayload>("server.updateSettings", patch);
       setSettings(updated);
-      setNotice(tr(locale, `Saved ${label}.`, `已保存${label}。`));
+      setNotice(l10nText(`Saved ${label.en}.`, `已保存${label.zh}。`));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setSaving(false);
     }
@@ -398,7 +406,7 @@ export function ServerSettingsSurface({
       ) : null}
       {notice ? (
         <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-          {notice}
+          {resolveEmbedText(locale, notice)}
         </div>
       ) : null}
 
@@ -477,7 +485,7 @@ export function ServerSettingsSurface({
                     onClick={() =>
                       void patchSettings(
                         { defaultRuntimeMode: mode },
-                        tr(locale, "default runtime mode", "默认运行模式"),
+                        l10nText("default runtime mode", "默认运行模式"),
                       )
                     }
                   >
@@ -500,7 +508,7 @@ export function ServerSettingsSurface({
                   onClick={() =>
                     void patchSettings(
                       { defaultThreadEnvMode: envMode },
-                      tr(locale, "default workspace mode", "默认工作区模式"),
+                      l10nText("default workspace mode", "默认工作区模式"),
                     )
                   }
                 >
@@ -531,7 +539,7 @@ export function ServerSettingsSurface({
                 onChange={(next) =>
                   void patchSettings(
                     { newWorktreesStartFromOrigin: next },
-                    tr(locale, "worktree origin policy", "工作树起点策略"),
+                    l10nText("worktree origin policy", "工作树起点策略"),
                   )
                 }
               />
@@ -557,7 +565,7 @@ export function ServerSettingsSurface({
                 onChange={(next) =>
                   void patchSettings(
                     { keepAwakeWhileAgentsWork: next },
-                    tr(locale, "host wake lock", "主机防休眠"),
+                    l10nText("host wake lock", "主机防休眠"),
                   )
                 }
               />
@@ -587,7 +595,7 @@ export function ServerSettingsSurface({
                           planReview: mode,
                         },
                       },
-                      tr(locale, "plan review default", "默认方案审查"),
+                      l10nText("plan review default", "默认方案审查"),
                     )
                   }
                 >
@@ -618,7 +626,7 @@ export function ServerSettingsSurface({
                           deliveryReview: mode,
                         },
                       },
-                      tr(locale, "delivery review default", "默认交付审查"),
+                      l10nText("delivery review default", "默认交付审查"),
                     )
                   }
                 >
@@ -648,7 +656,7 @@ export function ServerSettingsSurface({
               onChange={(next) =>
                 void patchSettings(
                   { reviewGuidesEnabled: next },
-                  tr(locale, "PR review guides", "PR 审查导览"),
+                  l10nText("PR review guides", "PR 审查导览"),
                 )
               }
             />
@@ -677,7 +685,7 @@ export function ServerSettingsSurface({
                           mode: style,
                         },
                       },
-                      tr(locale, "commit writing style", "提交信息风格"),
+                      l10nText("commit writing style", "提交信息风格"),
                     )
                   }
                 >
@@ -699,7 +707,7 @@ export function ServerSettingsSurface({
                   onClick={() =>
                     void patchSettings(
                       { pullRequestMergeMethod: method },
-                      tr(locale, "PR merge method", "PR 合并方式"),
+                      l10nText("PR merge method", "PR 合并方式"),
                     )
                   }
                 >
@@ -729,7 +737,7 @@ export function ServerSettingsSurface({
               onChange={(next) =>
                 void patchSettings(
                   { removeAgentCreditsOnMerge: next },
-                  tr(locale, "agent credits policy", "代理署名策略"),
+                  l10nText("agent credits policy", "代理署名策略"),
                 )
               }
             />
@@ -760,7 +768,7 @@ export function ServerSettingsSurface({
                 onChange={(next) =>
                   void patchSettings(
                     { enablePreviewTunnel: next },
-                    tr(locale, "preview tunnel", "本地预览隧道"),
+                    l10nText("preview tunnel", "本地预览隧道"),
                   )
                 }
               />
@@ -786,7 +794,7 @@ export function ServerSettingsSurface({
                 onChange={(next) =>
                   void patchSettings(
                     { enableAgentBrowserAccess: next },
-                    tr(locale, "agent browser access", "代理浏览器访问"),
+                    l10nText("agent browser access", "代理浏览器访问"),
                   )
                 }
               />
@@ -812,7 +820,7 @@ export function ServerSettingsSurface({
                 onChange={(next) =>
                   void patchSettings(
                     { requireConnectDeviceApproval: next },
-                    tr(locale, "device approval gate", "设备审批开关"),
+                    l10nText("device approval gate", "设备审批开关"),
                   )
                 }
               />
@@ -855,7 +863,7 @@ export function ServerSettingsSurface({
                         worktreeOnMerge: next,
                       },
                     },
-                    tr(locale, "worktree merge cleanup", "PR 合并后清理工作树"),
+                    l10nText("worktree merge cleanup", "PR 合并后清理工作树"),
                   )
                 }
               />
@@ -886,7 +894,7 @@ export function ServerSettingsSurface({
                         worktreeOnDelete: next,
                       },
                     },
-                    tr(locale, "worktree delete cleanup", "删除会话时清理工作树"),
+                    l10nText("worktree delete cleanup", "删除会话时清理工作树"),
                   )
                 }
               />

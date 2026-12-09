@@ -1,10 +1,124 @@
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+interface HookSlotState {
+  value: unknown;
+  setState: (next: unknown) => void;
+}
+
+interface EffectSlotState {
+  deps: ReadonlyArray<unknown> | undefined;
+  cleanup: (() => void) | void;
+}
+
+interface ExternalStoreSlotState {
+  unsubscribe: (() => void) | null;
+}
+
+interface MountedComponentInstance {
+  type: unknown;
+  hookIndex: number;
+  hooks: Array<HookSlotState | EffectSlotState | ExternalStoreSlotState>;
+  pendingEffects: Array<() => void>;
+}
+
+const harness = vi.hoisted(() => ({
+  active: false,
+  currentInstance: null as MountedComponentInstance | null,
+  onStateChange: null as (() => void) | null,
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useState: (initial: unknown) => {
+      if (!harness.active || !harness.currentInstance) {
+        return actual.useState(initial);
+      }
+      const inst = harness.currentInstance;
+      const idx = inst.hookIndex++;
+      if (idx === inst.hooks.length) {
+        const value = typeof initial === "function" ? (initial as () => unknown)() : initial;
+        const slot: HookSlotState = {
+          value,
+          setState: (next: unknown) => {
+            const resolved =
+              typeof next === "function" ? (next as (prev: unknown) => unknown)(slot.value) : next;
+            if (!Object.is(slot.value, resolved)) {
+              slot.value = resolved;
+              harness.onStateChange?.();
+            }
+          },
+        };
+        inst.hooks.push(slot);
+      }
+      const slot = inst.hooks[idx] as HookSlotState;
+      return [slot.value, slot.setState] as const;
+    },
+    useEffect: (effect: () => void | (() => void), deps?: ReadonlyArray<unknown>) => {
+      if (!harness.active || !harness.currentInstance) {
+        return actual.useEffect(effect, deps);
+      }
+      const inst = harness.currentInstance;
+      const idx = inst.hookIndex++;
+      if (idx === inst.hooks.length) {
+        const slot: EffectSlotState = { deps, cleanup: undefined };
+        inst.hooks.push(slot);
+        inst.pendingEffects.push(() => {
+          slot.cleanup = effect();
+        });
+        return;
+      }
+      const slot = inst.hooks[idx] as EffectSlotState;
+      const changed =
+        deps === undefined ||
+        slot.deps === undefined ||
+        deps.length !== slot.deps.length ||
+        deps.some((dep, i) => !Object.is(dep, slot.deps?.[i]));
+      if (changed) {
+        slot.deps = deps;
+        inst.pendingEffects.push(() => {
+          if (typeof slot.cleanup === "function") slot.cleanup();
+          slot.cleanup = effect();
+        });
+      }
+    },
+    useSyncExternalStore: <T>(
+      subscribe: (onStoreChange: () => void) => () => void,
+      getSnapshot: () => T,
+      getServerSnapshot?: () => T,
+    ) => {
+      if (!harness.active || !harness.currentInstance) {
+        return actual.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+      }
+      const inst = harness.currentInstance;
+      const idx = inst.hookIndex++;
+      if (idx === inst.hooks.length) {
+        const slot: ExternalStoreSlotState = { unsubscribe: null };
+        inst.hooks.push(slot);
+        slot.unsubscribe = subscribe(() => {
+          harness.onStateChange?.();
+        });
+      }
+      return getSnapshot();
+    },
+  };
+});
+
 import { App } from "./App";
 import { CobyteIosBridge, DEFAULT_BRIDGE_TIMEOUT_MS, type BridgeTransport } from "./bridge";
 import { extractSnippetFromLines, parseUnifiedDiff, toggleLineSelection } from "./diffParser";
-import { getWorkbenchTabTitle, resolveIosEmbedLocale, tr } from "./i18n";
+import {
+  getWorkbenchTabTitle,
+  l10nError,
+  l10nErrorNotice,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+} from "./i18n";
 import {
   detectQuickLookFile,
   formatCitationMention,
@@ -493,5 +607,454 @@ describe("ios-embed i18n and live locale sync", () => {
 
     unsubscribe();
     detach();
+  });
+
+  it("re-localizes already-visible validation errors and notices live across en -> zh-Hans -> en while preserving tab, selection, and unsaved input", async () => {
+    // 1) Helper contracts
+    expect(resolveEmbedText("en", null)).toBeNull();
+    expect(resolveEmbedText("zh-Hans", undefined)).toBeNull();
+    expect(resolveEmbedText("en", "raw")).toBe("raw");
+    const sampleNotice = l10nText("Saved settings.", "已保存设置。");
+    expect(resolveEmbedText("en", sampleNotice)).toBe("Saved settings.");
+    expect(resolveEmbedText("zh-Hans", sampleNotice)).toBe("已保存设置。");
+    const prefixedErr = l10nErrorNotice(
+      "Request failed",
+      "请求失败",
+      new Error("Full control access required."),
+    );
+    expect(resolveEmbedText("en", prefixedErr)).toBe(
+      "Request failed: Full control access required.",
+    );
+    expect(resolveEmbedText("zh-Hans", prefixedErr)).toBe("请求失败：需要完全控制权限。");
+    expect(resolveEmbedText("zh-Hans", l10nError(new Error("Bridge disposed.")))).toBe(
+      "桥接已释放。",
+    );
+
+    // 2) Stateful live mount of App with real bridge subscription & component useState preservation
+    function mountStateful(renderRoot: () => ReactElement) {
+      const instances = new Map<string, MountedComponentInstance>();
+      let tree: ReactNode = null;
+      let renderScheduled = false;
+
+      const expandNode = (node: ReactNode, path: string, seenPaths: Set<string>): ReactNode => {
+        if (node === null || node === undefined || typeof node === "boolean") return node;
+        if (typeof node === "string" || typeof node === "number") return node;
+        if (Array.isArray(node)) {
+          return node.map((child, idx) => expandNode(child, `${path}[${idx}]`, seenPaths));
+        }
+        if (!isValidElement<{ children?: ReactNode }>(node)) return node;
+
+        const keySegment = node.key !== null ? `k:${String(node.key)}` : "n";
+        const typeName =
+          typeof node.type === "function"
+            ? (node.type as { name?: string }).name || "Fn"
+            : String(node.type);
+        const nextPath = `${path}/${typeName}@${keySegment}`;
+
+        if (typeof node.type === "function") {
+          seenPaths.add(nextPath);
+          let inst = instances.get(nextPath);
+          if (!inst || inst.type !== node.type) {
+            inst = {
+              type: node.type,
+              hookIndex: 0,
+              hooks: [],
+              pendingEffects: [],
+            };
+            instances.set(nextPath, inst);
+          }
+          inst.hookIndex = 0;
+          const prevInstance = harness.currentInstance;
+          harness.currentInstance = inst;
+          let rendered: ReactNode;
+          try {
+            rendered = (node.type as (props: unknown) => ReactNode)(node.props);
+          } finally {
+            harness.currentInstance = prevInstance;
+          }
+          return expandNode(rendered, nextPath, seenPaths);
+        }
+
+        const nextChildren =
+          node.props.children !== undefined
+            ? expandNode(node.props.children, nextPath, seenPaths)
+            : undefined;
+        return nextChildren === node.props.children
+          ? node
+          : createElement(
+              node.type as string,
+              { ...(node.props as Record<string, unknown>) },
+              nextChildren,
+            );
+      };
+
+      const renderNow = () => {
+        renderScheduled = false;
+        const seenPaths = new Set<string>();
+        harness.active = true;
+        harness.onStateChange = () => {
+          if (!renderScheduled) {
+            renderScheduled = true;
+          }
+        };
+        try {
+          tree = expandNode(renderRoot(), "root", seenPaths);
+        } finally {
+          harness.active = false;
+          harness.currentInstance = null;
+        }
+
+        for (const [key, inst] of instances.entries()) {
+          if (!seenPaths.has(key)) {
+            for (const hook of inst.hooks) {
+              if ("cleanup" in hook && typeof hook.cleanup === "function") hook.cleanup();
+              if ("unsubscribe" in hook && typeof hook.unsubscribe === "function") {
+                hook.unsubscribe();
+              }
+            }
+            instances.delete(key);
+          }
+        }
+
+        const effectsToRun: Array<() => void> = [];
+        for (const inst of instances.values()) {
+          while (inst.pendingEffects.length > 0) {
+            const fn = inst.pendingEffects.shift();
+            if (fn) effectsToRun.push(fn);
+          }
+        }
+        for (const fn of effectsToRun) {
+          fn();
+        }
+      };
+
+      const flush = async (drainAsync?: () => Promise<void>) => {
+        renderNow();
+        if (drainAsync) {
+          await drainAsync();
+        }
+        if (renderScheduled) {
+          renderNow();
+        }
+        if (drainAsync) {
+          await drainAsync();
+        }
+        if (renderScheduled) {
+          renderNow();
+        }
+      };
+
+      const unmount = () => {
+        for (const inst of instances.values()) {
+          for (const hook of inst.hooks) {
+            if ("cleanup" in hook && typeof hook.cleanup === "function") hook.cleanup();
+            if ("unsubscribe" in hook && typeof hook.unsubscribe === "function") {
+              hook.unsubscribe();
+            }
+          }
+        }
+        instances.clear();
+        harness.active = false;
+        harness.currentInstance = null;
+        harness.onStateChange = null;
+      };
+
+      return {
+        getTree: () => tree,
+        flush,
+        unmount,
+      };
+    }
+
+    const collectText = (node: ReactNode): string => {
+      if (node === null || node === undefined || typeof node === "boolean") return "";
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(collectText).join(" ");
+      if (isValidElement<{ children?: ReactNode }>(node)) {
+        return collectText(node.props.children);
+      }
+      return "";
+    };
+
+    const findElement = (
+      node: ReactNode,
+      predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+    ): ReactElement<Record<string, unknown>> | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = findElement(child, predicate);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (!isValidElement<Record<string, unknown>>(node)) return null;
+      if (predicate(node)) return node;
+      return findElement(node.props.children as ReactNode, predicate);
+    };
+
+    const fakeWindow: {
+      __COBYTE_IOS_ENV__?: IosEmbedBootstrapEnv;
+      __COBYTE_IOS_RECEIVE__?: (msg: InboundBridgeMessage) => void;
+    } = {
+      __COBYTE_IOS_ENV__: { platform: "ios-native-cockpit", version: "1.0", locale: "en-US" },
+    };
+
+    let bridge!: CobyteIosBridge;
+    const sent: OutboundBridgeMessage[] = [];
+    const pendingReplies = new Set<Promise<void>>();
+    const drainReplies = async (): Promise<void> => {
+      const batch = [...pendingReplies];
+      if (batch.length === 0) return;
+      await Promise.all(batch);
+      if (pendingReplies.size > 0) {
+        await drainReplies();
+      }
+    };
+    const transport: BridgeTransport = {
+      postMessage(payload) {
+        sent.push(payload);
+        if (payload.type !== "gateway.op") return;
+        const { requestId, op, params } = payload;
+        const replyTask = Promise.resolve()
+          .then(() => {
+            if (op === "rpc.call") {
+              const method = params.method;
+              if (method === "plugins.list") {
+                bridge.receive({
+                  type: "bridge.reply",
+                  requestId,
+                  ok: true,
+                  result: {
+                    activeRevision: 7,
+                    plugins: [
+                      {
+                        id: "builtin.token-optimizer",
+                        name: "Token Optimizer",
+                        version: "1.0.0",
+                        status: "active",
+                        enabled: true,
+                        trust: "builtin",
+                        execution: "in-process",
+                        config: { mode: "balanced" },
+                      },
+                    ],
+                    approvals: [],
+                  },
+                });
+                return;
+              }
+              if (method === "plugins.approvals.list") {
+                bridge.receive({ type: "bridge.reply", requestId, ok: true, result: [] });
+                return;
+              }
+              if (method === "plugins.reload") {
+                bridge.receive({ type: "bridge.reply", requestId, ok: true, result: { ok: true } });
+                return;
+              }
+            }
+            if (op === "fs.ops") {
+              if (params.action === "list") {
+                bridge.receive({
+                  type: "bridge.reply",
+                  requestId,
+                  ok: true,
+                  result: {
+                    path: "",
+                    truncated: false,
+                    entries: [
+                      {
+                        name: "app.ts",
+                        path: "src/app.ts",
+                        kind: "file",
+                        sizeBytes: 64,
+                        mtimeMs: 1_700_000_000_000,
+                      },
+                    ],
+                  },
+                });
+                return;
+              }
+              if (params.action === "read") {
+                bridge.receive({
+                  type: "bridge.reply",
+                  requestId,
+                  ok: true,
+                  result: {
+                    path: "src/app.ts",
+                    sizeBytes: 64,
+                    truncated: false,
+                    encoding: "utf8",
+                    content: "const a = 1;\nconst b = 2;\nconst c = a + b;",
+                  },
+                });
+                return;
+              }
+            }
+            bridge.receive({ type: "bridge.reply", requestId, ok: true, result: {} });
+          })
+          .then(() => undefined)
+          .then(() => undefined)
+          .finally(() => {
+            pendingReplies.delete(replyTask);
+          });
+        pendingReplies.add(replyTask);
+      },
+    };
+
+    bridge = new CobyteIosBridge({
+      transport,
+      initialContext: {
+        activeTab: "controlCenter",
+        detentLevel: "large",
+        projectId: "proj-1",
+        isOnline: true,
+        locale: "en",
+      },
+    });
+    const detach = bridge.attachToWindow(fakeWindow);
+    const mounted = mountStateful(() => createElement(App, { bridge }));
+    const settle = () => mounted.flush(drainReplies);
+
+    try {
+      await settle();
+      expect(collectText(mounted.getTree())).toContain("Token Optimizer");
+
+      // Expand Config editor for Token Optimizer
+      const configBtn = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).trim() === "Config",
+      );
+      expect(configBtn).not.toBeNull();
+      (configBtn?.props.onClick as (() => void) | undefined)?.();
+      await settle();
+
+      // Enter invalid JSON draft (unsaved form input)
+      const textareaBefore = findElement(mounted.getTree(), (el) => el.type === "textarea");
+      expect(textareaBefore).not.toBeNull();
+      const unsavedDraft = "{invalid-json-draft";
+      (
+        textareaBefore?.props.onChange as ((e: { target: { value: string } }) => void) | undefined
+      )?.({ target: { value: unsavedDraft } });
+      await settle();
+
+      // Trigger visible validation error in English
+      const applyBtn = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).includes("Apply Config Patch"),
+      );
+      expect(applyBtn).not.toBeNull();
+      await (applyBtn?.props.onClick as (() => Promise<void>) | undefined)?.();
+      await settle();
+
+      expect(collectText(mounted.getTree())).toContain("Config patch must be valid JSON.");
+      expect(findElement(mounted.getTree(), (el) => el.type === "textarea")?.props.value).toBe(
+        unsavedDraft,
+      );
+
+      // Dispatch context.update switching locale en -> zh-Hans while error & draft are visible
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", locale: "zh-Hans" });
+      await settle();
+
+      const zhErrorText = collectText(mounted.getTree());
+      expect(zhErrorText).toContain("控制中心");
+      expect(zhErrorText).toContain("配置补丁必须是有效的 JSON。");
+      expect(zhErrorText).not.toContain("Config patch must be valid JSON.");
+      expect(bridge.getContext().activeTab).toBe("controlCenter");
+      expect(findElement(mounted.getTree(), (el) => el.type === "textarea")?.props.value).toBe(
+        unsavedDraft,
+      );
+
+      // Switch back zh-Hans -> en and verify error + unsaved draft remain intact
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", locale: "en" });
+      await settle();
+
+      const enErrorText = collectText(mounted.getTree());
+      expect(enErrorText).toContain("Control Center");
+      expect(enErrorText).toContain("Config patch must be valid JSON.");
+      expect(enErrorText).not.toContain("配置补丁必须是有效的 JSON。");
+      expect(findElement(mounted.getTree(), (el) => el.type === "textarea")?.props.value).toBe(
+        unsavedDraft,
+      );
+
+      // Trigger visible success notice ("Hot Reload") while unsaved draft is still open
+      const reloadBtn = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).includes("Hot Reload"),
+      );
+      expect(reloadBtn).not.toBeNull();
+      await (reloadBtn?.props.onClick as (() => Promise<void>) | undefined)?.();
+      await settle();
+
+      expect(collectText(mounted.getTree())).toContain("Hot-reloaded plugins from plugins.yml.");
+
+      // Switch en -> zh-Hans -> en and verify success notice updates live in both directions
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", locale: "zh-Hans" });
+      await settle();
+      expect(collectText(mounted.getTree())).toContain("已从 plugins.yml 热重载插件。");
+      expect(collectText(mounted.getTree())).not.toContain(
+        "Hot-reloaded plugins from plugins.yml.",
+      );
+      expect(findElement(mounted.getTree(), (el) => el.type === "textarea")?.props.value).toBe(
+        unsavedDraft,
+      );
+
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", locale: "en" });
+      await settle();
+      expect(collectText(mounted.getTree())).toContain("Hot-reloaded plugins from plugins.yml.");
+      expect(findElement(mounted.getTree(), (el) => el.type === "textarea")?.props.value).toBe(
+        unsavedDraft,
+      );
+
+      // Switch to FilesSurface, open src/app.ts, cite a line range, and verify cite notice re-localizes live
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", activeTab: "files" });
+      await settle();
+
+      const fileRow = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).includes("app.ts"),
+      );
+      expect(fileRow).not.toBeNull();
+      await (fileRow?.props.onClick as (() => Promise<void>) | undefined)?.();
+      await settle();
+
+      const line2Btn = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).trim() === "2",
+      );
+      const line3Btn = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).trim() === "3",
+      );
+      expect(line2Btn).not.toBeNull();
+      expect(line3Btn).not.toBeNull();
+      (line2Btn?.props.onClick as (() => void) | undefined)?.();
+      await settle();
+      (line3Btn?.props.onClick as (() => void) | undefined)?.();
+      await settle();
+
+      const citeBtn = findElement(
+        mounted.getTree(),
+        (el) => el.type === "button" && collectText(el).includes("Cite to Composer"),
+      );
+      expect(citeBtn).not.toBeNull();
+      (citeBtn?.props.onClick as (() => void) | undefined)?.();
+      await settle();
+
+      expect(collectText(mounted.getTree())).toContain("Cited @src/app.ts:L2-L3");
+      expect(sent.some((msg) => msg.type === "workbench.cite")).toBe(true);
+
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", locale: "zh-Hans" });
+      await settle();
+      expect(collectText(mounted.getTree())).toContain("已引用 @src/app.ts:L2-L3");
+      expect(collectText(mounted.getTree())).not.toContain("Cited @src/app.ts:L2-L3");
+      expect(collectText(mounted.getTree())).toContain("src/app.ts");
+
+      fakeWindow.__COBYTE_IOS_RECEIVE__?.({ type: "context.update", locale: "en" });
+      await settle();
+      expect(collectText(mounted.getTree())).toContain("Cited @src/app.ts:L2-L3");
+    } finally {
+      mounted.unmount();
+      detach();
+    }
   });
 });

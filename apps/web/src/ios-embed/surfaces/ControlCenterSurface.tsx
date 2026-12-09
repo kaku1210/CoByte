@@ -3,7 +3,15 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { Check, Clock, Cpu, Play, RefreshCw, Shield, Sliders, X } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
 import type { WorkbenchPeekSummary } from "../components/PeekStrip";
-import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "../i18n";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import type { WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -199,8 +207,8 @@ export function ControlCenterSurface({
   const [configDraft, setConfigDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const syncMetrics = (
     nextSnap: ControlPlaneSnapshot | null,
@@ -230,7 +238,7 @@ export function ControlCenterSurface({
       setApprovals(nextApprovals);
       syncMetrics(planeRes, nextApprovals);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -247,7 +255,7 @@ export function ControlCenterSurface({
         });
         setBotsState(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(l10nError(err));
       }
       return;
     }
@@ -260,7 +268,7 @@ export function ControlCenterSurface({
         });
         setEgressStatus(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(l10nError(err));
       }
       return;
     }
@@ -273,7 +281,7 @@ export function ControlCenterSurface({
         });
         setXrayState(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(l10nError(err));
       }
       return;
     }
@@ -284,7 +292,7 @@ export function ControlCenterSurface({
         }>("scheduledTasks.list", context.projectId ? { projectId: context.projectId } : {});
         setTasks(Array.isArray(res?.tasks) ? res.tasks : Array.isArray(res) ? res : []);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(l10nError(err));
       }
     }
   };
@@ -314,7 +322,7 @@ export function ControlCenterSurface({
         }));
         setError(null);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) setError(l10nError(err));
       }
     })();
     return () => {
@@ -337,15 +345,14 @@ export function ControlCenterSurface({
         },
       });
       setNotice(
-        tr(
-          locale,
+        l10nText(
           `${plugin.name} ${enabled ? "enabled" : "disabled"}.`,
           `已${enabled ? "启用" : "停用"} ${plugin.name}。`,
         ),
       );
       await refreshCore();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyKey(null);
     }
@@ -356,17 +363,16 @@ export function ControlCenterSurface({
     try {
       parsed = JSON.parse(configDraft);
     } catch {
-      setError(tr(locale, "Config patch must be valid JSON.", "配置补丁必须是有效的 JSON。"));
+      setError(l10nText("Config patch must be valid JSON.", "配置补丁必须是有效的 JSON。"));
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setError(tr(locale, "Config patch must be a JSON object.", "配置补丁必须是 JSON 对象。"));
+      setError(l10nText("Config patch must be a JSON object.", "配置补丁必须是 JSON 对象。"));
       return;
     }
     if (containsPotentialPlaintextSecret(parsed)) {
       setError(
-        tr(
-          locale,
+        l10nText(
           "Plaintext secrets are forbidden in plugin config. Use secret references instead.",
           "插件配置禁止明文密钥，请改用密钥引用。",
         ),
@@ -386,11 +392,11 @@ export function ControlCenterSurface({
           ...(snapshot?.mtimeMs !== undefined ? { expectedMtimeMs: snapshot.mtimeMs } : {}),
         },
       });
-      setNotice(tr(locale, `Patched config for ${plugin.name}.`, `已更新 ${plugin.name} 的配置。`));
+      setNotice(l10nText(`Patched config for ${plugin.name}.`, `已更新 ${plugin.name} 的配置。`));
       setExpandedPluginId(null);
       await refreshCore();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyKey(null);
     }
@@ -403,11 +409,11 @@ export function ControlCenterSurface({
     try {
       await bridge.rpcCall("plugins.reload");
       setNotice(
-        tr(locale, "Hot-reloaded plugins from plugins.yml.", "已从 plugins.yml 热重载插件。"),
+        l10nText("Hot-reloaded plugins from plugins.yml.", "已从 plugins.yml 热重载插件。"),
       );
       await refreshCore();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyKey(null);
     }
@@ -420,15 +426,14 @@ export function ControlCenterSurface({
     try {
       await bridge.gatewayOp("host.approval.respond", { requestId, decision });
       setNotice(
-        tr(
-          locale,
+        l10nText(
           `Approval ${decision === "approve" ? "approved" : "rejected"}.`,
           `审批请求已${decision === "approve" ? "批准" : "拒绝"}。`,
         ),
       );
       await refreshCore();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyKey(null);
     }
@@ -443,15 +448,14 @@ export function ControlCenterSurface({
         enabled,
       });
       setNotice(
-        tr(
-          locale,
+        l10nText(
           `${task.title} ${enabled ? "enabled" : "paused"}.`,
           `已${enabled ? "启用" : "暂停"}任务“${task.title}”。`,
         ),
       );
       await loadSubSection("tasks");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyKey(null);
     }
@@ -463,14 +467,10 @@ export function ControlCenterSurface({
     try {
       await bridge.rpcCall("scheduledTasks.runNow", { taskId: task.id });
       setNotice(
-        tr(
-          locale,
-          `Started scheduled task "${task.title}".`,
-          `已立即启动计划任务“${task.title}”。`,
-        ),
+        l10nText(`Started scheduled task "${task.title}".`, `已立即启动计划任务“${task.title}”。`),
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyKey(null);
     }
@@ -530,7 +530,7 @@ export function ControlCenterSurface({
       ) : null}
       {notice ? (
         <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-          {notice}
+          {resolveEmbedText(locale, notice)}
         </div>
       ) : null}
 

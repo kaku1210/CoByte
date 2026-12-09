@@ -105,17 +105,40 @@ final class APNsPayloadDecryptorTests: XCTestCase {
                 eventId: "evt-vec",
                 eventType: "task_completed",
                 d: Self.tsGoldenCiphertext,
-                actionToken: "tok-one-time"
+                actionToken: nil
             )
         )
 
-        // Valid paired session decrypts summary, while ignoring unsealed outer actionToken on non-approval events.
+        // Valid paired session decrypts tokenless task_completed summary cleanly.
         let decrypted = APNsPayloadDecryptor.processNotification(payload: payload, session: session)
         XCTAssertTrue(decrypted.didDecrypt)
         XCTAssertEqual(decrypted.title, "Task finished")
         XCTAssertEqual(decrypted.body, "Done")
         XCTAssertEqual(decrypted.detail?.threadId, "t-1")
         XCTAssertNil(decrypted.actionToken)
+
+        // Injecting an outer actionToken onto a tokenless non-approval event fails authentication completely.
+        let injectedNonApprovalPayload = APNsWirePayload(
+            aps: payload.aps,
+            c: APNsWireCustomPayload(
+                v: 1,
+                eventId: "evt-vec",
+                eventType: "task_completed",
+                d: Self.tsGoldenCiphertext,
+                actionToken: "tok-one-time"
+            )
+        )
+        let injectedNonApproval = APNsPayloadDecryptor.processNotification(
+            payload: injectedNonApprovalPayload,
+            session: session
+        )
+        XCTAssertFalse(injectedNonApproval.didDecrypt)
+        XCTAssertNil(injectedNonApproval.detail)
+        XCTAssertNil(injectedNonApproval.actionToken)
+        XCTAssertNil(injectedNonApproval.matchedHostId)
+        XCTAssertNil(injectedNonApproval.matchedDeviceId)
+        XCTAssertEqual(injectedNonApproval.title, "Task finished")
+        XCTAssertEqual(injectedNonApproval.body, "Open CoByte to view details.")
 
         // Valid approval_request with matching sealed actionToken preserves verified actionToken.
         let approvalDetail = APNsPushDetail(

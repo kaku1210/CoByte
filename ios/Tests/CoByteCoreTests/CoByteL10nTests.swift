@@ -1533,6 +1533,7 @@ final class CoByteL10nTests: XCTestCase {
         XCTAssertTrue(transport.opsCalled.contains(where: { $0.host == "host-a.cobyte.test" && $0.op == "sync.thread" && $0.threadId == "thr-shared" }))
     }
 
+    @MainActor
     func testActionTokenCryptographicIntegrityAndZeroOutboundRequestsOnTampering() async throws {
         final class MemoryKeychainStorage: KeychainStorage, @unchecked Sendable {
             private let lock = NSLock()
@@ -1557,6 +1558,12 @@ final class CoByteL10nTests: XCTestCase {
             }
         }
 
+        final class StaticPathMonitor: NetworkPathObserving, @unchecked Sendable {
+            let currentSnapshot = NetworkPathSnapshot(isSatisfied: true, interfaceKind: .wifi)
+            func start(onChange: @escaping @Sendable (NetworkPathSnapshot) -> Void) {}
+            func stop() {}
+        }
+
         final class RecordingTransport: RelayTransport, @unchecked Sendable {
             private let lock = NSLock()
             private let session: RemoteSession
@@ -1570,6 +1577,12 @@ final class CoByteL10nTests: XCTestCase {
                 lock.lock()
                 defer { lock.unlock() }
                 return _ops
+            }
+
+            func resetOps() {
+                lock.lock()
+                _ops.removeAll()
+                lock.unlock()
             }
 
             func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
@@ -1594,10 +1607,20 @@ final class CoByteL10nTests: XCTestCase {
                 _ops.append((op: op, decision: params["decision"] as? String, token: params["actionToken"] as? String))
                 lock.unlock()
 
+                let replyPlaintext: Data
+                switch op {
+                case "hb":
+                    replyPlaintext = Data(#"{"seq":1}"#.utf8)
+                case "sync.thread":
+                    replyPlaintext = Data(#"{"seq":2,"messages":[{"id":"m1","role":"assistant","text":"ok"}]}"#.utf8)
+                default:
+                    replyPlaintext = Data(#"{"ok":true}"#.utf8)
+                }
+
                 let sealedReply = try Envelope.sealReply(
                     writeKey: session.readKey,
                     request: wire,
-                    plaintext: Data(#"{"ok":true}"#.utf8)
+                    plaintext: replyPlaintext
                 )
                 let body = compact
                     ? FrameEncoder.encode(try ReplyFrame(reply: sealedReply))
@@ -1607,6 +1630,28 @@ final class CoByteL10nTests: XCTestCase {
                     headers: ["content-type": compact ? "application/octet-stream" : "application/json"],
                     body: body
                 )
+            }
+
+            func openEventStream(
+                _ request: RelayHTTPRequest,
+                idleTimeout: TimeInterval
+            ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        final class DualHostRoutingTransport: RelayTransport, @unchecked Sendable {
+            private let transportsByHost: [String: RecordingTransport]
+
+            init(transportsByHost: [String: RecordingTransport]) {
+                self.transportsByHost = transportsByHost
+            }
+
+            func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+                guard let host = request.url.host, let target = transportsByHost[host] else {
+                    return RelayHTTPResponse(statusCode: 404, body: Data())
+                }
+                return try await target.send(request)
             }
 
             func openEventStream(
@@ -1659,12 +1704,37 @@ final class CoByteL10nTests: XCTestCase {
 
         let transportA = RecordingTransport(session: sessionA)
         let transportB = RecordingTransport(session: sessionB)
+        let routingTransport = DualHostRoutingTransport(transportsByHost: [
+            "host-a.cobyte.test": transportA,
+            "host-b.cobyte.test": transportB,
+        ])
+        let outboxFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cobyte-tok-outbox-\(UUID().uuidString).json")
+        let manager = AppConnectionManager(
+            keychain: keychain,
+            outbox: PersistentOutbox(storageURL: outboxFile, keychainStorage: MemoryKeychainStorage()),
+            snapshotCache: LocalSnapshotCache(
+                rootDirectory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-tok-cache-\(UUID().uuidString)")
+            ),
+            pathMonitor: StaticPathMonitor(),
+            transportFactory: { routingTransport },
+            lanDirectEnabled: false
+        )
+        defer { manager.shutdown() }
+        await manager.bootstrap()
+        XCTAssertEqual(manager.activeHost?.hostId, "host-b")
+        transportA.resetOps()
+        transportB.resetOps()
+
         let activeHostBConnector = try RelayClientConnector(
             configuration: recordB.makeConfiguration(),
             session: sessionB,
             transport: transportB
         )
         let actionStore = ActionTokenStore()
+        let prefs = PushNotificationPreferences(defaults: try XCTUnwrap(isolatedDefaults))
+        prefs.isPushEnabled = true
 
         // Case 1: Tampered outer payload.c.actionToken (valid ciphertext for Host A with sealed token).
         let sealedApprovalCiphertext = try APNsPayloadDecryptor.encryptDetail(
@@ -1697,8 +1767,11 @@ final class CoByteL10nTests: XCTestCase {
             userInfo: tamperedOuterTokenUserInfo,
             keychain: keychain
         )
-        XCTAssertTrue(tamperedDecrypted.didDecrypt)
+        XCTAssertFalse(tamperedDecrypted.didDecrypt)
+        XCTAssertNil(tamperedDecrypted.detail)
         XCTAssertNil(tamperedDecrypted.actionToken)
+        XCTAssertNil(tamperedDecrypted.matchedHostId)
+        XCTAssertNil(tamperedDecrypted.matchedDeviceId)
         #if canImport(UserNotifications)
         let tamperedContent = UNMutableNotificationContent()
         tamperedContent.userInfo = tamperedOuterTokenUserInfo
@@ -1706,6 +1779,9 @@ final class CoByteL10nTests: XCTestCase {
         APNsPayloadDecryptor.apply(tamperedDecrypted, to: tamperedContent)
         XCTAssertEqual(tamperedContent.categoryIdentifier, "")
         XCTAssertNil((tamperedContent.userInfo["c"] as? [AnyHashable: Any])?["actionToken"])
+        XCTAssertNil((tamperedContent.userInfo["c"] as? [AnyHashable: Any])?["d"])
+        XCTAssertNil((tamperedContent.userInfo["c"] as? [AnyHashable: Any])?["hostId"])
+        XCTAssertNil((tamperedContent.userInfo["c"] as? [AnyHashable: Any])?["deviceId"])
         #endif
 
         // Case 2: Injected outer actionToken when detail.actionToken == nil.
@@ -1739,15 +1815,91 @@ final class CoByteL10nTests: XCTestCase {
             userInfo: injectedTokenUserInfo,
             keychain: keychain
         )
-        XCTAssertTrue(injectedDecrypted.didDecrypt)
+        XCTAssertFalse(injectedDecrypted.didDecrypt)
+        XCTAssertNil(injectedDecrypted.detail)
         XCTAssertNil(injectedDecrypted.actionToken)
+        XCTAssertNil(injectedDecrypted.matchedHostId)
+        XCTAssertNil(injectedDecrypted.matchedDeviceId)
 
-        // Case 3: eventType mismatch (task_completed ciphertext with outer approval_request + actionToken).
+        // Case 3: Stripped outer actionToken when detail.actionToken != nil (omitted and whitespace).
+        let strippedOuterCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .approvalRequest,
+                threadId: "thr-a-3",
+                requestId: "req-a-3",
+                summary: "Approval with stripped outer token",
+                actionToken: "tok_sealed_present_12345"
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-stripped-tok"
+        )
+        let strippedOuterTokenUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-stripped-tok",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": strippedOuterCiphertext,
+            ],
+        ]
+        let strippedDecrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: strippedOuterTokenUserInfo,
+            keychain: keychain
+        )
+        XCTAssertFalse(strippedDecrypted.didDecrypt)
+        XCTAssertNil(strippedDecrypted.detail)
+        XCTAssertNil(strippedDecrypted.actionToken)
+        XCTAssertNil(strippedDecrypted.matchedHostId)
+        XCTAssertNil(strippedDecrypted.matchedDeviceId)
+
+        // Case 4: actionToken on task_completed (both matching outer/sealed token and outer-only injection).
+        let taskWithTokenCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .taskCompleted,
+                threadId: "thr-a-4",
+                requestId: "req-a-4",
+                summary: "Task done",
+                actionToken: "tok_task_completed_12345"
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-task-with-tok"
+        )
+        let taskWithTokenUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.taskCompleted.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-task-with-tok",
+                "eventType": APNsPushEventType.taskCompleted.rawValue,
+                "d": taskWithTokenCiphertext,
+                "actionToken": "tok_task_completed_12345",
+            ],
+        ]
+        let taskWithTokenDecrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: taskWithTokenUserInfo,
+            keychain: keychain
+        )
+        XCTAssertFalse(taskWithTokenDecrypted.didDecrypt)
+        XCTAssertNil(taskWithTokenDecrypted.detail)
+        XCTAssertNil(taskWithTokenDecrypted.actionToken)
+        XCTAssertNil(taskWithTokenDecrypted.matchedHostId)
+        XCTAssertNil(taskWithTokenDecrypted.matchedDeviceId)
+
+        // Case 5: eventType mismatch (task_completed ciphertext with outer approval_request + actionToken).
         let mismatchedTypeCiphertext = try APNsPayloadDecryptor.encryptDetail(
             APNsPushDetail(
                 eventType: .taskCompleted,
-                threadId: "thr-a-3",
-                requestId: "req-a-3",
+                threadId: "thr-a-5",
+                requestId: "req-a-5",
                 summary: "Task done",
                 actionToken: "tok_mismatch_type_12345"
             ),
@@ -1774,12 +1926,53 @@ final class CoByteL10nTests: XCTestCase {
             keychain: keychain
         )
         XCTAssertFalse(mismatchedDecrypted.didDecrypt)
+        XCTAssertNil(mismatchedDecrypted.detail)
         XCTAssertNil(mismatchedDecrypted.actionToken)
+        XCTAssertNil(mismatchedDecrypted.matchedHostId)
+        XCTAssertNil(mismatchedDecrypted.matchedDeviceId)
 
-        // All 3 invalid cases must send 0 outbound requests to Host A and Host B.
-        for badUserInfo in [tamperedOuterTokenUserInfo, injectedTokenUserInfo, mismatchedTypeUserInfo] {
-            let result = try await PushNotificationActionRouter.dispatchLockScreenAction(
-                userInfo: badUserInfo,
+        // Verify ALL 4 entry points reject every tampered notification with 0 outbound requests on BOTH Host A & Host B.
+        let tamperedCases: [(threadId: String, userInfo: [AnyHashable: Any])] = [
+            ("thr-a-1", tamperedOuterTokenUserInfo),
+            ("thr-a-2", injectedTokenUserInfo),
+            ("thr-a-3", strippedOuterTokenUserInfo),
+            ("thr-a-4", taskWithTokenUserInfo),
+            ("thr-a-5", mismatchedTypeUserInfo),
+        ]
+        for tamperedCase in tamperedCases {
+            // Set active foreground context to Host A + tampered thread so suppression would fire if authentication wrongly passed.
+            prefs.setActiveForegroundContext(
+                threadId: tamperedCase.threadId,
+                hostId: "host-a",
+                deviceId: sessionA.deviceId
+            )
+
+            // Entry point 1: resolveForegroundNotificationPlan
+            let fgPlan = PushNotificationActionRouter.resolveForegroundNotificationPlan(
+                userInfo: tamperedCase.userInfo,
+                keychain: keychain,
+                preferences: prefs
+            )
+            XCTAssertNil(fgPlan.postedUserInfo)
+            XCTAssertTrue(
+                fgPlan.shouldPresentBanner,
+                "Failed actionToken authentication must not match active-thread suppression"
+            )
+
+            // Entry point 2: resolveNotificationTapUserInfo + routeNotificationTap
+            XCTAssertNil(
+                PushNotificationActionRouter.resolveNotificationTapUserInfo(
+                    userInfo: tamperedCase.userInfo,
+                    keychain: keychain
+                )
+            )
+            let routed = try await manager.routeNotificationTap(userInfo: tamperedCase.userInfo)
+            XCTAssertNil(routed)
+            XCTAssertEqual(manager.activeHost?.hostId, "host-b")
+
+            // Entry point 3: dispatchLockScreenAction(.allow)
+            let allowResult = try await PushNotificationActionRouter.dispatchLockScreenAction(
+                userInfo: tamperedCase.userInfo,
                 decision: .allow,
                 keychain: keychain,
                 activeConnector: activeHostBConnector,
@@ -1787,12 +1980,121 @@ final class CoByteL10nTests: XCTestCase {
                 actionStore: actionStore,
                 transportFactory: { transportA }
             )
-            XCTAssertNil(result)
+            XCTAssertNil(allowResult)
+
+            // Entry point 4: dispatchLockScreenAction(.deny)
+            let denyResult = try await PushNotificationActionRouter.dispatchLockScreenAction(
+                userInfo: tamperedCase.userInfo,
+                decision: .deny,
+                keychain: keychain,
+                activeConnector: activeHostBConnector,
+                activeHostId: "host-b",
+                actionStore: actionStore,
+                transportFactory: { transportA }
+            )
+            XCTAssertNil(denyResult)
         }
         XCTAssertEqual(transportA.ops.count, 0)
         XCTAssertEqual(transportB.ops.count, 0)
 
-        // Case 4: Valid Allow and Deny with matching sealed actionToken dispatch strictly to Host A.
+        // Case 6: Valid tokenless notifications (task_completed and chat-scoped approval_request with nil/nil tokens)
+        // still decrypt and route foreground/tap strictly to matched Host A.
+        let tokenlessTaskCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .taskCompleted,
+                threadId: "thr-a-tokenless-task",
+                summary: "Build succeeded",
+                actionToken: nil
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-tokenless-task"
+        )
+        let tokenlessTaskUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.taskCompleted.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-tokenless-task",
+                "eventType": APNsPushEventType.taskCompleted.rawValue,
+                "d": tokenlessTaskCiphertext,
+            ],
+        ]
+        let tokenlessApprovalCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            APNsPushDetail(
+                eventType: .approvalRequest,
+                threadId: "thr-a-tokenless-chat",
+                requestId: "req-a-chat-1",
+                summary: "Chat-scoped approval waiting",
+                actionToken: nil
+            ),
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-tokenless-approval"
+        )
+        let tokenlessApprovalUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-tokenless-approval",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": tokenlessApprovalCiphertext,
+            ],
+        ]
+
+        prefs.setActiveForegroundContext(threadId: "thr-b-active", hostId: "host-b", deviceId: sessionB.deviceId)
+        for (expectedThreadId, userInfo) in [
+            ("thr-a-tokenless-task", tokenlessTaskUserInfo),
+            ("thr-a-tokenless-chat", tokenlessApprovalUserInfo),
+        ] {
+            let decrypted = APNsPayloadDecryptor.processNotification(userInfo: userInfo, keychain: keychain)
+            XCTAssertTrue(decrypted.didDecrypt)
+            XCTAssertNil(decrypted.actionToken)
+            XCTAssertEqual(decrypted.matchedHostId, "host-a")
+            XCTAssertEqual(decrypted.matchedDeviceId, sessionA.deviceId)
+
+            let fgPlan = PushNotificationActionRouter.resolveForegroundNotificationPlan(
+                userInfo: userInfo,
+                keychain: keychain,
+                preferences: prefs
+            )
+            XCTAssertEqual(
+                fgPlan.postedUserInfo,
+                [
+                    "hostId": "host-a",
+                    "deviceId": sessionA.deviceId,
+                    "threadId": expectedThreadId,
+                ]
+            )
+            XCTAssertTrue(fgPlan.shouldPresentBanner)
+
+            let tapInfo = PushNotificationActionRouter.resolveNotificationTapUserInfo(
+                userInfo: userInfo,
+                keychain: keychain
+            )
+            XCTAssertEqual(tapInfo?["hostId"], "host-a")
+            XCTAssertEqual(tapInfo?["deviceId"], sessionA.deviceId)
+            XCTAssertEqual(tapInfo?["threadId"], expectedThreadId)
+        }
+
+        // Tap routing for tokenless Host A notification switches active host to Host A without hitting Host B.
+        let routedTokenless = try await manager.routeNotificationTap(userInfo: tokenlessApprovalUserInfo)
+        XCTAssertEqual(routedTokenless?.hostId, "host-a")
+        XCTAssertEqual(routedTokenless?.deviceId, sessionA.deviceId)
+        XCTAssertEqual(routedTokenless?.threadId, "thr-a-tokenless-chat")
+        XCTAssertEqual(routedTokenless?.switchedHost, true)
+        XCTAssertEqual(manager.activeHost?.hostId, "host-a")
+        XCTAssertEqual(transportB.ops.count, 0)
+        transportA.resetOps()
+
+        // Case 7: Valid Allow and Deny with matching sealed actionToken dispatch strictly to Host A.
         for (index, decision) in [PushActionDecision.allow, PushActionDecision.deny].enumerated() {
             let eventId = "evt-valid-\(index)"
             let token = "tok_valid_host_a_\(index)_abcdef"
@@ -1899,5 +2201,71 @@ final class CoByteL10nTests: XCTestCase {
 
         AppLanguagePreferences.shared.setting = .en
         XCTAssertEqual(serverBanner.text(), serverEn)
+    }
+
+    func testDictationTranscriptAccumulatorHotSwitchesLocalesPreservingSegmentsAndDraftPrefix() {
+        // Simulate SuperComposerView's draft prefix composition across live en -> zhHans -> en switches.
+        let baseDraft = "Review PR #42:"
+        var composerDraft = baseDraft
+        let applyToComposer: (String) -> Void = { partial in
+            let prefix = baseDraft.isEmpty ? "" : "\(baseDraft) "
+            composerDraft = prefix + partial
+        }
+
+        var accumulator = DictationTranscriptAccumulator(locale: .en)
+        XCTAssertEqual(accumulator.activeLocaleIdentifier, "en-US")
+        XCTAssertTrue(accumulator.committedSegments.isEmpty)
+
+        // Same-locale notification is a no-op.
+        XCTAssertFalse(accumulator.onLanguageSwitch(to: .en))
+
+        // Dictate initial English partial segment.
+        let enPartial1 = accumulator.combinedTranscript(currentSegment: "Hello")
+        XCTAssertEqual(enPartial1, "Hello")
+        let enPartial2 = accumulator.combinedTranscript(currentSegment: "Hello team")
+        XCTAssertEqual(enPartial2, "Hello team")
+        applyToComposer(enPartial2)
+        XCTAssertEqual(composerDraft, "Review PR #42: Hello team")
+
+        // Live mid-dictation switch en -> zhHans commits "Hello team" and hot-restarts in zh-CN.
+        XCTAssertTrue(accumulator.onLanguageSwitch(to: .zhHans))
+        XCTAssertEqual(accumulator.activeLocaleIdentifier, "zh-CN")
+        XCTAssertEqual(accumulator.committedSegments, ["Hello team"])
+        XCTAssertEqual(accumulator.latestPartialSegment, "")
+        XCTAssertEqual(accumulator.currentCombinedTranscript, "Hello team")
+
+        // Dictate Chinese segment: no extra space inserted adjacent to CJK characters.
+        let zhPartial = accumulator.combinedTranscript(currentSegment: "请检查日志")
+        XCTAssertEqual(zhPartial, "Hello team请检查日志")
+        applyToComposer(zhPartial)
+        XCTAssertEqual(composerDraft, "Review PR #42: Hello team请检查日志")
+
+        // Live mid-dictation switch zhHans -> en commits Chinese segment and restarts in en-US.
+        XCTAssertTrue(accumulator.onLanguageSwitch(to: .en))
+        XCTAssertEqual(accumulator.activeLocaleIdentifier, "en-US")
+        XCTAssertEqual(accumulator.committedSegments, ["Hello team", "请检查日志"])
+        XCTAssertEqual(accumulator.latestPartialSegment, "")
+
+        // Dictate trailing English segment: no extra space after CJK character.
+        let enAfterZh = accumulator.combinedTranscript(currentSegment: "now")
+        XCTAssertEqual(enAfterZh, "Hello team请检查日志now")
+        applyToComposer(enAfterZh)
+        XCTAssertEqual(composerDraft, "Review PR #42: Hello team请检查日志now")
+
+        // ASCII-to-ASCII boundary across an empty intermediate locale switch inserts exactly one space.
+        var asciiBoundaryAccumulator = DictationTranscriptAccumulator(locale: .en)
+        _ = asciiBoundaryAccumulator.combinedTranscript(currentSegment: "Deploy")
+        XCTAssertTrue(asciiBoundaryAccumulator.onLanguageSwitch(to: .zhHans))
+        XCTAssertTrue(asciiBoundaryAccumulator.onLanguageSwitch(to: .en))
+        XCTAssertEqual(asciiBoundaryAccumulator.committedSegments, ["Deploy"])
+        let joinedAscii = asciiBoundaryAccumulator.combinedTranscript(currentSegment: "ready")
+        XCTAssertEqual(joinedAscii, "Deploy ready")
+
+        // Reset clears committed and partial segments for a fresh dictation session.
+        accumulator.reset(for: .zhHans)
+        XCTAssertEqual(accumulator.activeLocaleIdentifier, "zh-CN")
+        XCTAssertTrue(accumulator.committedSegments.isEmpty)
+        XCTAssertEqual(accumulator.latestPartialSegment, "")
+        XCTAssertEqual(accumulator.currentCombinedTranscript, "")
     }
 }

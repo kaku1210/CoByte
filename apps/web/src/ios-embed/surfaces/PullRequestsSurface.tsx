@@ -2,7 +2,15 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { AlertTriangle, Check, ChevronLeft, MessageSquare, RefreshCw, Send, X } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
 import type { WorkbenchPeekSummary } from "../components/PeekStrip";
-import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "../i18n";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import type { WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -121,12 +129,12 @@ export function PullRequestsSurface({
   const [prs, setPrs] = useState<ReadonlyArray<PrSummaryItem>>([]);
   const [issues, setIssues] = useState<ReadonlyArray<IssueItem>>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const [selectedPr, setSelectedPr] = useState<PrSummaryItem | null>(null);
   const [prChecks, setPrChecks] = useState<ReadonlyArray<PrCheckItem>>([]);
-  const [prLogText, setPrLogText] = useState<string | null>(null);
+  const [prLogText, setPrLogText] = useState<LocalizedEmbedText | string | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -155,7 +163,7 @@ export function PullRequestsSurface({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -176,7 +184,7 @@ export function PullRequestsSurface({
       });
       setIssues(asArray<IssueItem>(res?.issues ?? res?.items ?? res));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -221,7 +229,7 @@ export function PullRequestsSurface({
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(l10nError(err));
         }
       }
     })();
@@ -257,7 +265,7 @@ export function PullRequestsSurface({
         setPrChecks(asArray<PrCheckItem>(checksRes.checks ?? checksRes));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     }
   };
 
@@ -277,13 +285,12 @@ export function PullRequestsSurface({
       );
       setPrLogText(res?.logs ?? res?.text ?? JSON.stringify(res, null, 2));
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const localizedErr = l10nError(err);
       setPrLogText(
-        tr(
-          locale,
-          `Check: ${check.name}\nStatus: ${check.status}\n${check.description ?? ""}\n${errMsg}`,
-          `检查项：${check.name}\n状态：${formatCheckStatus(check.status, locale)}\n${check.description ?? ""}\n${errMsg}`,
-        ).trim(),
+        l10nText(
+          `Check: ${check.name}\nStatus: ${check.status}\n${check.description ?? ""}\n${localizedErr.en}`.trim(),
+          `检查项：${check.name}\n状态：${formatCheckStatus(check.status, "zh-Hans")}\n${check.description ?? ""}\n${localizedErr.zh}`.trim(),
+        ),
       );
     } finally {
       setBusyAction(null);
@@ -311,15 +318,14 @@ export function PullRequestsSurface({
               ? "关闭"
               : "重新打开";
       setNotice(
-        tr(
-          locale,
+        l10nText(
           `Pull request #${selectedPr.number}: ${action} requested.`,
           `已提交 PR #${selectedPr.number} 的${actionZh}请求。`,
         ),
       );
       await loadPullRequests();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -350,14 +356,13 @@ export function PullRequestsSurface({
       const verdictZh =
         verdict === "approve" ? "批准" : verdict === "comment" ? "评论" : "请求修改";
       setNotice(
-        tr(
-          locale,
+        l10nText(
           `Submitted ${verdict} on PR #${selectedPr.number}.`,
           `已向 PR #${selectedPr.number} 提交${verdictZh}。`,
         ),
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -395,9 +400,9 @@ export function PullRequestsSurface({
       });
       setCommentDraft("");
       const issueKey = selectedIssue.displayKey ?? selectedIssue.key;
-      setNotice(tr(locale, `Posted comment on ${issueKey}.`, `已在 ${issueKey} 发表评论。`));
+      setNotice(l10nText(`Posted comment on ${issueKey}.`, `已在 ${issueKey} 发表评论。`));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -416,17 +421,16 @@ export function PullRequestsSurface({
         state: stateName,
       });
       const issueKey = selectedIssue.displayKey ?? selectedIssue.key;
-      const localizedState = formatIssueStateName(stateName, locale);
+      const localizedStateZh = formatIssueStateName(stateName, "zh-Hans");
       setNotice(
-        tr(
-          locale,
+        l10nText(
           `Moved ${issueKey} to ${stateName}.`,
-          `已将 ${issueKey} 移至${localizedState}。`,
+          `已将 ${issueKey} 移至${localizedStateZh}。`,
         ),
       );
       await loadIssues();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -463,7 +467,7 @@ export function PullRequestsSurface({
         {error ? <ErrorBanner locale={locale} message={error} /> : null}
         {notice ? (
           <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-            {notice}
+            {resolveEmbedText(locale, notice)}
           </div>
         ) : null}
 
@@ -555,7 +559,7 @@ export function PullRequestsSurface({
               }
             />
             <pre className="max-h-64 overflow-auto touch-pan-x touch-pan-y rounded-xl border border-border bg-code p-3 font-mono text-xs text-error">
-              {prLogText}
+              {resolveEmbedText(locale, prLogText)}
             </pre>
           </div>
         ) : null}
@@ -633,7 +637,7 @@ export function PullRequestsSurface({
         {error ? <ErrorBanner locale={locale} message={error} /> : null}
         {notice ? (
           <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-            {notice}
+            {resolveEmbedText(locale, notice)}
           </div>
         ) : null}
 

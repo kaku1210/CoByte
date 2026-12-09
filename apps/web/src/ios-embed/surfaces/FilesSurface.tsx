@@ -19,7 +19,15 @@ import {
   toggleLineSelection,
   type LineRangeSelection,
 } from "../diffParser";
-import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "../i18n";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type IosEmbedLocale,
+  type LocalizedEmbedText,
+} from "../i18n";
 import {
   detectQuickLookFile,
   formatBytes,
@@ -97,8 +105,8 @@ export function FilesSurface({
   const [currentDir, setCurrentDir] = useState("");
   const [entries, setEntries] = useState<ReadonlyArray<FsEntry>>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ReadonlyArray<FsSearchResult> | null>(null);
@@ -133,7 +141,7 @@ export function FilesSurface({
         prev.currentFilePath === nextPath ? prev : { ...prev, currentFilePath: nextPath },
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -173,7 +181,7 @@ export function FilesSurface({
         quickLookOnly: res.encoding === "base64",
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setFileLoading(false);
     }
@@ -200,7 +208,7 @@ export function FilesSurface({
         );
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(l10nError(err));
         }
       }
       if (!cancelled && context.initialFilePath) {
@@ -225,7 +233,7 @@ export function FilesSurface({
             }
           } catch (err) {
             if (!cancelled) {
-              setError(err instanceof Error ? err.message : String(err));
+              setError(l10nError(err));
             }
           }
         }
@@ -254,7 +262,7 @@ export function FilesSurface({
       });
       setSearchResults(res.results);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setSearching(false);
     }
@@ -286,11 +294,10 @@ export function FilesSurface({
       if (!openFile.data || openFile.data.encoding !== "utf8") return;
       try {
         await navigator.clipboard.writeText(openFile.data.content);
-        setNotice(tr(locale, "Copied file content to clipboard.", "已复制文件内容到剪贴板。"));
+        setNotice(l10nText("Copied file content to clipboard.", "已复制文件内容到剪贴板。"));
       } catch {
         setNotice(
-          tr(
-            locale,
+          l10nText(
             "Clipboard write is unavailable in this webview.",
             "当前 WebView 不支持写入剪贴板。",
           ),
@@ -301,7 +308,7 @@ export function FilesSurface({
     const handleCite = () => {
       if (!lineRange) {
         bridge.cite({ filePath: openFile.path });
-        setNotice(tr(locale, `Cited @${openFile.path}`, `已引用 @${openFile.path}`));
+        setNotice(l10nText(`Cited @${openFile.path}`, `已引用 @${openFile.path}`));
         return;
       }
       const snippet = extractSnippetFromLines(
@@ -315,7 +322,7 @@ export function FilesSurface({
         ...(snippet ? { snippet } : {}),
       });
       const mention = formatCitationMention(openFile.path, lineRange.startLine, lineRange.endLine);
-      setNotice(tr(locale, `Cited ${mention}`, `已引用 ${mention}`));
+      setNotice(l10nText(`Cited ${mention}`, `已引用 ${mention}`));
       setLineRange(null);
     };
 
@@ -370,7 +377,7 @@ export function FilesSurface({
           ) : null}
           {notice ? (
             <div className="mx-3 mt-3 rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-              {notice}
+              {resolveEmbedText(locale, notice)}
             </div>
           ) : null}
 

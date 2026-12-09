@@ -304,17 +304,7 @@ public enum APNsPayloadDecryptor {
         let rawTitle = payload.aps.alert.title
         let rawBody = payload.aps.alert.body
 
-        guard
-            let session,
-            payload.c.v == 1,
-            let detail = try? decryptDetail(
-                ciphertextBase64URL: payload.c.d,
-                using: session.readKey,
-                deviceId: session.deviceId,
-                eventId: payload.c.eventId
-            ),
-            payload.c.eventType == detail.eventType.rawValue
-        else {
+        func makeFailureResult() -> DecryptedPushNotification {
             let fallback = resolveFailureAlert(
                 rawTitle: rawTitle,
                 rawBody: rawBody,
@@ -333,6 +323,38 @@ public enum APNsPayloadDecryptor {
             )
         }
 
+        guard
+            let session,
+            payload.c.v == 1,
+            let detail = try? decryptDetail(
+                ciphertextBase64URL: payload.c.d,
+                using: session.readKey,
+                deviceId: session.deviceId,
+                eventId: payload.c.eventId
+            ),
+            payload.c.eventType == detail.eventType.rawValue
+        else {
+            return makeFailureResult()
+        }
+
+        let verifiedActionToken: String?
+        if payload.c.actionToken == nil && detail.actionToken == nil {
+            verifiedActionToken = nil
+        } else {
+            guard detail.eventType == .approvalRequest,
+                  let requestId = detail.requestId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !requestId.isEmpty,
+                  let sealedToken = detail.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  Self.isValidActionTokenFormat(sealedToken),
+                  let outerToken = payload.c.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  Self.isValidActionTokenFormat(outerToken),
+                  Self.constantTimeEquals(outerToken, sealedToken)
+            else {
+                return makeFailureResult()
+            }
+            verifiedActionToken = sealedToken
+        }
+
         let resolvedTitle = resolveDecryptedTitle(rawTitle: rawTitle, eventType: detail.eventType)
         let resolvedBody = resolveDecryptedBody(summary: detail.summary, rawBody: rawBody)
         let trimmedExplicitHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -341,20 +363,6 @@ public enum APNsPayloadDecryptor {
             (trimmedExplicitHostId?.isEmpty == false)
                 ? trimmedExplicitHostId
                 : ((trimmedPayloadHostId?.isEmpty == false) ? trimmedPayloadHostId : nil)
-
-        let verifiedActionToken: String? = {
-            guard detail.eventType == .approvalRequest,
-                  let requestId = detail.requestId?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !requestId.isEmpty,
-                  let sealedToken = detail.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  Self.isValidActionTokenFormat(sealedToken),
-                  let outerToken = payload.c.actionToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  Self.constantTimeEquals(outerToken, sealedToken)
-            else {
-                return nil
-            }
-            return sealedToken
-        }()
 
         return DecryptedPushNotification(
             title: resolvedTitle,

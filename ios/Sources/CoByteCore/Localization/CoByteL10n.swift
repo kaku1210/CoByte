@@ -403,3 +403,82 @@ public enum L10n {
         return error.localizedDescription
     }
 }
+
+/// Accumulates speech dictation transcript segments across live mid-dictation locale hot-switches
+/// so previously dictated text is preserved when `SFSpeechRecognitionTask` restarts in a new locale.
+public struct DictationTranscriptAccumulator: Equatable, Sendable {
+    public private(set) var activeLocaleIdentifier: String
+    public private(set) var committedSegments: [String]
+    public private(set) var latestPartialSegment: String
+
+    public init(locale: ResolvedAppLocale = AppLanguagePreferences.shared.resolvedLocale) {
+        self.activeLocaleIdentifier = locale.speechLocaleIdentifier
+        self.committedSegments = []
+        self.latestPartialSegment = ""
+    }
+
+    public mutating func reset(for locale: ResolvedAppLocale = AppLanguagePreferences.shared.resolvedLocale) {
+        activeLocaleIdentifier = locale.speechLocaleIdentifier
+        committedSegments.removeAll()
+        latestPartialSegment = ""
+    }
+
+    /// Commits any non-empty partial transcript before hot-switching to `locale`.
+    /// Returns `true` when the speech recognizer locale changed and the active task should restart.
+    @discardableResult
+    public mutating func onLanguageSwitch(to locale: ResolvedAppLocale) -> Bool {
+        let nextLocaleId = locale.speechLocaleIdentifier
+        guard nextLocaleId != activeLocaleIdentifier else {
+            return false
+        }
+        let trimmed = latestPartialSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            committedSegments.append(trimmed)
+        }
+        latestPartialSegment = ""
+        activeLocaleIdentifier = nextLocaleId
+        return true
+    }
+
+    /// Records the latest recognition segment and returns the combined transcript across all segments.
+    public mutating func combinedTranscript(currentSegment: String) -> String {
+        latestPartialSegment = currentSegment
+        return Self.joinSegments(committedSegments + [currentSegment])
+    }
+
+    public var currentCombinedTranscript: String {
+        Self.joinSegments(committedSegments + [latestPartialSegment])
+    }
+
+    public static func joinSegments(_ segments: [String]) -> String {
+        var result = ""
+        for raw in segments {
+            guard !raw.isEmpty else { continue }
+            if result.isEmpty {
+                result = raw
+            } else if needsASCIISpace(between: result, and: raw) {
+                result += " " + raw
+            } else {
+                result += raw
+            }
+        }
+        return result
+    }
+
+    private static func needsASCIISpace(between lhs: String, and rhs: String) -> Bool {
+        guard let lastScalar = lhs.unicodeScalars.last,
+              let firstScalar = rhs.unicodeScalars.first
+        else {
+            return false
+        }
+        return isASCIIWordScalar(lastScalar) && isASCIIWordScalar(firstScalar)
+    }
+
+    private static func isASCIIWordScalar(_ scalar: UnicodeScalar) -> Bool {
+        let value = scalar.value
+        return (value >= 48 && value <= 57)
+            || (value >= 65 && value <= 90)
+            || (value >= 97 && value <= 122)
+            || value == 95
+    }
+}

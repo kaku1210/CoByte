@@ -20,7 +20,14 @@ import {
   type LineRangeSelection,
   type ParsedDiffFile,
 } from "../diffParser";
-import { resolveIosEmbedLocale, tr } from "../i18n";
+import {
+  l10nError,
+  l10nText,
+  resolveEmbedText,
+  resolveIosEmbedLocale,
+  tr,
+  type LocalizedEmbedText,
+} from "../i18n";
 import { formatCitationMention, type WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -76,8 +83,8 @@ export function GitDiffSurface({
   const [activeWorktree, setActiveWorktree] = useState<string | undefined>(context.worktreePath);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedEmbedText | string | null>(null);
+  const [notice, setNotice] = useState<LocalizedEmbedText | string | null>(null);
 
   const [commitMessage, setCommitMessage] = useState("");
   const [showBranchSheet, setShowBranchSheet] = useState(false);
@@ -124,7 +131,7 @@ export function GitDiffSurface({
       syncMetrics(statusRes);
       if (detailRes) setDetail(detailRes);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setLoading(false);
     }
@@ -161,7 +168,7 @@ export function GitDiffSurface({
         setError(null);
       } catch (err) {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(l10nError(err));
       }
     })();
     return () => {
@@ -187,7 +194,7 @@ export function GitDiffSurface({
       syncMetrics(res);
       setDiffFiles(parseUnifiedDiff(res.diff ?? "", path));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setDiffLoading(false);
     }
@@ -213,7 +220,7 @@ export function GitDiffSurface({
       if (res.output) setNotice(res.output);
       after?.(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(l10nError(err));
     } finally {
       setBusyAction(null);
     }
@@ -242,7 +249,7 @@ export function GitDiffSurface({
       lineRange.startLine,
       lineRange.endLine,
     );
-    setNotice(tr(locale, `Cited ${mention}`, `已引用 ${mention}`));
+    setNotice(l10nText(`Cited ${mention}`, `已引用 ${mention}`));
     setLineRange(null);
   };
 
@@ -301,7 +308,7 @@ export function GitDiffSurface({
           ) : null}
           {notice ? (
             <div className="mx-3 mt-3 rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-              {notice}
+              {resolveEmbedText(locale, notice)}
             </div>
           ) : null}
           {diffLoading ? (
@@ -441,7 +448,7 @@ export function GitDiffSurface({
       ) : null}
       {notice ? (
         <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
-          {notice}
+          {resolveEmbedText(locale, notice)}
         </div>
       ) : null}
 
