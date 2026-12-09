@@ -132,14 +132,14 @@ final class MediaCacheHostIsolationTests: XCTestCase {
         )
         defer { manager.shutdown() }
 
-        let scopeA = LocalSnapshotCache.scopeKey(for: hostA.makeConnectionMetadata())
-        let scopeB = LocalSnapshotCache.scopeKey(for: hostB.makeConnectionMetadata())
+        let scopeA = "\(hostA.relayURL.absoluteString)::env-a"
+        let scopeB = "\(hostB.relayURL.absoluteString)::env-b"
         XCTAssertNotEqual(scopeA, scopeB)
 
         let ctx = MediaEvictionContext(maxCacheBytes: 100 * mib)
         await snapshotCache.saveThreadAsync(CachedThreadSnapshot(threadId: "t-a", seq: 1), scope: scopeA)
         await snapshotCache.saveThreadAsync(CachedThreadSnapshot(threadId: "t-b", seq: 1), scope: scopeB)
-        XCTAssertTrue(await mediaCache.store(
+        let storedA = await mediaCache.store(
             data: Data("host-a-media".utf8),
             scope: scopeA,
             attachmentId: "att-a",
@@ -149,8 +149,8 @@ final class MediaCacheHostIsolationTests: XCTestCase {
             mimeType: "image/png",
             reason: .userInitiated,
             evictionContext: ctx
-        ))
-        XCTAssertTrue(await mediaCache.store(
+        )
+        let storedB = await mediaCache.store(
             data: Data("host-b-media".utf8),
             scope: scopeB,
             attachmentId: "att-b",
@@ -160,17 +160,22 @@ final class MediaCacheHostIsolationTests: XCTestCase {
             mimeType: "image/png",
             reason: .userInitiated,
             evictionContext: ctx
-        ))
+        )
+        XCTAssertTrue(storedA && storedB)
         tracker.recordUserInteraction(scope: scopeA, threadId: "t-a")
         tracker.recordUserInteraction(scope: scopeB, threadId: "t-b")
 
         await manager.bootstrap()
         try await manager.removeHost(hostId: "host-a")
 
-        XCTAssertNil(await snapshotCache.loadThreadAsync(threadId: "t-a", scope: scopeA))
-        XCTAssertNotNil(await snapshotCache.loadThreadAsync(threadId: "t-b", scope: scopeB))
-        XCTAssertFalse(await mediaCache.contains(scope: scopeA, attachmentId: "att-a", kind: .original))
-        XCTAssertTrue(await mediaCache.contains(scope: scopeB, attachmentId: "att-b", kind: .original))
+        let snapA = await snapshotCache.loadThreadAsync(threadId: "t-a", scope: scopeA)
+        let snapB = await snapshotCache.loadThreadAsync(threadId: "t-b", scope: scopeB)
+        let hasMediaA = await mediaCache.contains(scope: scopeA, attachmentId: "att-a", kind: .original)
+        let hasMediaB = await mediaCache.contains(scope: scopeB, attachmentId: "att-b", kind: .original)
+        XCTAssertNil(snapA)
+        XCTAssertNotNil(snapB)
+        XCTAssertFalse(hasMediaA)
+        XCTAssertTrue(hasMediaB)
         XCTAssertTrue(tracker.hotThreadIds(scope: scopeA).isEmpty)
         XCTAssertEqual(tracker.hotThreadIds(scope: scopeB), ["t-b"])
     }

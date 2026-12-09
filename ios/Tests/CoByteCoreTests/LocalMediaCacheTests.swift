@@ -254,7 +254,7 @@ final class LocalMediaCacheTests: XCTestCase {
         }
 
         // Tier C: Protected Active Window (2 x 15 MiB = 30 MiB: 1 foreground recent + 1 non-fg hot accessed 1m ago)
-        XCTAssertTrue(await cache.store(
+        let storedFgRecent = await cache.store(
             data: blob15MB,
             scope: scope,
             attachmentId: "att-fg-recent",
@@ -265,8 +265,9 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: fullContext,
             nowMs: nowMs - 20_000
-        ))
-        XCTAssertTrue(await cache.store(
+        )
+        XCTAssertTrue(storedFgRecent)
+        let storedHotActive = await cache.store(
             data: blob15MB,
             scope: scope,
             attachmentId: "att-hot-active",
@@ -277,10 +278,11 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: fullContext,
             nowMs: nowMs - 60_000
-        ))
+        )
+        XCTAssertTrue(storedHotActive)
 
         // Tier D: 2 Thumbnails (2 MiB)
-        XCTAssertTrue(await cache.store(
+        let storedThumbFg = await cache.store(
             data: blob1MB,
             scope: scope,
             attachmentId: "att-fg-recent",
@@ -291,8 +293,9 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: fullContext,
             nowMs: nowMs - 10_000
-        ))
-        XCTAssertTrue(await cache.store(
+        )
+        XCTAssertTrue(storedThumbFg)
+        let storedThumbHot = await cache.store(
             data: blob1MB,
             scope: scope,
             attachmentId: "att-hot-active",
@@ -303,7 +306,8 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: fullContext,
             nowMs: nowMs - 10_000
-        ))
+        )
+        XCTAssertTrue(storedThumbHot)
 
         let initialStats = await cache.stats(scope: scope, nowMs: nowMs)
         XCTAssertEqual(initialStats.totalBytes, 137 * mib)
@@ -312,20 +316,30 @@ final class LocalMediaCacheTests: XCTestCase {
         let trim100 = await cache.trim(scope: scope, toTargetBytes: 100 * mib, context: fullContext)
         XCTAssertLessThanOrEqual(trim100.remainingBytes, 100 * mib)
         XCTAssertGreaterThanOrEqual(trim100.freedBytes, 37 * mib)
-        XCTAssertFalse(await cache.contains(scope: scope, attachmentId: "att-cold-1", kind: .original))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail))
+        let hasCold1After100 = await cache.contains(scope: scope, attachmentId: "att-cold-1", kind: .original)
+        let hasFgAfter100 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original)
+        let hasHotActiveAfter100 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original)
+        let hasThumbFgAfter100 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail)
+        let hasThumbHotAfter100 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail)
+        XCTAssertFalse(hasCold1After100)
+        XCTAssertTrue(hasFgAfter100)
+        XCTAssertTrue(hasHotActiveAfter100)
+        XCTAssertTrue(hasThumbFgAfter100)
+        XCTAssertTrue(hasThumbHotAfter100)
 
         // 2. Trim to 25 MiB: drains Tier A & B, then enters Tier C evicting non-fg hot BEFORE foreground, preserving Tier D thumbs.
         let trim25 = await cache.trim(scope: scope, toTargetBytes: 25 * mib, context: fullContext)
         XCTAssertLessThanOrEqual(trim25.remainingBytes, 25 * mib)
-        XCTAssertFalse(await cache.contains(scope: scope, attachmentId: "att-hot-old-1", kind: .original))
-        XCTAssertFalse(await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail))
+        let hasHotOldAfter25 = await cache.contains(scope: scope, attachmentId: "att-hot-old-1", kind: .original)
+        let hasHotActiveAfter25 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original)
+        let hasFgAfter25 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original)
+        let hasThumbFgAfter25 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail)
+        let hasThumbHotAfter25 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail)
+        XCTAssertFalse(hasHotOldAfter25)
+        XCTAssertFalse(hasHotActiveAfter25)
+        XCTAssertTrue(hasFgAfter25)
+        XCTAssertTrue(hasThumbFgAfter25)
+        XCTAssertTrue(hasThumbHotAfter25)
 
         // 3. Auto-prefetch must NEVER evict Tier C (Protected Active Window) or Tier D (Thumbnails).
         let tightContext = MediaEvictionContext(
@@ -348,8 +362,10 @@ final class LocalMediaCacheTests: XCTestCase {
             nowMs: nowMs
         )
         XCTAssertFalse(admitted)
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original))
-        XCTAssertTrue(await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail))
+        let hasFgAfterBg = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original)
+        let hasThumbFgAfterBg = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail)
+        XCTAssertTrue(hasFgAfterBg)
+        XCTAssertTrue(hasThumbFgAfterBg)
     }
 
     func testActiveLeaseDefersDeletionReconciliationCleansOrphansAndZeroCapUsesMemoryOnly() async throws {
@@ -364,7 +380,7 @@ final class LocalMediaCacheTests: XCTestCase {
 
         let pdfData = Data("%PDF-1.7 sample document payload".utf8)
         let txtData = Data("plain text notes payload".utf8)
-        XCTAssertTrue(await cache.store(
+        let storedPdf = await cache.store(
             data: pdfData,
             scope: scope,
             attachmentId: "att-pdf",
@@ -375,8 +391,9 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: context,
             nowMs: nowMs
-        ))
-        XCTAssertTrue(await cache.store(
+        )
+        XCTAssertTrue(storedPdf)
+        let storedTxt = await cache.store(
             data: txtData,
             scope: scope,
             attachmentId: "att-txt",
@@ -387,7 +404,8 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: context,
             nowMs: nowMs + 10
-        ))
+        )
+        XCTAssertTrue(storedTxt)
         await cache.flushNow()
 
         // 1. Hold active lease on PDF -> trim to 0 defers deletion until releaseAsync().
@@ -404,7 +422,7 @@ final class LocalMediaCacheTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: unwrappedLease.fileURL.path))
 
         // 2. Startup reconciliation: drop OS-evicted missing entries & remove unindexed orphan files.
-        XCTAssertTrue(await cache.store(
+        let storedKept = await cache.store(
             data: pdfData,
             scope: scope,
             attachmentId: "att-kept",
@@ -415,8 +433,8 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: context,
             nowMs: nowMs + 30
-        ))
-        XCTAssertTrue(await cache.store(
+        )
+        let storedMissing = await cache.store(
             data: txtData,
             scope: scope,
             attachmentId: "att-missing",
@@ -427,12 +445,12 @@ final class LocalMediaCacheTests: XCTestCase {
             reason: .userInitiated,
             evictionContext: context,
             nowMs: nowMs + 35
-        ))
+        )
+        XCTAssertTrue(storedKept && storedMissing)
         await cache.flushNow()
 
-        let missingLease = try XCTUnwrap(
-            await cache.acquireLease(scope: scope, attachmentId: "att-missing", kind: .original, nowMs: nowMs + 40)
-        )
+        let missingLeaseOpt = await cache.acquireLease(scope: scope, attachmentId: "att-missing", kind: .original, nowMs: nowMs + 40)
+        let missingLease = try XCTUnwrap(missingLeaseOpt)
         let missingURL = missingLease.fileURL
         await missingLease.releaseAsync()
         try FileManager.default.removeItem(at: missingURL)
@@ -447,8 +465,10 @@ final class LocalMediaCacheTests: XCTestCase {
         XCTAssertEqual(reconciledStats.originalsCount, 1)
         XCTAssertEqual(reconciledStats.totalBytes, Int64(pdfData.count))
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphanFile.path))
-        XCTAssertTrue(await restartedCache.contains(scope: scope, attachmentId: "att-kept", kind: .original))
-        XCTAssertFalse(await restartedCache.contains(scope: scope, attachmentId: "att-missing", kind: .original))
+        let hasKept = await restartedCache.contains(scope: scope, attachmentId: "att-kept", kind: .original)
+        let hasMissing = await restartedCache.contains(scope: scope, attachmentId: "att-missing", kind: .original)
+        XCTAssertTrue(hasKept)
+        XCTAssertFalse(hasMissing)
 
         // 3. Cache Limit = Off (0 MB): autoPrefetch rejected, userInitiated uses memory-only LRU with zero disk writes.
         let zeroDir = makeIsolatedTempDir("CoByteMediaOff")
@@ -456,7 +476,7 @@ final class LocalMediaCacheTests: XCTestCase {
         let zeroPrefs = makeIsolatedPreferences(suiteSuffix: "ac5-off", cacheCap: .off)
         let zeroCache = LocalMediaCache(rootDirectory: zeroDir, preferences: zeroPrefs)
         let zeroCtx = MediaEvictionContext(maxCacheBytes: 0, nowMs: nowMs)
-        XCTAssertFalse(await zeroCache.store(
+        let zeroAutoStored = await zeroCache.store(
             data: pdfData,
             scope: "s-off",
             attachmentId: "att-auto",
@@ -466,8 +486,8 @@ final class LocalMediaCacheTests: XCTestCase {
             mimeType: "application/pdf",
             reason: .autoPrefetch,
             evictionContext: zeroCtx
-        ))
-        XCTAssertTrue(await zeroCache.store(
+        )
+        let zeroTapStored = await zeroCache.store(
             data: pdfData,
             scope: "s-off",
             attachmentId: "att-tap",
@@ -477,8 +497,11 @@ final class LocalMediaCacheTests: XCTestCase {
             mimeType: "application/pdf",
             reason: .userInitiated,
             evictionContext: zeroCtx
-        ))
-        XCTAssertEqual(await zeroCache.readMemoryOnlyData(scope: "s-off", attachmentId: "att-tap", kind: .original), pdfData)
+        )
+        let memOnlyData = await zeroCache.readMemoryOnlyData(scope: "s-off", attachmentId: "att-tap", kind: .original)
+        XCTAssertFalse(zeroAutoStored)
+        XCTAssertTrue(zeroTapStored)
+        XCTAssertEqual(memOnlyData, pdfData)
         XCTAssertFalse(FileManager.default.fileExists(atPath: zeroDir.path))
     }
 

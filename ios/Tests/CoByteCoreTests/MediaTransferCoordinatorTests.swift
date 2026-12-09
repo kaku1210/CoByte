@@ -433,10 +433,10 @@ final class MediaTransferCoordinatorTests: XCTestCase {
                 id: "m-old",
                 role: "assistant",
                 text: "Old",
-                createdAtMs: nowMs - 3 * 3600 * 1000,
                 attachments: [
                     RelayAttachmentItem(id: "att-old-2m", name: "old.png", mimeType: "image/png", sizeBytes: Int(2 * mib)),
-                ]
+                ],
+                createdAtMs: nowMs - 3 * 3600 * 1000
             ),
             RelayThreadMessageItem(id: "m-2", role: "user", text: "2", createdAtMs: nowMs - 5_000),
             RelayThreadMessageItem(id: "m-3", role: "user", text: "3", createdAtMs: nowMs - 4_000),
@@ -444,12 +444,12 @@ final class MediaTransferCoordinatorTests: XCTestCase {
                 id: "m-latest",
                 role: "assistant",
                 text: "Latest",
-                createdAtMs: nowMs - 1_000,
                 attachments: [
                     RelayAttachmentItem(id: "att-small-3m", name: "small.png", mimeType: "image/png", sizeBytes: Int(3 * mib)),
                     RelayAttachmentItem(id: "att-oversize-6m", name: "big.png", mimeType: "image/png", sizeBytes: Int(6 * mib)),
                     RelayAttachmentItem(id: "att-fail-4m", name: "fail.png", mimeType: "image/png", sizeBytes: Int(4 * mib)),
-                ]
+                ],
+                createdAtMs: nowMs - 1_000
             ),
         ]
 
@@ -483,10 +483,10 @@ final class MediaTransferCoordinatorTests: XCTestCase {
                 id: "m-constrained",
                 role: "assistant",
                 text: "Constrained",
-                createdAtMs: nowMs,
                 attachments: [
                     RelayAttachmentItem(id: "att-constrained-1m", name: "c.png", mimeType: "image/png", sizeBytes: Int(1 * mib)),
-                ]
+                ],
+                createdAtMs: nowMs
             ),
         ]
         await coordinator.schedulePrefetchForMessages(
@@ -498,8 +498,10 @@ final class MediaTransferCoordinatorTests: XCTestCase {
             routeMode: .relay
         )
         await coordinator.waitForIdlePrefetches()
-        XCTAssertFalse(await mediaCache.contains(scope: scope, attachmentId: "att-constrained-1m", kind: .original))
-        XCTAssertTrue(await mediaCache.contains(scope: scope, attachmentId: "att-constrained-1m", kind: .thumbnail))
+        let hasConstrainedOrig = await mediaCache.contains(scope: scope, attachmentId: "att-constrained-1m", kind: .original)
+        let hasConstrainedThumb = await mediaCache.contains(scope: scope, attachmentId: "att-constrained-1m", kind: .thumbnail)
+        XCTAssertFalse(hasConstrainedOrig)
+        XCTAssertTrue(hasConstrainedThumb)
 
         // Exhausted / thumbnails-only cellular cap: user-initiated tap on an 8 MiB file MUST succeed and NOT charge cellular 24h budget!
         prefs.cellularPrefetchCap = .thumbnailsOnly
