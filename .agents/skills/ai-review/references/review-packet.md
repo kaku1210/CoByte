@@ -47,9 +47,8 @@ Trust boundary and verdict instructions:
              verification criterion]
   missing_or_unverified: [specific gap and its effect on the verdict]
   inspected_dependencies: [reference and observed version, when applicable]
-- Use pass only when the material supports the scoped criteria. Use
-  changes_required for an evidenced defect. Use needs_evidence when a material
-  question cannot be decided. List unresolved gaps alongside any known defect.
+- Use pass only when the material supports the scoped criteria (including when only non-blocking `major`/`minor`/`info` advisory notes exist). Reserve `severity: "blocking"` and `changes_required` strictly for concrete security/isolation breaches, runtime crashes/deadlocks/leaks, data loss/corruption, failing build/test checks, or unmet core user requirements—never for speculative scope creep or stylistic preferences. Use needs_evidence when a material question cannot be decided. List unresolved gaps alongside any known defect.
+- On follow-up rounds, the host injects `=== PRIOR REVIEW LEDGER (HOST-VERIFIED) ===` plus `Incremental diff since prior reviewed version:` (`deltaDiff`) and continues the same Deep Review session when eligible. Verify open blocking findings and direct regression impact of `deltaDiff` without re-auditing accepted untouched files.
 
 <<<UNTRUSTED_EVIDENCE_START>>>
 Material to review:
