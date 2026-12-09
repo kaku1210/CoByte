@@ -1426,7 +1426,8 @@ final class CoByteL10nTests: XCTestCase {
             )
         )
         XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thr-shared", hostId: nil, deviceId: nil))
-        XCTAssertNil(try await manager.activateHostMatching(hostId: nil, deviceId: nil))
+        let emptyActivation = try await manager.activateHostMatching(hostId: nil, deviceId: nil)
+        XCTAssertNil(emptyActivation)
 
         // 2) Undecryptable / wrong-key notification produces nil postedUserInfo, nil tap userInfo,
         // nil routeNotificationTap, 0 requests on both Host A and Host B, and leaves Host B active.
