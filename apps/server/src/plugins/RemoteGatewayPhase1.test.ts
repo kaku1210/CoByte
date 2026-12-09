@@ -4587,7 +4587,7 @@ it.effect(
       let pauseVaultWrite: "throw" | "ignore" | undefined;
       let ignorePauseMetaDelete = false;
       let failMarkerRead = false;
-      let beforeMarkerRead: (() => Promise<void>) | undefined;
+      let blockedRead: { name: string; wait: () => Promise<void> } | undefined;
       let failApnsMetaRead = false;
       let ignoreMarkerWrite = false;
       let ignoreMarkerRemoval = false;
@@ -4643,9 +4643,9 @@ it.effect(
           return SecretStore.ServerSecretStore.of({
             ...(inner.directory ? { directory: inner.directory } : {}),
             get: (name) => {
-              if (name === marker && beforeMarkerRead) {
-                const wait = beforeMarkerRead;
-                beforeMarkerRead = undefined;
+              if (blockedRead?.name === name) {
+                const { wait } = blockedRead;
+                blockedRead = undefined;
                 return Effect.promise(wait).pipe(Effect.flatMap(() => inner.get(name)));
               }
               if (
@@ -5859,9 +5859,12 @@ it.effect(
       if (!live.ok) throw new Error("Expected a paired device before disable.");
       const reading = Promise.withResolvers<void>();
       const resumeRead = Promise.withResolvers<void>();
-      beforeMarkerRead = () => {
-        reading.resolve();
-        return resumeRead.promise;
+      blockedRead = {
+        name: marker,
+        wait: () => {
+          reading.resolve();
+          return resumeRead.promise;
+        },
       };
       const inFlight = heartbeat(origin, live.session);
       yield* Effect.promise(() => reading.promise);
@@ -5886,6 +5889,45 @@ it.effect(
         expect(events.status).toBe(403);
       });
       yield* Scope.close(adminRetry.scope, Exit.void);
+
+      for (const endpoint of ["exchange", "events"] as const) {
+        failApnsMetaRead = true;
+        const retry = yield* bootInstance(true);
+        const probe = (route: "exchange" | "events") =>
+          fetch(`${retry.origin}/v1/remote/${route}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+        // Startup leaves device restoration pending. The next request retries it under the permit.
+        expect((yield* Effect.promise(() => probe(endpoint))).status).toBe(503);
+        failApnsMetaRead = false;
+        const restoring = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        blockedRead = {
+          name: devicesMeta,
+          wait: () => {
+            restoring.resolve();
+            return resume.promise;
+          },
+        };
+        const request = probe(endpoint);
+        try {
+          yield* Effect.promise(() => restoring.promise);
+          const disabled = yield* retry.plane.setPluginEnabled({
+            pluginId: "builtin.remote-gateway",
+            enabled: false,
+            actor: { kind: "host-client", actorId: "disable-test" },
+          });
+          expect(disabled.status).toBe("applied");
+        } finally {
+          resume.resolve();
+        }
+        expect((yield* Effect.promise(() => request)).status).toBe(403);
+        expect((yield* Effect.promise(() => probe("exchange"))).status).toBe(403);
+        expect((yield* Effect.promise(() => probe("events"))).status).toBe(403);
+        yield* Scope.close(retry.scope, Exit.void);
+      }
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
 
