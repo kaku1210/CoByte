@@ -248,40 +248,7 @@ public struct CoByteRootView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if let statusBanner, !statusBanner.isEmpty {
-                    Text(statusBanner.text(in: language.resolvedLocale))
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.1))
-                }
-                if let ecosystemNoticeBanner, !ecosystemNoticeBanner.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "tray.and.arrow.down.fill")
-                            .font(.caption.weight(.semibold))
-                        Text(ecosystemNoticeBanner.text(in: language.resolvedLocale))
-                            .font(.footnote)
-                            .lineLimit(2)
-                        Spacer(minLength: 4)
-                        Button {
-                            self.ecosystemNoticeBanner = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("Dismiss Notice", zh: "关闭提示"))
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.accentColor.opacity(0.12))
-                }
-            }
+            topBannerInset
         }
         .sheet(isPresented: $isWorkbenchPresented) {
             CoByteWorkbenchHostView(
@@ -341,7 +308,9 @@ public struct CoByteRootView: View {
                     stagedSharePayloadsForCleanup = []
                     pendingShareBatch = nil
                     openThreadPreservingParentStack(thread)
-                    showEcosystemNotice(L10n.tr("Shared content inserted into draft.", zh: "已将分享内容插入草稿。"))
+                    showEcosystemNotice(
+                        LocalizedBannerMessage("Shared content inserted into draft.", zh: "已将分享内容插入草稿。")
+                    )
                 },
                 onSentToThread: { thread in
                     shellStore.mergeThreadUpdates(
@@ -353,7 +322,12 @@ public struct CoByteRootView: View {
                     stagedSharePayloadsForCleanup = []
                     pendingShareBatch = nil
                     openThreadPreservingParentStack(thread)
-                    showEcosystemNotice(L10n.tr("Shared content sent to \(thread.title).", zh: "已将分享内容发送至「\(thread.title)」。"))
+                    showEcosystemNotice(
+                        LocalizedBannerMessage(
+                            "Shared content sent to \(thread.title).",
+                            zh: "已将分享内容发送至「\(thread.title)」。"
+                        )
+                    )
                 },
                 onOpenFullNewThreadSheet: { combinedText in
                     if !combinedText.isEmpty {
@@ -475,40 +449,82 @@ public struct CoByteRootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
-            guard let targetThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                !targetThreadId.isEmpty
-            else {
-                return
+            handlePushNotificationOpened(notification)
+        }
+        .environment(\.locale, language.swiftLocale)
+    }
+
+    @ViewBuilder
+    private var topBannerInset: some View {
+        VStack(spacing: 0) {
+            if let statusBanner, !statusBanner.isEmpty {
+                Text(statusBanner.text(in: language.resolvedLocale))
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.1))
             }
-            let rawHostId = (notification.userInfo?[CoByteUINotifications.hostIdUserInfoKey] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawDeviceId = (notification.userInfo?[CoByteUINotifications.deviceIdUserInfoKey] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let targetHostId = (rawHostId?.isEmpty == false) ? rawHostId : nil
-            let targetDeviceId = (rawDeviceId?.isEmpty == false) ? rawDeviceId : nil
-            guard targetHostId != nil || targetDeviceId != nil else {
-                return
-            }
-            if isEffectiveSessionActive && connectionManager.isBootstrapped {
-                Task { @MainActor in
-                    await handleDeepLinkToThread(
-                        targetThreadId: targetThreadId,
-                        hostId: targetHostId,
-                        deviceId: targetDeviceId,
-                        requireHostIdentity: true
-                    )
+            if let ecosystemNoticeBanner, !ecosystemNoticeBanner.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "tray.and.arrow.down.fill")
+                        .font(.caption.weight(.semibold))
+                    Text(ecosystemNoticeBanner.text(in: language.resolvedLocale))
+                        .font(.footnote)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button {
+                        self.ecosystemNoticeBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("Dismiss Notice", zh: "关闭提示"))
                 }
-            } else {
-                pendingDeepLinkTarget = PendingDeepLinkTarget(
-                    threadId: targetThreadId,
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.accentColor.opacity(0.12))
+            }
+        }
+    }
+
+    private func handlePushNotificationOpened(_ notification: Notification) {
+        guard let targetThreadId = (notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !targetThreadId.isEmpty
+        else {
+            return
+        }
+        let rawHostId = (notification.userInfo?[CoByteUINotifications.hostIdUserInfoKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDeviceId = (notification.userInfo?[CoByteUINotifications.deviceIdUserInfoKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetHostId = (rawHostId?.isEmpty == false) ? rawHostId : nil
+        let targetDeviceId = (rawDeviceId?.isEmpty == false) ? rawDeviceId : nil
+        guard targetHostId != nil || targetDeviceId != nil else {
+            return
+        }
+        if isEffectiveSessionActive && connectionManager.isBootstrapped {
+            Task { @MainActor in
+                await handleDeepLinkToThread(
+                    targetThreadId: targetThreadId,
                     hostId: targetHostId,
                     deviceId: targetDeviceId,
                     requireHostIdentity: true
                 )
             }
+        } else {
+            pendingDeepLinkTarget = PendingDeepLinkTarget(
+                threadId: targetThreadId,
+                hostId: targetHostId,
+                deviceId: targetDeviceId,
+                requireHostIdentity: true
+            )
         }
-        .environment(\.locale, language.swiftLocale)
     }
 
     // MARK: - Adaptive Compact (iPhone) vs Regular (iPad / macOS) Shell
