@@ -2301,6 +2301,7 @@ const routes = Effect.gen(function* () {
     writeVerifiedSecret(REMOTE_LIFECYCLE_STATE_SECRET_NAME, state);
   let recoveredRevocation = false;
   let disableSignalEpoch = 0;
+  let internalPluginDisableDepth = 0;
   const gatewayPauses = new WeakMap<RemoteGateway, Promise<void>>();
   let requestedPause: { disablePlugin: boolean; runUnderPermit: () => Promise<void> } | undefined;
   const finishRevocationCleanup = async (
@@ -2335,8 +2336,15 @@ const routes = Effect.gen(function* () {
       pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
       if (current) await shutdown();
       if (marker === undefined) await persistRevocation();
-      if (enabled && (await setPlugin(false)).status !== "applied") {
-        throw new Error("Remote gateway could not be disabled.");
+      if (enabled) {
+        internalPluginDisableDepth++;
+        try {
+          if ((await setPlugin(false)).status !== "applied") {
+            throw new Error("Remote gateway could not be disabled.");
+          }
+        } finally {
+          internalPluginDisableDepth--;
+        }
       }
       const host = await resolveHostInfo();
       const relayUrl =
@@ -2696,14 +2704,15 @@ const routes = Effect.gen(function* () {
 
   const unsubscribe = plane.onPluginsSynced((state) => {
     const nextDisabled = !state.enabledByPlugin[id];
-    if (nextDisabled && !pluginSyncDisabled) {
+    const transitionedToDisabled = nextDisabled && !pluginSyncDisabled;
+    if (nextDisabled && internalPluginDisableDepth === 0) {
       disableSignalEpoch++;
     }
     pluginSyncDisabled = nextDisabled;
     if (!pluginSyncDisabled) return;
-    const needsPause = current || pendingAutoResume;
+    const needsPause = transitionedToDisabled || current !== undefined || pendingAutoResume;
     pendingAutoResume = false;
-    if (needsPause)
+    if (needsPause && !requestedPause && !pauseRecording)
       void pause().catch(() => run(Effect.logError("Remote gateway audit write failed.")));
   });
   yield* Effect.addFinalizer(() =>
@@ -2714,6 +2723,7 @@ const routes = Effect.gen(function* () {
   );
 
   const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
+  pluginSyncDisabled = !shouldAutoResume;
   // An enabled lifecycle begins before startup storage reads can publish a gateway.
   let activeLifecyclePendingFirstDisable = shouldAutoResume;
   if (shouldAutoResume) {
@@ -3426,45 +3436,54 @@ const routes = Effect.gen(function* () {
           );
           if (payload.clientProof !== undefined && !proof)
             return json({ error: "Invalid bootstrap proof" }, 401);
-          const restore = yield* Effect.tryPromise({
+          const restoreAndReclaim = yield* Effect.tryPromise({
             try: async () => {
-              if (await restoreGatewayForRequest()) {
-                if (await finishConcurrentPauseIfAny()) return { paused: true as const };
-                return { paused: false as const };
+              let snapshot: InactiveDeviceSnapshot | undefined;
+              let paired: Awaited<ReturnType<RemoteGateway["reclaimBootstrapPair"]>>;
+              let opError: unknown;
+              try {
+                if (!(await restoreGatewayForRequest())) {
+                  if (!(await finishConcurrentPauseIfAny())) {
+                    // Pause has finished clearing storage. Hold its permit through exchange and activation
+                    // so this read stays current and a restore outage leaves the credential unspent.
+                    const host = await resolveHostInfo();
+                    const cleanup: Array<() => Promise<void>> = [];
+                    const records = await makeSessionPersistenceAdapter(
+                      host.environmentId,
+                      cleanup,
+                    ).loadDevices();
+                    snapshot = { records, cleanup };
+                  }
+                }
+              } catch (error) {
+                opError = storageUnavailable(error);
               }
-              if (await finishConcurrentPauseIfAny()) return { paused: true as const };
-              // Pause has finished clearing storage. Hold its permit through exchange and activation
-              // so this read stays current and a restore outage leaves the credential unspent.
-              const host = await resolveHostInfo();
-              const cleanup: Array<() => Promise<void>> = [];
-              const records = await makeSessionPersistenceAdapter(
-                host.environmentId,
-                cleanup,
-              ).loadDevices();
-              if (await finishConcurrentPauseIfAny()) return { paused: true as const };
-              return { paused: false as const, snapshot: { records, cleanup } };
-            },
-            catch: (error) => responseError(storageUnavailable(error)),
-          }).pipe(Effect.result);
-          if (restore._tag === "Failure") return restore.failure;
-          if (restore.success.paused) return pausedPairResponse();
-          const recovery = yield* Effect.tryPromise({
-            try: async () => {
-              const paired = await current?.reclaimBootstrapPair(
-                clientPublicKey,
-                clientSigningKey,
-                proof,
-                now.epochMilliseconds,
-              );
-              if (await finishConcurrentPauseIfAny()) return { paused: true as const };
-              return { paused: false as const, paired };
+              if (opError === undefined && !(await finishConcurrentPauseIfAny())) {
+                try {
+                  paired = await current?.reclaimBootstrapPair(
+                    clientPublicKey,
+                    clientSigningKey,
+                    proof,
+                    now.epochMilliseconds,
+                  );
+                } catch (error) {
+                  opError = error;
+                }
+              }
+              if (await finishConcurrentPauseIfAny()) {
+                return { paused: true as const };
+              }
+              if (opError !== undefined) {
+                throw opError;
+              }
+              return { paused: false as const, snapshot, paired };
             },
             catch: responseError,
           }).pipe(Effect.result);
-          if (recovery._tag === "Failure") return recovery.failure;
-          if (recovery.success.paused) return pausedPairResponse();
-          if (recovery.success.paired) {
-            const paired = recovery.success.paired;
+          if (restoreAndReclaim._tag === "Failure") return restoreAndReclaim.failure;
+          if (restoreAndReclaim.success.paused) return pausedPairResponse();
+          if (restoreAndReclaim.success.paired) {
+            const paired = restoreAndReclaim.success.paired;
             yield* Effect.promise(initializeLanDirectOnPairIfUnset);
             return json(yield* Effect.promise(() => pairResponse(paired)));
           }
@@ -3536,8 +3555,8 @@ const routes = Effect.gen(function* () {
                 if (!current)
                   await activateGateway({
                     base: baseOrigin,
-                    ...(restore.success.snapshot
-                      ? { deviceSnapshot: restore.success.snapshot }
+                    ...(restoreAndReclaim.success.snapshot
+                      ? { deviceSnapshot: restoreAndReclaim.success.snapshot }
                       : {}),
                   });
                 const gateway = current;
