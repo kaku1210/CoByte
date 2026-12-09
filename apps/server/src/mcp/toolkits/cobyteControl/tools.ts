@@ -368,6 +368,8 @@ const CoByteCoordinatorRouteFlatFields = {
   artifactScope: Schema.optionalKey(Schema.String),
   artifactVersion: Schema.optionalKey(Schema.String),
   currentArtifactFingerprint: Schema.optionalKey(Schema.String),
+  deltaDiff: Schema.optionalKey(Schema.String),
+  continueSameSession: Schema.optionalKey(Schema.Boolean),
   question: Schema.optionalKey(Schema.String),
   criteria: Schema.optionalKey(Schema.Array(Schema.String)),
   evidence: Schema.optionalKey(Schema.Array(Schema.String)),

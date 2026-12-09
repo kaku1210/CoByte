@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   AI_REVIEW_PROTOCOL_REVISION,
+  buildPriorReviewLedger,
   buildReviewIdentity,
   buildSendableReviewPacket,
   checkInspectedDependenciesCurrent,
@@ -27,9 +28,13 @@ import {
   mapReviewMethodToMode,
   mapReviewStageToKind,
   mapReviewVerdictToStatus,
+  MAX_POLICY_DELIVERY_REVIEW_ROUNDS,
+  MAX_POLICY_DESIGN_REVIEW_ROUNDS,
+  normalizeReviewScopeLineageKey,
   parseStandaloneStructuredReviewVerdict,
   parseStructuredReviewVerdict,
   REVIEW_VERDICT_SUMMARY_MAX_CHARS,
+  resolveMaxPolicyReviewRounds,
   resolveReviewLocalizedString,
   routeReviewFindingsToOwner,
   supportsDeepReviewSandboxEnforcement,
@@ -1022,5 +1027,190 @@ describe("parseStandaloneStructuredReviewVerdict", () => {
     expect(
       parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}\n\`\`\`\nTrailing prose.`).ok,
     ).toBe(false);
+  });
+});
+
+describe("AI Review convergence, severity gate, and Prior Review Ledger", () => {
+  it("normalizes versioned scope suffixes into one lineage key while keeping distinct scopes separate", () => {
+    expect(resolveMaxPolicyReviewRounds("design")).toBe(MAX_POLICY_DESIGN_REVIEW_ROUNDS);
+    expect(resolveMaxPolicyReviewRounds("delivery")).toBe(MAX_POLICY_DELIVERY_REVIEW_ROUNDS);
+    expect(MAX_POLICY_DESIGN_REVIEW_ROUNDS).toBe(1);
+    expect(MAX_POLICY_DELIVERY_REVIEW_ROUNDS).toBe(2);
+
+    const baseKey = normalizeReviewScopeLineageKey("Mobile Remote Architecture");
+    expect(normalizeReviewScopeLineageKey("Mobile Remote Architecture v2")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("mobile-remote-architecture-v3")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("Mobile Remote Architecture (Design v4)")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("Mobile Remote Architecture - round 2")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("Desktop Shell Architecture")).not.toBe(baseKey);
+  });
+
+  it("enforces the physical severity gate: non-blocking changes_required normalizes to pass while real blocking findings stay changes_required", () => {
+    const advisoryOnly = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        summary: "Found naming and edge-comment suggestions.",
+        covered_criteria: ["C1: Auth check"],
+        findings: [
+          {
+            id: "A1",
+            severity: "major",
+            summary: "Extract duplicate helper into shared module.",
+            corrective_action: "Move helper into utils.",
+          },
+          {
+            id: "A2",
+            severity: "minor",
+            summary: "Rename flag for clarity.",
+          },
+        ],
+      }),
+    );
+    expect(advisoryOnly.ok).toBe(true);
+    if (advisoryOnly.ok) {
+      expect(advisoryOnly.parsed.verdict).toBe("pass");
+      expect(advisoryOnly.parsed.downgradedNonBlockingVerdict).toBe(true);
+      expect(advisoryOnly.parsed.blockingFindings).toEqual([]);
+      expect(advisoryOnly.parsed.advisoryFindings).toHaveLength(2);
+      expect(advisoryOnly.parsed.findings).toHaveLength(2);
+    }
+
+    const withBlocking = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        summary: "Found auth bypass plus one minor naming note.",
+        findings: [
+          {
+            id: "B1",
+            severity: "blocking",
+            summary: "Unauthenticated request bypasses token check.",
+          },
+          {
+            id: "A1",
+            severity: "minor",
+            summary: "Optional comment cleanup.",
+          },
+        ],
+      }),
+    );
+    expect(withBlocking.ok).toBe(true);
+    if (withBlocking.ok) {
+      expect(withBlocking.parsed.verdict).toBe("changes_required");
+      expect(withBlocking.parsed.downgradedNonBlockingVerdict).toBeUndefined();
+      expect(withBlocking.parsed.blockingFindings).toEqual([
+        "[B1] Unauthenticated request bypasses token check.",
+      ]);
+      expect(withBlocking.parsed.advisoryFindings).toEqual(["[A1] Optional comment cleanup."]);
+    }
+  });
+
+  it("builds a host-verified Prior Review Ledger, renders incremental deltaDiff scope lock, and converges Auto decision matrix & user escalation", () => {
+    const reviewerBinding = createModelSelection(ProviderInstanceId.make("codex-rev"), "gpt-5.4");
+    const round1Receipt: CoordinatorReviewRecord = {
+      reviewId: "review:r1",
+      attemptId: "attempt:r1",
+      taskId: "task:conv-1",
+      kind: "delivery",
+      mode: "deep",
+      artifactVersion: "sha256:v1",
+      identity: buildReviewIdentity({
+        rootTaskId: "task:conv-1",
+        stage: "delivery",
+        artifactScope: "tunnel-fix-v1",
+        contentFingerprint: "sha256:v1",
+        questionDigest: "sha256:q1",
+        method: "deep",
+        resolvedBindingRevision: "sha256:b1",
+        protocolRevision: AI_REVIEW_PROTOCOL_REVISION,
+      }),
+      status: "changes_requested",
+      verdict: "changes_required",
+      provenanceSource: "host_deep_review_dispatch",
+      childThreadId: "thread:deep-child-1",
+      resolvedBinding: reviewerBinding,
+      coveredCriteria: ["C1: Reconnect backoff works"],
+      blockingFindings: ["[B1] Missing socket teardown on retry timeout"],
+      advisoryFindings: ["[A1] Consider shorter log prefix"],
+      createdAt: IsoDateTime.make("2026-12-09T10:00:00.000Z"),
+      completedAt: IsoDateTime.make("2026-12-09T10:03:00.000Z"),
+    };
+
+    const ledger = buildPriorReviewLedger({
+      receipts: [round1Receipt],
+      taskId: "task:conv-1",
+      stage: "delivery",
+      artifactScope: "tunnel-fix-v2",
+    });
+    expect(ledger).not.toBeNull();
+    expect(ledger?.completedRounds).toBe(1);
+    expect(ledger?.reusableDeepChildThreadId).toBe("thread:deep-child-1");
+    expect(ledger?.reusableDeepBinding).toEqual(reviewerBinding);
+    expect(ledger?.acceptedCriteria).toEqual(["C1: Reconnect backoff works"]);
+    expect(ledger?.openBlockingFindings).toEqual(["[B1] Missing socket teardown on retry timeout"]);
+    expect(ledger?.deferredAdvisoryItems).toEqual(["[A1] Consider shorter log prefix"]);
+
+    const packet = buildSendableReviewPacket({
+      reviewId: "review:r2",
+      attemptId: "attempt:r2",
+      rootTaskId: "task:conv-1",
+      ownerRef: "thread:l0",
+      executorRef: "thread:l0",
+      stage: "delivery",
+      method: "deep",
+      artifactScope: "tunnel-fix-v2",
+      contentFingerprint: "sha256:v2",
+      requestedBindingLabel: "codex-rev / gpt-5.4",
+      responseLanguage: "en",
+      question: "Verify B1 socket teardown fix",
+      criteria: ["C1: Reconnect backoff works", "C2: Socket closes cleanly on retry timeout"],
+      evidence: ["src/tunnel.ts"],
+      verification: ["vp test tunnel.test.ts: PASS"],
+      deltaDiff: "@@ -42,3 +42,5 @@\n+ socket.destroy();",
+      priorLedger: ledger,
+      roundOrdinal: 2,
+      maxPolicyRounds: 2,
+    });
+    expect(packet).toContain("Review round: 2 of 2");
+    expect(packet).toContain("=== PRIOR REVIEW LEDGER (HOST-VERIFIED) ===");
+    expect(packet).toContain("[B1] Missing socket teardown on retry timeout");
+    expect(packet).toContain("[A1] Consider shorter log prefix");
+    expect(packet).toContain("Incremental re-review scope lock:");
+    expect(packet).toContain("Incremental diff since prior reviewed version:");
+    expect(packet).toContain("socket.destroy();");
+
+    // Auto convergence: self-contained Round 2 delta downgrades to single_turn; small low-risk skips
+    const round2SelfContained = evaluateReviewDecisionMatrix({
+      stage: "delivery",
+      storedPolicy: "auto",
+      trigger: "policy",
+      packetSelfContained: true,
+      needsWorkspaceInspection: false,
+      priorCompletedRounds: 1,
+      priorRoundHadBlockingFindings: true,
+    });
+    expect(round2SelfContained.outcome).toBe("dispatch");
+    expect(round2SelfContained.method).toBe("single_turn");
+
+    const smallLowRiskEvenWithInspectFlag = evaluateReviewDecisionMatrix({
+      stage: "delivery",
+      storedPolicy: "auto",
+      trigger: "policy",
+      isSmallVerifiedChange: true,
+      hasMaterialRisk: false,
+      needsWorkspaceInspection: true,
+    });
+    expect(smallLowRiskEvenWithInspectFlag.outcome).toBe("skip");
+
+    // Round-limit escalation routing hands decision directly to user
+    const escalatedRoute = routeReviewFindingsToOwner({
+      rootThreadId: "thread:l0",
+      nodes: [{ threadId: "thread:l0", parentThreadId: null, role: "Root Coordinator" }],
+      verdict: "changes_required",
+      roundLimitReachedWithBlocking: true,
+    });
+    expect(escalatedRoute.routingKind).toBe("escalate_user_decision_round_limit");
+    expect(escalatedRoute.stopRedispatching).toBe(true);
+    expect(escalatedRoute.escalatedToUser).toBe(true);
+    expect(escalatedRoute.nextOwnerLabel).toBe("user");
   });
 });

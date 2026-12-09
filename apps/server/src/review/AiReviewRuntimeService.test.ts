@@ -2640,4 +2640,654 @@ describe("GPT Astra review regressions (Track 3b Blockers #1-#2, High #3-#8, Med
         );
       }),
   );
+
+  effectIt.effect(
+    "continues Deep Review in the same child session with Prior Review Ledger + deltaDiff, resets continuation on failover, and skips Round 2 after advisory-only Round 1",
+    () =>
+      Effect.gen(function* () {
+        const settings = makeSettings();
+        const now = DateTime.makeUnsafe("2026-12-09T11:00:00.000Z");
+        const threadId = ThreadId.make("thread:same-session-review");
+        let mode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: threadId,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
+          },
+          deliveryReview: "deep",
+        });
+
+        const capturedDeepRequests: Array<
+          Parameters<
+            NonNullable<Parameters<typeof dispatchAiReview>[0]["deepDispatcher"]>["dispatchDeep"]
+          >[0]
+        > = [];
+
+        // Round 1 Deep Review returns 1 blocking defect + 2 minor advisory suggestions
+        const round1 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "tunnel-recovery-v1",
+          question: "Verify external tunnel recovery implementation",
+          criteria: ["C1: Reconnect timer cleans up stale sockets", "C2: Health probe passes"],
+          manifestInputs: [{ ref: "src/tunnel.ts", content: "export const v = 1;" }],
+          verification: ["vp test tunnel.test.ts: PASS"],
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) =>
+              Effect.sync(() => {
+                capturedDeepRequests.push(req);
+                return {
+                  reviewRunId: "subagent:deep-round-1",
+                  childThreadId: "thread:deep-child-same-1",
+                  continuedSameSession: false,
+                  completedVerdictText: JSON.stringify({
+                    verdict: "changes_required",
+                    summary: "Missing socket destroy on timeout plus minor style notes.",
+                    covered_criteria: ["C2: Health probe passes"],
+                    findings: [
+                      {
+                        id: "B1",
+                        severity: "blocking",
+                        summary: "Stale socket remains open when handshake times out.",
+                      },
+                      {
+                        id: "A1",
+                        severity: "minor",
+                        summary: "Extract timeout constant.",
+                      },
+                      {
+                        id: "A2",
+                        severity: "info",
+                        summary: "Add JSDoc on retry helper.",
+                      },
+                    ],
+                  }),
+                  observedModel: req.target.model,
+                  observedProviderCalls: 1,
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+
+        expect(round1.decision).toBe("dispatched");
+        expect(round1.roundOrdinal).toBe(1);
+        expect(round1.maxPolicyRounds).toBe(2);
+        expect(round1.continuedSameSession).toBe(false);
+        expect(round1.stopRedispatching).toBe(false);
+        expect(round1.escalatedToUser).toBe(false);
+        expect(round1.record?.status).toBe("changes_requested");
+        expect(round1.record?.blockingFindings).toEqual([
+          "[B1] Stale socket remains open when handshake times out.",
+        ]);
+        expect(round1.record?.advisoryFindings).toEqual([
+          "[A1] Extract timeout constant.",
+          "[A2] Add JSDoc on retry helper.",
+        ]);
+        expect(capturedDeepRequests[0]?.continueChildThreadId).toBeUndefined();
+
+        // Round 2 incremental Deep Review automatically continues thread:deep-child-same-1 with Prior Review Ledger + deltaDiff
+        const round2 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "tunnel-recovery-v2",
+          question: "Verify B1 socket destroy fix",
+          criteria: ["C1: Reconnect timer cleans up stale sockets", "C2: Health probe passes"],
+          manifestInputs: [{ ref: "src/tunnel.ts", content: "export const v = 2;" }],
+          deltaDiff: "@@ -10,2 +10,3 @@\n+ socket.destroy();",
+          verification: ["vp test tunnel.test.ts: PASS (timeout teardown verified)"],
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) =>
+              Effect.sync(() => {
+                capturedDeepRequests.push(req);
+                return {
+                  reviewRunId: "subagent:deep-round-2",
+                  childThreadId: req.continueChildThreadId ?? "thread:unexpected-fresh",
+                  continuedSameSession: Boolean(req.continueChildThreadId),
+                  completedVerdictText: JSON.stringify({
+                    verdict: "pass",
+                    summary: "B1 socket teardown verified cleanly.",
+                    covered_criteria: [
+                      "C1: Reconnect timer cleans up stale sockets",
+                      "C2: Health probe passes",
+                    ],
+                    findings: [],
+                  }),
+                  observedModel: req.target.model,
+                  observedProviderCalls: 1,
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+
+        expect(round2.decision).toBe("dispatched");
+        expect(round2.roundOrdinal).toBe(2);
+        expect(round2.continuedSameSession).toBe(true);
+        expect(round2.record?.childThreadId).toBe("thread:deep-child-same-1");
+        expect(round2.record?.continuedSameSession).toBe(true);
+        expect(round2.record?.continuedFromReviewId).toBe(round1.record?.reviewId);
+        expect(round2.record?.status).toBe("passed");
+        expect(capturedDeepRequests[1]?.continueChildThreadId).toBe("thread:deep-child-same-1");
+        expect(capturedDeepRequests[1]?.isIncrementalFollowUp).toBe(true);
+        expect(capturedDeepRequests[1]?.packet).toContain(
+          "=== PRIOR REVIEW LEDGER (HOST-VERIFIED) ===",
+        );
+        expect(capturedDeepRequests[1]?.packet).toContain(
+          "[B1] Stale socket remains open when handshake times out.",
+        );
+        expect(capturedDeepRequests[1]?.packet).toContain("[A1] Extract timeout constant.");
+        expect(capturedDeepRequests[1]?.packet).toContain("socket.destroy();");
+
+        // Failover mid-Round-2 clears continueChildThreadId while preserving the Prior Review Ledger
+        const deepFallbackId = ProviderInstanceId.make("codex-deep-fallback");
+        const failoverSettings = makeSettings({
+          fallbackModelSelection: createModelSelection(deepFallbackId, "gpt-5.4-fallback"),
+        });
+        const failoverProviders: ReadonlyArray<ServerProvider> = [
+          ...PROVIDERS,
+          makeProvider(deepFallbackId, ["gpt-5.4-fallback"]),
+        ];
+        let failoverMode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: threadId,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
+          },
+          deliveryReview: "deep",
+        });
+        yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: failoverMode,
+          },
+          settings: failoverSettings,
+          providers: failoverProviders,
+          stage: "delivery",
+          artifactScope: "failover-scope-v1",
+          question: "Round 1 on primary",
+          manifestInputs: [{ ref: "src/f.ts", content: "v1" }],
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) =>
+              Effect.succeed({
+                reviewRunId: "sub:fo-1",
+                childThreadId: "thread:primary-child",
+                completedVerdictText: JSON.stringify({
+                  verdict: "changes_required",
+                  summary: "Blocking issue",
+                  findings: [{ id: "B1", severity: "blocking", summary: "Fix crash" }],
+                }),
+                observedModel: req.target.model,
+                observedProviderCalls: 1,
+              }),
+          },
+          readLatestMode: () => Effect.succeed(failoverMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              failoverMode = next;
+            }),
+        });
+
+        const failoverAttemptContinueIds: Array<string | null | undefined> = [];
+        let failoverFallbackPacket = "";
+        const failoverRound2 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: failoverMode,
+          },
+          settings: failoverSettings,
+          providers: failoverProviders,
+          stage: "delivery",
+          artifactScope: "failover-scope-v2",
+          question: "Round 2 with primary 503 failover",
+          manifestInputs: [{ ref: "src/f.ts", content: "v2" }],
+          deltaDiff: "+ fixCrash();",
+          now,
+          deepDispatcher: {
+            dispatchDeep: (req) => {
+              failoverAttemptContinueIds.push(req.continueChildThreadId);
+              if (req.target.instanceId === DEEP_REVIEWER_ID) {
+                return Effect.fail({ message: "503 Service Unavailable: upstream overloaded" });
+              }
+              failoverFallbackPacket = req.packet;
+              return Effect.succeed({
+                reviewRunId: "sub:fo-2",
+                childThreadId: "thread:fallback-fresh-child",
+                continuedSameSession: Boolean(req.continueChildThreadId),
+                completedVerdictText: JSON.stringify({
+                  verdict: "pass",
+                  summary: "Verified on fallback.",
+                  findings: [],
+                }),
+                observedModel: req.target.model,
+                observedProviderCalls: 1,
+              });
+            },
+          },
+          readLatestMode: () => Effect.succeed(failoverMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              failoverMode = next;
+            }),
+        });
+        expect(failoverAttemptContinueIds).toEqual(["thread:primary-child", undefined]);
+        expect(failoverRound2.continuedSameSession).toBe(false);
+        expect(failoverFallbackPacket).toContain("=== PRIOR REVIEW LEDGER (HOST-VERIFIED) ===");
+        expect(failoverFallbackPacket).toContain("fixCrash();");
+
+        // Advisory-only Round 1 (major/minor only) normalizes to pass (stopRedispatching=true) and skips Round 2 under Auto
+        let autoMode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: threadId,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
+          },
+          deliveryReview: "auto",
+        });
+        let singleTurnCalls = 0;
+        const advisoryRound1 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: autoMode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "advisory-scope-v1",
+          question: "Check feature with minor suggestions",
+          hasMaterialRisk: true,
+          packetSelfContained: true,
+          manifestInputs: [{ ref: "src/ui.tsx", content: "v1" }],
+          verification: ["vp test ui.test.tsx: PASS"],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) =>
+              Effect.sync(() => {
+                singleTurnCalls += 1;
+                return {
+                  text: JSON.stringify({
+                    verdict: "changes_required",
+                    summary: "Only non-blocking polish items.",
+                    findings: [
+                      { id: "M1", severity: "major", summary: "Simplify memoization." },
+                      { id: "M2", severity: "minor", summary: "Tighten prop comment." },
+                    ],
+                  }),
+                  observedModel: req.model,
+                  providerRequestId: "req-adv-1",
+                  finishReason: "stop",
+                  usage: null,
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(autoMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              autoMode = next;
+            }),
+        });
+        expect(advisoryRound1.record?.status).toBe("passed");
+        expect(advisoryRound1.record?.verdict).toBe("pass");
+        expect(advisoryRound1.stopRedispatching).toBe(true);
+        expect(advisoryRound1.record?.advisoryFindings).toHaveLength(2);
+        expect(singleTurnCalls).toBe(1);
+
+        const advisoryRound2 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: autoMode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          artifactScope: "advisory-scope-v2",
+          question: "Re-check after local polish",
+          hasMaterialRisk: true,
+          packetSelfContained: true,
+          manifestInputs: [{ ref: "src/ui.tsx", content: "v2-polished" }],
+          verification: ["vp test ui.test.tsx: PASS"],
+          now,
+          singlePassTransport: {
+            runIsolated: () => Effect.die("must not call reviewer on skipped Round 2"),
+          },
+          readLatestMode: () => Effect.succeed(autoMode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              autoMode = next;
+            }),
+        });
+        expect(advisoryRound2.decision).toBe("skip");
+        expect(advisoryRound2.providerCalls).toBe(0);
+      }),
+  );
+
+  effectIt.effect(
+    "halts automatic re-review and escalates to user decision when blocking findings remain at the round cap (design=1, delivery=2), while allowing explicit user $ai-review",
+    () =>
+      Effect.gen(function* () {
+        const settings = makeSettings();
+        const now = DateTime.makeUnsafe("2026-12-09T11:15:00.000Z");
+        const threadId = ThreadId.make("thread:round-cap-escalation");
+        let mode: ThreadCoordinatorMode = applyReviewPolicyUpdate({
+          thread: {
+            id: threadId,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            coordinatorMode: ENABLED_COORDINATOR_BASE,
+          },
+          planReview: "single_turn",
+          deliveryReview: "single_turn",
+        });
+
+        let designCalls = 0;
+        // 1. Design cap = 1: Round 1 returns blocking defect -> immediately escalates to user
+        const designR1 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "design",
+          trigger: "policy",
+          artifactScope: "mobile-architecture-v1",
+          question: "Review mobile architecture plan",
+          manifestInputs: [{ ref: "plan.md", content: "plan-v1" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) =>
+              Effect.sync(() => {
+                designCalls += 1;
+                return {
+                  text: JSON.stringify({
+                    verdict: "changes_required",
+                    summary: "Auth pairing flow has an unresolved key-exchange decision.",
+                    findings: [
+                      {
+                        id: "B-DESIGN-1",
+                        severity: "blocking",
+                        summary: "Key rotation behavior on offline relay is unspecified.",
+                      },
+                    ],
+                  }),
+                  observedModel: req.model,
+                  providerRequestId: `req-design-${designCalls}`,
+                  finishReason: "stop",
+                  usage: null,
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(designCalls).toBe(1);
+        expect(designR1.roundOrdinal).toBe(1);
+        expect(designR1.maxPolicyRounds).toBe(1);
+        expect(designR1.stopRedispatching).toBe(true);
+        expect(designR1.escalatedToUser).toBe(true);
+        expect(designR1.record?.nextOwner).toBe("user");
+        expect(designR1.unresolvedBlockingFindings).toEqual([
+          "[B-DESIGN-1] Key rotation behavior on offline relay is unspecified.",
+        ]);
+
+        // Automatic Round 2 on versioned scope name (mobile-architecture-v2) is physically blocked & escalated
+        const designR2Auto = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "design",
+          trigger: "policy",
+          artifactScope: "mobile-architecture-v2",
+          question: "Re-review mobile architecture plan v2",
+          manifestInputs: [{ ref: "plan.md", content: "plan-v2" }],
+          now,
+          singlePassTransport: {
+            runIsolated: () => Effect.die("must not call reviewer after design round cap"),
+          },
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(designR2Auto.decision).toBe("round_limit_escalated");
+        expect(designR2Auto.providerCalls).toBe(0);
+        expect(designR2Auto.stopRedispatching).toBe(true);
+        expect(designR2Auto.escalatedToUser).toBe(true);
+        expect(designR2Auto.unresolvedBlockingFindings).toEqual([
+          "[B-DESIGN-1] Key rotation behavior on offline relay is unspecified.",
+        ]);
+        expect(designCalls).toBe(1);
+
+        // Explicit user one-time request ($ai-review) bypasses automatic policy round cap
+        const designExplicitUser = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "design",
+          trigger: "explicit_user_once",
+          artifactScope: "mobile-architecture-v2",
+          question: "User requested explicit re-review of plan v2",
+          manifestInputs: [{ ref: "plan.md", content: "plan-v2" }],
+          now,
+          singlePassTransport: {
+            runIsolated: (req) =>
+              Effect.sync(() => {
+                designCalls += 1;
+                return {
+                  text: JSON.stringify({
+                    verdict: "pass",
+                    summary: "Key rotation clarified.",
+                    findings: [],
+                  }),
+                  observedModel: req.model,
+                  providerRequestId: "req-design-explicit",
+                  finishReason: "stop",
+                  usage: null,
+                };
+              }),
+          },
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(designExplicitUser.decision).toBe("dispatched");
+        expect(designCalls).toBe(2);
+
+        // 2. Delivery cap = 2: Round 1 blocking -> Round 2 still blocking -> escalates to user & blocks Round 3
+        let deliveryCalls = 0;
+        const deliveryTransport = {
+          runIsolated: (req: { readonly model: string }) =>
+            Effect.sync(() => {
+              deliveryCalls += 1;
+              return {
+                text: JSON.stringify({
+                  verdict: "changes_required",
+                  summary: `Round ${deliveryCalls} still has blocking data race.`,
+                  findings: [
+                    {
+                      id: `B-DELIV-${deliveryCalls}`,
+                      severity: "blocking",
+                      summary: `Unresolved race condition in worker shutdown (attempt ${deliveryCalls}).`,
+                    },
+                  ],
+                }),
+                observedModel: req.model,
+                providerRequestId: `req-deliv-${deliveryCalls}`,
+                finishReason: "stop",
+                usage: null,
+              };
+            }),
+        };
+
+        const deliveryR1 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "policy",
+          artifactScope: "worker-shutdown",
+          question: "Verify worker shutdown safety",
+          manifestInputs: [{ ref: "src/worker.ts", content: "deliv-v1" }],
+          verification: ["vp test worker.test.ts: PASS"],
+          now,
+          singlePassTransport: deliveryTransport,
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(deliveryR1.roundOrdinal).toBe(1);
+        expect(deliveryR1.maxPolicyRounds).toBe(2);
+        expect(deliveryR1.stopRedispatching).toBe(false);
+        expect(deliveryR1.escalatedToUser).toBe(false);
+
+        const deliveryR2 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "policy",
+          artifactScope: "worker-shutdown-v2",
+          question: "Re-verify worker shutdown fix",
+          manifestInputs: [{ ref: "src/worker.ts", content: "deliv-v2" }],
+          deltaDiff: "+ await drainQueue();",
+          verification: ["vp test worker.test.ts: PASS"],
+          now,
+          singlePassTransport: deliveryTransport,
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(deliveryCalls).toBe(2);
+        expect(deliveryR2.roundOrdinal).toBe(2);
+        expect(deliveryR2.maxPolicyRounds).toBe(2);
+        expect(deliveryR2.stopRedispatching).toBe(true);
+        expect(deliveryR2.escalatedToUser).toBe(true);
+        expect(deliveryR2.record?.nextOwner).toBe("user");
+        expect(deliveryR2.unresolvedBlockingFindings).toEqual([
+          "[B-DELIV-2] Unresolved race condition in worker shutdown (attempt 2).",
+        ]);
+
+        const deliveryR3 = yield* dispatchAiReview({
+          thread: {
+            id: threadId,
+            projectId: TEST_PROJECT_ID,
+            modelSelection: createModelSelection(CODEX_ID, "gpt-5.4"),
+            interactionMode: "default",
+            worktreePath: null,
+            coordinatorMode: mode,
+          },
+          settings,
+          providers: PROVIDERS,
+          stage: "delivery",
+          trigger: "policy",
+          artifactScope: "worker-shutdown-v3",
+          question: "Attempt automatic Round 3",
+          manifestInputs: [{ ref: "src/worker.ts", content: "deliv-v3" }],
+          verification: ["vp test worker.test.ts: PASS"],
+          now,
+          singlePassTransport: {
+            runIsolated: () => Effect.die("must not dispatch automatic Round 3"),
+          },
+          readLatestMode: () => Effect.succeed(mode),
+          persistMode: (next) =>
+            Effect.sync(() => {
+              mode = next;
+            }),
+        });
+        expect(deliveryR3.decision).toBe("round_limit_escalated");
+        expect(deliveryR3.providerCalls).toBe(0);
+        expect(deliveryR3.stopRedispatching).toBe(true);
+        expect(deliveryR3.escalatedToUser).toBe(true);
+        expect(deliveryR3.unresolvedBlockingFindings).toEqual([
+          "[B-DELIV-2] Unresolved race condition in worker shutdown (attempt 2).",
+        ]);
+        expect(deliveryCalls).toBe(2);
+      }),
+  );
 });
