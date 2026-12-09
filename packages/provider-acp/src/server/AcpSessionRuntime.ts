@@ -1119,6 +1119,26 @@ export interface AcpSessionActivationOptions {
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
 }
 
+export interface AcpSessionBindOptions {
+  readonly cwd?: string;
+  readonly resumeSessionId?: string | undefined;
+  readonly resumeMethod?: "load" | "resume";
+  readonly additionalDirectories?: ReadonlyArray<string> | undefined;
+  readonly extraRoots?: ReadonlyArray<string> | undefined;
+  readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
+  readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
+  readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
+  readonly sessionMeta?: AcpSessionRuntimeOptions["sessionMeta"] | undefined;
+  readonly requestLogger?: AcpSessionRuntimeOptions["requestLogger"] | undefined;
+  readonly protocolLogging?: AcpSessionRuntimeOptions["protocolLogging"] | undefined;
+  readonly onTermination?: AcpSessionRuntimeOptions["onTermination"] | undefined;
+  readonly onIncomingRequest?: AcpSessionRuntimeOptions["onIncomingRequest"] | undefined;
+  readonly onOutgoingResponse?: AcpSessionRuntimeOptions["onOutgoingResponse"] | undefined;
+  readonly onOutgoingResponseFailure?:
+    | AcpSessionRuntimeOptions["onOutgoingResponseFailure"]
+    | undefined;
+}
+
 export class AcpSessionRuntime extends Context.Service<
   AcpSessionRuntime,
   {
@@ -1146,8 +1166,20 @@ export class AcpSessionRuntime extends Context.Service<
       EffectAcpSchema.InitializeResponse,
       EffectAcpErrors.AcpError
     >;
+    /** Initializes and eagerly authenticates (when configured) without creating a session. */
+    readonly prewarm?: () => Effect.Effect<
+      EffectAcpSchema.InitializeResponse,
+      EffectAcpErrors.AcpError
+    >;
+    /** Rebinds session-specific options on an unstarted (e.g. pre-warmed) runtime before start(). */
+    readonly bindSessionOptions?: (
+      overrides: AcpSessionBindOptions,
+    ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+    readonly isConnected?: Effect.Effect<boolean>;
     readonly authenticate?: (methodId: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
-    readonly start: () => Effect.Effect<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
+    readonly start: (
+      overrides?: AcpSessionBindOptions,
+    ) => Effect.Effect<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
     /** Creates and activates an empty session on the connected process, after any active prompt. */
     readonly createSession: () => Effect.Effect<
       AcpSessionRuntimeStartResult,
@@ -1227,7 +1259,10 @@ export class AcpSessionRuntime extends Context.Service<
         readonly resendCurrentValue?: boolean;
       },
     ) => Effect.Effect<EffectAcpSchema.SetSessionConfigOptionResponse, EffectAcpErrors.AcpError>;
-    readonly setModel: (model: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+    readonly setModel: (
+      model: string,
+      options?: { readonly resendCurrentValue?: boolean },
+    ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
     readonly request: (
       method: string,
       payload: unknown,
@@ -1259,6 +1294,14 @@ type AcpInitializeState =
       >;
     }
   | { readonly _tag: "Started"; readonly result: EffectAcpSchema.InitializeResponse };
+
+type AcpEagerAuthState =
+  | { readonly _tag: "NotStarted" }
+  | {
+      readonly _tag: "Starting";
+      readonly deferred: Deferred.Deferred<void, EffectAcpErrors.AcpError>;
+    }
+  | { readonly _tag: "Started" };
 
 interface AcpAssistantSegmentState {
   readonly nextSegmentIndex: number;
@@ -1308,7 +1351,41 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
   const configOptionsRef = yield* SubscriptionRef.make(sessionConfigOptionsFromSetup(undefined));
   const initializeStateRef = yield* Ref.make<AcpInitializeState>({ _tag: "NotStarted" });
+  const eagerAuthStateRef = yield* Ref.make<AcpEagerAuthState>({ _tag: "NotStarted" });
   const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
+  let boundOptions: {
+    cwd: string;
+    resumeSessionId: string | undefined;
+    resumeMethod: "load" | "resume" | undefined;
+    additionalDirectories: ReadonlyArray<string> | undefined;
+    extraRoots: ReadonlyArray<string> | undefined;
+    mcpServers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
+    acpMcpServers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
+    httpMcpServers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
+    sessionMeta: AcpSessionRuntimeOptions["sessionMeta"] | undefined;
+    requestLogger: AcpSessionRuntimeOptions["requestLogger"] | undefined;
+    protocolLogging: AcpSessionRuntimeOptions["protocolLogging"] | undefined;
+    onTermination: AcpSessionRuntimeOptions["onTermination"] | undefined;
+    onIncomingRequest: AcpSessionRuntimeOptions["onIncomingRequest"] | undefined;
+    onOutgoingResponse: AcpSessionRuntimeOptions["onOutgoingResponse"] | undefined;
+    onOutgoingResponseFailure: AcpSessionRuntimeOptions["onOutgoingResponseFailure"] | undefined;
+  } = {
+    cwd: options.cwd,
+    resumeSessionId: options.resumeSessionId,
+    resumeMethod: options.resumeMethod,
+    additionalDirectories: options.additionalDirectories,
+    extraRoots: options.extraRoots,
+    mcpServers: options.mcpServers,
+    acpMcpServers: options.acpMcpServers,
+    httpMcpServers: options.httpMcpServers,
+    sessionMeta: options.sessionMeta,
+    requestLogger: options.requestLogger,
+    protocolLogging: options.protocolLogging,
+    onTermination: options.onTermination,
+    onIncomingRequest: options.onIncomingRequest,
+    onOutgoingResponse: options.onOutgoingResponse,
+    onOutgoingResponseFailure: options.onOutgoingResponseFailure,
+  };
   const startupMetadataRef = yield* Ref.make<ReadonlyArray<EffectAcpSchema.SessionNotification>>(
     [],
   );
@@ -1401,12 +1478,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     yield* Effect.gen(function* () {
       yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
       yield* Queue.offer(eventQueue, { _tag: "ConnectionTerminated", error: enriched });
-      yield* options.onTermination?.(enriched) ?? Effect.void;
+      yield* boundOptions.onTermination?.(enriched) ?? Effect.void;
     }).pipe(Effect.ensuring(Deferred.succeed(terminationRecorded, undefined)));
   });
 
   const logRequest = (event: AcpSessionRequestLogEvent) =>
-    options.requestLogger ? options.requestLogger(event) : Effect.void;
+    boundOptions.requestLogger ? boundOptions.requestLogger(event) : Effect.void;
 
   const runLoggedSessionWrite = <A>(
     method: string,
@@ -1768,18 +1845,30 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ...(options.protocolLogging?.logOutgoing !== undefined
         ? { logOutgoing: options.protocolLogging.logOutgoing }
         : {}),
-      ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
-      ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
+      logger: (event) => {
+        const logging = boundOptions.protocolLogging;
+        if (event.direction === "incoming" && logging?.logIncoming === false) {
+          return Effect.void;
+        }
+        if (event.direction === "outgoing" && logging?.logOutgoing === false) {
+          return Effect.void;
+        }
+        return logging?.logger
+          ? logging.logger(event)
+          : Effect.logDebug("ACP protocol event").pipe(Effect.annotateLogs({ event }));
+      },
+      onIncomingRequest: (requestId, method, payload) =>
+        boundOptions.onIncomingRequest?.(requestId, method, payload) ?? Effect.void,
       onTermination: (error) =>
         recordTermination(error).pipe(
           Effect.ensuring(
             Scope.close(runtimeScope, Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid),
           ),
         ),
-      ...(options.onOutgoingResponseFailure
-        ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
-        : {}),
-      ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
+      onOutgoingResponseFailure: (requestId, error) =>
+        boundOptions.onOutgoingResponseFailure?.(requestId, error) ?? Effect.void,
+      onOutgoingResponse: (requestId) =>
+        boundOptions.onOutgoingResponse?.(requestId) ?? Effect.void,
     }),
   ).pipe(Effect.provideService(Scope.Scope, runtimeScope));
 
@@ -2382,24 +2471,24 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     activationOptions?: AcpSessionActivationOptions,
   ): ReadonlyArray<EffectAcpSchema.McpServer> => {
     const mcpCapabilities = initializeResult.agentCapabilities?.mcpCapabilities;
-    const acpServers = activationOptions?.acpMcpServers ?? options.acpMcpServers ?? [];
+    const acpServers = activationOptions?.acpMcpServers ?? boundOptions.acpMcpServers ?? [];
     if (mcpCapabilities?.acp === true && acpServers.length > 0) {
       return acpServers;
     }
-    const httpServers = activationOptions?.httpMcpServers ?? options.httpMcpServers ?? [];
+    const httpServers = activationOptions?.httpMcpServers ?? boundOptions.httpMcpServers ?? [];
     if (mcpCapabilities?.http === true && httpServers.length > 0) {
       return httpServers;
     }
-    return activationOptions?.mcpServers ?? options.mcpServers ?? [];
+    return activationOptions?.mcpServers ?? boundOptions.mcpServers ?? [];
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
-    const meta = options.sessionMeta?.(initializeResult);
+    const meta = boundOptions.sessionMeta?.(initializeResult);
     const additionalDirectories = [
-      ...(options.additionalDirectories ?? []),
+      ...(boundOptions.additionalDirectories ?? []),
       ...(initializeResult.agentCapabilities?.sessionCapabilities?.additionalDirectories == null
         ? []
-        : (options.extraRoots ?? [])),
+        : (boundOptions.extraRoots ?? [])),
     ];
     return {
       ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
@@ -2446,6 +2535,94 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       );
     return attempt(0);
   };
+
+  const ensureEagerAuthenticated: Effect.Effect<void, EffectAcpErrors.AcpError> = Effect.gen(
+    function* () {
+      if (options.authenticateEagerly !== true) {
+        return;
+      }
+      yield* ensureConnected;
+      const deferred = yield* Deferred.make<void, EffectAcpErrors.AcpError>();
+      const authenticatePayload = {
+        methodId: options.authMethodId ?? "",
+      } satisfies EffectAcpSchema.AuthenticateRequest;
+      const effect = yield* Ref.modify(eagerAuthStateRef, (state) => {
+        switch (state._tag) {
+          case "Started":
+            return [Effect.void, state] as const;
+          case "Starting":
+            return [Deferred.await(state.deferred), state] as const;
+          case "NotStarted":
+            return [
+              // The configured method is authoritative here: Antigravity accepts
+              // methods (API key, Vertex) it does not list in `initialize`.
+              runStartupAuthenticate(authenticatePayload).pipe(
+                Effect.asVoid,
+                Effect.tap(() =>
+                  Ref.set(eagerAuthStateRef, { _tag: "Started" }).pipe(
+                    Effect.andThen(Deferred.succeed(deferred, undefined)),
+                  ),
+                ),
+                Effect.onError((cause) =>
+                  Deferred.failCause(deferred, cause).pipe(
+                    Effect.andThen(Ref.set(eagerAuthStateRef, { _tag: "NotStarted" })),
+                  ),
+                ),
+              ),
+              { _tag: "Starting", deferred } satisfies AcpEagerAuthState,
+            ] as const;
+        }
+      });
+      yield* effect;
+    },
+  );
+
+  const prewarm = Effect.gen(function* () {
+    const initializeResult = yield* initialize;
+    if (options.authenticateEagerly === true) {
+      yield* ensureEagerAuthenticated;
+    }
+    return initializeResult;
+  });
+
+  const bindSessionOptions = Effect.fn("AcpSessionRuntime.bindSessionOptions")(function* (
+    overrides: AcpSessionBindOptions,
+  ): Effect.fn.Return<void, EffectAcpErrors.AcpError> {
+    yield* ensureConnected;
+    const startState = yield* Ref.get(startStateRef);
+    if (startState._tag !== "NotStarted") {
+      return yield* new EffectAcpErrors.AcpTransportError({
+        detail: "Cannot rebind ACP session options after session startup has begun.",
+        cause: undefined,
+      });
+    }
+    boundOptions = {
+      ...boundOptions,
+      ...("cwd" in overrides && overrides.cwd !== undefined ? { cwd: overrides.cwd } : {}),
+      ...("resumeSessionId" in overrides ? { resumeSessionId: overrides.resumeSessionId } : {}),
+      ...("resumeMethod" in overrides ? { resumeMethod: overrides.resumeMethod } : {}),
+      ...("additionalDirectories" in overrides
+        ? { additionalDirectories: overrides.additionalDirectories }
+        : {}),
+      ...("extraRoots" in overrides ? { extraRoots: overrides.extraRoots } : {}),
+      ...("mcpServers" in overrides ? { mcpServers: overrides.mcpServers } : {}),
+      ...("acpMcpServers" in overrides ? { acpMcpServers: overrides.acpMcpServers } : {}),
+      ...("httpMcpServers" in overrides ? { httpMcpServers: overrides.httpMcpServers } : {}),
+      ...("sessionMeta" in overrides ? { sessionMeta: overrides.sessionMeta } : {}),
+      ...("requestLogger" in overrides ? { requestLogger: overrides.requestLogger } : {}),
+      ...("protocolLogging" in overrides ? { protocolLogging: overrides.protocolLogging } : {}),
+      ...("onTermination" in overrides ? { onTermination: overrides.onTermination } : {}),
+      ...("onIncomingRequest" in overrides
+        ? { onIncomingRequest: overrides.onIncomingRequest }
+        : {}),
+      ...("onOutgoingResponse" in overrides
+        ? { onOutgoingResponse: overrides.onOutgoingResponse }
+        : {}),
+      ...("onOutgoingResponseFailure" in overrides
+        ? { onOutgoingResponseFailure: overrides.onOutgoingResponseFailure }
+        : {}),
+    };
+  });
 
   const startOnce = Effect.gen(function* () {
     const initializeResult = yield* initialize;
@@ -2499,15 +2676,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse;
       const additionalDirectories = sessionSetupFields(initializeResult);
-      if (options.resumeSessionId) {
-        sessionId = options.resumeSessionId;
+      if (boundOptions.resumeSessionId) {
+        sessionId = boundOptions.resumeSessionId;
         if (
           initializeResult.agentCapabilities?.loadSession === true &&
-          options.resumeMethod !== "resume"
+          boundOptions.resumeMethod !== "resume"
         ) {
           const loadPayload = {
             sessionId,
-            cwd: options.cwd,
+            cwd: boundOptions.cwd,
             ...additionalDirectories,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.LoadSessionRequest;
@@ -2515,7 +2692,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         } else if (initializeResult.agentCapabilities?.sessionCapabilities?.resume != null) {
           const resumePayload = {
             sessionId,
-            cwd: options.cwd,
+            cwd: boundOptions.cwd,
             ...additionalDirectories,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
@@ -2532,7 +2709,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         }
       } else {
         const createPayload = {
-          cwd: options.cwd,
+          cwd: boundOptions.cwd,
           mcpServers: sessionMcpServers(initializeResult),
           ...additionalDirectories,
         } satisfies EffectAcpSchema.NewSessionRequest;
@@ -2549,12 +2726,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     });
 
     if (options.authenticateEagerly === true) {
-      // The configured method is authoritative here: Antigravity accepts
-      // methods (API key, Vertex) it does not list in `initialize`.
-      const authenticatePayload = {
-        methodId: options.authMethodId ?? "",
-      } satisfies EffectAcpSchema.AuthenticateRequest;
-      yield* runStartupAuthenticate(authenticatePayload);
+      yield* ensureEagerAuthenticated;
     }
     const { sessionId, sessionSetupResult } = yield* setupSession.pipe(
       Effect.catchIf(
@@ -2712,6 +2884,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     }
   });
 
+  let externalSessionUpdateHandler:
+    | Parameters<EffectAcpClient.AcpClient["Service"]["handleSessionUpdate"]>[0]
+    | undefined;
+  let externalSessionUpdateRegistered = false;
+  let externalElicitationCompleteHandler:
+    | Parameters<EffectAcpClient.AcpClient["Service"]["handleElicitationComplete"]>[0]
+    | undefined;
+  let externalElicitationCompleteRegistered = false;
+
   return {
     handleRequestPermission: acp.handleRequestPermission,
     handleElicitation: acp.handleElicitation,
@@ -2726,13 +2907,42 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     handleTerminalWaitForExit: acp.handleTerminalWaitForExit,
     handleTerminalKill: acp.handleTerminalKill,
     handleTerminalRelease: acp.handleTerminalRelease,
-    handleSessionUpdate: acp.handleSessionUpdate,
-    handleElicitationComplete: acp.handleElicitationComplete,
+    handleSessionUpdate: (handler) =>
+      Effect.suspend(() => {
+        externalSessionUpdateHandler = handler;
+        if (externalSessionUpdateRegistered) {
+          return Effect.void;
+        }
+        externalSessionUpdateRegistered = true;
+        return acp.handleSessionUpdate((notification) =>
+          externalSessionUpdateHandler ? externalSessionUpdateHandler(notification) : Effect.void,
+        );
+      }),
+    handleElicitationComplete: (handler) =>
+      Effect.suspend(() => {
+        externalElicitationCompleteHandler = handler;
+        if (externalElicitationCompleteRegistered) {
+          return Effect.void;
+        }
+        externalElicitationCompleteRegistered = true;
+        return acp.handleElicitationComplete((notification) =>
+          externalElicitationCompleteHandler
+            ? externalElicitationCompleteHandler(notification)
+            : Effect.void,
+        );
+      }),
     handleUnknownExtRequest: acp.handleUnknownExtRequest,
     handleUnknownExtNotification: acp.handleUnknownExtNotification,
     handleExtRequest: acp.handleExtRequest,
     handleExtNotification: acp.handleExtNotification,
     initialize: () => initialize,
+    prewarm: () => prewarm,
+    bindSessionOptions,
+    isConnected: Effect.gen(function* () {
+      const terminated = Option.isSome(yield* Ref.get(terminationErrorRef));
+      const stopping = yield* Ref.get(stoppingRef);
+      return !terminated && !stopping;
+    }),
     authenticate: (methodId) =>
       initialize.pipe(
         Effect.andThen(
@@ -2744,13 +2954,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ),
         Effect.asVoid,
       ),
-    start: () => start,
+    start: (overrides) =>
+      overrides === undefined ? start : bindSessionOptions(overrides).pipe(Effect.andThen(start)),
     createSession: () =>
       promptSerializationSemaphore.withPermit(
         start.pipe(
           Effect.flatMap((started) => {
             const requestPayload = {
-              cwd: options.cwd,
+              cwd: boundOptions.cwd,
               ...sessionSetupFields(started.initializeResult),
               mcpServers: sessionMcpServers(started.initializeResult),
             } satisfies EffectAcpSchema.NewSessionRequest;
@@ -2773,7 +2984,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.flatMap((started) => {
           const requestPayload = {
             sessionId,
-            cwd: options.cwd,
+            cwd: boundOptions.cwd,
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
@@ -2788,7 +2999,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.flatMap((started) => {
           const requestPayload = {
             sessionId,
-            cwd: options.cwd,
+            cwd: boundOptions.cwd,
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
@@ -2806,7 +3017,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.flatMap((started) => {
           const requestPayload = {
             sessionId,
-            cwd: options.cwd,
+            cwd: boundOptions.cwd,
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
             ...(meta === undefined ? {} : { _meta: meta }),
@@ -2821,7 +3032,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     listSessions: (cursor) => {
       const requestPayload = {
-        cwd: options.cwd,
+        cwd: boundOptions.cwd,
         ...(cursor === undefined ? {} : { cursor }),
       } satisfies EffectAcpSchema.ListSessionsRequest;
       return initialize.pipe(
@@ -3066,9 +3277,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         }),
       ),
     setConfigOption,
-    setModel: (model) =>
+    setModel: (model, options) =>
       getStartedState.pipe(
-        Effect.flatMap((started) => setConfigOption(started.modelConfigId ?? "model", model)),
+        Effect.flatMap((started) =>
+          setConfigOption(started.modelConfigId ?? "model", model, options),
+        ),
         Effect.asVoid,
       ),
 

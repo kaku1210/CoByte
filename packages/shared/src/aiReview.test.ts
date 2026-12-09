@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   AI_REVIEW_PROTOCOL_REVISION,
+  buildPriorReviewLedger,
   buildReviewIdentity,
   buildSendableReviewPacket,
   checkInspectedDependenciesCurrent,
@@ -27,7 +28,13 @@ import {
   mapReviewMethodToMode,
   mapReviewStageToKind,
   mapReviewVerdictToStatus,
+  MAX_POLICY_DELIVERY_REVIEW_ROUNDS,
+  MAX_POLICY_DESIGN_REVIEW_ROUNDS,
+  normalizeReviewScopeLineageKey,
+  parseStandaloneStructuredReviewVerdict,
   parseStructuredReviewVerdict,
+  REVIEW_VERDICT_SUMMARY_MAX_CHARS,
+  resolveMaxPolicyReviewRounds,
   resolveReviewLocalizedString,
   routeReviewFindingsToOwner,
   supportsDeepReviewSandboxEnforcement,
@@ -526,6 +533,73 @@ describe("review packet, verdict parser, ownership routing, and locale fallback"
 
     const malformed = parseStructuredReviewVerdict("Looks mostly fine to me.");
     expect(malformed.ok).toBe(false);
+
+    expect(REVIEW_VERDICT_SUMMARY_MAX_CHARS).toBe(2_400);
+    const mediumSummary = "A".repeat(1_800);
+    const mediumParsed = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "pass",
+        summary: mediumSummary,
+        findings: [],
+        missing_evidence: [],
+      }),
+    );
+    expect(mediumParsed.ok).toBe(true);
+    if (mediumParsed.ok) {
+      expect(mediumParsed.parsed.summary).toBe(mediumSummary);
+      expect(mediumParsed.parsed.summary.length).toBe(1_800);
+    }
+
+    const longSummary = "B".repeat(3_000);
+    const longParsed = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        summary: longSummary,
+        findings: [],
+        missing_evidence: [],
+      }),
+    );
+    expect(longParsed.ok).toBe(true);
+    if (longParsed.ok) {
+      expect(longParsed.parsed.summary.length).toBe(REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+      expect(longParsed.parsed.summary).toBe(
+        longSummary.slice(0, REVIEW_VERDICT_SUMMARY_MAX_CHARS),
+      );
+    }
+
+    // Omitted summary synthesized from oversized missing_or_unverified must still be capped at 2,400 chars.
+    const longMissing = "M".repeat(2_500);
+    const synthesizedNeedsEvidence = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "needs_evidence",
+        findings: [],
+        missing_or_unverified: [longMissing],
+      }),
+    );
+    expect(synthesizedNeedsEvidence.ok).toBe(true);
+    if (synthesizedNeedsEvidence.ok) {
+      expect(synthesizedNeedsEvidence.parsed.summary.length).toBe(REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+      expect(
+        synthesizedNeedsEvidence.parsed.summary.startsWith("Reviewer needs additional evidence: "),
+      ).toBe(true);
+    }
+
+    // Omitted summary synthesized from oversized blocking finding must also be capped at 2,400 chars.
+    const longBlocking = "F".repeat(2_500);
+    const synthesizedChangesRequired = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        findings: [{ severity: "blocking", evidence: longBlocking }],
+        missing_evidence: [],
+      }),
+    );
+    expect(synthesizedChangesRequired.ok).toBe(true);
+    if (synthesizedChangesRequired.ok) {
+      expect(synthesizedChangesRequired.parsed.summary.length).toBe(
+        REVIEW_VERDICT_SUMMARY_MAX_CHARS,
+      );
+      expect(synthesizedChangesRequired.parsed.summary.startsWith("Changes required: ")).toBe(true);
+    }
   });
 
   it("falls back per-string to English for partial custom catalogs without breaking translated strings", () => {
@@ -753,5 +827,390 @@ describe("review packet, verdict parser, ownership routing, and locale fallback"
     expect(supportsDeepReviewSandboxEnforcement("acpRegistry", true)).toBe(true);
     expect(supportsDeepReviewSandboxEnforcement("codex", true)).toBe(false);
     expect(supportsDeepReviewSandboxEnforcement("claudeAgent", true)).toBe(false);
+  });
+});
+
+describe("parseStandaloneStructuredReviewVerdict", () => {
+  it("parses standalone bare JSON with echoed stage/method/artifact metadata", () => {
+    const payload = {
+      review_id: "rev_101",
+      attempt_id: "att_202",
+      stage: "plan",
+      method: "single-pass",
+      artifact: `apps/web/src/components/chat/AiReviewVerdictReportCard.tsx ${"x".repeat(500)}`,
+      content_fingerprint: "sha256:abcd1234",
+      verdict: "pass",
+      summary: "All scoped design criteria are satisfied.",
+      covered_criteria: ["No restyle violations", "Strict parser guards"],
+      findings: [],
+      missing_or_unverified: [],
+      inspected_dependencies: [],
+    };
+    const res = parseStandaloneStructuredReviewVerdict(`  ${JSON.stringify(payload)}  `);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.parsed.verdict).toBe("pass");
+      expect(res.parsed.echoedStage).toBe("design");
+      expect(res.parsed.echoedMethod).toBe("single-pass");
+      expect(res.parsed.echoedArtifact?.length).toBe(400);
+      expect(res.parsed.echoedReviewId).toBe("rev_101");
+      expect(res.parsed.echoedAttemptId).toBe("att_202");
+      expect(res.parsed.echoedContentFingerprint).toBe("sha256:abcd1234");
+      expect(JSON.parse(res.rawJson)).toEqual(payload);
+    }
+  });
+
+  it("parses a standalone fenced json block with zero surrounding prose", () => {
+    const fenced = [
+      "```json",
+      JSON.stringify(
+        {
+          stage: "delivery",
+          method: "deep",
+          artifact: "packages/shared/src/aiReview.ts",
+          verdict: "changes_required",
+          summary: "Found one blocking defect.",
+          findings: [
+            {
+              severity: "blocking",
+              affected_criterion: "Strict parser",
+              evidence: "Prose around JSON was accepted.",
+              effect: "Normal messages render as review cards.",
+              corrective_action: "Anchor fence regex.",
+              verification_criterion: "Prose-wrapped JSON returns ok: false.",
+            },
+          ],
+          missing_or_unverified: [],
+        },
+        null,
+        2,
+      ),
+      "```",
+    ].join("\n");
+
+    const res = parseStandaloneStructuredReviewVerdict(fenced);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.parsed.verdict).toBe("changes_required");
+      expect(res.parsed.echoedStage).toBe("delivery");
+      expect(res.parsed.echoedMethod).toBe("deep");
+      expect(res.parsed.echoedArtifact).toBe("packages/shared/src/aiReview.ts");
+      expect(res.parsed.findings).toHaveLength(1);
+    }
+  });
+
+  it("rejects prose before or after JSON, bare verdict-only JSON, unrelated JSON, and partial streaming JSON", () => {
+    const validJson = JSON.stringify({
+      verdict: "pass",
+      summary: "All good.",
+      findings: [],
+    });
+
+    expect(parseStandaloneStructuredReviewVerdict(`Here is the review:\n${validJson}`).ok).toBe(
+      false,
+    );
+    expect(parseStandaloneStructuredReviewVerdict(`${validJson}\nLet me know!`).ok).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict(`Summary:\n\`\`\`json\n${validJson}\n\`\`\``).ok,
+    ).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${validJson}\n\`\`\`\nDone.`).ok,
+    ).toBe(false);
+    expect(parseStandaloneStructuredReviewVerdict('{"verdict":"pass"}').ok).toBe(false);
+    expect(parseStandaloneStructuredReviewVerdict('{"verdict":"pass","foo":123}').ok).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict('{"summary":"not a verdict","findings":[]}').ok,
+    ).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict('{"verdict":"pass","summary":"partial streaming'),
+    ).toEqual({
+      ok: false,
+      reason: expect.any(String),
+    });
+    expect(
+      parseStandaloneStructuredReviewVerdict('```json\n{"verdict":"pass","summary":"partial'),
+    ).toEqual({
+      ok: false,
+      reason: expect.any(String),
+    });
+
+    // Generic business JSON with verdict + summary (no AI review protocol signal) must be rejected.
+    expect(
+      parseStandaloneStructuredReviewVerdict(
+        JSON.stringify({
+          verdict: "pass",
+          summary: "Backup integrity check passed.",
+          backup_id: "bk1",
+        }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseStandaloneStructuredReviewVerdict(
+        JSON.stringify({
+          verdict: "pass",
+          stage: "delivery",
+          summary: "Stage alone without method or artifact is not enough.",
+        }),
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("accepts stage paired with method or artifact as a standalone AI review signal", () => {
+    const withMethod = parseStandaloneStructuredReviewVerdict(
+      JSON.stringify({
+        stage: "delivery",
+        method: "single-pass",
+        verdict: "pass",
+        summary: "Verified cleanly.",
+      }),
+    );
+    expect(withMethod.ok).toBe(true);
+
+    const withArtifactScope = parseStandaloneStructuredReviewVerdict(
+      JSON.stringify({
+        stage: "plan",
+        artifact_scope: "openspec/changes/x/design.md",
+        verdict: "needs_evidence",
+        summary: "Missing rollback details.",
+      }),
+    );
+    expect(withArtifactScope.ok).toBe(true);
+  });
+
+  it("rejects non-string verdict values without throwing TypeError", () => {
+    const cases = [
+      '{"verdict":{"toString":null},"summary":"Invalid verdict field type"}',
+      '{"verdict":{"toString":null},"summary":"Invalid verdict field type","findings":[]}',
+      '{"verdict":["pass"],"summary":"Array verdict","findings":[]}',
+      '{"verdict":123,"summary":"Numeric verdict","findings":[]}',
+      '{"verdict":true,"summary":"Boolean verdict","findings":[]}',
+      '{"verdict":null,"summary":"Null verdict","findings":[]}',
+    ];
+
+    for (const raw of cases) {
+      const strict = parseStructuredReviewVerdict(raw);
+      expect(strict.ok).toBe(false);
+      if (!strict.ok) {
+        expect(strict.reason).toContain("non-string verdict");
+      }
+
+      const standalone = parseStandaloneStructuredReviewVerdict(raw);
+      expect(standalone.ok).toBe(false);
+    }
+  });
+
+  it("requires fenced code blocks to place opening and closing fences on dedicated lines", () => {
+    const payload = JSON.stringify({
+      verdict: "pass",
+      summary: "All checks green.",
+      findings: [],
+    });
+
+    // Dedicated-line fences with LF, CRLF, trailing spaces, and outer blank lines succeed.
+    expect(
+      parseStandaloneStructuredReviewVerdict(`\n\n\`\`\`json   \r\n${payload}\r\n\`\`\`  \n\n`).ok,
+    ).toBe(true);
+
+    // Single-line fence must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json ${payload} \`\`\``).ok).toBe(false);
+
+    // Closing fence on the same line right after `}` must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}\`\`\``).ok).toBe(false);
+
+    // Opening fence on the same line right before `{` must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json ${payload}\n\`\`\``).ok).toBe(false);
+
+    // Missing closing fence must be rejected.
+    expect(parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}`).ok).toBe(false);
+
+    // Prose after closing fence must be rejected.
+    expect(
+      parseStandaloneStructuredReviewVerdict(`\`\`\`json\n${payload}\n\`\`\`\nTrailing prose.`).ok,
+    ).toBe(false);
+  });
+});
+
+describe("AI Review convergence, severity gate, and Prior Review Ledger", () => {
+  it("normalizes versioned scope suffixes into one lineage key while keeping distinct scopes separate", () => {
+    expect(resolveMaxPolicyReviewRounds("design")).toBe(MAX_POLICY_DESIGN_REVIEW_ROUNDS);
+    expect(resolveMaxPolicyReviewRounds("delivery")).toBe(MAX_POLICY_DELIVERY_REVIEW_ROUNDS);
+    expect(MAX_POLICY_DESIGN_REVIEW_ROUNDS).toBe(1);
+    expect(MAX_POLICY_DELIVERY_REVIEW_ROUNDS).toBe(2);
+
+    const baseKey = normalizeReviewScopeLineageKey("Mobile Remote Architecture");
+    expect(normalizeReviewScopeLineageKey("Mobile Remote Architecture v2")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("mobile-remote-architecture-v3")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("Mobile Remote Architecture (Design v4)")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("Mobile Remote Architecture - round 2")).toBe(baseKey);
+    expect(normalizeReviewScopeLineageKey("Desktop Shell Architecture")).not.toBe(baseKey);
+  });
+
+  it("enforces the physical severity gate: non-blocking changes_required normalizes to pass while real blocking findings stay changes_required", () => {
+    const advisoryOnly = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        summary: "Found naming and edge-comment suggestions.",
+        covered_criteria: ["C1: Auth check"],
+        findings: [
+          {
+            id: "A1",
+            severity: "major",
+            summary: "Extract duplicate helper into shared module.",
+            corrective_action: "Move helper into utils.",
+          },
+          {
+            id: "A2",
+            severity: "minor",
+            summary: "Rename flag for clarity.",
+          },
+        ],
+      }),
+    );
+    expect(advisoryOnly.ok).toBe(true);
+    if (advisoryOnly.ok) {
+      expect(advisoryOnly.parsed.verdict).toBe("pass");
+      expect(advisoryOnly.parsed.downgradedNonBlockingVerdict).toBe(true);
+      expect(advisoryOnly.parsed.blockingFindings).toEqual([]);
+      expect(advisoryOnly.parsed.advisoryFindings).toHaveLength(2);
+      expect(advisoryOnly.parsed.findings).toHaveLength(2);
+    }
+
+    const withBlocking = parseStructuredReviewVerdict(
+      JSON.stringify({
+        verdict: "changes_required",
+        summary: "Found auth bypass plus one minor naming note.",
+        findings: [
+          {
+            id: "B1",
+            severity: "blocking",
+            summary: "Unauthenticated request bypasses token check.",
+          },
+          {
+            id: "A1",
+            severity: "minor",
+            summary: "Optional comment cleanup.",
+          },
+        ],
+      }),
+    );
+    expect(withBlocking.ok).toBe(true);
+    if (withBlocking.ok) {
+      expect(withBlocking.parsed.verdict).toBe("changes_required");
+      expect(withBlocking.parsed.downgradedNonBlockingVerdict).toBeUndefined();
+      expect(withBlocking.parsed.blockingFindings).toEqual([
+        "[B1] Unauthenticated request bypasses token check.",
+      ]);
+      expect(withBlocking.parsed.advisoryFindings).toEqual(["[A1] Optional comment cleanup."]);
+    }
+  });
+
+  it("builds a host-verified Prior Review Ledger, renders incremental deltaDiff scope lock, and converges Auto decision matrix & user escalation", () => {
+    const reviewerBinding = createModelSelection(ProviderInstanceId.make("codex-rev"), "gpt-5.4");
+    const round1Receipt: CoordinatorReviewRecord = {
+      reviewId: "review:r1",
+      attemptId: "attempt:r1",
+      taskId: "task:conv-1",
+      kind: "delivery",
+      mode: "deep",
+      artifactVersion: "sha256:v1",
+      identity: buildReviewIdentity({
+        rootTaskId: "task:conv-1",
+        stage: "delivery",
+        artifactScope: "tunnel-fix-v1",
+        contentFingerprint: "sha256:v1",
+        questionDigest: "sha256:q1",
+        method: "deep",
+        resolvedBindingRevision: "sha256:b1",
+        protocolRevision: AI_REVIEW_PROTOCOL_REVISION,
+      }),
+      status: "changes_requested",
+      verdict: "changes_required",
+      provenanceSource: "host_deep_review_dispatch",
+      childThreadId: "thread:deep-child-1",
+      resolvedBinding: reviewerBinding,
+      coveredCriteria: ["C1: Reconnect backoff works"],
+      blockingFindings: ["[B1] Missing socket teardown on retry timeout"],
+      advisoryFindings: ["[A1] Consider shorter log prefix"],
+      createdAt: IsoDateTime.make("2026-12-09T10:00:00.000Z"),
+      completedAt: IsoDateTime.make("2026-12-09T10:03:00.000Z"),
+    };
+
+    const ledger = buildPriorReviewLedger({
+      receipts: [round1Receipt],
+      taskId: "task:conv-1",
+      stage: "delivery",
+      artifactScope: "tunnel-fix-v2",
+    });
+    expect(ledger).not.toBeNull();
+    expect(ledger?.completedRounds).toBe(1);
+    expect(ledger?.reusableDeepChildThreadId).toBe("thread:deep-child-1");
+    expect(ledger?.reusableDeepBinding).toEqual(reviewerBinding);
+    expect(ledger?.acceptedCriteria).toEqual(["C1: Reconnect backoff works"]);
+    expect(ledger?.openBlockingFindings).toEqual(["[B1] Missing socket teardown on retry timeout"]);
+    expect(ledger?.deferredAdvisoryItems).toEqual(["[A1] Consider shorter log prefix"]);
+
+    const packet = buildSendableReviewPacket({
+      reviewId: "review:r2",
+      attemptId: "attempt:r2",
+      rootTaskId: "task:conv-1",
+      ownerRef: "thread:l0",
+      executorRef: "thread:l0",
+      stage: "delivery",
+      method: "deep",
+      artifactScope: "tunnel-fix-v2",
+      contentFingerprint: "sha256:v2",
+      requestedBindingLabel: "codex-rev / gpt-5.4",
+      responseLanguage: "en",
+      question: "Verify B1 socket teardown fix",
+      criteria: ["C1: Reconnect backoff works", "C2: Socket closes cleanly on retry timeout"],
+      evidence: ["src/tunnel.ts"],
+      verification: ["vp test tunnel.test.ts: PASS"],
+      deltaDiff: "@@ -42,3 +42,5 @@\n+ socket.destroy();",
+      priorLedger: ledger,
+      roundOrdinal: 2,
+      maxPolicyRounds: 2,
+    });
+    expect(packet).toContain("Review round: 2 of 2");
+    expect(packet).toContain("=== PRIOR REVIEW LEDGER (HOST-VERIFIED) ===");
+    expect(packet).toContain("[B1] Missing socket teardown on retry timeout");
+    expect(packet).toContain("[A1] Consider shorter log prefix");
+    expect(packet).toContain("Incremental re-review scope lock:");
+    expect(packet).toContain("Incremental diff since prior reviewed version:");
+    expect(packet).toContain("socket.destroy();");
+
+    // Auto convergence: self-contained Round 2 delta downgrades to single_turn; small low-risk skips
+    const round2SelfContained = evaluateReviewDecisionMatrix({
+      stage: "delivery",
+      storedPolicy: "auto",
+      trigger: "policy",
+      packetSelfContained: true,
+      needsWorkspaceInspection: false,
+      priorCompletedRounds: 1,
+      priorRoundHadBlockingFindings: true,
+    });
+    expect(round2SelfContained.outcome).toBe("dispatch");
+    expect(round2SelfContained.method).toBe("single_turn");
+
+    const smallLowRiskEvenWithInspectFlag = evaluateReviewDecisionMatrix({
+      stage: "delivery",
+      storedPolicy: "auto",
+      trigger: "policy",
+      isSmallVerifiedChange: true,
+      hasMaterialRisk: false,
+      needsWorkspaceInspection: true,
+    });
+    expect(smallLowRiskEvenWithInspectFlag.outcome).toBe("skip");
+
+    // Round-limit escalation routing hands decision directly to user
+    const escalatedRoute = routeReviewFindingsToOwner({
+      rootThreadId: "thread:l0",
+      nodes: [{ threadId: "thread:l0", parentThreadId: null, role: "Root Coordinator" }],
+      verdict: "changes_required",
+      roundLimitReachedWithBlocking: true,
+    });
+    expect(escalatedRoute.routingKind).toBe("escalate_user_decision_round_limit");
+    expect(escalatedRoute.stopRedispatching).toBe(true);
+    expect(escalatedRoute.escalatedToUser).toBe(true);
+    expect(escalatedRoute.nextOwnerLabel).toBe("user");
   });
 });

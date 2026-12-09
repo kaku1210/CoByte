@@ -7,19 +7,27 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import {
   AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthStandardClientScopes,
   isListedThreadLineage,
+  type AuthSessionId,
+  type ServerSettingsPatch,
 } from "@cobyte/contracts";
+import { DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS } from "@cobyte/shared/desktopBootstrapToken";
 import { verifyResolvedAddresses } from "@cobyte/plugin-kernel/egressGuard";
 import type {
   ApnsDeviceRegistration,
   ApnsDirectClient,
+  BootstrapProofReceipt,
   ApnsEnvironment,
   ApnsPushEventInput,
   GatewaySessionPersistenceAdapter,
   LanDirectRawEndpoint,
   PersistedRemoteDeviceRecord,
   RemoteDeviceAccess,
+  RemoteDeviceCommitState,
+  RemoteDeviceRollbackResult,
   RemoteDiagnosticTransportKind,
   RemoteGateway,
   TailscaleDiagnosticSnapshot,
@@ -34,19 +42,29 @@ import {
 import { decodeRemoteBody, encodeRemoteReply } from "@cobyte/surface-bridge/transport";
 import { buildTailscaleHttpsBaseUrl, readTailscaleStatus } from "@cobyte/tailscale";
 import * as ByteSize from "effect/ByteSize";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Response from "effect/http/HttpServerResponse";
+import * as NetAddress from "effect/net/NetAddress";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
-import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import {
+  CLOUD_CONNECT_SUBJECT,
+  EnvironmentAuth,
+  parseBearerToken,
+} from "../auth/EnvironmentAuth.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { SessionStore } from "../auth/SessionStore.ts";
+import { deriveAuthClientMetadata } from "../auth/utils.ts";
 import { ServerConfig } from "../config.ts";
 import { DirectEndpoints } from "../environment/DirectEndpoints.ts";
 import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
@@ -54,10 +72,12 @@ import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { PluginControlPlane } from "./PluginControlPlane.ts";
 import { checkLoopbackOriginAndProxy } from "./PluginWebhookHttp.ts";
+import type { TrustedLoopbackTarget } from "./RemoteBridgeServices.ts";
 import { makeRemoteOrchestration } from "./RemoteOrchestration.ts";
 import { RemoteThumbnailCache } from "./RemoteThumbnailCache.ts";
 
@@ -67,6 +87,8 @@ const LAN_DIRECT_ENABLED_SECRET_NAME = "remote-gateway-lan-direct-enabled";
 const APNS_CONFIG_SECRET_NAME = "remote-gateway-apns-config";
 const APNS_DEVICES_META_SECRET_NAME = "remote-gateway-apns-devices-meta";
 const REMOTE_DEVICES_META_SECRET_NAME = "remote-gateway-devices-meta";
+const REMOTE_LIFECYCLE_STATE_SECRET_NAME = "remote-gateway-lifecycle-state";
+const REMOTE_PENDING_REVOCATION_SECRET_NAME = "remote-gateway-pending-revocation";
 const REMOTE_VAULT_SECRET_NAME = "remote-gateway-vault";
 const REMOTE_VAULT_KEY_SECRET_NAME = "remote-gateway-vault-key";
 const REMOTE_VAULT_MAGIC = new Uint8Array([0x43, 0x42, 0x52, 0x56, 0x31]); // "CBRV1"
@@ -75,9 +97,12 @@ const REMOTE_VAULT_TAG_BYTES = 16;
 const RUNTIME_VAULT_KEY_PREFIXES = [
   "device-session:",
   "apns-device-token:",
+  "apns-device:",
   "signing-key:",
   "route-token:",
 ] as const;
+const isRuntimeVaultKey = (key: string) =>
+  RUNTIME_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
 const RELAY_KEYRING_SERVICE = "cobyte-remote-relay";
 const ROUTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/u;
 const textEncoder = new TextEncoder();
@@ -85,9 +110,64 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const REMOTE_VAULT_AAD = textEncoder.encode("cobyte.remote-vault.v1");
 const testRelayKeyring = new Map<string, string>();
 
+type VaultDeviceSession = SerializedHostRemoteSession &
+  Pick<PersistedRemoteDeviceRecord, "transactionId" | "bootstrapClaim">;
+
+function matchingTransactionId(stored: unknown, expected: string | undefined): boolean {
+  return (
+    stored === expected &&
+    (stored === undefined || (typeof stored === "string" && stored.trim().length > 0))
+  );
+}
+
+function verifyBootstrapProof(
+  raw: unknown,
+  exchange: string,
+  identity: string,
+  now: number,
+): BootstrapProofReceipt | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const { nonce, timestamp, signature } = raw as Record<string, unknown>;
+  if (
+    typeof timestamp !== "number" ||
+    !Number.isSafeInteger(timestamp) ||
+    Math.abs(now - timestamp) > 30_000 ||
+    typeof nonce !== "string" ||
+    !/^[A-Za-z0-9_-]{16,128}$/u.test(nonce) ||
+    typeof signature !== "string" ||
+    !/^[A-Za-z0-9_-]{86}$/u.test(signature)
+  )
+    return;
+  try {
+    const key = NodeCrypto.createPublicKey({
+      key: Buffer.from(identity, "base64url"),
+      format: "der",
+      type: "spki",
+    });
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1")
+      return;
+    const message = ["cobyte.bootstrap.pair.v1", exchange, identity, timestamp, nonce].join("\n");
+    if (
+      NodeCrypto.verify(
+        "sha256",
+        Buffer.from(message),
+        { key, dsaEncoding: "ieee-p1363" },
+        Buffer.from(signature, "base64url"),
+      )
+    )
+      return { nonce, timestamp };
+  } catch {
+    // Malformed SPKI is an invalid proof.
+  }
+}
+
 interface StoredRemoteDeviceMeta {
+  readonly sas?: string;
   readonly access: RemoteDeviceAccess;
   readonly lastSeen: number;
+  readonly commitState?: RemoteDeviceCommitState;
+  readonly transactionId?: string;
+  readonly commitToken?: string;
 }
 
 interface StoredApnsConfigMeta {
@@ -223,15 +303,16 @@ function openVaultMap(key: Uint8Array, bytes: Uint8Array): Record<string, string
   decipher.setAAD(REMOTE_VAULT_AAD);
   decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  const parsed = JSON.parse(textDecoder.decode(plaintext)) as Record<string, unknown>;
+  const parsed: unknown = JSON.parse(textDecoder.decode(plaintext));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {};
+    throw new Error("Corrupted remote vault map.");
   }
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const [entryKey, entryValue] of Object.entries(parsed)) {
-    if (typeof entryValue === "string" && entryValue.length > 0) {
-      out[entryKey] = entryValue;
+    if (typeof entryValue !== "string" || !entryValue.length) {
+      throw new Error("Corrupted remote vault entry.");
     }
+    out[entryKey] = entryValue;
   }
   return out;
 }
@@ -239,18 +320,19 @@ function openVaultMap(key: Uint8Array, bytes: Uint8Array): Record<string, string
 // A single-executable server resolves native packages on disk only through `require`.
 const requireExternal = NodeModule.createRequire(import.meta.url);
 
-async function readKeyringToken(account: string): Promise<string | undefined> {
+async function readKeyringTokenStrict(account: string): Promise<string | undefined> {
   if (process.env.VITEST !== undefined) {
-    if (process.env.COBYTE_TEST_FAIL_KEYRING === "1") return undefined;
+    if (process.env.COBYTE_TEST_FAIL_KEYRING === "1")
+      throw new Error("OS credential store unavailable.");
     return testRelayKeyring.get(account);
   }
-  try {
-    const { AsyncEntry } = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
-    const value = await new AsyncEntry(RELAY_KEYRING_SERVICE, account).getPassword();
-    return value && value.trim().length > 0 ? value.trim() : undefined;
-  } catch {
-    return undefined;
-  }
+  const { AsyncEntry } = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+  const value = await new AsyncEntry(RELAY_KEYRING_SERVICE, account).getPassword();
+  return value && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function readKeyringToken(account: string): Promise<string | undefined> {
+  return readKeyringTokenStrict(account).catch(() => undefined);
 }
 
 async function writeKeyringToken(account: string, token: string | null): Promise<void> {
@@ -301,6 +383,10 @@ const mime: Record<string, string> = {
   ".png": "image/png",
 };
 
+function storageUnavailable(cause: unknown) {
+  return Object.assign(new Error("Remote device storage unavailable.", { cause }), { status: 503 });
+}
+
 function responseError(error: unknown) {
   const status =
     error instanceof Error &&
@@ -327,6 +413,31 @@ function distDirectory(configured: string | undefined) {
   return NodePath.resolve(import.meta.dirname, "../../../remote/dist");
 }
 
+export function resolveTrustedLoopbackTarget(
+  address: HttpServer.HttpServer["Service"]["address"] | undefined,
+): TrustedLoopbackTarget | undefined {
+  if (!address) return undefined;
+  if (address._tag === "InetAddressV4") {
+    const port = address.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return undefined;
+    const host = NetAddress.formatIp(address.address).trim().toLowerCase();
+    if (host === "127.0.0.1") {
+      return { hostname: "127.0.0.1", port, origin: new URL(`http://127.0.0.1:${port}`).origin };
+    }
+    return undefined;
+  }
+  if (address._tag === "InetAddressV6") {
+    const port = address.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return undefined;
+    const host = NetAddress.formatIp(address.address).trim().toLowerCase();
+    if (host === "::1") {
+      return { hostname: "[::1]", port, origin: new URL(`http://[::1]:${port}`).origin };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 const routes = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth;
   const plane = yield* PluginControlPlane;
@@ -338,6 +449,9 @@ const routes = Effect.gen(function* () {
   const childProcessSpawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const secretRequests = yield* Effect.serviceOption(SecretRequests.SecretRequests);
+  const sessionStore = yield* Effect.serviceOption(SessionStore);
+  const httpServer = yield* Effect.serviceOption(HttpServer.HttpServer);
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
 
   const readSecretString = async (name: string): Promise<string | undefined> => {
@@ -352,6 +466,19 @@ const routes = Effect.gen(function* () {
     } catch {
       return undefined;
     }
+  };
+
+  const readSecretBytesStrict = async (name: string) => {
+    if (Option.isNone(secretStore)) {
+      throw new Error("Server secret store unavailable.");
+    }
+    const raw = await run(secretStore.value.get(name));
+    return Option.getOrUndefined(raw);
+  };
+
+  const readSecretStringStrict = async (name: string) => {
+    const raw = await readSecretBytesStrict(name);
+    return raw === undefined ? undefined : textDecoder.decode(raw);
   };
 
   const writeSecretString = async (name: string, value: string | null) => {
@@ -410,13 +537,32 @@ const routes = Effect.gen(function* () {
     return value && value.length > 0 ? value : undefined;
   };
 
+  const readVaultMapStrictUnlocked = async (
+    providedKey?: Uint8Array,
+  ): Promise<Record<string, string>> => {
+    if (Option.isNone(secretStore)) {
+      throw new Error("Server secret store unavailable.");
+    }
+    const raw = await run(secretStore.value.get(REMOTE_VAULT_SECRET_NAME));
+    if (Option.isNone(raw)) return {};
+    let key = providedKey;
+    if (!key) {
+      const keyOpt = await run(secretStore.value.get(REMOTE_VAULT_KEY_SECRET_NAME));
+      if (Option.isNone(keyOpt) || keyOpt.value.byteLength !== 32) {
+        throw new Error("Remote vault key missing or invalid.");
+      }
+      key = keyOpt.value;
+    }
+    return openVaultMap(key, raw.value);
+  };
+
   const mutateVaultMap = (mutator: (entries: Record<string, string>) => boolean): Promise<void> =>
     serializePersistence(async () => {
       if (Option.isNone(secretStore)) {
         throw new Error("Server secret store unavailable.");
       }
       const key = await run(secretStore.value.getOrCreateRandom(REMOTE_VAULT_KEY_SECRET_NAME, 32));
-      const entries = await readVaultMapUnlocked(key);
+      const entries = await readVaultMapStrictUnlocked(key);
       if (!mutator(entries)) return;
       if (Object.keys(entries).length === 0) {
         await run(secretStore.value.remove(REMOTE_VAULT_SECRET_NAME));
@@ -573,6 +719,29 @@ const routes = Effect.gen(function* () {
   };
 
   const orchestrator = yield* OrchestratorV2;
+  let activeBaseOrigin = "";
+  const getTrustedLoopbackTarget = async (): Promise<TrustedLoopbackTarget | undefined> => {
+    if (Option.isNone(httpServer)) return undefined;
+    return resolveTrustedLoopbackTarget(httpServer.value.address);
+  };
+  let cachedLoopbackToken: string | null = null;
+  const getLoopbackAuthToken = async (): Promise<string | null> => {
+    if (cachedLoopbackToken) return cachedLoopbackToken;
+    if (Option.isNone(sessionStore)) return null;
+    const issued = await run(
+      sessionStore.value
+        .issue({
+          subject: "remote-full-device",
+          method: "bearer-access-token",
+          scopes: [...AuthStandardClientScopes],
+        })
+        .pipe(Effect.orElseSucceed(() => null)),
+    );
+    if (issued?.token) {
+      cachedLoopbackToken = issued.token;
+    }
+    return cachedLoopbackToken;
+  };
   const adapter = makeRemoteOrchestration(
     orchestrator,
     yield* OrchestrationEventStore,
@@ -581,22 +750,37 @@ const routes = Effect.gen(function* () {
     resolveHostInfo,
     {
       controlPlane: plane,
+      secretRequests: Option.isSome(secretRequests) ? secretRequests.value : undefined,
+      worktreesDir: config.worktreesDir,
       getServerSettings: Option.isSome(serverSettings)
         ? () => run(serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null)))
+        : undefined,
+      updateServerSettings: Option.isSome(serverSettings)
+        ? (patch) =>
+            run(
+              serverSettings.value
+                .updateSettings(patch as ServerSettingsPatch)
+                .pipe(Effect.orElseSucceed(() => null)),
+            )
         : undefined,
       getProviders: Option.isSome(providerRegistry)
         ? () => run(providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => [])))
         : undefined,
+      getTrustedLoopbackTarget,
+      getLoopbackAuthToken,
     },
   );
   const thumbnails = new RemoteThumbnailCache(
     NodePath.join(config.providerStatusCacheDir, "thumbs"),
   );
   let current: RemoteGateway | undefined;
+  let pauseRecording: Promise<void> | undefined;
   let apnsClient: ApnsDirectClient | undefined;
   let apnsWatcherAbort: AbortController | undefined;
   let startupRestoreReady: Promise<void> | null = null;
-  let activeBaseOrigin = "";
+  const lifecycle = yield* Semaphore.make(1);
+  const withLifecycle = <T>(work: () => Promise<T>) =>
+    run(lifecycle.withPermit(Effect.promise(work)));
   let epoch = 0;
   let routeToken = "";
   let activeRelay: { readonly url: string; readonly hostToken: string } | null = null;
@@ -609,10 +793,46 @@ const routes = Effect.gen(function* () {
       }),
     );
 
-  const readLanDirectEnabled = async (): Promise<boolean> => {
-    const raw = await readSecretString(LAN_DIRECT_ENABLED_SECRET_NAME);
-    return raw === "true";
+  type LanDirectConfigState = "true" | "false" | "unset" | "error";
+
+  let lanDirectConfigLockChain: Promise<void> = Promise.resolve();
+  const withLanDirectConfigLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = lanDirectConfigLockChain.then(fn, fn);
+    lanDirectConfigLockChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   };
+
+  const readLanDirectStateUnlocked = async (): Promise<LanDirectConfigState> => {
+    if (Option.isNone(secretStore)) return "error";
+    try {
+      const raw = await readSecretStringStrict(LAN_DIRECT_ENABLED_SECRET_NAME);
+      if (raw === undefined) return "unset";
+      if (raw === "true") return "true";
+      if (raw === "false") return "false";
+      return "error";
+    } catch {
+      return "error";
+    }
+  };
+
+  const readLanDirectState = async (): Promise<LanDirectConfigState> => {
+    await lanDirectConfigLockChain;
+    return readLanDirectStateUnlocked();
+  };
+
+  const readLanDirectEnabled = async (): Promise<boolean> =>
+    (await readLanDirectState()) === "true";
+
+  const initializeLanDirectOnPairIfUnset = (): Promise<void> =>
+    withLanDirectConfigLock(async () => {
+      const lanState = await readLanDirectStateUnlocked();
+      if (lanState === "unset") {
+        await writeSecretString(LAN_DIRECT_ENABLED_SECRET_NAME, "true").catch(() => undefined);
+      }
+    });
 
   const readApnsConfigMeta = async (): Promise<StoredApnsConfigMeta> => {
     const raw = await readSecretString(APNS_CONFIG_SECRET_NAME);
@@ -656,6 +876,17 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const readApnsDevicesMetaStrict = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
+    await persistenceChain;
+    const raw = await readSecretStringStrict(APNS_DEVICES_META_SECRET_NAME);
+    if (raw === undefined) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Corrupted APNs device metadata: expected JSON object.");
+    }
+    return parsed as Record<string, StoredApnsDeviceMeta>;
+  };
+
   const readApnsDevicesMeta = async (): Promise<Record<string, StoredApnsDeviceMeta>> => {
     await persistenceChain;
     return readApnsDevicesMetaUnlocked();
@@ -674,43 +905,85 @@ const routes = Effect.gen(function* () {
       await writeSecretString(APNS_DEVICES_META_SECRET_NAME, JSON.stringify(map));
     });
 
-  const readDevicesMetaUnlocked = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
-    const raw = await readSecretString(REMOTE_DEVICES_META_SECRET_NAME);
-    if (!raw) return {};
-    try {
-      const parsed = JSON.parse(raw) as Record<string, Partial<StoredRemoteDeviceMeta>>;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      const out: Record<string, StoredRemoteDeviceMeta> = {};
-      for (const [deviceId, entry] of Object.entries(parsed)) {
-        if (
-          entry &&
-          typeof entry === "object" &&
-          (entry.access === "read" || entry.access === "chat" || entry.access === "full") &&
-          typeof entry.lastSeen === "number" &&
-          Number.isFinite(entry.lastSeen)
-        ) {
-          out[deviceId] = { access: entry.access, lastSeen: entry.lastSeen };
-        }
-      }
-      return out;
-    } catch {
-      return {};
+  const readDevicesMetaStrictUnlocked = async (): Promise<
+    Record<string, StoredRemoteDeviceMeta>
+  > => {
+    const raw = await readSecretStringStrict(REMOTE_DEVICES_META_SECRET_NAME);
+    if (raw === undefined) return {};
+    if (raw.trim().length === 0) {
+      throw new Error("Corrupted remote devices metadata: empty or whitespace-only payload.");
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(
+        `Corrupted remote devices metadata: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Corrupted remote devices metadata: expected JSON object.");
+    }
+    const out: Record<string, StoredRemoteDeviceMeta> = {};
+    for (const [deviceId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error(`Corrupted remote devices metadata entry for ${deviceId}.`);
+      }
+      const meta = entry as Partial<StoredRemoteDeviceMeta>;
+      if (
+        (meta.access !== "read" && meta.access !== "chat" && meta.access !== "full") ||
+        typeof meta.lastSeen !== "number" ||
+        !Number.isFinite(meta.lastSeen) ||
+        (meta.commitState !== undefined &&
+          meta.commitState !== "staged" &&
+          meta.commitState !== "committed") ||
+        (meta.sas !== undefined && typeof meta.sas !== "string") ||
+        (meta.transactionId !== undefined &&
+          (typeof meta.transactionId !== "string" || !meta.transactionId.trim())) ||
+        (meta.commitToken !== undefined && typeof meta.commitToken !== "string")
+      ) {
+        throw new Error(`Corrupted remote devices metadata entry for ${deviceId}.`);
+      }
+      out[deviceId] = {
+        access: meta.access,
+        ...(meta.sas ? { sas: meta.sas } : {}),
+        lastSeen: meta.lastSeen,
+        ...(meta.commitState ? { commitState: meta.commitState } : {}),
+        ...(meta.transactionId !== undefined ? { transactionId: meta.transactionId } : {}),
+        ...(meta.commitToken ? { commitToken: meta.commitToken } : {}),
+      };
+    }
+    return out;
   };
 
-  const readDevicesMeta = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
+  const readDevicesMetaStrict = async (): Promise<Record<string, StoredRemoteDeviceMeta>> => {
     await persistenceChain;
-    return readDevicesMetaUnlocked();
+    return readDevicesMetaStrictUnlocked();
+  };
+
+  const readDeviceIdsForRevocation = async (name: string): Promise<string[]> => {
+    await persistenceChain;
+    const raw = await readSecretBytesStrict(name);
+    if (raw === undefined) return [];
+    // IDs are used for best-effort legacy keyring cleanup. The vault is enumerable independently.
+    try {
+      const parsed: unknown = JSON.parse(textDecoder.decode(raw));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? Object.keys(parsed)
+        : [];
+    } catch {
+      return [];
+    }
   };
 
   const updateDevicesMeta = (
     mutator: (map: Record<string, StoredRemoteDeviceMeta>) => boolean,
   ): Promise<void> =>
     serializePersistence(async () => {
-      const map = await readDevicesMetaUnlocked();
+      const map = await readDevicesMetaStrictUnlocked();
       if (!mutator(map)) return;
       if (Object.keys(map).length === 0) {
-        await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null).catch(() => undefined);
+        await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
         return;
       }
       await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, JSON.stringify(map));
@@ -784,157 +1057,553 @@ const routes = Effect.gen(function* () {
     return generated;
   };
 
+  let storageLockChain: Promise<void> = Promise.resolve();
+  const withStorageLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = storageLockChain.then(fn, fn);
+    storageLockChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
   const makeSessionPersistenceAdapter = (
     environmentId: string,
-  ): GatewaySessionPersistenceAdapter => ({
-    saveDevice: async (record) => {
-      try {
-        await writeRuntimeSecret(
-          deviceSessionKeyringAccount(environmentId, record.session.deviceId),
-          JSON.stringify(record.session),
-        );
-        await updateDevicesMeta((devicesMeta) => {
-          devicesMeta[record.session.deviceId] = {
-            access: record.access,
-            lastSeen: record.lastSeen,
-          };
-          return true;
-        });
-      } catch (error) {
-        await run(
-          Effect.logError("Failed to persist paired remote device session.", {
-            deviceId: record.session.deviceId,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        ).catch(() => undefined);
-        throw error;
-      }
-    },
-    updateDeviceMetadata: async ({ deviceId, access, lastSeen }) => {
-      await updateDevicesMeta((devicesMeta) => {
-        if (!(deviceId in devicesMeta)) return false;
-        devicesMeta[deviceId] = { access, lastSeen };
-        return true;
-      });
-    },
-    deleteDevice: async (deviceId) => {
-      await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
-        () => undefined,
-      );
-      await updateDevicesMeta((devicesMeta) => {
-        if (!(deviceId in devicesMeta)) return false;
-        delete devicesMeta[deviceId];
-        return true;
-      });
-    },
-    clearAllDevices: async () => {
-      const devicesMeta = await readDevicesMeta();
-      if (Option.isSome(secretStore)) {
-        await mutateVaultMap((entries) => {
-          let changed = false;
-          for (const key of Object.keys(entries)) {
-            if (key.startsWith("device-session:")) {
-              delete entries[key];
-              changed = true;
-            }
-          }
-          return changed;
-        }).catch(() => undefined);
-      }
-      for (const deviceId of Object.keys(devicesMeta)) {
-        await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
-          () => undefined,
-        );
-      }
-      await updateDevicesMeta((currentMeta) => {
-        const keys = Object.keys(currentMeta);
-        if (keys.length === 0) return false;
-        for (const key of keys) delete currentMeta[key];
-        return true;
-      });
-    },
-    loadDevices: async () => {
-      const [devicesMeta, apnsMeta] = await Promise.all([readDevicesMeta(), readApnsDevicesMeta()]);
-      const records: PersistedRemoteDeviceRecord[] = [];
-      for (const [deviceId, meta] of Object.entries(devicesMeta)) {
-        const rawSession = await readRuntimeSecret(
-          deviceSessionKeyringAccount(environmentId, deviceId),
-        );
-        if (!rawSession) continue;
-        let session: SerializedHostRemoteSession;
+    deferredStagedCleanup?: Array<() => Promise<void>>,
+  ): GatewaySessionPersistenceAdapter => {
+    const readDevicesMetaStrictWithRetry = async (
+      maxAttempts = 3,
+    ): Promise<Record<string, StoredRemoteDeviceMeta>> => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
-          const parsed = JSON.parse(rawSession) as Partial<SerializedHostRemoteSession>;
-          if (
-            !parsed ||
-            typeof parsed !== "object" ||
-            parsed.deviceId !== deviceId ||
-            typeof parsed.signingKey !== "string" ||
-            typeof parsed.identitySpki !== "string" ||
-            !parsed.writeKeyJwk ||
-            !parsed.readKeyJwk
-          ) {
-            continue;
-          }
-          session = {
-            deviceId: parsed.deviceId,
-            signingKey: parsed.signingKey,
-            writeKeyJwk: parsed.writeKeyJwk,
-            readKeyJwk: parsed.readKeyJwk,
-            identitySpki: parsed.identitySpki,
-          };
-        } catch {
-          continue;
+          return await readDevicesMetaStrict();
+        } catch (error) {
+          lastError = error;
         }
-        let apnsRegistration: ApnsDeviceRegistration | undefined;
-        let pushTokenStatus: PersistedRemoteDeviceRecord["pushTokenStatus"] = "none";
-        const deviceApnsMeta = apnsMeta[deviceId];
-        if (deviceApnsMeta) {
-          pushTokenStatus = deviceApnsMeta.status;
-          if (deviceApnsMeta.status === "registered") {
-            const apnsToken = await readRuntimeSecret(
-              apnsDeviceKeyringAccount(environmentId, deviceId),
-            );
-            if (apnsToken) {
-              apnsRegistration = {
-                deviceId,
-                apnsToken,
-                apnsEnv: deviceApnsMeta.apnsEnv,
-                bundleId: deviceApnsMeta.bundleId,
-                registeredAt: deviceApnsMeta.registeredAt,
-                status: "registered",
-              };
-            } else {
-              pushTokenStatus = "none";
+      }
+      throw lastError ?? new Error("Failed to read remote device metadata.");
+    };
+
+    const readSessionStrict = async (deviceId: string) => {
+      const account = deviceSessionKeyringAccount(environmentId, deviceId);
+      if (Option.isNone(secretStore)) return readKeyringTokenStrict(account);
+      await persistenceChain;
+      return (await readVaultMapStrictUnlocked())[account];
+    };
+
+    const matchingSession = async (deviceId: string, transactionId: string | undefined) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const raw = await readSessionStrict(deviceId);
+          const parsed = raw ? (JSON.parse(raw) as Partial<VaultDeviceSession>) : undefined;
+          return (
+            parsed?.deviceId === deviceId &&
+            matchingTransactionId(parsed.transactionId, transactionId)
+          );
+        } catch (error) {
+          if (attempt === 3) throw error;
+        }
+      }
+    };
+
+    const verifyDevicesMetaStrict = async (
+      maxAttempts = 3,
+    ): Promise<Record<string, StoredRemoteDeviceMeta> | undefined> => {
+      try {
+        return await readDevicesMetaStrictWithRetry(maxAttempts);
+      } catch {
+        return undefined;
+      }
+    };
+
+    const clearTransactionSessionSecretUnlocked = async (
+      deviceId: string,
+      transactionId: string | undefined,
+      verifiedMetaEntry?: StoredRemoteDeviceMeta | null,
+    ): Promise<void> => {
+      const account = deviceSessionKeyringAccount(environmentId, deviceId);
+      let metaEntry: StoredRemoteDeviceMeta | undefined;
+      if (verifiedMetaEntry !== undefined) {
+        metaEntry = verifiedMetaEntry ?? undefined;
+      } else {
+        const currentMeta = await readDevicesMetaStrictWithRetry(3);
+        metaEntry = currentMeta[deviceId];
+      }
+      if (metaEntry) {
+        // Never touch a committed device or a staged entry owned by another transaction.
+        if (metaEntry.commitState !== "staged" || metaEntry.transactionId !== transactionId) {
+          return;
+        }
+      }
+      const isVerifiedStagedOwner =
+        metaEntry?.commitState === "staged" && metaEntry.transactionId === transactionId;
+
+      if (Option.isSome(secretStore)) {
+        const ownsSecret = (value: string) => {
+          let owner: unknown;
+          try {
+            owner = JSON.parse(value)?.transactionId;
+          } catch {
+            // Older vault entries rely on staged metadata for ownership.
+          }
+          return typeof owner === "string" ? owner === transactionId : isVerifiedStagedOwner;
+        };
+        let mutationError: unknown;
+        try {
+          await mutateVaultMap((entries) => {
+            const value = entries[account];
+            if (value === undefined || !ownsSecret(value)) return false;
+            delete entries[account];
+            return true;
+          });
+        } catch (error) {
+          mutationError = error;
+        }
+        await persistenceChain;
+        const remaining = (await readVaultMapStrictUnlocked())[account];
+        if (remaining !== undefined) {
+          if (ownsSecret(remaining)) {
+            throw mutationError ?? new Error("Remote session secret deletion was not persisted.");
+          }
+          return;
+        }
+        await writeKeyringToken(account, null).catch(() => undefined);
+        return;
+      }
+      await writeKeyringToken(account, null);
+    };
+
+    const cleanupStagedDeviceUnlocked = async (
+      deviceId: string,
+      transactionId: string | undefined,
+      verifiedMetaEntry?: StoredRemoteDeviceMeta | null,
+    ): Promise<void> => {
+      // Delete and verify the transaction's vault secret FIRST so staged metadata stays retryable on failure.
+      await clearTransactionSessionSecretUnlocked(deviceId, transactionId, verifiedMetaEntry);
+      let lastMetaError: unknown;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          await updateDevicesMeta((currentMeta) => {
+            const currentEntry = currentMeta[deviceId];
+            if (
+              currentEntry?.commitState !== "staged" ||
+              currentEntry.transactionId !== transactionId
+            ) {
+              return false;
+            }
+            delete currentMeta[deviceId];
+            return true;
+          });
+          return;
+        } catch (metaError) {
+          lastMetaError = metaError;
+          const verifiedMeta = await verifyDevicesMetaStrict(attempt === 2 ? 3 : 1);
+          if (verifiedMeta !== undefined) {
+            const currentEntry = verifiedMeta[deviceId];
+            if (
+              !currentEntry ||
+              currentEntry.commitState !== "staged" ||
+              currentEntry.transactionId !== transactionId
+            ) {
+              return;
             }
           }
         }
-        records.push({
-          session,
-          access: meta.access,
-          lastSeen: meta.lastSeen,
-          ...(apnsRegistration ? { apnsRegistration } : {}),
-          pushTokenStatus,
-        });
       }
-      return records;
-    },
-  });
+      throw lastMetaError;
+    };
 
-  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
-    const [devicesMeta, apnsMeta] = await Promise.all([readDevicesMeta(), readApnsDevicesMeta()]);
-    const allDeviceIds = new Set([...Object.keys(devicesMeta), ...Object.keys(apnsMeta)]);
+    return {
+      saveDevice: (record) =>
+        withStorageLock(async () => {
+          const account = deviceSessionKeyringAccount(environmentId, record.session.deviceId);
+          const commitState: RemoteDeviceCommitState = record.commitState ?? "committed";
+          const transactionId = record.transactionId;
+          const commitToken = commitState === "committed" ? NodeCrypto.randomUUID() : undefined;
+          let attemptedSessionSecretWrite = false;
+          let attemptedMetaWrite = false;
+          try {
+            const existingMeta = await readDevicesMetaStrict();
+            const existing = existingMeta[record.session.deviceId];
+            if (
+              commitState === "staged" &&
+              existing &&
+              (existing.commitState !== "staged" ||
+                (existing.transactionId !== undefined && existing.transactionId !== transactionId))
+            ) {
+              throw new Error(
+                `Cannot stage over already-committed or active remote device ${record.session.deviceId}.`,
+              );
+            }
+            attemptedSessionSecretWrite = true;
+            await writeRuntimeSecret(
+              account,
+              JSON.stringify({
+                ...record.session,
+                bootstrapClaim: record.bootstrapClaim,
+                ...(transactionId ? { transactionId } : {}),
+              }),
+            );
+            if (!(await matchingSession(record.session.deviceId, transactionId))) {
+              throw new Error("Remote device session write could not be verified.");
+            }
+            attemptedMetaWrite = true;
+            await updateDevicesMeta((devicesMeta) => {
+              devicesMeta[record.session.deviceId] = {
+                access: record.access,
+                ...(record.sas ? { sas: record.sas } : {}),
+                lastSeen: record.lastSeen,
+                commitState,
+                ...(transactionId ? { transactionId } : {}),
+                ...(commitToken ? { commitToken } : {}),
+              };
+              return true;
+            });
+          } catch (error) {
+            if (commitToken && attemptedMetaWrite) {
+              const verified = await verifyDevicesMetaStrict();
+              const persisted = verified?.[record.session.deviceId];
+              if (persisted?.commitState === "committed" && persisted.commitToken === commitToken) {
+                return;
+              }
+              if (verified === undefined) {
+                await run(
+                  Effect.logError("Failed to persist paired remote device session.", {
+                    deviceId: record.session.deviceId,
+                    error: error instanceof Error ? error.message : String(error),
+                  }),
+                ).catch(() => undefined);
+                throw error;
+              }
+            }
+            const cleanupErrors: unknown[] = [];
+            if (
+              commitState === "staged" &&
+              attemptedSessionSecretWrite &&
+              transactionId !== undefined
+            ) {
+              try {
+                if (attemptedMetaWrite) {
+                  await cleanupStagedDeviceUnlocked(record.session.deviceId, transactionId);
+                } else {
+                  await clearTransactionSessionSecretUnlocked(
+                    record.session.deviceId,
+                    transactionId,
+                  );
+                }
+              } catch (rollbackError) {
+                cleanupErrors.push(rollbackError);
+              }
+            } else if (attemptedSessionSecretWrite) {
+              try {
+                if (transactionId !== undefined) {
+                  await clearTransactionSessionSecretUnlocked(
+                    record.session.deviceId,
+                    transactionId,
+                  );
+                } else {
+                  await writeRuntimeSecret(account, null);
+                }
+              } catch (rollbackError) {
+                cleanupErrors.push(rollbackError);
+              }
+            }
+            await run(
+              Effect.logError("Failed to persist paired remote device session.", {
+                deviceId: record.session.deviceId,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ).catch(() => undefined);
+            if (cleanupErrors.length > 0) {
+              throw new AggregateError(
+                [error, ...cleanupErrors],
+                `Failed to persist remote device ${record.session.deviceId} and failed to clean up staged persistence`,
+              );
+            }
+            throw error;
+          }
+        }),
+      commitDevice: (deviceId, transactionId) =>
+        withStorageLock(async () => {
+          if (!(await matchingSession(deviceId, transactionId))) {
+            throw new Error("Cannot commit without a matching remote device session.");
+          }
+          const commitToken = NodeCrypto.randomUUID();
+          try {
+            await updateDevicesMeta((devicesMeta) => {
+              const existing = devicesMeta[deviceId];
+              if (!existing) {
+                throw new Error(`Cannot commit unknown remote device metadata for ${deviceId}.`);
+              }
+              if (existing.transactionId !== transactionId) {
+                throw new Error(`Cannot commit remote device ${deviceId}: transaction mismatch.`);
+              }
+              if (existing.commitState !== "staged") return false;
+              devicesMeta[deviceId] = {
+                ...existing,
+                commitState: "committed",
+                commitToken,
+              };
+              return true;
+            });
+          } catch (error) {
+            // Re-read inside the storage lock to confirm whether atomic rename already persisted commitToken.
+            const verified = await verifyDevicesMetaStrict(3);
+            if (verified !== undefined) {
+              const persisted = verified[deviceId];
+              if (
+                persisted?.commitState === "committed" &&
+                persisted.commitToken === commitToken &&
+                persisted.transactionId === transactionId &&
+                (await matchingSession(deviceId, transactionId))
+              ) {
+                return;
+              }
+              if (
+                transactionId !== undefined &&
+                persisted?.commitState === "staged" &&
+                persisted.transactionId === transactionId
+              ) {
+                try {
+                  await cleanupStagedDeviceUnlocked(deviceId, transactionId, persisted);
+                } catch (cleanupError) {
+                  throw new AggregateError(
+                    [error, cleanupError],
+                    `Failed to commit remote device ${deviceId} and failed to clean up staged state`,
+                  );
+                }
+              }
+            }
+            throw error;
+          }
+        }),
+      rollbackStagedDevice: (deviceId, transactionId): Promise<RemoteDeviceRollbackResult> =>
+        withStorageLock(async () => {
+          const devicesMeta = await readDevicesMetaStrictWithRetry(3);
+          const existing = devicesMeta[deviceId];
+          if (!existing) {
+            await clearTransactionSessionSecretUnlocked(deviceId, transactionId, null);
+            return "rolled_back";
+          }
+          if (existing.commitState === "committed" && existing.transactionId === transactionId) {
+            return (await matchingSession(deviceId, transactionId))
+              ? "already_committed"
+              : "rolled_back";
+          }
+          if (existing.commitState !== "staged" || existing.transactionId !== transactionId) {
+            // Never delete a committed device or a record owned by a different staging transaction.
+            return "rolled_back";
+          }
+          await cleanupStagedDeviceUnlocked(deviceId, transactionId, existing);
+          return "rolled_back";
+        }),
+      useBootstrapClaim: (deviceId, transactionId, proof) =>
+        withStorageLock(async () => {
+          const account = deviceSessionKeyringAccount(environmentId, deviceId);
+          const raw = await readSessionStrict(deviceId);
+          if (!raw) throw new Error("Missing committed device session");
+          const session = JSON.parse(raw) as VaultDeviceSession;
+          if (session.deviceId !== deviceId || session.transactionId !== transactionId)
+            throw new Error("Device session transaction mismatch");
+          const claim = session.bootstrapClaim;
+          if (!claim) return false;
+          if (claim.transactionId !== transactionId)
+            throw new Error("Bootstrap claim transaction mismatch");
+          const now = (await run(DateTime.now)).epochMilliseconds;
+          const receipts = claim.receipts.filter((r) => r.timestamp + 30_000 >= now);
+          if (
+            proof &&
+            (Math.abs(now - proof.timestamp) > 30_000 ||
+              receipts.length >= 256 ||
+              receipts.some((r) => r.nonce === proof.nonce))
+          )
+            return false;
+          const updated = JSON.stringify({
+            ...session,
+            bootstrapClaim: proof ? { ...claim, receipts: [...receipts, proof] } : undefined,
+          });
+          await writeRuntimeSecret(account, updated);
+          if ((await readSessionStrict(deviceId)) !== updated)
+            throw new Error("Bootstrap claim update was not persisted");
+          return true;
+        }),
+      updateDeviceMetadata: ({ deviceId, access, lastSeen }) =>
+        withStorageLock(async () => {
+          await updateDevicesMeta((devicesMeta) => {
+            const existing = devicesMeta[deviceId];
+            if (!existing) return false;
+            devicesMeta[deviceId] = {
+              ...existing,
+              access,
+              lastSeen,
+            };
+            return true;
+          });
+        }),
+      deleteDevice: (deviceId) =>
+        withStorageLock(async () => {
+          const cleanupErrors: unknown[] = [];
+          try {
+            await updateDevicesMeta((devicesMeta) => {
+              if (!(deviceId in devicesMeta)) return false;
+              delete devicesMeta[deviceId];
+              return true;
+            });
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+          try {
+            await writeRuntimeSecret(deviceSessionKeyringAccount(environmentId, deviceId), null);
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+          if (cleanupErrors.length === 1) {
+            throw cleanupErrors[0];
+          }
+          if (cleanupErrors.length > 1) {
+            throw new AggregateError(
+              cleanupErrors,
+              `Failed to delete persisted metadata and session secret for remote device ${deviceId}`,
+            );
+          }
+        }),
+      clearAllDevices: async () => {
+        await pauseRecording;
+        await withStorageLock(() => clearPersistedDevices(environmentId));
+      },
+      loadDevices: () =>
+        withStorageLock(async () => {
+          const [devicesMeta, apnsMeta] = await Promise.all([
+            readDevicesMetaStrict(),
+            readApnsDevicesMetaStrict(),
+          ]);
+          const records: PersistedRemoteDeviceRecord[] = [];
+          for (const [deviceId, meta] of Object.entries(devicesMeta)) {
+            if (meta.commitState === "staged") {
+              if (deferredStagedCleanup) {
+                deferredStagedCleanup.push(() =>
+                  withStorageLock(() => cleanupStagedDeviceUnlocked(deviceId, meta.transactionId)),
+                );
+                continue;
+              }
+              try {
+                await cleanupStagedDeviceUnlocked(deviceId, meta.transactionId, meta);
+              } catch (error) {
+                await run(
+                  Effect.logError("Failed to clean up staged remote device.", {
+                    deviceId,
+                    error: String(error),
+                  }),
+                );
+              }
+              continue;
+            }
+            const rawSession =
+              (await readSessionStrict(deviceId)) ??
+              (meta.transactionId === undefined && Option.isSome(secretStore)
+                ? await readKeyringTokenStrict(deviceSessionKeyringAccount(environmentId, deviceId))
+                : undefined);
+            if (!rawSession) continue;
+            let session: SerializedHostRemoteSession;
+            let bootstrapClaim: VaultDeviceSession["bootstrapClaim"];
+            try {
+              const parsed = JSON.parse(rawSession) as Partial<VaultDeviceSession>;
+              if (
+                !parsed ||
+                typeof parsed !== "object" ||
+                parsed.deviceId !== deviceId ||
+                !matchingTransactionId(parsed.transactionId, meta.transactionId) ||
+                typeof parsed.signingKey !== "string" ||
+                typeof parsed.identitySpki !== "string" ||
+                !parsed.writeKeyJwk ||
+                !parsed.readKeyJwk
+              ) {
+                continue;
+              }
+              if (parsed.bootstrapClaim?.transactionId === meta.transactionId)
+                bootstrapClaim = parsed.bootstrapClaim;
+              session = {
+                deviceId: parsed.deviceId,
+                signingKey: parsed.signingKey,
+                writeKeyJwk: parsed.writeKeyJwk,
+                readKeyJwk: parsed.readKeyJwk,
+                identitySpki: parsed.identitySpki,
+              };
+            } catch {
+              continue;
+            }
+            let apnsRegistration: ApnsDeviceRegistration | undefined;
+            let pushTokenStatus: PersistedRemoteDeviceRecord["pushTokenStatus"] = "none";
+            const deviceApnsMeta = apnsMeta[deviceId];
+            if (deviceApnsMeta) {
+              pushTokenStatus = deviceApnsMeta.status;
+              if (deviceApnsMeta.status === "registered") {
+                const apnsToken = await readRuntimeSecret(
+                  apnsDeviceKeyringAccount(environmentId, deviceId),
+                );
+                if (apnsToken) {
+                  apnsRegistration = {
+                    deviceId,
+                    apnsToken,
+                    apnsEnv: deviceApnsMeta.apnsEnv,
+                    bundleId: deviceApnsMeta.bundleId,
+                    registeredAt: deviceApnsMeta.registeredAt,
+                    status: "registered",
+                  };
+                } else {
+                  pushTokenStatus = "none";
+                }
+              }
+            }
+            records.push({
+              session,
+              sas: meta.sas,
+              transactionId: meta.transactionId,
+              bootstrapClaim,
+              access: meta.access,
+              lastSeen: meta.lastSeen,
+              commitState: meta.commitState ?? "committed",
+              ...(apnsRegistration ? { apnsRegistration } : {}),
+              pushTokenStatus,
+            });
+          }
+          return records;
+        }),
+    };
+  };
+
+  const hasPersistedDeviceStateUnlocked = async () => {
+    const [devices, apnsDevices, vault] = await Promise.all([
+      readSecretBytesStrict(REMOTE_DEVICES_META_SECRET_NAME),
+      readSecretBytesStrict(APNS_DEVICES_META_SECRET_NAME),
+      readVaultMapStrictUnlocked(),
+    ]);
+    return (
+      devices !== undefined ||
+      apnsDevices !== undefined ||
+      Object.keys(vault).some(isRuntimeVaultKey)
+    );
+  };
+
+  const clearPersistedDevices = async (environmentId: string) => {
+    const [deviceIds, apnsDeviceIds] = await Promise.all([
+      readDeviceIdsForRevocation(REMOTE_DEVICES_META_SECRET_NAME),
+      readDeviceIdsForRevocation(APNS_DEVICES_META_SECRET_NAME),
+    ]);
+    const allDeviceIds = new Set([...deviceIds, ...apnsDeviceIds]);
     if (Option.isSome(secretStore)) {
       // Wipe only runtime session/key/token entries while preserving operator credentials (host-token, apns-p8).
       await mutateVaultMap((entries) => {
         let changed = false;
         for (const key of Object.keys(entries)) {
-          if (RUNTIME_VAULT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+          if (isRuntimeVaultKey(key)) {
             delete entries[key];
             changed = true;
           }
         }
         return changed;
-      }).catch(() => undefined);
+      });
     }
     for (const deviceId of allDeviceIds) {
       await writeKeyringToken(deviceSessionKeyringAccount(environmentId, deviceId), null).catch(
@@ -944,14 +1613,17 @@ const routes = Effect.gen(function* () {
         () => undefined,
       );
     }
-    await updateDevicesMeta((currentMeta) => {
-      for (const key of Object.keys(currentMeta)) delete currentMeta[key];
-      return true;
+    await serializePersistence(async () => {
+      await writeSecretString(REMOTE_DEVICES_META_SECRET_NAME, null);
+      await writeSecretString(APNS_DEVICES_META_SECRET_NAME, null);
+      if (await hasPersistedDeviceStateUnlocked()) {
+        throw new Error("Remote device revocation could not be verified.");
+      }
     });
-    await updateApnsDevicesMeta((currentMeta) => {
-      for (const key of Object.keys(currentMeta)) delete currentMeta[key];
-      return true;
-    });
+  };
+
+  const clearPersistedGatewayState = async (environmentId: string, relayUrl?: string | null) => {
+    await clearPersistedDevices(environmentId);
     await writeKeyringToken(hostSigningKeyKeyringAccount(environmentId), null).catch(
       () => undefined,
     );
@@ -965,17 +1637,21 @@ const routes = Effect.gen(function* () {
   const resolveLanDirectEndpoints = async (
     base: string,
   ): Promise<ReadonlyArray<LanDirectRawEndpoint>> => {
-    const rawUrls: string[] = [];
+    const lanUrls: string[] = [];
+    const tailnetUrls: string[] = [];
     if (Option.isSome(directEndpoints)) {
       const discovered = await run(
         directEndpoints.value.resolveAvailable().pipe(Effect.orElseSucceed(() => [])),
       );
       for (const endpoint of discovered) {
         if (endpoint.kind === "lan") {
-          rawUrls.push(endpoint.httpBaseUrl);
+          lanUrls.push(endpoint.httpBaseUrl);
+        } else if (endpoint.kind === "tailnet") {
+          tailnetUrls.push(endpoint.httpBaseUrl);
         }
       }
     }
+    const rawUrls = [...lanUrls, ...tailnetUrls];
     if (rawUrls.length === 0 && base) {
       rawUrls.push(base);
     }
@@ -1546,7 +2222,10 @@ const routes = Effect.gen(function* () {
               : `${threadTitle}: Approval required (${event.payload.kind})`;
             await dispatchToRegistered((deviceId, access) => {
               let actionToken: string | undefined;
-              if (!isQuestion && event.payload.kind === "file-read" && access !== "read") {
+              const canIssueActionToken =
+                !isQuestion &&
+                (access === "full" || (access === "chat" && event.payload.kind === "file-read"));
+              if (canIssueActionToken) {
                 try {
                   actionToken = gateway.issuePushActionToken({
                     deviceId,
@@ -1601,10 +2280,132 @@ const routes = Effect.gen(function* () {
     apnsClient = undefined;
     routeToken = "";
     activeRelay = null;
+    adapter.dispose();
     if (gateway) await gateway.shutdown();
   };
 
-  const pause = async () => {
+  let pluginSyncDisabled = false;
+  let pendingAutoResume = false;
+  let activeLifecyclePendingFirstDisable = false;
+  // Accessed only with the lifecycle permit held. A failed wipe must precede any restore.
+  let pendingRevocation: { relayUrl: string | null } | undefined;
+  const writeVerifiedSecret = async (name: string, value: string | null) => {
+    await writeSecretString(name, value);
+    if ((await readSecretStringStrict(name)) !== (value ?? undefined)) {
+      throw new Error(`Remote gateway secret update could not be verified: ${name}.`);
+    }
+  };
+  const persistRevocation = () =>
+    writeVerifiedSecret(REMOTE_PENDING_REVOCATION_SECRET_NAME, "pending");
+  const clearRevocation = () => writeVerifiedSecret(REMOTE_PENDING_REVOCATION_SECRET_NAME, null);
+  const persistLifecycle = (state: "active" | "paused_clean" | "revoked_recovered") =>
+    writeVerifiedSecret(REMOTE_LIFECYCLE_STATE_SECRET_NAME, state);
+  let recoveredRevocation = false;
+  let disableSignalEpoch = 0;
+  let internalPluginDisableDepth = 0;
+  const gatewayPauses = new WeakMap<RemoteGateway, Promise<void>>();
+  let requestedPause: { disablePlugin: boolean; runUnderPermit: () => Promise<void> } | undefined;
+  const finishRevocationCleanup = async (
+    options: { forceRevoke?: boolean; recoveringBeforePause?: boolean } = {},
+  ) => {
+    let disableObserved = options.forceRevoke === true;
+    try {
+      const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
+      disableObserved ||= marker !== undefined;
+      const enabled = await isRemotePluginEnabled();
+      disableObserved ||= !enabled;
+      if (!enabled) pendingAutoResume = false;
+      const hadPendingInMemory = pendingRevocation !== undefined;
+      if (!options.forceRevoke && !hadPendingInMemory && marker === undefined) {
+        if (enabled) return true;
+        const state = await readSecretStringStrict(REMOTE_LIFECYCLE_STATE_SECRET_NAME);
+        if (
+          !current &&
+          !(await serializePersistence(hasPersistedDeviceStateUnlocked)) &&
+          (state === undefined || state === "paused_clean" || state === "revoked_recovered")
+        ) {
+          recoveredRevocation = state === "revoked_recovered";
+          activeLifecyclePendingFirstDisable = false;
+          return false;
+        }
+      }
+      const recovering =
+        options.recoveringBeforePause ??
+        (!activeLifecyclePendingFirstDisable || hadPendingInMemory || marker !== undefined);
+      activeLifecyclePendingFirstDisable = false;
+      pendingAutoResume = false;
+      pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
+      if (current) await shutdown();
+      if (marker === undefined) await persistRevocation();
+      if (enabled) {
+        internalPluginDisableDepth++;
+        try {
+          if ((await setPlugin(false)).status !== "applied") {
+            throw new Error("Remote gateway could not be disabled.");
+          }
+        } finally {
+          internalPluginDisableDepth--;
+        }
+      }
+      const host = await resolveHostInfo();
+      const relayUrl =
+        pendingRevocation.relayUrl ?? (await resolveRelayConfig({ allowMigration: false })).url;
+      await withStorageLock(async () => {
+        await clearPersistedGatewayState(host.environmentId, relayUrl);
+        // Legacy gateways may be paused before startup has written their first active state.
+        await persistLifecycle(recovering ? "revoked_recovered" : "active");
+        await clearRevocation();
+        if (!recovering) {
+          try {
+            await persistLifecycle("paused_clean");
+          } catch (error) {
+            // The clean write may already have landed before verification failed.
+            await persistLifecycle("revoked_recovered");
+            throw error;
+          }
+        }
+      });
+      pendingRevocation = undefined;
+      recoveredRevocation = recovering;
+      return false;
+    } catch (error) {
+      if (disableObserved || requestedPause || pluginSyncDisabled) {
+        activeLifecyclePendingFirstDisable = false;
+        pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
+      }
+      throw storageUnavailable(error);
+    }
+  };
+
+  const recordPause = async (disablePlugin: boolean) => {
+    try {
+      if (disablePlugin && (await setPlugin(false)).status !== "applied") {
+        throw new Error("Remote gateway could not be disabled.");
+      }
+    } finally {
+      await persistRevocation();
+    }
+  };
+
+  const performPause = async (disablePlugin: boolean) => {
+    if (!current) {
+      try {
+        if (
+          disablePlugin &&
+          (await isRemotePluginEnabled()) &&
+          (await setPlugin(false)).status !== "applied"
+        ) {
+          throw new Error("Remote gateway could not be disabled.");
+        }
+      } catch (error) {
+        activeLifecyclePendingFirstDisable = false;
+        pendingRevocation ??= { relayUrl: null };
+        await persistRevocation().catch(() => undefined);
+        throw storageUnavailable(error);
+      }
+      await finishRevocationCleanup();
+      return;
+    }
     epoch++;
     const gateway = current;
     const previousRelayUrl = activeRelay?.url ?? null;
@@ -1615,17 +2416,60 @@ const routes = Effect.gen(function* () {
     apnsClient = undefined;
     routeToken = "";
     activeRelay = null;
-    if (gateway) await gateway.pause();
-    const host = await resolveHostInfo().catch(() => ({
-      environmentId: "local",
-      label: "CoByte Host",
-    }));
-    const relayConfig = await resolveRelayConfig({ allowMigration: false }).catch(() => ({
-      url: undefined,
-    }));
-    await clearPersistedGatewayState(host.environmentId, previousRelayUrl ?? relayConfig.url);
+    adapter.dispose();
+    pendingAutoResume = false;
+    try {
+      let recovering = false;
+      // Abort the gateway immediately, but keep its persistent deletes behind the durable marker.
+      pauseRecording = Promise.resolve().then(async () => {
+        try {
+          recovering =
+            pendingRevocation !== undefined ||
+            (await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined ||
+            !activeLifecyclePendingFirstDisable;
+        } finally {
+          activeLifecyclePendingFirstDisable = false;
+          pendingRevocation ??= { relayUrl: previousRelayUrl };
+          await recordPause(disablePlugin);
+        }
+      });
+      const [recorded, stopped] = await Promise.allSettled([pauseRecording, gateway.pause()]);
+      if (recorded.status === "rejected") throw recorded.reason;
+      if (stopped.status === "rejected") throw stopped.reason;
+      await finishRevocationCleanup({ recoveringBeforePause: recovering });
+    } catch (error) {
+      await gateway.shutdown();
+      throw storageUnavailable(error);
+    } finally {
+      pauseRecording = undefined;
+      epoch++;
+    }
+  };
+  // A restore holding the permit can finish the same pause that is queued behind it.
+  const pause = (disablePlugin = false) => {
+    disableSignalEpoch++;
+    if (requestedPause) {
+      requestedPause.disablePlugin ||= disablePlugin;
+      return withLifecycle(requestedPause.runUnderPermit);
+    }
+    let result: Promise<void> | undefined;
+    const request = {
+      disablePlugin,
+      runUnderPermit: (): Promise<void> => {
+        result ??= performPause(request.disablePlugin).finally(() => {
+          requestedPause = undefined;
+        });
+        return result;
+      },
+    };
+    requestedPause = request;
+    const gateway = current;
+    const completion = withLifecycle(request.runUnderPermit);
+    if (gateway) gatewayPauses.set(gateway, completion);
+    return completion;
   };
   const id = "builtin.remote-gateway";
+  const isRemotePluginEnabled = () => run(plane.isPluginEnabled(id));
   const setPlugin = (enabled: boolean) =>
     run(
       plane.setPluginEnabled({
@@ -1635,12 +2479,20 @@ const routes = Effect.gen(function* () {
       }),
     );
 
+  type InactiveDeviceSnapshot = {
+    readonly records: ReadonlyArray<PersistedRemoteDeviceRecord>;
+    readonly cleanup: ReadonlyArray<() => Promise<void>>;
+  };
   const activateGateway = async (options: {
     readonly base: string;
     readonly isAutoResume?: boolean;
     readonly onLocalReady?: () => void;
+    readonly deviceSnapshot?: InactiveDeviceSnapshot;
   }) => {
     if (current) {
+      await current.ensurePersistedDevicesRestored().catch((error: unknown) => {
+        throw storageUnavailable(error);
+      });
       options.onLocalReady?.();
       return;
     }
@@ -1715,6 +2567,7 @@ const routes = Effect.gen(function* () {
           });
         },
         revokeDevice: async (deviceId: string) => {
+          await pauseRecording;
           await writeRuntimeSecret(apnsDeviceKeyringAccount(host.environmentId, deviceId), null);
           await updateApnsDevicesMeta((devicesMeta) => {
             if (!(deviceId in devicesMeta)) return false;
@@ -1740,14 +2593,44 @@ const routes = Effect.gen(function* () {
       },
     });
     gateway.enable();
-    await signingKeysPromise;
-    await gateway.restorePersistedDevices();
+    await signingKeysPromise.catch((error: unknown) => {
+      throw storageUnavailable(error);
+    });
+    for (const cleanup of options.deviceSnapshot?.cleanup ?? []) {
+      await cleanup().catch((error: unknown) =>
+        run(
+          Effect.logWarning("Failed to clean up staged remote device.", { error: String(error) }),
+        ),
+      );
+    }
+    await gateway
+      .ensurePersistedDevicesRestored(options.deviceSnapshot?.records)
+      .catch(async (error: unknown) => {
+        if (!options.isAutoResume) {
+          await gateway.shutdown();
+          throw storageUnavailable(error);
+        }
+        await run(
+          Effect.logWarning("Remote device restore will be retried on request.", {
+            error: String(error),
+          }),
+        );
+      });
+    try {
+      await persistLifecycle("active");
+      await clearRevocation();
+    } catch (error) {
+      await gateway.shutdown();
+      throw storageUnavailable(error);
+    }
     if (generation !== epoch) {
       await gateway.shutdown();
       throw new Error("Superseded.");
     }
     apnsClient = directApnsClient;
     current = gateway;
+    activeLifecyclePendingFirstDisable = true;
+    recoveredRevocation = false;
     startApnsEventWatcher(gateway);
     options.onLocalReady?.();
     try {
@@ -1776,8 +2659,66 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const resumeGatewayIfPending = async (onLocalReady?: () => void) => {
+    if (pendingAutoResume) {
+      await activateGateway({
+        base: "",
+        isAutoResume: true,
+        onLocalReady: () => {
+          pendingAutoResume = false;
+          onLocalReady?.();
+        },
+      });
+    }
+  };
+
+  const finishRequestedPause = async () => {
+    const pause = requestedPause;
+    if (pause) await pause.runUnderPermit();
+    return pause !== undefined;
+  };
+  const restoreGatewayForRequest = async () => {
+    if (await finishRequestedPause()) return current;
+    if (!(await finishRevocationCleanup())) {
+      await finishRequestedPause();
+      return current;
+    }
+    let restoreError: unknown;
+    try {
+      await resumeGatewayIfPending();
+      await current?.ensurePersistedDevicesRestored();
+    } catch (error) {
+      restoreError = error;
+    }
+    const enabled = await isRemotePluginEnabled();
+    if (await finishRequestedPause()) return current;
+    if (pluginSyncDisabled || !enabled) {
+      pendingAutoResume = false;
+      // Disable raced a live restore, even if activation failed before publishing the gateway.
+      await finishRevocationCleanup({ forceRevoke: true });
+      await finishRequestedPause();
+      return current;
+    }
+    if (restoreError !== undefined) throw storageUnavailable(restoreError);
+    return current;
+  };
+
+  const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
+  pluginSyncDisabled = !shouldAutoResume;
+  // An enabled lifecycle begins before startup storage reads can publish a gateway.
+  activeLifecyclePendingFirstDisable = shouldAutoResume;
+
   const unsubscribe = plane.onPluginsSynced((state) => {
-    if (current && !state.enabledByPlugin[id])
+    const nextDisabled = !state.enabledByPlugin[id];
+    const transitionedToDisabled = nextDisabled && !pluginSyncDisabled;
+    if (transitionedToDisabled && internalPluginDisableDepth === 0) {
+      disableSignalEpoch++;
+    }
+    pluginSyncDisabled = nextDisabled;
+    if (!pluginSyncDisabled) return;
+    const needsPause = transitionedToDisabled || current !== undefined || pendingAutoResume;
+    pendingAutoResume = false;
+    if (needsPause && !requestedPause && !pauseRecording)
       void pause().catch(() => run(Effect.logError("Remote gateway audit write failed.")));
   });
   yield* Effect.addFinalizer(() =>
@@ -1787,16 +2728,14 @@ const routes = Effect.gen(function* () {
     }),
   );
 
-  const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
   if (shouldAutoResume) {
+    pendingAutoResume = true;
     let resolveLocalReady!: () => void;
     startupRestoreReady = new Promise<void>((resolve) => {
       resolveLocalReady = resolve;
     });
-    void activateGateway({
-      base: "",
-      isAutoResume: true,
-      onLocalReady: () => resolveLocalReady(),
+    void withLifecycle(async () => {
+      if (await finishRevocationCleanup()) await resumeGatewayIfPending(resolveLocalReady);
     })
       .catch((error: unknown) =>
         run(
@@ -1814,11 +2753,68 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const timingSafeStringEquals = (left: string, right: string): boolean => {
+    const leftBuf = textEncoder.encode(left);
+    const rightBuf = textEncoder.encode(right);
+    if (leftBuf.byteLength !== rightBuf.byteLength) return false;
+    return NodeCrypto.timingSafeEqual(leftBuf, rightBuf);
+  };
+
+  const isDesktopBootstrapCredential = (credential: string, nowMs: number): boolean => {
+    if (
+      config.desktopBootstrapToken &&
+      config.desktopBootstrapSecret === undefined &&
+      timingSafeStringEquals(config.desktopBootstrapToken, credential)
+    ) {
+      return true;
+    }
+    if (config.desktopBootstrapSecret !== undefined) {
+      const currentWindow = Math.floor(nowMs / DESKTOP_BOOTSTRAP_TOKEN_WINDOW_MS);
+      for (const window of [currentWindow - 1, currentWindow, currentWindow + 1]) {
+        const derived = NodeCrypto.createHmac("sha256", config.desktopBootstrapSecret)
+          .update(`t3-desktop-bootstrap:${window}`)
+          .digest("hex");
+        if (timingSafeStringEquals(derived, credential)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const authenticateStrictBearer = (token: string) => {
+    const bearerOnlyRequest = HttpServerRequest.fromWeb(
+      new Request("http://127.0.0.1/v1/remote/pair", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    );
+    return auth.authenticateHttpRequest(bearerOnlyRequest).pipe(Effect.option);
+  };
+
+  const mapScopesToRemoteAccess = (scopes: ReadonlyArray<string>): RemoteDeviceAccess | null => {
+    const scopeSet = new Set(scopes);
+    if (AuthStandardClientScopes.every((scope) => scopeSet.has(scope))) {
+      return "full";
+    }
+    if (scopeSet.has(AuthOrchestrationReadScope) && scopeSet.has(AuthOrchestrationOperateScope)) {
+      return "chat";
+    }
+    if (scopeSet.has(AuthOrchestrationReadScope)) {
+      return "read";
+    }
+    return null;
+  };
+
   async function control(body: unknown, base: string) {
     activeBaseOrigin = base;
-    await waitForStartupRestore();
     if (!body || typeof body !== "object" || !("action" in body))
       throw new Error("Invalid action.");
+    if (body.action === "pause") {
+      await pause(true);
+      return buildStatus();
+    }
+    await waitForStartupRestore();
     if (body.action === "status") return buildStatus(base);
     if (body.action === "diagnostics") return buildDiagnostics(base);
     if (body.action === "configure-lan-direct") {
@@ -1826,13 +2822,13 @@ const routes = Effect.gen(function* () {
       if (typeof recordBody.enabled !== "boolean") {
         throw new Error("LAN direct enabled flag must be a boolean.");
       }
-      await writeSecretString(
-        LAN_DIRECT_ENABLED_SECRET_NAME,
-        recordBody.enabled ? "true" : "false",
-      );
-      if (!recordBody.enabled) {
-        current?.clearLanOffer();
-      }
+      const enabled = recordBody.enabled;
+      await withLanDirectConfigLock(async () => {
+        await writeSecretString(LAN_DIRECT_ENABLED_SECRET_NAME, enabled ? "true" : "false");
+        if (!enabled) {
+          current?.clearLanOffer();
+        }
+      });
       await audit("remote.lan_direct.configured");
       return buildStatus(base);
     }
@@ -2005,13 +3001,12 @@ const routes = Effect.gen(function* () {
       await audit("remote.relay.configured");
       return buildStatus();
     }
-    if (body.action === "pause") {
-      await pause();
-      await setPlugin(false);
-      return buildStatus();
-    }
     if (body.action === "enable") {
-      await activateGateway({ base, isAutoResume: false });
+      await withLifecycle(async () => {
+        await finishRevocationCleanup();
+        await activateGateway({ base, isAutoResume: false });
+        pendingAutoResume = false;
+      });
       return buildStatus(base);
     }
     const gateway = current;
@@ -2215,8 +3210,17 @@ const routes = Effect.gen(function* () {
 
   const ingress = Effect.fn("RemoteGateway.ingress")(function* (stream: boolean) {
     yield* Effect.promise(() => waitForStartupRestore());
-    const gateway = current;
-    if (!gateway) return json({}, 403);
+    const ready = yield* Effect.tryPromise({
+      try: () =>
+        withLifecycle(async () => ({
+          gateway: await restoreGatewayForRequest(),
+          disabledStatus: recoveredRevocation ? 401 : 403,
+        })),
+      catch: responseError,
+    }).pipe(Effect.result);
+    if (ready._tag === "Failure") return ready.failure;
+    const { gateway, disabledStatus } = ready.success;
+    if (!gateway) return json({}, disabledStatus);
     const request = yield* HttpServerRequest.HttpServerRequest;
     if (
       !["application/octet-stream", "application/json"].includes(
@@ -2228,9 +3232,22 @@ const routes = Effect.gen(function* () {
       Effect.flatMap((buffer) =>
         Effect.try({ try: () => decodeRemoteBody(new Uint8Array(buffer)), catch: responseError }),
       ),
-      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(524288)),
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4 * 1024 * 1024)),
       Effect.option,
     );
+    const pauseCompletion = gatewayPauses.get(gateway);
+    if (pauseCompletion || requestedPause || pluginSyncDisabled || current !== gateway) {
+      const pause = requestedPause;
+      return yield* Effect.tryPromise({
+        try: async () => {
+          if (pauseCompletion) await pauseCompletion;
+          else if (pause) await withLifecycle(pause.runUnderPermit);
+          else await withLifecycle(finishRevocationCleanup);
+          return json({}, recoveredRevocation ? 401 : 403);
+        },
+        catch: responseError,
+      }).pipe(Effect.catch((e) => Effect.succeed(e)));
+    }
     if (Option.isNone(body)) return json({}, 400);
     if (!stream)
       return yield* Effect.tryPromise({
@@ -2321,10 +3338,263 @@ const routes = Effect.gen(function* () {
       });
     }),
   );
+  const pairResponse = async (
+    paired: Awaited<ReturnType<RemoteGateway["bootstrapAuthenticatedPair"]>>,
+  ) => {
+    const host = await resolveHostInfo().catch(() => ({
+      environmentId: "local",
+      label: "CoByte Host",
+    }));
+    return {
+      ok: true,
+      deviceId: paired.deviceId,
+      hostKey: paired.hostKey,
+      signingKey: paired.signingKey,
+      code: paired.code,
+      access: paired.access,
+      environmentId: host.environmentId,
+      hostLabel: host.label,
+    };
+  };
+  const pairRoute = HttpRouter.add(
+    "POST",
+    "/v1/remote/pair",
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (
+        request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json"
+      ) {
+        return json({ error: "Content-Type must be application/json." }, 415);
+      }
+      const rawBody = yield* request.json.pipe(
+        Effect.option,
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(16 * 1024)),
+      );
+      if (
+        Option.isNone(rawBody) ||
+        !rawBody.value ||
+        typeof rawBody.value !== "object" ||
+        Array.isArray(rawBody.value)
+      ) {
+        return json({ error: "Invalid pairing request payload." }, 400);
+      }
+      const payload = rawBody.value as Record<string, unknown>;
+      const clientPublicKey =
+        typeof payload.clientPublicKey === "string"
+          ? payload.clientPublicKey.trim()
+          : typeof payload.clientPublicKeyP256 === "string"
+            ? payload.clientPublicKeyP256.trim()
+            : "";
+      const clientSigningKey =
+        typeof payload.clientSigningKey === "string"
+          ? payload.clientSigningKey.trim()
+          : typeof payload.clientSigningPublicKeyP256 === "string"
+            ? payload.clientSigningPublicKeyP256.trim()
+            : "";
+      if (
+        !clientPublicKey ||
+        clientPublicKey.length > 160 ||
+        !clientSigningKey ||
+        clientSigningKey.length > 160
+      ) {
+        return json({ error: "Valid clientPublicKey and clientSigningKey are required." }, 400);
+      }
+      const clientLabel =
+        typeof payload.clientLabel === "string" && payload.clientLabel.trim().length > 0
+          ? payload.clientLabel.trim().slice(0, 120)
+          : undefined;
+      const pairingCode = typeof payload.pairingCode === "string" ? payload.pairingCode.trim() : "";
+
+      yield* Effect.promise(waitForStartupRestore);
+      return yield* lifecycle.withPermit(
+        Effect.gen(function* () {
+          const entryDisableEpoch = disableSignalEpoch;
+          const pauseQueuedAtEntry = requestedPause !== undefined;
+          const hasConcurrentPause = () =>
+            pauseQueuedAtEntry ||
+            requestedPause !== undefined ||
+            disableSignalEpoch !== entryDisableEpoch;
+          const finishConcurrentPauseIfAny = async () => {
+            if (!hasConcurrentPause()) return false;
+            await finishRequestedPause();
+            if (pluginSyncDisabled || !(await isRemotePluginEnabled())) {
+              pendingAutoResume = false;
+              await finishRevocationCleanup();
+              await finishRequestedPause();
+            }
+            return true;
+          };
+          const pausedPairResponse = () =>
+            pairingCode.length === 0 && parseBearerToken(request) === null
+              ? json({ error: "Invalid or expired pairing code." }, 401)
+              : json({ error: "Remote gateway paused during pairing; please retry." }, 503);
+
+          const now = yield* DateTime.now;
+          const proof = verifyBootstrapProof(
+            payload.clientProof,
+            clientPublicKey,
+            clientSigningKey,
+            now.epochMilliseconds,
+          );
+          if (payload.clientProof !== undefined && !proof)
+            return json({ error: "Invalid bootstrap proof" }, 401);
+          const restoreAndReclaim = yield* Effect.tryPromise({
+            try: async () => {
+              let snapshot: InactiveDeviceSnapshot | undefined;
+              let paired: Awaited<ReturnType<RemoteGateway["reclaimBootstrapPair"]>>;
+              let opError: unknown;
+              try {
+                if (!(await restoreGatewayForRequest())) {
+                  if (!(await finishConcurrentPauseIfAny())) {
+                    // Pause has finished clearing storage. Hold its permit through exchange and activation
+                    // so this read stays current and a restore outage leaves the credential unspent.
+                    const host = await resolveHostInfo();
+                    const cleanup: Array<() => Promise<void>> = [];
+                    const records = await makeSessionPersistenceAdapter(
+                      host.environmentId,
+                      cleanup,
+                    ).loadDevices();
+                    snapshot = { records, cleanup };
+                  }
+                }
+              } catch (error) {
+                opError = storageUnavailable(error);
+              }
+              if (opError === undefined && !(await finishConcurrentPauseIfAny())) {
+                try {
+                  paired = await current?.reclaimBootstrapPair(
+                    clientPublicKey,
+                    clientSigningKey,
+                    proof,
+                    now.epochMilliseconds,
+                  );
+                } catch (error) {
+                  opError = error;
+                }
+              }
+              if (await finishConcurrentPauseIfAny()) {
+                return { paused: true as const };
+              }
+              if (opError !== undefined) {
+                throw opError;
+              }
+              return { paused: false as const, snapshot, paired };
+            },
+            catch: responseError,
+          }).pipe(Effect.result);
+          if (restoreAndReclaim._tag === "Failure") return restoreAndReclaim.failure;
+          if (restoreAndReclaim.success.paused) return pausedPairResponse();
+          if (restoreAndReclaim.success.paired) {
+            const paired = restoreAndReclaim.success.paired;
+            yield* Effect.promise(initializeLanDirectOnPairIfUnset);
+            return json(yield* Effect.promise(() => pairResponse(paired)));
+          }
+          let grantedScopes: ReadonlyArray<string>;
+          let mintedSessionId: AuthSessionId | undefined;
+          if (pairingCode.length > 0) {
+            if (isDesktopBootstrapCredential(pairingCode, now.epochMilliseconds)) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            const metadata = deriveAuthClientMetadata({
+              request,
+              presented: {
+                ...(clientLabel ? { label: clientLabel } : {}),
+                deviceType: "mobile",
+              },
+            });
+            const exchanged = yield* auth
+              .exchangeBootstrapCredentialForAccessToken(pairingCode, undefined, metadata)
+              .pipe(Effect.option);
+            if (Option.isNone(exchanged)) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            const mintedSession = yield* authenticateStrictBearer(exchanged.value.access_token);
+            if (Option.isNone(mintedSession)) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            if (
+              mintedSession.value.method !== "bearer-access-token" ||
+              mintedSession.value.subject === "desktop-bootstrap" ||
+              mintedSession.value.subject === CLOUD_CONNECT_SUBJECT
+            ) {
+              yield* auth.revokeSession(mintedSession.value.sessionId).pipe(Effect.ignore);
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            mintedSessionId = mintedSession.value.sessionId;
+            grantedScopes = mintedSession.value.scopes;
+          } else {
+            const bearerToken = parseBearerToken(request);
+            if (bearerToken === null) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            const session = yield* authenticateStrictBearer(bearerToken);
+            if (
+              Option.isNone(session) ||
+              session.value.method !== "bearer-access-token" ||
+              session.value.subject === "desktop-bootstrap"
+            ) {
+              return json({ error: "Invalid or expired pairing code." }, 401);
+            }
+            grantedScopes = session.value.scopes;
+          }
+
+          const access = mapScopesToRemoteAccess(grantedScopes);
+          if (access === null) {
+            if (mintedSessionId !== undefined) {
+              yield* auth.revokeSession(mintedSessionId).pipe(Effect.ignore);
+            }
+            return json({ error: "Insufficient scopes for remote pairing." }, 403);
+          }
+          const reqUrl = requestUrl(request);
+          const baseOrigin = Option.isSome(reqUrl) ? reqUrl.value.origin : activeBaseOrigin;
+          if (baseOrigin && !activeBaseOrigin) {
+            activeBaseOrigin = baseOrigin;
+          }
+
+          return yield* Effect.tryPromise({
+            try: async () => {
+              try {
+                if (!current)
+                  await activateGateway({
+                    base: baseOrigin,
+                    ...(restoreAndReclaim.success.snapshot
+                      ? { deviceSnapshot: restoreAndReclaim.success.snapshot }
+                      : {}),
+                  });
+                const gateway = current;
+                if (!gateway) throw new Error("Remote gateway unavailable.");
+                const paired = await gateway.bootstrapAuthenticatedPair({
+                  clientPublicKey,
+                  clientSigningKey,
+                  proof,
+                  access,
+                });
+                await initializeLanDirectOnPairIfUnset();
+                return pairResponse(paired);
+              } catch (error) {
+                if (mintedSessionId !== undefined) {
+                  await run(auth.revokeSession(mintedSessionId).pipe(Effect.ignore)).catch(
+                    () => undefined,
+                  );
+                }
+                throw error;
+              }
+            },
+            catch: responseError,
+          }).pipe(
+            Effect.map((v) => json(v)),
+            Effect.catch((e) => Effect.succeed(e)),
+          );
+        }).pipe(Effect.uninterruptible),
+      );
+    }),
+  );
+
   return Layer.mergeAll(
     admin,
     diagnosticsRoute,
     files,
+    pairRoute,
     HttpRouter.add("POST", "/v1/remote/exchange", ingress(false)),
     HttpRouter.add("POST", "/v1/remote/events", ingress(true)),
   );

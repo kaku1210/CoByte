@@ -922,3 +922,127 @@ it.effect("portable fork history keeps history past a restarted scheduled fresh 
     ]);
   }),
 );
+
+describe("prepareMultiMergeBack hard budget (MULTI_MERGE_BACK_MAX_CHARS = 12_000)", () => {
+  const makeMultiSources = (
+    count: number,
+    options?: {
+      readonly titlePrefix?: string;
+      readonly idPrefix?: string;
+      readonly conclusionLength?: number;
+    },
+  ) =>
+    Array.from({ length: count }, (_, index) => {
+      const n = String(index + 1).padStart(2, "0");
+      const sourceThreadId = ThreadId.make(`${options?.idPrefix ?? "thread:merge-child"}-${n}`);
+      return {
+        sourceThreadId,
+        sourceTitle: `${options?.titlePrefix ?? "Child task"} ${n}`,
+        coveredRunOrdinals: { from: 1, to: 2 },
+        deltaItems: [
+          importedItem({
+            role: "user",
+            id: `multi-user-${count}-${n}`,
+            text: `Run delegated workstream ${n} with verification`,
+            ordinal: 1,
+          }),
+          importedItem({
+            role: "assistant",
+            id: `multi-asst-${count}-${n}`,
+            text: `CONCLUSION_${n} ${"x".repeat(options?.conclusionLength ?? 2_000)}`,
+            ordinal: 2,
+          }),
+        ],
+      };
+    });
+
+  it.effect(
+    "bounds 12 long-conclusion sources strictly to <= 12_000 chars while preserving all recovery pointers",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const sources = makeMultiSources(12, { conclusionLength: 2_000 });
+        const handoff = yield* service.prepareMultiMergeBack({
+          targetThreadId: ThreadId.make("thread:merge-target-12"),
+          targetRunId: RunId.make("run:merge-target-12"),
+          transferId: ContextTransferId.make("transfer:merge-target-12"),
+          fromProviderThreadIds: [],
+          toProviderThreadId: ProviderThreadId.make("pt:merge-target-12"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("codex"),
+          sources,
+          createdAt: DateTime.makeUnsafe("2026-12-08T04:00:00.000Z"),
+        });
+
+        assert.isAtMost(handoff.summaryText.length, 12_000);
+        assert.isTrue(handoff.summaryText.isWellFormed());
+        for (const source of sources) {
+          assert.include(
+            handoff.summaryText,
+            `Full history: cobyte_thread_read({ threadId: "${source.sourceThreadId}", view: "activity" })`,
+          );
+          assert.include(handoff.summaryText, "- Conclusion:");
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "bounds 40 long-conclusion sources strictly to <= 12_000 chars for both skeleton-fitting and skeleton-overflowing cases",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+
+        // Case 1: 40 standard sources fit as skeletons + proportionally allocated conclusions.
+        const fortyStandard = makeMultiSources(40, { conclusionLength: 2_000 });
+        const standardHandoff = yield* service.prepareMultiMergeBack({
+          targetThreadId: ThreadId.make("thread:merge-target-40"),
+          targetRunId: RunId.make("run:merge-target-40"),
+          transferId: ContextTransferId.make("transfer:merge-target-40"),
+          fromProviderThreadIds: [],
+          toProviderThreadId: ProviderThreadId.make("pt:merge-target-40"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("codex"),
+          sources: fortyStandard,
+          createdAt: DateTime.makeUnsafe("2026-12-08T04:00:00.000Z"),
+        });
+
+        assert.isAtMost(standardHandoff.summaryText.length, 12_000);
+        assert.isTrue(standardHandoff.summaryText.isWellFormed());
+        for (const source of fortyStandard) {
+          assert.include(
+            standardHandoff.summaryText,
+            `Full history: cobyte_thread_read({ threadId: "${source.sourceThreadId}", view: "activity" })`,
+          );
+        }
+
+        // Case 2: 40 sources with max-length titles + long thread IDs exceed 12_000 even as
+        // minimal skeletons -> includes first N intact skeletons + recoverable omission trailer.
+        const fortyOversized = makeMultiSources(40, {
+          titlePrefix: "Long-delegated-workstream-title-".repeat(4),
+          idPrefix: "thread:delegated-task:long-identifier-segment-000000000000000000000000",
+          conclusionLength: 2_000,
+        });
+        const overflowHandoff = yield* service.prepareMultiMergeBack({
+          targetThreadId: ThreadId.make("thread:merge-target-40-overflow"),
+          targetRunId: RunId.make("run:merge-target-40-overflow"),
+          transferId: ContextTransferId.make("transfer:merge-target-40-overflow"),
+          fromProviderThreadIds: [],
+          toProviderThreadId: ProviderThreadId.make("pt:merge-target-40-overflow"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("codex"),
+          sources: fortyOversized,
+          createdAt: DateTime.makeUnsafe("2026-12-08T04:00:00.000Z"),
+        });
+
+        assert.isAtMost(overflowHandoff.summaryText.length, 12_000);
+        assert.isTrue(overflowHandoff.summaryText.isWellFormed());
+        assert.include(
+          overflowHandoff.summaryText,
+          `Full history: cobyte_thread_read({ threadId: "${fortyOversized[0]!.sourceThreadId}", view: "activity" })`,
+        );
+        assert.include(overflowHandoff.summaryText, "additional child thread(s) due to shared");
+        assert.include(overflowHandoff.summaryText, "cobyte_thread_read");
+        assert.include(overflowHandoff.summaryText, fortyOversized.at(-1)!.sourceThreadId);
+      }).pipe(Effect.provide(layerTest)),
+  );
+});

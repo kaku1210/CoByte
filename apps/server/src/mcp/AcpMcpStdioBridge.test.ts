@@ -1,4 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 
 import { describe, expect, it } from "@effect/vitest";
@@ -7,7 +10,12 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { vi } from "vite-plus/test";
 
-import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
+import {
+  isProcessAlive,
+  mcpToolSession,
+  runAcpMcpCliFastPath,
+  runAcpMcpStdioBridge,
+} from "./AcpMcpStdioBridge.ts";
 
 function makeHarness(
   responder: (request: Request) => Promise<Response> | Response,
@@ -517,4 +525,168 @@ describe("AcpMcpStdioBridge", () => {
       expect(signal?.aborted).toBe(true);
     }),
   );
+
+  it.effect("aborts a hung in-flight fetch after stdin closes once the drain timeout elapses", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<AbortSignal | undefined>();
+      const input = new NodeStream.PassThrough();
+      const forceExitCodes: Array<number> = [];
+      const fiber = yield* runAcpMcpStdioBridge({
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorization: "Bearer bridge-test",
+        input,
+        output: { write: () => undefined },
+        fetchImplementation: pendingFetch(started),
+        stdinCloseDrainTimeoutMs: 50,
+        onForceExit: (code) => {
+          forceExitCodes.push(code);
+        },
+      }).pipe(Effect.forkChild);
+
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      const signal = yield* Deferred.await(started);
+      input.end();
+
+      yield* Fiber.join(fiber);
+      expect(signal?.aborted).toBe(true);
+      expect(forceExitCodes).toEqual([0]);
+    }),
+  );
+
+  it.effect("aborts pending fetches and exits when the parent watchdog detects parent exit", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<AbortSignal | undefined>();
+      const input = new NodeStream.PassThrough();
+      const forceExitCodes: Array<number> = [];
+      let parentAlive = true;
+      let polls = 0;
+
+      const fiber = yield* runAcpMcpStdioBridge({
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorization: "Bearer bridge-test",
+        input,
+        output: { write: () => undefined },
+        fetchImplementation: pendingFetch(started),
+        parentPid: 999_999,
+        parentPollIntervalMs: 20,
+        isParentAlive: () => {
+          polls += 1;
+          return parentAlive;
+        },
+        onForceExit: (code) => {
+          forceExitCodes.push(code);
+        },
+      }).pipe(Effect.forkChild);
+
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      const signal = yield* Deferred.await(started);
+      expect(signal?.aborted).toBe(false);
+
+      parentAlive = false;
+      yield* Fiber.join(fiber);
+
+      expect(polls).toBeGreaterThanOrEqual(1);
+      expect(signal?.aborted).toBe(true);
+      expect(forceExitCodes).toEqual([0]);
+    }),
+  );
+
+  it("treats EPERM as alive and ESRCH as dead in isProcessAlive", () => {
+    const killSpy = vi.spyOn(process, "kill");
+    try {
+      killSpy.mockImplementationOnce(() => true);
+      expect(isProcessAlive(4242)).toBe(true);
+
+      killSpy.mockImplementationOnce(() => {
+        const error = new Error("operation not permitted") as NodeJS.ErrnoException;
+        error.code = "EPERM";
+        throw error;
+      });
+      expect(isProcessAlive(4242)).toBe(true);
+
+      killSpy.mockImplementationOnce(() => {
+        const error = new Error("no such process") as NodeJS.ErrnoException;
+        error.code = "ESRCH";
+        throw error;
+      });
+      expect(isProcessAlive(4242)).toBe(false);
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it("reads endpoint and authorization from COBYTE_ACP_MCP_CONFIG when env vars are omitted and rejects missing config", async () => {
+    const originalEnvironment = process.env;
+    const originalExitCode = process.exitCode;
+    const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-acp-mcp-cfg-"));
+    const configPath = NodePath.join(tempDir, "acp-mcp-target.json");
+    try {
+      // Unclaimed standby: config file does not exist yet -> must fail cleanly without leaking.
+      process.env = {
+        ...originalEnvironment,
+        COBYTE_ACP_MCP_ENDPOINT: undefined,
+        COBYTE_ACP_MCP_AUTHORIZATION: undefined,
+        COBYTE_ACP_MCP_CONFIG: configPath,
+      };
+      process.exitCode = undefined;
+      let stderrText = "";
+      {
+        using _stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+          stderrText += String(chunk);
+          return true;
+        });
+        await runAcpMcpCliFastPath("acp-mcp-call", ["task_status", '{"taskId":"t-1"}']);
+      }
+      expect(process.exitCode).toBe(2);
+      expect(stderrText).toContain("COBYTE_ACP_MCP_CONFIG");
+
+      // Claimed standby: config file carries claiming thread's endpoint and authorization.
+      await NodeFSP.writeFile(
+        configPath,
+        JSON.stringify({
+          endpoint: "http://127.0.0.1:43210/mcp",
+          authorization: "Bearer rebound-thread-token",
+        }),
+        "utf8",
+      );
+      process.exitCode = undefined;
+      const seenHeaders: Array<string | null> = [];
+      const seenUrls: Array<string> = [];
+      using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        seenUrls.push(String(url));
+        const headers = new Headers(init?.headers);
+        seenHeaders.push(headers.get("authorization"));
+        if (init?.method === "DELETE") return new Response(null, { status: 204 });
+        const message = JSON.parse(String(init?.body)) as { id?: string; method: string };
+        if (message.method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            id: message.id,
+            result:
+              message.method === "initialize"
+                ? { protocolVersion: "2025-06-18" }
+                : { content: [{ type: "text", text: "ok" }] },
+          },
+          { headers: { "mcp-session-id": "session-rebound-1" } },
+        );
+      });
+      using output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+      await runAcpMcpCliFastPath("acp-mcp-call", ["task_status", '{"taskId":"t-1"}']);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(seenUrls.every((url) => url === "http://127.0.0.1:43210/mcp")).toBe(true);
+      expect(seenHeaders.every((header) => header === "Bearer rebound-thread-token")).toBe(true);
+      expect(output).toHaveBeenCalledExactlyOnceWith(
+        `${JSON.stringify({ content: [{ type: "text", text: "ok" }] })}\n`,
+      );
+    } finally {
+      process.env = originalEnvironment;
+      process.exitCode = originalExitCode;
+      await NodeFSP.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

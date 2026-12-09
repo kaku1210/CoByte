@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - FileSystem.symlink cannot select Windows directory junctions.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -1665,6 +1667,116 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
             ),
           ).toBe(false);
         }
+      }),
+  );
+
+  it.effect(
+    "enforces full release metadata, directory symlink, and active.json size validation parity after a cache hit",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        let activeReadCount = 0;
+        let trackedActivePath: string | undefined;
+        const { installation, baseDir, stagingReleased } = yield* makeHarness({
+          native: true,
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            readFileString: (target, encoding) =>
+              Effect.suspend(() => {
+                if (trackedActivePath !== undefined && target === trackedActivePath) {
+                  activeReadCount += 1;
+                }
+                return fs.readFileString(target, encoding);
+              }),
+          }),
+        });
+        yield* installation.start;
+        expect((yield* terminalState(installation)).phase).toBe("succeeded");
+        yield* Deferred.await(stagingReleased);
+
+        const activePath = path.join(installation.managedDirectory, "active.json");
+        trackedActivePath = activePath;
+        const firstResolved = yield* installation.resolve();
+        expect(firstResolved.version).toBe("1.5.7");
+        const cachedResolved = yield* installation.resolve();
+        expect(cachedResolved).toEqual(firstResolved);
+
+        const releaseDir = firstResolved.managedVersionDirectory!;
+        const recordPath = path.join(releaseDir, ".install-complete.json");
+        const validRecord = yield* fs.readFileString(recordPath);
+        const validActive = yield* fs.readFileString(activePath);
+
+        const unlockRelease = Effect.gen(function* () {
+          if (hostPlatform !== "win32") {
+            yield* fs.chmod(releaseDir, 0o700).pipe(Effect.ignore);
+            yield* fs.chmod(recordPath, 0o600).pipe(Effect.ignore);
+            yield* fs.chmod(firstResolved.executablePath, 0o755).pipe(Effect.ignore);
+          }
+        });
+
+        // 1. Missing or corrupted .install-complete.json after cache hit must fail instead of returning stale cache.
+        yield* unlockRelease;
+        yield* fs.remove(recordPath);
+        expect(yield* installation.resolve().pipe(Effect.flip)).toMatchObject({
+          operation: "resolve",
+          detail: expect.stringContaining("incomplete"),
+        });
+
+        yield* fs.writeFileString(recordPath, validRecord);
+        expect((yield* installation.resolve()).version).toBe("1.5.7");
+        yield* fs.writeFileString(recordPath, "{not-valid-json");
+        expect(yield* installation.resolve().pipe(Effect.flip)).toMatchObject({
+          operation: "resolve",
+          detail: expect.stringContaining("invalid"),
+        });
+
+        // 2. Replacing the release directory with a symlink/junction to an outside copy after cache hit must fail.
+        yield* fs.writeFileString(recordPath, validRecord);
+        expect((yield* installation.resolve()).version).toBe("1.5.7");
+        const outsideCopyDir = path.join(baseDir, "outside-release-copy");
+        yield* fs.makeDirectory(outsideCopyDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(outsideCopyDir, executableName),
+          serverContents,
+          hostPlatform === "win32" ? undefined : { mode: 0o755 },
+        );
+        yield* fs.writeFileString(path.join(outsideCopyDir, ".install-complete.json"), validRecord);
+        yield* unlockRelease;
+        yield* fs.remove(releaseDir, { recursive: true, force: true });
+        if (hostPlatform === "win32") {
+          yield* Effect.promise(() => NodeFSP.symlink(outsideCopyDir, releaseDir, "junction"));
+        } else {
+          yield* fs.symlink(outsideCopyDir, releaseDir);
+        }
+        expect(yield* installation.resolve().pipe(Effect.flip)).toMatchObject({
+          operation: "resolve",
+          detail: expect.stringContaining("incomplete"),
+        });
+
+        // Restore real release directory and warm cache again.
+        yield* fs.remove(releaseDir, { recursive: true, force: true });
+        yield* fs.makeDirectory(releaseDir, { recursive: true });
+        yield* fs.writeFileString(
+          firstResolved.executablePath,
+          serverContents,
+          hostPlatform === "win32" ? undefined : { mode: 0o755 },
+        );
+        yield* fs.writeFileString(recordPath, validRecord);
+        expect((yield* installation.resolve()).version).toBe("1.5.7");
+
+        // 3. Oversized active.json after cache hit must fail WITHOUT reading the oversized file into memory.
+        yield* fs.writeFileString(activePath, "x".repeat(10 * 1024));
+        activeReadCount = 0;
+        expect(yield* installation.resolve().pipe(Effect.flip)).toMatchObject({
+          operation: "resolve",
+          detail: expect.stringContaining("invalid"),
+        });
+        expect(activeReadCount).toBe(0);
+
+        // Restoring valid active.json recovers cleanly.
+        yield* fs.writeFileString(activePath, validActive);
+        expect((yield* installation.resolve()).version).toBe("1.5.7");
       }),
   );
 });

@@ -186,6 +186,13 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
     public let interactionMode: String?
     public let model: RelayModelSummary?
     public let coordinator: RelayCoordinatorSummary?
+    public let pinned: Bool?
+    public let snoozed: Bool?
+    public let snoozedUntil: String?
+    public let settled: Bool?
+    public let branch: String?
+    public let worktreePath: String?
+    public let pendingApprovalCount: Int?
 
     /// True for subagents, subtasks, sidechats, and workflow steps that belong under their parent thread rather than the top-level list.
     public var isChildThread: Bool {
@@ -215,7 +222,14 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
         runtimeMode: String? = nil,
         interactionMode: String? = nil,
         model: RelayModelSummary? = nil,
-        coordinator: RelayCoordinatorSummary? = nil
+        coordinator: RelayCoordinatorSummary? = nil,
+        pinned: Bool? = nil,
+        snoozed: Bool? = nil,
+        snoozedUntil: String? = nil,
+        settled: Bool? = nil,
+        branch: String? = nil,
+        worktreePath: String? = nil,
+        pendingApprovalCount: Int? = nil
     ) {
         self.id = id
         self.projectId = projectId
@@ -234,6 +248,13 @@ public struct RelayThreadItem: Codable, Equatable, Hashable, Sendable {
         self.interactionMode = interactionMode
         self.model = model
         self.coordinator = coordinator
+        self.pinned = pinned
+        self.snoozed = snoozed
+        self.snoozedUntil = snoozedUntil
+        self.settled = settled
+        self.branch = branch
+        self.worktreePath = worktreePath
+        self.pendingApprovalCount = pendingApprovalCount
     }
 }
 
@@ -242,24 +263,59 @@ public struct RelayThreadMessageItem: Codable, Equatable, Hashable, Sendable {
     public let id: String
     public let role: String
     public let text: String
+    public let attachments: [RelayAttachmentItem]?
+    public let createdAtMs: UInt64?
+    public let turnId: String?
 
-    public init(id: String, role: String, text: String) {
+    public init(
+        id: String,
+        role: String,
+        text: String,
+        attachments: [RelayAttachmentItem]? = nil,
+        createdAtMs: UInt64? = nil,
+        turnId: String? = nil
+    ) {
         self.id = id
         self.role = role
         self.text = text
+        self.attachments = attachments
+        self.createdAtMs = createdAtMs
+        self.turnId = turnId
     }
 }
 
-/// Wire pending approval or question card returned by `sync.thread`.
+/// Wire pending approval, question, or secret card returned by `sync.thread`.
 public struct RelayPendingCard: Codable, Equatable, Hashable, Sendable {
     public let id: String
     public let kind: String
     public let text: String
+    public let command: String?
+    public let filePath: String?
+    public let diffPreview: String?
+    public let expiresAtMs: UInt64?
+    public let questions: [RelayQuestionPrompt]?
+    public let secretFields: [RelaySecretField]?
 
-    public init(id: String, kind: String, text: String) {
+    public init(
+        id: String,
+        kind: String,
+        text: String,
+        command: String? = nil,
+        filePath: String? = nil,
+        diffPreview: String? = nil,
+        expiresAtMs: UInt64? = nil,
+        questions: [RelayQuestionPrompt]? = nil,
+        secretFields: [RelaySecretField]? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.text = text
+        self.command = command
+        self.filePath = filePath
+        self.diffPreview = diffPreview
+        self.expiresAtMs = expiresAtMs
+        self.questions = questions
+        self.secretFields = secretFields
     }
 }
 
@@ -271,6 +327,9 @@ public struct RelayHostApprovalItem: Codable, Equatable, Hashable, Sendable {
     public let riskLevel: String
     public let summary: String
     public let status: String
+    public let reasons: [String]?
+    public let diffPreview: String?
+    public let expiresAtMs: UInt64?
 
     public init(
         requestId: String,
@@ -278,7 +337,10 @@ public struct RelayHostApprovalItem: Codable, Equatable, Hashable, Sendable {
         pluginId: String,
         riskLevel: String,
         summary: String,
-        status: String
+        status: String,
+        reasons: [String]? = nil,
+        diffPreview: String? = nil,
+        expiresAtMs: UInt64? = nil
     ) {
         self.requestId = requestId
         self.kind = kind
@@ -286,6 +348,9 @@ public struct RelayHostApprovalItem: Codable, Equatable, Hashable, Sendable {
         self.riskLevel = riskLevel
         self.summary = summary
         self.status = status
+        self.reasons = reasons
+        self.diffPreview = diffPreview
+        self.expiresAtMs = expiresAtMs
     }
 }
 
@@ -362,7 +427,9 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
     public let running: Bool?
     public let historyCursor: String?
     public let messages: [RelayThreadMessageItem]?
+    public let turnItems: [RelayTurnItem]?
     public let cards: [RelayPendingCard]?
+    public let queuedMessages: [RelayQueuedMessageItem]?
     public let childThreads: [RelayThreadItem]?
     public let hostApprovals: [RelayHostApprovalItem]?
     public let approvalVersion: UInt64?
@@ -381,7 +448,9 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
         running: Bool? = nil,
         historyCursor: String? = nil,
         messages: [RelayThreadMessageItem]? = nil,
+        turnItems: [RelayTurnItem]? = nil,
         cards: [RelayPendingCard]? = nil,
+        queuedMessages: [RelayQueuedMessageItem]? = nil,
         childThreads: [RelayThreadItem]? = nil,
         hostApprovals: [RelayHostApprovalItem]? = nil,
         approvalVersion: UInt64? = nil,
@@ -399,7 +468,9 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
         self.running = running
         self.historyCursor = historyCursor
         self.messages = messages
+        self.turnItems = turnItems
         self.cards = cards
+        self.queuedMessages = queuedMessages
         self.childThreads = childThreads
         self.hostApprovals = hostApprovals
         self.approvalVersion = approvalVersion
@@ -413,15 +484,24 @@ public struct RelayThreadSnapshotReply: Codable, Equatable, Sendable {
 }
 
 /// Decrypted payload carried inside an SSE `RelayStreamEvent`.
-/// Real CoByte hosts emit `{ "seq": N }` notifications or direct entity deltas when `watch: true`.
+/// Real CoByte hosts emit `{ "seq": N }` notifications, incremental text deltas (`kind == "delta"`),
+/// or direct entity/structural snapshots when `watch: true`.
 public struct RelayStreamEventPayload: Codable, Equatable, Sendable {
     public let seq: UInt64
+    public let kind: String?
+    public let threadId: String?
+    public let messageId: String?
+    public let role: String?
+    public let appendText: String?
+    public let fullLength: Int?
     public let running: Bool?
     public let projects: [RelayProjectItem]?
     public let threads: [RelayThreadItem]?
     public let removedThreadIds: [String]?
     public let messages: [RelayThreadMessageItem]?
+    public let turnItems: [RelayTurnItem]?
     public let cards: [RelayPendingCard]?
+    public let queuedMessages: [RelayQueuedMessageItem]?
     public let hostApprovals: [RelayHostApprovalItem]?
     public let approvalVersion: UInt64?
     public let model: RelayModelSummary?
@@ -429,14 +509,43 @@ public struct RelayStreamEventPayload: Codable, Equatable, Sendable {
     public let runtimeMode: String?
     public let interactionMode: String?
 
+    /// True when this SSE payload carries an incremental text delta (`kind == "delta"`).
+    public var isTextDelta: Bool {
+        kind == "delta" && messageId != nil && appendText != nil
+    }
+
+    /// Converts this payload into a strongly-typed `RelayStreamDeltaPayload` when `isTextDelta` is true.
+    public var asTextDelta: RelayStreamDeltaPayload? {
+        guard kind == "delta", let messageId, let appendText else {
+            return nil
+        }
+        return RelayStreamDeltaPayload(
+            kind: "delta",
+            threadId: threadId,
+            messageId: messageId,
+            role: role,
+            appendText: appendText,
+            fullLength: fullLength,
+            seq: seq
+        )
+    }
+
     public init(
         seq: UInt64,
+        kind: String? = nil,
+        threadId: String? = nil,
+        messageId: String? = nil,
+        role: String? = nil,
+        appendText: String? = nil,
+        fullLength: Int? = nil,
         running: Bool? = nil,
         projects: [RelayProjectItem]? = nil,
         threads: [RelayThreadItem]? = nil,
         removedThreadIds: [String]? = nil,
         messages: [RelayThreadMessageItem]? = nil,
+        turnItems: [RelayTurnItem]? = nil,
         cards: [RelayPendingCard]? = nil,
+        queuedMessages: [RelayQueuedMessageItem]? = nil,
         hostApprovals: [RelayHostApprovalItem]? = nil,
         approvalVersion: UInt64? = nil,
         model: RelayModelSummary? = nil,
@@ -445,12 +554,20 @@ public struct RelayStreamEventPayload: Codable, Equatable, Sendable {
         interactionMode: String? = nil
     ) {
         self.seq = seq
+        self.kind = kind
+        self.threadId = threadId
+        self.messageId = messageId
+        self.role = role
+        self.appendText = appendText
+        self.fullLength = fullLength
         self.running = running
         self.projects = projects
         self.threads = threads
         self.removedThreadIds = removedThreadIds
         self.messages = messages
+        self.turnItems = turnItems
         self.cards = cards
+        self.queuedMessages = queuedMessages
         self.hostApprovals = hostApprovals
         self.approvalVersion = approvalVersion
         self.model = model

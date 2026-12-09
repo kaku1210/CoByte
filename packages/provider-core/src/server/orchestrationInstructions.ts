@@ -32,7 +32,7 @@ Ordinary coding tasks need no CoByte tools.
 - Right-side task list: when asked to add, update, read, or clear tasks in the task list, or when tracking multi-step work without a native \`update_plan\` tool, call \`cobyte_task_list\`.
 - Another machine: \`cobyte_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to CoByte tools.
 - Unlinked ("delegate this to my vps"): \`cobyte_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
+- In your reply, mention a thread by its plain Markdown link, verbatim, never wrapped in backticks and never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
 - CoByte tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
@@ -202,15 +202,15 @@ export function buildCoordinatorInstructions(
                 ? ` (current route: \`${coordinatorMode.activeRoute}\`)`
                 : ""
             }. Decide the execution route up front within this turn with zero extra routing calls:`,
-            "  1. `direct`: Complete in this main session (0 subagents) ONLY for genuinely small, single-step, or quick Q&A/ideation turns (e.g. <= 2-3 quick reads or tiny localized edits).",
+            "  1. `direct`: Complete in this main session (0 subagents) for quick Q&A/ideation, small localized single-module edits (up to ~6 targeted reads/edits), and fixing small/localized review findings directly in L0 without spawning a rework subagent.",
             sceneMode === "general"
               ? "  2. `background_split`: Delegate independent recon, analysis, drafting, specialist, or external-tool subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria and concise structured output budgets."
               : "  2. `background_split`: Delegate independent parallel or specialist subtasks (`L0 -> L1 -> L2`, max depth 2) via `delegate_task` with explicit acceptance criteria, `plannedPaths`, and non-overlapping write scopes.",
             ...(strategy === "auto"
               ? [
                   template.preferDelegation
-                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; delegate up front via `background_split` (`delegate_task`) whenever the task involves multi-file or cross-thread recon (> 3 reads/searches or large docs), heavy implementation/tests/builds/external loops, specialist routes, or independent branches. Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
-                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` only for quick/small turns; pick `background_split` via `delegate_task` for multi-file/cross-thread recon (> 3 reads/searches), specialist tasks, independent branches, or heavy execution loops.",
+                    ? "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` for quick Q&A, small localized edits, or small review fixes; delegate via `background_split` (`delegate_task`) when recon exceeds > 6 reads/searches or involves multi-file changes, heavy test/build loops, substantial multi-file review rework, parallel branches, or specialist routes. Prefer delegating recon and execution to L1/L2 while keeping scoping, review, and synthesis in L0."
+                    : "- Auto rule: do NOT stay in `direct` by inertia. Use `direct` for quick Q&A, small localized edits, or small review fixes; pick `background_split` via `delegate_task` when recon exceeds > 6 reads/searches, or for multi-file changes, heavy test/build loops, substantial multi-file review rework, parallel branches, or specialist routes.",
                 ]
               : [
                   "- Strategy preference: prefer `background_split` via `delegate_task` for delegable work while keeping this main session as coordinator; verify every child result directly before final delivery.",
@@ -219,7 +219,7 @@ export function buildCoordinatorInstructions(
             "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; if `orchestrator_capabilities`, `delegate_task`, or `cobyte_coordinator_route` are deferred tools, load them first (e.g. via `ToolSearch`) before starting multi-file or multi-step work. Omit `target` to follow pinned tier defaults or pass an explicit target for matched specialist routes. Never use review-only connections for routine execution.",
             ...(hasExplicitReviewPolicy
               ? [
-                  `- Independent AI Review policies: At design sign-off=\`${activeReviewSettings.planReview}\`, Before feature delivery=\`${activeReviewSettings.deliveryReview}\`${activeReviewSettings.oneTimeOverride && !activeReviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${activeReviewSettings.oneTimeOverride.stage})` : ""}. Dispatch/record via \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): return obtainable missing evidence before paying for a reviewer, pass \`reviewTrigger\` and \`reviewMethod\` separately from stored policy, keep single-pass isolated/tool-less, and reuse matching 8-tuple receipts without mutating stored policies.`,
+                  `- Independent AI Review policies: At design sign-off=\`${activeReviewSettings.planReview}\`, Before feature delivery=\`${activeReviewSettings.deliveryReview}\`${activeReviewSettings.oneTimeOverride && !activeReviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${activeReviewSettings.oneTimeOverride.stage})` : ""} (auto caps: design<=1, delivery<=2). Use \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): supply missing evidence first, pass \`deltaDiff\` on Round 2 (host reuses the Deep session + Prior Review Ledger), fix non-blocking notes locally with 0 re-review, and stop + escalate to the user on \`stopRedispatching\`/\`escalatedToUser\`.`,
                   ...(activeConditionalRoutes.length > 0
                     ? [`- Review guardrail: ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`]
                     : []),
@@ -312,7 +312,7 @@ export function buildCoordinatorInstructions(
     tierView === "L0" && activeConditionalRoutes.length > 0
       ? (() => {
           const routesHeader =
-            "- Conditional specialist routes (match in order before default L1/L2; dispatch a concise brief <=1500 chars via `delegate_task` with the exact `target`):";
+            "- Conditional specialist routes (match in order before default L1/L2; dispatch a structured brief <=8000 chars preserving critical context, constraints, edge cases, exact `file:line`, no raw full-file dumps via `delegate_task` with the exact `target`):";
           const routeParts = activeConditionalRoutes.map((route, idx) =>
             formatConditionalRouteParts(idx, route),
           );
@@ -414,7 +414,7 @@ export function buildAiReviewPolicyInstructions(
           `- Pending one-time override: stage=\`${activeOverride.stage}\`${activeOverride.method ? `, method=\`${activeOverride.method}\`` : ""}${activeOverride.artifactScope ? `, scope=\`${sanitizeInlineLine(activeOverride.artifactScope, 120)}\`` : ""} (applies once without changing stored policies).`,
         ]
       : []),
-    "- Follow the `ai-review` protocol via `cobyte_coordinator_route` (`dispatch_review`, `record_review`, `update_review_policy`, `get_review_state`): return obtainable missing evidence to its owner before contacting a reviewer, pass `reviewTrigger` (`policy` vs `explicit_user_once`) and `reviewMethod` (`single_turn` vs `deep`) separately from stored policies, and never fabricate reviewer verdicts or bypass missing bindings.",
+    "- Follow the `ai-review` protocol via `cobyte_coordinator_route` (`dispatch_review`, `record_review`, `update_review_policy`, `get_review_state`): supply missing evidence first, pass `reviewTrigger` and `reviewMethod` separately from stored policies, pass `deltaDiff` on Round 2 (automatic caps: design<=1, delivery<=2; non-blocking advisory notes fix locally without re-review; stop and ask the user if blocking findings remain at the cap), and never fabricate verdicts or bypass missing bindings.",
     ...(hasConditionalRoutes ? [`- ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`] : []),
   ];
   return clampUtf8(lines.join("\n"), 1_200);

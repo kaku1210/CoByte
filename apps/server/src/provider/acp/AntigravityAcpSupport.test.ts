@@ -86,23 +86,53 @@ function makeModelRuntime(
   failure?: EffectAcpErrors.AcpError,
 ) {
   const selections: string[] = [];
-  const setModel = Effect.fn("AntigravityAcpSupportTest.setModel")(function* (model: string) {
+  const calls: Array<
+    | {
+        readonly method: "setModel";
+        readonly model: string;
+        readonly options?: { readonly resendCurrentValue?: boolean };
+      }
+    | {
+        readonly method: "setConfigOption";
+        readonly configId: string;
+        readonly value: string | boolean;
+        readonly options?: {
+          readonly allowUnlistedValue?: boolean;
+          readonly resendCurrentValue?: boolean;
+        };
+      }
+  > = [];
+  const setModel = Effect.fn("AntigravityAcpSupportTest.setModel")(function* (
+    model: string,
+    options?: { readonly resendCurrentValue?: boolean },
+  ) {
     if (failure) return yield* failure;
     selections.push(model);
+    calls.push({ method: "setModel", model, ...(options === undefined ? {} : { options }) });
   });
   const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(function* (
     configId: string,
     value: string | boolean,
-    options?: { readonly allowUnlistedValue?: boolean },
+    options?: {
+      readonly allowUnlistedValue?: boolean;
+      readonly resendCurrentValue?: boolean;
+    },
   ) {
     selections.push(
       `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
     );
+    calls.push({
+      method: "setConfigOption",
+      configId,
+      value,
+      ...(options === undefined ? {} : { options }),
+    });
     return { configOptions };
   });
   return {
     runtime: { getConfigOptions: Effect.succeed(configOptions), setModel, setConfigOption },
     selections,
+    calls,
   };
 }
 
@@ -337,7 +367,7 @@ describe("applyAntigravityAcpModelSelection", () => {
   it.effect("passes a model ID saved on runtime 1.3 to the agent as its 1.4 family", () =>
     Effect.gen(function* () {
       // The cold-resume model has no thinking option, so the level is unknown locally.
-      const { runtime, selections } = makeModelRuntime([
+      const { runtime, selections, calls } = makeModelRuntime([
         {
           ...modelConfig,
           currentValue: "gpt-oss-120b-medium",
@@ -355,7 +385,52 @@ describe("applyAntigravityAcpModelSelection", () => {
 
       expect(model).toBe("gemini-3.8-flash");
       expect(selections).toEqual(["model=gemini-3.8-flash-low (unlisted)"]);
+      expect(calls).toEqual([
+        {
+          method: "setConfigOption",
+          configId: "model",
+          value: "gemini-3.8-flash-low",
+          options: { allowUnlistedValue: true, resendCurrentValue: true },
+        },
+      ]);
     }),
+  );
+
+  it.effect(
+    "resends the advertised current model for explicit and manifest-default selections",
+    () =>
+      Effect.gen(function* () {
+        const explicitRun = makeModelRuntime();
+        const explicitModel = yield* applyAntigravityAcpModelSelection({
+          runtime: explicitRun.runtime,
+          model: "gemini-default",
+          mapError: (cause) => cause,
+        });
+        expect(explicitModel).toBe("gemini-default");
+        expect(explicitRun.calls).toEqual([
+          {
+            method: "setModel",
+            model: "gemini-default",
+            options: { resendCurrentValue: true },
+          },
+        ]);
+
+        const defaultRun = makeModelRuntime();
+        const defaultModel = yield* applyAntigravityAcpModelSelection({
+          runtime: defaultRun.runtime,
+          model: ANTIGRAVITY_DEFAULT_MODEL,
+          defaultModel: "gemini-default",
+          mapError: (cause) => cause,
+        });
+        expect(defaultModel).toBe("gemini-default");
+        expect(defaultRun.calls).toEqual([
+          {
+            method: "setModel",
+            model: "gemini-default",
+            options: { resendCurrentValue: true },
+          },
+        ]);
+      }),
   );
 });
 

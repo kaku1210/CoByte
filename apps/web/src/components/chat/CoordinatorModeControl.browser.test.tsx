@@ -136,7 +136,9 @@ describe("CoordinatorModeControl", () => {
 
     const trigger = page.getByTestId("coordinator-mode-trigger");
     await expect.element(trigger).toHaveAttribute("data-coordinator-enabled", "false");
-    await expect.element(trigger).toHaveTextContent("Collaborate");
+    await expect.element(trigger).toHaveTextContent("Normal");
+    expect(trigger.element().textContent).toBe("Normal");
+    await expect.element(trigger).toHaveAttribute("aria-label", "Collaboration: Normal chat");
     await userEvent.click(trigger);
 
     await expect.element(page.getByTestId("coordinator-mode-popover")).toBeVisible();
@@ -184,7 +186,14 @@ describe("CoordinatorModeControl", () => {
       </EnWrapper>,
     );
 
-    await expect.element(trigger).toHaveTextContent("Auto");
+    await expect.element(trigger).toHaveTextContent("Auto · Default");
+    expect(trigger.element().textContent).toBe("Auto · Default");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("data-coordinator-template", DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID);
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "Collaboration: Auto · Default Coordinator");
     await expect.element(page.getByTestId("coordinator-template-select")).toBeVisible();
     await expect.element(page.getByTestId("coordinator-preview-picker-L0")).toBeVisible();
     await expect.element(page.getByTestId("coordinator-preview-picker-L1")).toBeVisible();
@@ -214,7 +223,8 @@ describe("CoordinatorModeControl", () => {
     );
 
     const trigger = page.getByTestId("coordinator-mode-trigger");
-    await expect.element(trigger).toHaveTextContent("协作");
+    await expect.element(trigger).toHaveTextContent("普通");
+    expect(trigger.element().textContent).toBe("普通");
     await userEvent.click(trigger);
 
     const popover = page.getByTestId("coordinator-mode-popover");
@@ -246,6 +256,12 @@ describe("CoordinatorModeControl", () => {
       </ZhWrapper>,
     );
 
+    await expect.element(trigger).toHaveTextContent("自动 · 默认");
+    expect(trigger.element().textContent).toBe("自动 · 默认");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("data-coordinator-template", DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID);
+    expect(trigger.element().getAttribute("aria-label")).toBe("协作：自动 · 默认协作");
     await expect
       .element(page.getByTestId("coordinator-session-only-badge"))
       .toHaveTextContent("仅当前会话生效");
@@ -766,5 +782,253 @@ describe("CoordinatorModeControl", () => {
     await userEvent.click(page.getByTestId("coordinator-mode-toggle"));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChangeRootModelSelection).not.toHaveBeenCalled();
+  });
+
+  it("renders all 5 compact trigger states and full aria-labels in English and zh-CN", async () => {
+    const rootModelSelection = createModelSelection(ALPHA_INSTANCE_ID, "vendor-flagship-pro");
+    const geminiTemplateId = CoordinatorRoleTemplateId.make("gemini-fable-gpt");
+    const settingsWithTemplates: ServerSettings = {
+      ...SETTINGS_WITH_CUSTOM_TEMPLATE,
+      coordinatorRoleTemplates: {
+        ...SETTINGS_WITH_CUSTOM_TEMPLATE.coordinatorRoleTemplates,
+        [geminiTemplateId]: {
+          name: "Gemini-Fable-GPT",
+          description: "Multi-vendor custom template",
+          mode: "code",
+          preferDelegation: true,
+          delegationStrategy: "tiered",
+          tierModels: { L0: null, L1: null, L2: null },
+          instructions: "",
+        },
+      },
+    };
+
+    // 1) off (English) -> "Normal", no template suffix.
+    await using screen = await render(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{ enabled: false, strategy: "off", templateId: CUSTOM_TEMPLATE_ID }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </EnWrapper>,
+    );
+
+    const trigger = page.getByTestId("coordinator-mode-trigger");
+    await expect.element(trigger).toHaveTextContent("Normal");
+    expect(trigger.element().textContent).toBe("Normal");
+    await expect.element(trigger).toHaveAttribute("data-coordinator-template", CUSTOM_TEMPLATE_ID);
+    await expect.element(trigger).toHaveAttribute("aria-label", "Collaboration: Normal chat");
+
+    // 2) auto (no activeRoute, English custom template).
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{ enabled: true, strategy: "auto", templateId: CUSTOM_TEMPLATE_ID }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </EnWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("Auto · Architect Review");
+    expect(trigger.element().textContent).toBe("Auto · Architect Review");
+    await expect.element(trigger).toHaveAttribute("data-coordinator-template", CUSTOM_TEMPLATE_ID);
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "Collaboration: Auto · Architect Review");
+
+    // 3) auto + direct (English).
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            activeRoute: "direct",
+            templateId: CUSTOM_TEMPLATE_ID,
+          }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </EnWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("Auto/Main · Architect Review");
+    expect(trigger.element().textContent).toBe("Auto/Main · Architect Review");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "Collaboration: Auto · Main session · Architect Review");
+
+    // 4) auto + background_split (English).
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            activeRoute: "background_split",
+            templateId: CUSTOM_TEMPLATE_ID,
+          }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </EnWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("Auto/Split · Architect Review");
+    expect(trigger.element().textContent).toBe("Auto/Split · Architect Review");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "Collaboration: Auto · Background split · Architect Review");
+
+    // 5) fixed background_split (English).
+    await screen.rerender(
+      <EnWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "background_split",
+            templateId: CUSTOM_TEMPLATE_ID,
+          }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </EnWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("Split · Architect Review");
+    expect(trigger.element().textContent).toBe("Split · Architect Review");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "Collaboration: Background split · Architect Review");
+
+    // 1-zh) off (zh-CN) -> "普通", no template suffix.
+    await screen.rerender(
+      <ZhWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{ enabled: false, strategy: "off", templateId: geminiTemplateId }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </ZhWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("普通");
+    expect(trigger.element().textContent).toBe("普通");
+    await expect.element(trigger).toHaveAttribute("data-coordinator-template", geminiTemplateId);
+    expect(trigger.element().getAttribute("aria-label")).not.toContain("Gemini-Fable-GPT");
+
+    // 2-zh) auto (no activeRoute, zh-CN custom template).
+    await screen.rerender(
+      <ZhWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{ enabled: true, strategy: "auto", templateId: geminiTemplateId }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </ZhWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("自动 · Gemini-Fable-GPT");
+    expect(trigger.element().textContent).toBe("自动 · Gemini-Fable-GPT");
+    await expect.element(trigger).toHaveAttribute("data-coordinator-template", geminiTemplateId);
+    await expect.element(trigger).toHaveAttribute("aria-label", "协作：自动 · Gemini-Fable-GPT");
+
+    // 3-zh) auto + direct (zh-CN).
+    await screen.rerender(
+      <ZhWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            activeRoute: "direct",
+            templateId: geminiTemplateId,
+          }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </ZhWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("自动/主 · Gemini-Fable-GPT");
+    expect(trigger.element().textContent).toBe("自动/主 · Gemini-Fable-GPT");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "协作：自动 · 主会话 · Gemini-Fable-GPT");
+
+    // 4-zh) auto + background_split (zh-CN).
+    await screen.rerender(
+      <ZhWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "auto",
+            activeRoute: "background_split",
+            templateId: geminiTemplateId,
+          }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </ZhWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("自动/拆 · Gemini-Fable-GPT");
+    expect(trigger.element().textContent).toBe("自动/拆 · Gemini-Fable-GPT");
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "协作：自动 · 后台拆分 · Gemini-Fable-GPT");
+
+    // 5-zh) fixed background_split (zh-CN).
+    await screen.rerender(
+      <ZhWrapper>
+        <CoordinatorModeControl
+          coordinatorMode={{
+            enabled: true,
+            strategy: "background_split",
+            templateId: geminiTemplateId,
+          }}
+          settings={settingsWithTemplates}
+          providers={PROVIDERS}
+          projectId={null}
+          rootModelSelection={rootModelSelection}
+          onChange={vi.fn()}
+        />
+      </ZhWrapper>,
+    );
+
+    await expect.element(trigger).toHaveTextContent("拆分 · Gemini-Fable-GPT");
+    expect(trigger.element().textContent).toBe("拆分 · Gemini-Fable-GPT");
+    await expect.element(trigger).toHaveAttribute("data-coordinator-template", geminiTemplateId);
+    await expect
+      .element(trigger)
+      .toHaveAttribute("aria-label", "协作：后台拆分 · Gemini-Fable-GPT");
   });
 });

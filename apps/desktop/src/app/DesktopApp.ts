@@ -363,7 +363,9 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   yield* Effect.forkScoped((yield* DesktopWslBackend.DesktopWslBackend).reconcile);
 });
 
-const startup = Effect.gen(function* () {
+const startup = Effect.fn("desktop.startup")(function* (
+  trayShutdownRef: Ref.Ref<Effect.Effect<void>>,
+) {
   const appIdentity = yield* DesktopAppIdentity.DesktopAppIdentity;
   const applicationMenu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -443,9 +445,12 @@ const startup = Effect.gen(function* () {
   yield* previewPasskeys.configure;
   yield* applicationMenu.configure;
   if (backendStarted && environment.platform === "win32") {
-    yield* installRemoteControlTray.pipe(
-      Effect.catchCause(() => logBootstrapWarning("remote control tray unavailable")),
+    const destroyTray = yield* installRemoteControlTray.pipe(
+      Effect.catchCause(() =>
+        logBootstrapWarning("remote control tray unavailable").pipe(Effect.as(Effect.void)),
+      ),
     );
+    yield* Ref.set(trayShutdownRef, destroyTray);
   }
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);
@@ -453,7 +458,7 @@ const startup = Effect.gen(function* () {
   yield* bootstrap(backendStarted).pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
-}).pipe(Effect.withSpan("desktop.startup"));
+});
 
 const scopedProgram = Effect.scoped(
   Effect.gen(function* () {
@@ -465,6 +470,8 @@ const scopedProgram = Effect.scoped(
     const fileSystem = yield* FileSystem.FileSystem;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
     const relayConnector = yield* DesktopRelayConnector.DesktopRelayConnector;
+    const snapShot = yield* DesktopSnapShot.DesktopSnapShot;
+    const trayShutdownRef = yield* Ref.make<Effect.Effect<void>>(Effect.void);
 
     const writeShutdownReadyMarker = shutdown.getReadyMarkerPath.pipe(
       Effect.flatMap((markerPath) =>
@@ -475,8 +482,11 @@ const scopedProgram = Effect.scoped(
     );
 
     yield* Effect.addFinalizer(() =>
-      // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
+      // Dispose backends, SnapShot worker pools, and tray before writing shutdown-ready so
+      // helper CoByte.exe workers exit before an updater observes the marker.
       stopAllPoolInstances().pipe(
+        Effect.ensuring(snapShot.shutdown),
+        Effect.ensuring(Ref.get(trayShutdownRef).pipe(Effect.flatten)),
         Effect.ensuring(relayConnector.shutdown),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(writeShutdownReadyMarker),
@@ -485,7 +495,7 @@ const scopedProgram = Effect.scoped(
       ),
     );
 
-    yield* startup;
+    yield* startup(trayShutdownRef);
     yield* shutdown.awaitRequest;
   }),
 );

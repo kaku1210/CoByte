@@ -26,7 +26,7 @@ export interface RelayOptions {
   /** When true (e.g. startup auto-resume), keep retrying in the background if the first dial fails. */
   retryInitialConnect?: boolean;
 }
-const maxBody = 512 * 1024;
+const maxBody = 4 * 1024 * 1024;
 const maxHeaders = 8192;
 
 /** yamux-js requires complete frames, while a WebSocket byte stream can split any header or payload. */

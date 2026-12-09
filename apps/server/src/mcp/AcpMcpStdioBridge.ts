@@ -1,7 +1,9 @@
-// Relay JSON-RPC verbatim; schema decoding would reject foreign payloads.
-// @effect-diagnostics globalJsonInEffect:off
+// Relay JSON-RPC verbatim; native unref'd timers and AbortControllers prevent orphan bridge exits.
+// @effect-diagnostics globalJsonInEffect:off globalTimers:off globalTimersInEffect:off abortControllerInEffect:off nodeBuiltinImport:off
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
@@ -45,6 +47,19 @@ interface JsonRpcEnvelope {
 }
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+const DEFAULT_STDIN_CLOSE_DRAIN_TIMEOUT_MS = 1_500;
+const DEFAULT_PARENT_POLL_INTERVAL_MS = 2_000;
+
+export function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // EPERM indicates the parent still exists in another security context; only ESRCH means gone.
+    return code === "EPERM";
+  }
+}
 
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
@@ -52,6 +67,11 @@ export interface AcpMcpStdioBridgeOptions {
   readonly input: NodeJS.ReadableStream;
   readonly output: { write(chunk: string): unknown };
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
+  readonly stdinCloseDrainTimeoutMs?: number;
+  readonly parentPid?: number;
+  readonly parentPollIntervalMs?: number;
+  readonly isParentAlive?: (pid: number) => boolean;
+  readonly onForceExit?: (code: number) => void;
 }
 
 function asEnvelope(value: unknown): JsonRpcEnvelope | null {
@@ -205,10 +225,34 @@ function callAcpMcpTool(options: {
 
 export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.Effect<void> {
   const fetchImplementation = options.fetchImplementation ?? fetch;
+  const drainTimeoutMs = options.stdinCloseDrainTimeoutMs ?? DEFAULT_STDIN_CLOSE_DRAIN_TIMEOUT_MS;
+  const parentPollIntervalMs = options.parentPollIntervalMs ?? DEFAULT_PARENT_POLL_INTERVAL_MS;
+  const checkParentAlive = options.isParentAlive ?? isProcessAlive;
   return Effect.gen(function* () {
     let sessionId: string | null = null;
     let protocolVersion: string | null = null;
+    const requestScope = yield* Scope.make();
     const running = new Set<Fiber.Fiber<void>>();
+    const inFlightControllers = new Set<AbortController>();
+    let inFlightCount = 0;
+    let shuttingDown = false;
+    let parentExited = false;
+    let parentPollTimer: ReturnType<typeof setInterval> | undefined;
+    const parentDied = yield* Deferred.make<void>();
+
+    const abortInFlightRequests = () => {
+      for (const controller of inFlightControllers) {
+        controller.abort();
+      }
+      inFlightControllers.clear();
+    };
+
+    const stopParentWatchdog = () => {
+      if (parentPollTimer !== undefined) {
+        clearInterval(parentPollTimer);
+        parentPollTimer = undefined;
+      }
+    };
 
     const writeMessage = (message: unknown): Effect.Effect<void> =>
       Effect.sync(() => {
@@ -239,38 +283,59 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       "AcpMcpStdioBridge.forward",
     )(
       function* (line: string, envelope: JsonRpcEnvelope) {
-        const response = yield* Effect.tryPromise({
-          try: (signal) =>
-            fetchImplementation(options.endpoint, {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                accept: "application/json, text/event-stream",
-                authorization: options.authorization,
-                ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
-                ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
-              },
-              body: line,
-              signal,
-            }),
-          catch: bridgeError,
-        });
-        sessionId = response.headers.get("mcp-session-id") ?? sessionId;
-        if (!response.ok) {
-          if (envelope.id !== undefined) {
-            yield* respondWithError(
-              envelope.id,
-              `CoByte MCP endpoint responded with HTTP ${response.status}.`,
-            );
+        const controller = new AbortController();
+        inFlightControllers.add(controller);
+        inFlightCount += 1;
+        yield* Effect.gen(function* () {
+          const response = yield* Effect.tryPromise({
+            try: (signal) => {
+              const onAbort = () => controller.abort();
+              if (signal.aborted) {
+                controller.abort();
+              } else {
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
+              return fetchImplementation(options.endpoint, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  accept: "application/json, text/event-stream",
+                  authorization: options.authorization,
+                  ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
+                  ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
+                },
+                body: line,
+                signal: controller.signal,
+              }).finally(() => {
+                signal.removeEventListener("abort", onAbort);
+              });
+            },
+            catch: bridgeError,
+          });
+          sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+          if (!response.ok) {
+            if (envelope.id !== undefined) {
+              yield* respondWithError(
+                envelope.id,
+                `CoByte MCP endpoint responded with HTTP ${response.status}.`,
+              );
+            }
+            return yield* discardResponseBody(response);
           }
-          return yield* discardResponseBody(response);
-        }
-        yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
+          yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              inFlightControllers.delete(controller);
+              inFlightCount = Math.max(0, inFlightCount - 1);
+            }),
+          ),
+        );
       },
       (effect, _line, envelope) =>
         effect.pipe(
           Effect.catchCause((cause) => {
-            if (envelope.id === undefined) return Effect.void;
+            if (shuttingDown || envelope.id === undefined) return Effect.void;
             const error = Cause.squash(cause);
             return respondWithError(
               envelope.id,
@@ -287,9 +352,9 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
     const launch = Effect.fn("AcpMcpStdioBridge.launch")(function* (
       task: Effect.Effect<void>,
     ): Effect.fn.Return<void> {
-      const fiber = yield* Effect.forkChild(task);
+      const fiber = yield* Effect.forkIn(task, requestScope);
       running.add(fiber);
-      yield* Effect.forkChild(
+      yield* Effect.forkIn(
         Fiber.await(fiber).pipe(
           Effect.andThen(
             Effect.sync(() => {
@@ -297,6 +362,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
             }),
           ),
         ),
+        requestScope,
       );
     });
 
@@ -318,12 +384,15 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       }
       if (isSessionHandshake) {
         const prior = sessionBarrier;
-        const fiber = yield* Effect.forkChild(prior.pipe(Effect.andThen(forward(line, envelope))));
+        const fiber = yield* Effect.forkIn(
+          prior.pipe(Effect.andThen(forward(line, envelope))),
+          requestScope,
+        );
         running.add(fiber);
         const barrier = Fiber.await(fiber).pipe(Effect.asVoid);
         sessionBarrier = barrier;
         sessionBarrierPending = true;
-        yield* Effect.forkChild(
+        yield* Effect.forkIn(
           Fiber.await(fiber).pipe(
             Effect.andThen(
               Effect.sync(() => {
@@ -332,6 +401,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
               }),
             ),
           ),
+          requestScope,
         );
         return;
       }
@@ -341,15 +411,84 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       return yield* launch(task);
     });
 
-    // node:readline also splits on U+2028/U+2029, which JSON.stringify leaves raw inside strings.
-    yield* Stream.fromAsyncIterable(options.input, bridgeError).pipe(
-      Stream.map((chunk) => (typeof chunk === "string" ? Buffer.from(chunk) : chunk)),
-      Stream.decodeText(),
-      Stream.splitLines,
-      Stream.runForEach(dispatch),
-      Effect.ignoreCause,
+    yield* Effect.gen(function* () {
+      if (options.parentPid !== undefined && options.parentPid > 1) {
+        const watchedParentPid = options.parentPid;
+        const pollParent = () => {
+          if (parentExited) return;
+          if (!checkParentAlive(watchedParentPid)) {
+            parentExited = true;
+            shuttingDown = true;
+            stopParentWatchdog();
+            abortInFlightRequests();
+            Deferred.doneUnsafe(parentDied, Effect.void);
+          }
+        };
+        parentPollTimer = setInterval(pollParent, parentPollIntervalMs);
+        parentPollTimer.unref();
+      }
+
+      // node:readline also splits on U+2028/U+2029, which JSON.stringify leaves raw inside strings.
+      const readInput = Stream.fromAsyncIterable(options.input, bridgeError).pipe(
+        Stream.map((chunk) => (typeof chunk === "string" ? Buffer.from(chunk) : chunk)),
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.runForEach(dispatch),
+        Effect.ignoreCause,
+      );
+      yield* Effect.raceFirst(readInput, Deferred.await(parentDied));
+
+      if (parentExited) {
+        if (running.size > 0) {
+          yield* Fiber.interruptAll(running);
+        }
+        options.onForceExit?.(0);
+        return;
+      }
+
+      if (running.size > 0 || inFlightCount > 0) {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        let drainTimedOut = false;
+        const drainExpired = yield* Deferred.make<void>();
+        // Allow piped single-shot requests to finish after stdin EOF, but bound hung fetches.
+        yield* Effect.sync(() => {
+          drainTimer = setTimeout(() => {
+            drainTimedOut = true;
+            shuttingDown = true;
+            abortInFlightRequests();
+            Deferred.doneUnsafe(drainExpired, Effect.void);
+          }, drainTimeoutMs);
+          drainTimer.unref();
+        }).pipe(
+          Effect.andThen(
+            Effect.raceFirst(
+              Fiber.awaitAll(running).pipe(Effect.asVoid),
+              Effect.raceFirst(Deferred.await(drainExpired), Deferred.await(parentDied)).pipe(
+                Effect.andThen(Fiber.interruptAll(running)),
+              ),
+            ),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (drainTimer !== undefined) {
+                clearTimeout(drainTimer);
+                drainTimer = undefined;
+              }
+            }),
+          ),
+        );
+        if (drainTimedOut || parentExited) {
+          options.onForceExit?.(0);
+        }
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          stopParentWatchdog();
+          abortInFlightRequests();
+        }).pipe(Effect.andThen(Scope.close(requestScope, Exit.void))),
+      ),
     );
-    yield* Fiber.awaitAll(running);
   });
 }
 
@@ -361,20 +500,57 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function resolveAcpMcpCliTarget(): Promise<
+  { readonly endpoint: string; readonly authorization: string } | undefined
+> {
+  const endpoint = process.env.COBYTE_ACP_MCP_ENDPOINT;
+  const authorization = process.env.COBYTE_ACP_MCP_AUTHORIZATION;
+  if (
+    endpoint !== undefined &&
+    endpoint.length > 0 &&
+    authorization !== undefined &&
+    authorization.length > 0
+  ) {
+    return { endpoint, authorization };
+  }
+  const configPath = process.env.COBYTE_ACP_MCP_CONFIG;
+  if (configPath === undefined || configPath.trim().length === 0) {
+    return undefined;
+  }
+  try {
+    const fs = await import("node:fs/promises");
+    const parsed = JSON.parse(await fs.readFile(configPath, "utf8")) as {
+      readonly endpoint?: unknown;
+      readonly authorization?: unknown;
+    };
+    if (
+      typeof parsed?.endpoint === "string" &&
+      parsed.endpoint.length > 0 &&
+      typeof parsed?.authorization === "string" &&
+      parsed.authorization.length > 0
+    ) {
+      return { endpoint: parsed.endpoint, authorization: parsed.authorization };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Avoid heavy imports on the ACP first-message path. */
 export async function runAcpMcpCliFastPath(
   command: "acp-mcp-bridge" | "acp-mcp-call",
   args: ReadonlyArray<string>,
 ): Promise<void> {
-  const endpoint = process.env.COBYTE_ACP_MCP_ENDPOINT;
-  const authorization = process.env.COBYTE_ACP_MCP_AUTHORIZATION;
-  if (endpoint === undefined || authorization === undefined) {
+  const target = await resolveAcpMcpCliTarget();
+  if (target === undefined) {
     process.stderr.write(
-      `${command} requires COBYTE_ACP_MCP_ENDPOINT and COBYTE_ACP_MCP_AUTHORIZATION.\n`,
+      `${command} requires COBYTE_ACP_MCP_ENDPOINT and COBYTE_ACP_MCP_AUTHORIZATION (or a valid COBYTE_ACP_MCP_CONFIG file).\n`,
     );
     process.exitCode = 2;
     return;
   }
+  const { endpoint, authorization } = target;
   if (command === "acp-mcp-bridge") {
     await Effect.runPromise(
       runAcpMcpStdioBridge({
@@ -382,9 +558,21 @@ export async function runAcpMcpCliFastPath(
         authorization,
         input: process.stdin,
         output: process.stdout,
+        parentPid: process.ppid,
+        onForceExit: (code) => {
+          process.exit(code);
+        },
       }),
     );
-    return;
+    await new Promise<void>((resolve) => {
+      const flushTimer = setTimeout(resolve, 100);
+      flushTimer.unref();
+      process.stdout.write("", () => {
+        clearTimeout(flushTimer);
+        resolve();
+      });
+    });
+    process.exit(0);
   }
   const [tool, argumentsArg] = args;
   if (tool === undefined || argumentsArg === undefined) {

@@ -1,19 +1,27 @@
-name: iOS SwiftPM
+name: iOS Native CI
 
-# Validates the top-level Swift package on macOS runners without requiring a local Mac.
-# Path filters ensure macOS runners only trigger when iOS SwiftPM files change.
+# Validates the native-first hybrid iOS cockpit on macOS runners:
+# 1) Deterministic isolated WebCore workbench bundle generation (`scripts/build-ios-webcore.ts`)
+# 2) SwiftPM build and unit tests (`CoByteCoreTests` + `CoBytePluginUITests`)
+# 3) XcodeGen project generation and unsigned iOS Simulator build covering the main app and all extensions
 
 on:
   workflow_dispatch:
   push:
     paths:
       - ios/**
-      - openspec/changes/cobyte-ios-phase0/**
+      - apps/web/src/ios-embed/**
+      - apps/web/ios-embed.html
+      - apps/web/vite.ios-embed.config.ts
+      - scripts/build-ios-webcore.ts
       - .github/workflows/ios-swiftpm.yml
   pull_request:
     paths:
       - ios/**
-      - openspec/changes/cobyte-ios-phase0/**
+      - apps/web/src/ios-embed/**
+      - apps/web/ios-embed.html
+      - apps/web/vite.ios-embed.config.ts
+      - scripts/build-ios-webcore.ts
       - .github/workflows/ios-swiftpm.yml
 
 permissions:
@@ -25,32 +33,92 @@ concurrency:
 
 jobs:
   swift-build-test:
-    name: Swift build and test
-    runs-on: macos-latest
-    timeout-minutes: 30
+    name: WebCore, SwiftPM & XcodeGen Simulator build
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - name: Probe Swift toolchain
+      - name: Probe Swift and Xcode toolchain
         shell: bash
         run: |
           swift --version
           xcodebuild -version
 
-      - name: Build
+      - name: Setup Vite+ and workspace dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Build and verify iOS WebCore bundle
+        shell: bash
+        run: |
+          node scripts/build-ios-webcore.ts --verify
+          node scripts/build-ios-webcore.ts
+          node scripts/build-ios-webcore.ts --verify
+          git diff --exit-code ios/Sources/CoBytePluginUI/Resources/WebCore/
+          test -s ios/Sources/CoBytePluginUI/Resources/WebCore/ios-embed.html
+          test -s ios/Sources/CoBytePluginUI/Resources/WebCore/manifest.json
+
+      - name: SwiftPM build
         shell: bash
         run: swift build --package-path ios
 
-      - name: Test
+      - name: SwiftPM test
         shell: bash
         run: swift test --package-path ios
 
-      - name: Upload test logs
+      - name: Ensure XcodeGen and generate Xcode project
+        shell: bash
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodegen generate --spec ios/XcodeApp/project.yml --project ios/XcodeApp
+
+      - name: Unsigned iOS Simulator build (App + Extensions)
+        shell: bash
+        run: |
+          xcodebuild \
+            -project ios/XcodeApp/CoByte.xcodeproj \
+            -scheme CoByte \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath /tmp/cobyte-ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify localized Info.plist and InfoPlist.strings in all 4 built bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="/tmp/cobyte-ios-derived/Build/Products/Debug-iphonesimulator/CoByte.app"
+          BUNDLES=(
+            "$APP_BUNDLE"
+            "$APP_BUNDLE/PlugIns/CoByteNotificationService.appex"
+            "$APP_BUNDLE/PlugIns/CoByteWidgetExtension.appex"
+            "$APP_BUNDLE/PlugIns/CoByteShareExtension.appex"
+          )
+          for bundle in "${BUNDLES[@]}"; do
+            echo "=== Verifying bundle: $(basename "$bundle") ==="
+            test -d "$bundle"
+            PLIST="$bundle/Info.plist"
+            test -f "$PLIST"
+            LOCALIZATIONS=$(plutil -extract CFBundleLocalizations xml1 -o - "$PLIST")
+            grep -q "<string>en</string>" <<< "$LOCALIZATIONS"
+            grep -q "<string>zh-Hans</string>" <<< "$LOCALIZATIONS"
+            for lang in en zh-Hans; do
+              STRINGS_FILE="$bundle/$lang.lproj/InfoPlist.strings"
+              test -s "$STRINGS_FILE"
+              plutil -lint "$STRINGS_FILE"
+            done
+            echo "PASS: $(basename "$bundle") (CFBundleLocalizations=[en, zh-Hans], en.lproj & zh-Hans.lproj InfoPlist.strings verified)"
+          done
+
+      - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cobyte-ios-swiftpm-logs
+          name: cobyte-ios-native-ci-logs
           path: |
             /tmp/*.log
             ~/Library/Logs/DiagnosticReports/*.crash

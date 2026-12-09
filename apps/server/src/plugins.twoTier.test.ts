@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Two-tier plugin discovery integration tests create real temp directories on disk.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -229,6 +230,64 @@ describe("Two-Tier Bundled & User Plugin Discovery (Wave 2b)", () => {
           "module.exports = { activate() {} };\n",
         );
 
+        // Sign customBundledDir so official.desktop-probe passes Ed25519 + treeSha256 bundled integrity gate.
+        const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ed25519", {
+          publicKeyEncoding: { type: "spki", format: "pem" },
+          privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        });
+        const treeSha256 = PluginKernel.archiveTreeDigest([
+          {
+            path: "cobyte-plugin.json",
+            bytes: NodeFS.readFileSync(NodePath.join(pluginDir, "cobyte-plugin.json")),
+          },
+          {
+            path: "dist/server.cjs",
+            bytes: NodeFS.readFileSync(NodePath.join(pluginDir, "dist", "server.cjs")),
+          },
+        ]);
+        const registryRaw = JSON.stringify({
+          schemaVersion: 1,
+          keyId: "local-test",
+          generatedAt: "2026-01-01T00:00:00.000Z",
+          plugins: [
+            {
+              id: "official.desktop-probe",
+              name: "Desktop Probe",
+              version: "1.0.0",
+              description: "Desktop Probe",
+              minApiVersion: "1.0.0",
+              entryMode: "prebuilt",
+              runtimeKind: "desktop-main",
+              trust: "official",
+              permissions: { storage: "none" },
+              assets: [
+                {
+                  platform: "noarch",
+                  url: "https://github.com/kaku1210/CoByte/releases/download/test/official.desktop-probe-1.0.0-noarch.tgz",
+                  sha256: "0".repeat(64),
+                  treeSha256,
+                  sizeBytes: 128,
+                },
+              ],
+            },
+          ],
+        });
+        const signatureBase64 = NodeCrypto.sign(
+          null,
+          Buffer.from(registryRaw, "utf8"),
+          privateKey,
+        ).toString("base64");
+        NodeFS.writeFileSync(
+          NodePath.join(customBundledDir, "registry.json"),
+          JSON.stringify({ keyId: "local-test", registryRaw, signatureBase64 }),
+          "utf8",
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(customBundledDir, "registry-public.pem"),
+          publicKey,
+          "utf8",
+        );
+
         const kernel = yield* PluginKernel.makePluginKernel();
         const cp = yield* makePluginControlPlane({
           kernel,
@@ -249,17 +308,45 @@ describe("Two-Tier Bundled & User Plugin Discovery (Wave 2b)", () => {
         const revAfterDisable = (yield* kernel.revisions.active()).rev;
         expect(revAfterDisable).toBeGreaterThan(revBeforeDisable);
 
-        // Re-enable, then mutate desktop-main plugin entry to simulate update -> restartRequired!
+        // Re-enable, then install an approved user-layer update for desktop-main -> restartRequired!
         yield* cp.setPluginEnabled({
           pluginId: "official.desktop-probe",
           enabled: true,
           actor: hostActor,
         });
+        const userUpdateDir = NodePath.join(env.pluginsDir, "official.desktop-probe", "1.0.1");
+        NodeFS.mkdirSync(NodePath.join(userUpdateDir, "dist"), { recursive: true });
         NodeFS.writeFileSync(
-          NodePath.join(pluginDir, "dist", "server.cjs"),
+          NodePath.join(userUpdateDir, "cobyte-plugin.json"),
+          JSON.stringify(
+            {
+              id: "official.desktop-probe",
+              name: "Desktop Probe",
+              version: "1.0.1",
+              apiVersion: "1.0.0",
+              minApiVersion: "1.0.0",
+              execution: "trusted-worker",
+              trust: "verified-community",
+              entryMode: "prebuilt",
+              runtimeKind: "desktop-main",
+              defaultEnabled: true,
+              entry: { server: "dist/server.cjs" },
+              permissions: { storage: "none" },
+            },
+            null,
+            2,
+          ),
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(userUpdateDir, "dist", "server.cjs"),
           "module.exports = { activate() { return 2; } };\n",
         );
-        yield* cp.reloadFromDisk({ reason: "desktop-main-updated" });
+        yield* cp.reloadFromDisk({ reason: "desktop-main-user-update-discovered" });
+        yield* cp.setPluginEnabled({
+          pluginId: "official.desktop-probe",
+          enabled: true,
+          actor: hostActor,
+        });
         const state = yield* cp.getState();
         expect(state.restartRequiredPlugins).toContain("official.desktop-probe");
         expect(state.plugins.find((p) => p.id === "official.desktop-probe")?.restartRequired).toBe(

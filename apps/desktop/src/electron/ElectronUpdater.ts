@@ -64,6 +64,44 @@ const STRIPPED_PROTECTED_REQUEST_HEADERS = new Set([
 
 const STRIPPED_PROTECTED_RESPONSE_HEADERS = new Set(["set-cookie", "location"]);
 
+const GITHUB_REPOSITORY_SLUG = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
+
+export function parseGitHubRepository(
+  value: string | undefined,
+): { readonly owner: string; readonly repo: string } | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  const match = GITHUB_REPOSITORY_SLUG.exec(trimmed);
+  if (!match?.[1] || !match[2]) return undefined;
+  if (match[1] === "." || match[1] === ".." || match[2] === "." || match[2] === "..") {
+    return undefined;
+  }
+  return { owner: match[1], repo: match[2] };
+}
+
+export function resolveStableGitHubFeed(
+  config: AppUpdateYmlConfig | undefined,
+  options?: { readonly fallbackRepository?: string | undefined },
+):
+  | {
+      readonly provider: "github";
+      readonly owner: string;
+      readonly repo: string;
+      readonly channel: "latest";
+    }
+  | undefined {
+  const repository =
+    parseGitHubRepository(config?.stableUpdateRepository) ??
+    parseGitHubRepository(options?.fallbackRepository);
+  if (repository === undefined) return undefined;
+  return {
+    provider: "github",
+    owner: repository.owner,
+    repo: repository.repo,
+    channel: "latest",
+  };
+}
+
 function unquoteYamlScalar(value: string): string {
   const trimmed = value.trim();
   if (
@@ -90,14 +128,33 @@ export function parseAppUpdateYmlConfig(raw: string): AppUpdateYmlConfig | undef
   return entries.provider ? entries : undefined;
 }
 
+export function isLoopbackInternalRelayAllowed(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  return process.env.COBYTE_ALLOW_LOOPBACK_INTERNAL_RELAY === "1";
+}
+
+function isAllowedLoopbackHttpUrl(url: URL, allowLoopbackHttp: boolean): boolean {
+  return (
+    allowLoopbackHttp &&
+    url.protocol === "http:" &&
+    (url.hostname === "127.0.0.1" || url.hostname === "localhost") &&
+    url.port.length > 0
+  );
+}
+
 export function parseSafeUpdateFeedUrl(
   value: string | undefined,
-  options?: { readonly base?: URL; readonly allowSearch?: boolean },
+  options?: {
+    readonly base?: URL;
+    readonly allowSearch?: boolean;
+    readonly allowLoopbackHttp?: boolean;
+  },
 ): URL | undefined {
   const url = value === undefined ? null : URL.parse(value, options?.base);
+  const allowLoopback = options?.allowLoopbackHttp ?? false;
   if (
     url === null ||
-    url.protocol !== "https:" ||
+    (url.protocol !== "https:" && !isAllowedLoopbackHttpUrl(url, allowLoopback)) ||
     url.username ||
     url.password ||
     url.hash ||
@@ -108,18 +165,43 @@ export function parseSafeUpdateFeedUrl(
   return url;
 }
 
+/** Validates an Internal Release Relay origin (HTTPS only unless loopback override is active). */
+export function parseInternalRelayOrigin(
+  value: string | undefined,
+  options?: { readonly allowLoopbackHttp?: boolean },
+): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  const allowLoopbackHttp = options?.allowLoopbackHttp ?? isLoopbackInternalRelayAllowed();
+  const url = parseSafeUpdateFeedUrl(trimmed, {
+    allowSearch: false,
+    allowLoopbackHttp,
+  });
+  if (url === undefined || (url.pathname !== "/" && url.pathname !== "")) {
+    return undefined;
+  }
+  return url.origin;
+}
+
 export function resolveChannelFeedUrl(
   config: AppUpdateYmlConfig | undefined,
   channel: "beta" | "internal",
-  options?: { readonly fallbackBetaRepository?: string },
+  options?: {
+    readonly fallbackBetaRepository?: string;
+    readonly registeredRelayOrigin?: string | undefined;
+    readonly allowLoopbackHttp?: boolean;
+  },
 ): URL | undefined {
   if (channel === "beta") {
     const configured = parseSafeUpdateFeedUrl(config?.betaUpdateFeedUrl, { allowSearch: true });
     if (configured !== undefined) return configured;
+    const stableRepo = parseGitHubRepository(config?.stableUpdateRepository);
     const repository =
       config?.provider === "github" && config.owner && config.repo
         ? `${config.owner}/${config.repo}`
-        : options?.fallbackBetaRepository;
+        : stableRepo !== undefined
+          ? `${stableRepo.owner}/${stableRepo.repo}`
+          : options?.fallbackBetaRepository;
     return repository
       ? parseSafeUpdateFeedUrl(
           `https://github.com/${repository}/releases/download/update-feed/beta.json`,
@@ -128,15 +210,28 @@ export function resolveChannelFeedUrl(
       : undefined;
   }
 
-  const explicit = parseSafeUpdateFeedUrl(config?.internalUpdateFeedUrl, { allowSearch: false });
+  const allowLoopbackHttp = options?.allowLoopbackHttp ?? isLoopbackInternalRelayAllowed();
+  const explicit = parseSafeUpdateFeedUrl(config?.internalUpdateFeedUrl, {
+    allowSearch: false,
+    allowLoopbackHttp,
+  });
   if (explicit !== undefined) return explicit;
   if (config?.provider === "generic" && config.channel === "internal") {
-    const base = parseSafeUpdateFeedUrl(config.url, { allowSearch: false });
+    const base = parseSafeUpdateFeedUrl(config.url, {
+      allowSearch: false,
+      allowLoopbackHttp,
+    });
     if (base !== undefined) {
       return base.pathname.toLowerCase().endsWith(".json")
         ? base
         : new URL(`${base.href.replace(/\/+$/, "")}/internal.json`);
     }
+  }
+  const registeredOrigin = parseInternalRelayOrigin(options?.registeredRelayOrigin, {
+    allowLoopbackHttp,
+  });
+  if (registeredOrigin !== undefined) {
+    return new URL(`${registeredOrigin}/internal.json`);
   }
   // Never fall back to a public GitHub release feed for Internal updates.
   return undefined;
@@ -149,6 +244,8 @@ export class ElectronUpdateFeedError extends Schema.TaggedError<ElectronUpdateFe
     message: Schema.String,
   },
 ) {}
+
+const isElectronUpdateFeedError = Schema.is(ElectronUpdateFeedError);
 
 const registrationRequired = () =>
   new ElectronUpdateFeedError({
@@ -184,11 +281,15 @@ export function authorizeProtectedDownloadRequest(
   targetUrl: URL,
   feedOrigin: string,
   authorization: string,
+  options?: { readonly allowLoopbackHttp?: boolean },
 ): { readonly cancel: true } | { readonly requestHeaders: Record<string, string> } {
   const method = request.method?.toUpperCase() ?? "GET";
   if (
     (method !== "GET" && method !== "HEAD") ||
-    parseSafeUpdateFeedUrl(targetUrl.href, { allowSearch: false }) === undefined ||
+    parseSafeUpdateFeedUrl(targetUrl.href, {
+      allowSearch: false,
+      allowLoopbackHttp: options?.allowLoopbackHttp ?? isLoopbackInternalRelayAllowed(),
+    }) === undefined ||
     targetUrl.origin !== feedOrigin ||
     request.url !== targetUrl.href
   ) {
@@ -226,14 +327,62 @@ export function filterProtectedDownloadResponse(
   return { cancel: false, responseHeaders: sanitized };
 }
 
-let protectedDownload: URL | null = null;
-let activeJsonFeed: JsonFeed | null = null;
-let checkedJsonSha256: string | null = null;
-const pendingDownloadListeners: Array<() => void> = [];
+interface CheckedJsonArtifact {
+  readonly generation: number;
+  readonly expectedSha256: string | null;
+  readonly protectedDownload: URL | null;
+}
 
-async function loadJsonFeed(feed: JsonFeed): Promise<UpdateInfo> {
+interface InFlightNativeCheck {
+  readonly generation: number;
+  readonly settled: Promise<void>;
+}
+
+interface InFlightNativeDownload {
+  readonly generation: number;
+  readonly settled: Promise<void>;
+  readonly pendingListeners: Array<() => void>;
+}
+
+let feedGeneration = 0;
+let activeProtectedDownloadId = 0;
+let activeJsonFeed: JsonFeed | null = null;
+let lastFeedOptions: ElectronUpdaterFeedUrl | null = null;
+let checkedJsonArtifact: CheckedJsonArtifact | null = null;
+let activeNativeCheck: InFlightNativeCheck | null = null;
+let activeNativeDownload: InFlightNativeDownload | null = null;
+
+function applyFeedUrlToAutoUpdater(options: ElectronUpdaterFeedUrl): void {
+  if (typeof options === "object" && options.provider === "cobyte-json") {
+    const feed = options;
+    autoUpdater.setFeedURL({
+      provider: "custom",
+      updateProvider: class extends Provider<UpdateInfo> {
+        constructor(_options: unknown, _updater: AutoUpdater, runtime: ProviderRuntimeOptions) {
+          super({ ...runtime, isUseMultipleRangeRequest: false });
+        }
+
+        override async getLatestVersion() {
+          return loadJsonFeed(feed);
+        }
+
+        override resolveFiles(info: UpdateInfo) {
+          return info.files.map((file) => ({ url: new URL(file.url), info: file }));
+        }
+      },
+    });
+  } else if (typeof options === "object" && options.provider === "configured") {
+    autoUpdater.updateConfigPath = options.path;
+  } else {
+    autoUpdater.setFeedURL(options);
+  }
+}
+
+export async function loadJsonFeed(feed: JsonFeed): Promise<UpdateInfo> {
+  const allowLoopbackHttp = feed.channel === "internal" && isLoopbackInternalRelayAllowed();
   const safeUrl = parseSafeUpdateFeedUrl(feed.url.href, {
     allowSearch: feed.channel !== "internal",
+    allowLoopbackHttp,
   });
   if (safeUrl === undefined) {
     throw new ElectronUpdateFeedError({
@@ -264,20 +413,32 @@ async function loadJsonFeed(feed: JsonFeed): Promise<UpdateInfo> {
       message: `The desktop update feed returned HTTP ${response.status}.`,
     });
   }
-  const raw: unknown = await response.json().catch(() => {
+  let rawBody: string;
+  try {
+    rawBody = await response.text();
+  } catch {
+    throw new ElectronUpdateFeedError({
+      reason: "network",
+      message: "Could not read the desktop update feed response.",
+    });
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(rawBody);
+  } catch {
     throw new ElectronUpdateFeedError({
       reason: "manifest",
       message: "The desktop update feed returned invalid JSON.",
     });
-  });
+  }
   return feed.parse(raw);
 }
 
-async function downloadInternalUpdate(feed: JsonFeed) {
-  const url = protectedDownload;
+async function downloadInternalUpdate(feed: JsonFeed, url: URL | null) {
+  const allowLoopbackHttp = isLoopbackInternalRelayAllowed();
   if (
     url === null ||
-    parseSafeUpdateFeedUrl(url.href, { allowSearch: false }) === undefined ||
+    parseSafeUpdateFeedUrl(url.href, { allowSearch: false, allowLoopbackHttp }) === undefined ||
     url.origin !== feed.url.origin
   ) {
     throw new ElectronUpdateFeedError({
@@ -287,10 +448,15 @@ async function downloadInternalUpdate(feed: JsonFeed) {
   }
   const authorization = `Bearer ${readDeviceToken(feed.deviceToken, feed.platform)}`;
   const { webRequest } = Electron.session.fromPartition("electron-updater", { cache: false });
+  const downloadId = ++activeProtectedDownloadId;
   let authRejected = false;
   // The updater session follows redirects. Authenticate only the validated same-origin artifact request.
   webRequest.onBeforeSendHeaders((request, callback) =>
-    callback(authorizeProtectedDownloadRequest(request, url, feed.url.origin, authorization)),
+    callback(
+      authorizeProtectedDownloadRequest(request, url, feed.url.origin, authorization, {
+        allowLoopbackHttp,
+      }),
+    ),
   );
   webRequest.onHeadersReceived((request, callback) => {
     authRejected ||= request.statusCode === 401 || request.statusCode === 403;
@@ -312,19 +478,41 @@ async function downloadInternalUpdate(feed: JsonFeed) {
       message: "The Internal update could not be downloaded.",
     });
   } finally {
-    webRequest.onBeforeSendHeaders(null);
-    webRequest.onHeadersReceived(null);
+    if (activeProtectedDownloadId === downloadId) {
+      webRequest.onBeforeSendHeaders(null);
+      webRequest.onHeadersReceived(null);
+    }
   }
 }
 
-async function downloadJsonUpdate(feed: JsonFeed) {
-  pendingDownloadListeners.length = 0;
+async function downloadJsonUpdate(
+  feed: JsonFeed,
+  downloadGeneration: number,
+  expectedSha256: string | null,
+  downloadUrl: URL | null,
+  pendingListeners: Array<() => void>,
+) {
   try {
     const [path] =
       feed.channel === "internal"
-        ? await downloadInternalUpdate(feed)
-        : await autoUpdater.downloadUpdate();
-    if (path === undefined || checkedJsonSha256 === null) {
+        ? await downloadInternalUpdate(feed, downloadUrl)
+        : await autoUpdater.downloadUpdate().catch((cause) => {
+            if (
+              cause instanceof Error &&
+              "code" in cause &&
+              cause.code === "ERR_CHECKSUM_MISMATCH"
+            ) {
+              throw new ElectronUpdateFeedError({
+                reason: "manifest",
+                message: "The Beta update package failed checksum verification.",
+              });
+            }
+            throw cause;
+          });
+    if (feedGeneration !== downloadGeneration) {
+      return;
+    }
+    if (path === undefined || expectedSha256 === null) {
       throw new ElectronUpdateFeedError({
         reason: "download",
         message: "The downloaded update could not be verified.",
@@ -332,16 +520,19 @@ async function downloadJsonUpdate(feed: JsonFeed) {
     }
     const digest = NodeCrypto.createHash("sha256");
     for await (const chunk of NodeFS.createReadStream(path)) digest.update(chunk);
-    if (digest.digest("hex") !== checkedJsonSha256) {
+    if (feedGeneration !== downloadGeneration) {
+      return;
+    }
+    if (digest.digest("hex") !== expectedSha256) {
       throw new ElectronUpdateFeedError({
         reason: "manifest",
         message: "The desktop update package failed SHA-256 verification.",
       });
     }
     // Electron can emit this while preparing its native installer. Publish only after both digests pass.
-    for (const publish of pendingDownloadListeners) publish();
+    for (const publish of pendingListeners) publish();
   } finally {
-    pendingDownloadListeners.length = 0;
+    pendingListeners.length = 0;
   }
 }
 
@@ -415,38 +606,30 @@ export class ElectronUpdater extends Context.Service<
   }
 >()("@cobyte/desktop/electron/ElectronUpdater") {}
 
+function isSameJsonFeedTarget(current: JsonFeed | null, next: ElectronUpdaterFeedUrl): boolean {
+  return (
+    current !== null &&
+    typeof next === "object" &&
+    next.provider === "cobyte-json" &&
+    current.channel === next.channel &&
+    current.url.href === next.url.href &&
+    current.platform === next.platform &&
+    current.deviceToken === next.deviceToken
+  );
+}
+
 /** @public */
 export const make = ElectronUpdater.of({
   setFeedURL: Effect.fn("ElectronUpdater.setFeedURL")(function (options) {
     return Effect.suspend(() => {
-      protectedDownload = null;
-      checkedJsonSha256 = null;
-      activeJsonFeed = null;
-      if (typeof options === "object" && options.provider === "cobyte-json") {
-        const feed = options;
-        activeJsonFeed = feed;
-        autoUpdater.setFeedURL({
-          provider: "custom",
-          updateProvider: class extends Provider<UpdateInfo> {
-            constructor(_options: unknown, _updater: AutoUpdater, runtime: ProviderRuntimeOptions) {
-              super({ ...runtime, isUseMultipleRangeRequest: false });
-            }
-
-            override async getLatestVersion() {
-              protectedDownload = null;
-              return loadJsonFeed(feed);
-            }
-
-            override resolveFiles(info: UpdateInfo) {
-              return info.files.map((file) => ({ url: new URL(file.url), info: file }));
-            }
-          },
-        });
-      } else if (typeof options === "object" && options.provider === "configured") {
-        autoUpdater.updateConfigPath = options.path;
-      } else {
-        autoUpdater.setFeedURL(options);
+      if (!isSameJsonFeedTarget(activeJsonFeed, options)) {
+        feedGeneration += 1;
+        checkedJsonArtifact = null;
       }
+      lastFeedOptions = options;
+      activeJsonFeed =
+        typeof options === "object" && options.provider === "cobyte-json" ? options : null;
+      applyFeedUrlToAutoUpdater(options);
       return Effect.void;
     });
   }),
@@ -498,22 +681,74 @@ export const make = ElectronUpdater.of({
   checkForUpdates: Effect.suspend(() => {
     const channel = autoUpdater.channel;
     const feed = activeJsonFeed;
+    const generation = feedGeneration;
     const check = Effect.tryPromise({
       try: async () => {
-        checkedJsonSha256 = null;
-        const result = await autoUpdater.checkForUpdates();
-        if (feed && result?.isUpdateAvailable) {
-          const artifact = result.updateInfo.files[0];
-          if (artifact !== undefined) {
-            checkedJsonSha256 =
-              "sha2" in artifact && typeof artifact.sha2 === "string" ? artifact.sha2 : null;
-            if (feed.channel === "internal") {
-              protectedDownload = new URL(artifact.url);
+        // Wait for any prior-generation native check or download so electron-updater's
+        // in-flight slots settle before applying this generation's feed and checking.
+        let waitedForPrior = false;
+        while (
+          (activeNativeDownload !== null && activeNativeDownload.generation !== generation) ||
+          (activeNativeCheck !== null && activeNativeCheck.generation !== generation)
+        ) {
+          waitedForPrior = true;
+          const prior =
+            activeNativeDownload !== null && activeNativeDownload.generation !== generation
+              ? activeNativeDownload.settled
+              : activeNativeCheck!.settled;
+          await prior;
+        }
+        if (feedGeneration !== generation) {
+          return;
+        }
+        if (waitedForPrior && lastFeedOptions !== null) {
+          applyFeedUrlToAutoUpdater(lastFeedOptions);
+        }
+        let resolveSettled!: () => void;
+        const settled = new Promise<void>((resolve) => {
+          resolveSettled = resolve;
+        });
+        const entry: InFlightNativeCheck = { generation, settled };
+        activeNativeCheck = entry;
+        try {
+          const result = await autoUpdater.checkForUpdates();
+          if (feed && feedGeneration === generation) {
+            let expectedSha256: string | null = null;
+            let downloadUrl: URL | null = null;
+            if (result?.isUpdateAvailable) {
+              const artifact = result.updateInfo.files[0];
+              if (artifact !== undefined) {
+                expectedSha256 =
+                  "sha2" in artifact && typeof artifact.sha2 === "string" ? artifact.sha2 : null;
+                if (feed.channel === "internal") {
+                  downloadUrl = new URL(artifact.url);
+                }
+              }
             }
+            checkedJsonArtifact = {
+              generation,
+              expectedSha256,
+              protectedDownload: downloadUrl,
+            };
           }
+        } finally {
+          if (activeNativeCheck === entry) {
+            activeNativeCheck = null;
+          }
+          resolveSettled();
         }
       },
-      catch: (cause) => new ElectronUpdaterCheckForUpdatesError({ channel, cause }),
+      catch: (cause) => {
+        if (
+          feedGeneration === generation &&
+          checkedJsonArtifact?.generation === generation &&
+          isElectronUpdateFeedError(cause) &&
+          (cause.reason === "manifest" || cause.reason === "registration")
+        ) {
+          checkedJsonArtifact = null;
+        }
+        return new ElectronUpdaterCheckForUpdatesError({ channel, cause });
+      },
     });
     // Electron coalesces checks. Keep the channel reservation until the native check settles.
     return feed ? Effect.uninterruptible(check) : check;
@@ -521,10 +756,56 @@ export const make = ElectronUpdater.of({
   downloadUpdate: Effect.suspend(() => {
     const channel = autoUpdater.channel;
     const feed = activeJsonFeed;
+    const generation = feedGeneration;
+    const artifact = checkedJsonArtifact?.generation === generation ? checkedJsonArtifact : null;
+    const expectedSha256 = artifact?.expectedSha256 ?? null;
+    const downloadUrl = artifact?.protectedDownload ?? null;
     const download = Effect.tryPromise({
       try: async () => {
-        if (feed) await downloadJsonUpdate(feed);
-        else await autoUpdater.downloadUpdate();
+        let waitedForPrior = false;
+        while (
+          (activeNativeDownload !== null && activeNativeDownload.generation !== generation) ||
+          (activeNativeCheck !== null && activeNativeCheck.generation !== generation)
+        ) {
+          waitedForPrior = true;
+          const prior =
+            activeNativeDownload !== null && activeNativeDownload.generation !== generation
+              ? activeNativeDownload.settled
+              : activeNativeCheck!.settled;
+          await prior;
+        }
+        if (feedGeneration !== generation) {
+          return;
+        }
+        if (waitedForPrior && lastFeedOptions !== null) {
+          applyFeedUrlToAutoUpdater(lastFeedOptions);
+        }
+        let resolveSettled!: () => void;
+        const settled = new Promise<void>((resolve) => {
+          resolveSettled = resolve;
+        });
+        const pendingListeners: Array<() => void> = [];
+        const entry: InFlightNativeDownload = { generation, settled, pendingListeners };
+        activeNativeDownload = entry;
+        try {
+          if (feed) {
+            await downloadJsonUpdate(
+              feed,
+              generation,
+              expectedSha256,
+              downloadUrl,
+              pendingListeners,
+            );
+          } else {
+            await autoUpdater.downloadUpdate();
+          }
+        } finally {
+          pendingListeners.length = 0;
+          if (activeNativeDownload === entry) {
+            activeNativeDownload = null;
+          }
+          resolveSettled();
+        }
       },
       catch: (cause) => new ElectronUpdaterDownloadUpdateError({ channel, cause }),
     });
@@ -556,9 +837,28 @@ export const make = ElectronUpdater.of({
     };
     const dispatch = listener as unknown as (...args: Array<unknown>) => void;
     const untypedListener = (...args: Array<unknown>) => {
-      const publish = () => dispatch(...args);
+      const eventGeneration =
+        eventName === "download-progress" || eventName === "update-downloaded"
+          ? (activeNativeDownload?.generation ?? feedGeneration)
+          : eventName === "error"
+            ? activeNativeCheck !== null && activeNativeCheck.generation !== feedGeneration
+              ? activeNativeCheck.generation
+              : activeNativeDownload !== null && activeNativeDownload.generation !== feedGeneration
+                ? activeNativeDownload.generation
+                : feedGeneration
+            : (activeNativeCheck?.generation ?? feedGeneration);
+      if (eventGeneration !== feedGeneration) {
+        return;
+      }
+      const publish = () => {
+        if (feedGeneration === eventGeneration) {
+          dispatch(...args);
+        }
+      };
       if (eventName === "update-downloaded" && activeJsonFeed) {
-        pendingDownloadListeners.push(publish);
+        if (activeNativeDownload !== null && activeNativeDownload.generation === eventGeneration) {
+          activeNativeDownload.pendingListeners.push(publish);
+        }
       } else {
         publish();
       }

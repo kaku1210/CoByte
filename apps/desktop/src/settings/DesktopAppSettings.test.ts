@@ -608,7 +608,7 @@ describe("DesktopSettings", () => {
         assert.equal(reloaded.internalDeviceToken, token);
         assert.deepEqual(reloaded.internalDeviceRegistration, metadata);
 
-        const cleared = yield* settings.clearInternalDeviceRegistration;
+        const cleared = yield* settings.clearInternalDeviceRegistration();
         assert.isTrue(cleared.changed);
         assert.isUndefined(cleared.settings.internalDeviceToken);
         assert.isUndefined(cleared.settings.internalDeviceRegistration);
@@ -618,5 +618,183 @@ describe("DesktopSettings", () => {
         assert.isUndefined(afterClear.internalDeviceRegistration);
       }),
     ),
+  );
+
+  it.effect(
+    "generates a stable internalDeviceId once and persists updateReleaseFloor across reloads",
+    () =>
+      withSettings(
+        Effect.gen(function* () {
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          const firstId = yield* settings.getOrCreateInternalDeviceId;
+          assert.match(firstId, /^[0-9a-f-]{36}$/i);
+          assert.equal(yield* settings.getOrCreateInternalDeviceId, firstId);
+          assert.equal((yield* settings.load).internalDeviceId, firstId);
+
+          const savedFloor = yield* settings.setUpdateReleaseFloor("1.2.5-beta.20261208.1");
+          assert.isTrue(savedFloor.changed);
+          assert.equal((yield* settings.load).updateReleaseFloor, "1.2.5-beta.20261208.1");
+
+          const clearedFloor = yield* settings.setUpdateReleaseFloor(null);
+          assert.isTrue(clearedFloor.changed);
+          assert.isUndefined((yield* settings.load).updateReleaseFloor);
+          assert.isFalse((yield* settings.setUpdateReleaseFloor(null)).changed);
+        }),
+      ),
+  );
+
+  it.effect(
+    "persists updateChannel and updateReleaseFloor atomically and rolls back both on write failure",
+    () =>
+      withSettings(
+        Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const fileSystem = yield* FileSystem.FileSystem;
+          let failNextRename = false;
+          let renameCount = 0;
+
+          const settings = yield* DesktopAppSettings.make.pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fileSystem,
+                rename: (oldPath, newPath) =>
+                  Effect.suspend(() => {
+                    renameCount += 1;
+                    if (failNextRename && newPath === environment.desktopSettingsPath) {
+                      failNextRename = false;
+                      return Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "PermissionDenied",
+                          module: "FileSystem",
+                          method: "rename",
+                          pathOrDescriptor: newPath,
+                        }),
+                      );
+                    }
+                    return fileSystem.rename(oldPath, newPath);
+                  }),
+              }),
+            ),
+          );
+
+          const initial = yield* settings.setUpdateChannel("beta", {
+            releaseFloor: "1.2.5-beta.20261208.1",
+          });
+          assert.isTrue(initial.changed);
+          assert.equal(renameCount, 1);
+          assert.equal(initial.settings.updateChannel, "beta");
+          assert.equal(initial.settings.updateReleaseFloor, "1.2.5-beta.20261208.1");
+
+          // Inject a failure during atomic replace; neither in-memory nor persisted state may tear.
+          failNextRename = true;
+          const writeError = yield* settings
+            .setUpdateChannel("stable", { releaseFloor: "1.2.3" })
+            .pipe(Effect.flip);
+          assert.equal(writeError._tag, "DesktopSettingsWriteError");
+          assert.equal(writeError.operation, "replace-settings-file");
+
+          const inMemory = yield* settings.get;
+          assert.equal(inMemory.updateChannel, "beta");
+          assert.equal(inMemory.updateReleaseFloor, "1.2.5-beta.20261208.1");
+
+          const reloaded = yield* settings.load;
+          assert.equal(reloaded.updateChannel, "beta");
+          assert.equal(reloaded.updateReleaseFloor, "1.2.5-beta.20261208.1");
+        }),
+      ),
+  );
+
+  it.effect(
+    "clears Internal device registration and switches channel/floor in one atomic write with rollback on failure",
+    () =>
+      withSettings(
+        Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const token = yield* decodeInternalDeviceTokenCiphertext(
+            "safeStorage:v1:Y2lwaGVydGV4dA==",
+          );
+          const metadata = {
+            deviceId: "device-atomic-clear",
+            registeredAt: "2026-12-08T12:00:00.000Z",
+            relayOrigin: "https://relay.cobyte.internal",
+          };
+          let failNextRename = false;
+          let renameCount = 0;
+
+          const settings = yield* DesktopAppSettings.make.pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fileSystem,
+                rename: (oldPath, newPath) =>
+                  Effect.suspend(() => {
+                    renameCount += 1;
+                    if (failNextRename && newPath === environment.desktopSettingsPath) {
+                      failNextRename = false;
+                      return Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "PermissionDenied",
+                          module: "FileSystem",
+                          method: "rename",
+                          pathOrDescriptor: newPath,
+                        }),
+                      );
+                    }
+                    return fileSystem.rename(oldPath, newPath);
+                  }),
+              }),
+            ),
+          );
+
+          yield* settings.setUpdateChannel("internal", {
+            releaseFloor: "0.2.0-internal.20261208.1",
+          });
+          yield* settings.setInternalDeviceRegistration({ token, metadata });
+          const renamesBeforeClear = renameCount;
+
+          // Inject disk write failure: neither credentials nor channel/floor may tear.
+          failNextRename = true;
+          const writeError = yield* settings
+            .clearInternalDeviceRegistration({
+              nextChannel: "stable",
+              nextReleaseFloor: "0.2.0-internal.20261208.1",
+            })
+            .pipe(Effect.flip);
+          assert.equal(writeError._tag, "DesktopSettingsWriteError");
+          assert.equal(writeError.operation, "replace-settings-file");
+
+          const inMemoryAfterFailure = yield* settings.get;
+          assert.equal(inMemoryAfterFailure.updateChannel, "internal");
+          assert.equal(inMemoryAfterFailure.internalDeviceToken, token);
+          assert.deepEqual(inMemoryAfterFailure.internalDeviceRegistration, metadata);
+
+          const reloadedAfterFailure = yield* settings.load;
+          assert.equal(reloadedAfterFailure.updateChannel, "internal");
+          assert.equal(reloadedAfterFailure.internalDeviceToken, token);
+          assert.deepEqual(reloadedAfterFailure.internalDeviceRegistration, metadata);
+
+          // On success, credentials clear and channel/floor switch in exactly one atomic rename.
+          const renamesBeforeSuccess = renameCount;
+          const cleared = yield* settings.clearInternalDeviceRegistration({
+            nextChannel: "stable",
+            nextReleaseFloor: "0.2.0-internal.20261208.1",
+          });
+          assert.isTrue(cleared.changed);
+          assert.equal(renameCount - renamesBeforeSuccess, 1);
+          assert.isAbove(renamesBeforeSuccess, renamesBeforeClear);
+          assert.equal(cleared.settings.updateChannel, "stable");
+          assert.equal(cleared.settings.updateReleaseFloor, "0.2.0-internal.20261208.1");
+          assert.isUndefined(cleared.settings.internalDeviceToken);
+          assert.isUndefined(cleared.settings.internalDeviceRegistration);
+
+          const reloadedAfterSuccess = yield* settings.load;
+          assert.equal(reloadedAfterSuccess.updateChannel, "stable");
+          assert.equal(reloadedAfterSuccess.updateReleaseFloor, "0.2.0-internal.20261208.1");
+          assert.isUndefined(reloadedAfterSuccess.internalDeviceToken);
+          assert.isUndefined(reloadedAfterSuccess.internalDeviceRegistration);
+        }),
+      ),
   );
 });

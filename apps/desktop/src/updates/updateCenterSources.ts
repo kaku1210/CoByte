@@ -63,17 +63,28 @@ export function compareRelease(build: DesktopBuildInfo, version: string): Deskto
   };
 }
 
-const LOCAL_BUILD_VERSION = /^(\d+\.\d+\.\d+)-(plus\.\d{8}\.\d+|preview\.\d+)$/;
+const LOCAL_BUILD_VERSION =
+  /^(\d+\.\d+\.\d+)-(plus\.\d{8}\.\d+|preview\.(?:\d{8}\.\d+|\d+)|beta\.(?:\d{8}\.\d+|\d+(?:\.\d+)?)|internal\.(?:\d{8}\.\d+|\d+(?:\.\d+)?))$/;
+
+type LocalBuildTrack = "plus" | "preview" | "beta" | "internal";
 
 function parseLocalBuildVersion(version: string): {
   readonly core: string;
-  readonly track: "plus" | "preview";
+  readonly track: LocalBuildTrack;
 } | null {
   const match = LOCAL_BUILD_VERSION.exec(version);
   if (!match?.[1] || !match[2]) return null;
+  const suffix = match[2];
+  const track: LocalBuildTrack = suffix.startsWith("plus.")
+    ? "plus"
+    : suffix.startsWith("preview.")
+      ? "preview"
+      : suffix.startsWith("beta.")
+        ? "beta"
+        : "internal";
   return {
     core: match[1],
-    track: match[2].startsWith("plus.") ? "plus" : "preview",
+    track,
   };
 }
 

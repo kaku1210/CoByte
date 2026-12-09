@@ -13,8 +13,6 @@ Set-StrictMode -Version Latest
 $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $logPath = Join-Path (Split-Path -Parent $RequestPath) 'update.log'
 $installRoot = $request.installDirectory.TrimEnd('\') + '\'
-$wqlPrefix = $installRoot.Replace('\', '\\').Replace("'", "\'").Replace('[', '[[]').Replace('%', '[%]').Replace('_', '[_]')
-$processFilter = "ExecutablePath LIKE '$wqlPrefix%'"
 $noUi = $Quiet -or $Unattended
 $form = $null
 $status = $null
@@ -52,17 +50,124 @@ function Wait-Until([scriptblock]$Condition, [int]$TimeoutSeconds, [int]$Interva
     return $true
 }
 
-function Get-InstalledProcesses {
-    @(Get-CimInstance Win32_Process -Filter $processFilter -ErrorAction SilentlyContinue)
+function Get-DirectoryExeNames([string]$RootDir) {
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    if (-not [IO.Directory]::Exists($RootDir)) {
+        return ,$names
+    }
+    try {
+        foreach ($file in [IO.Directory]::EnumerateFiles($RootDir, '*.exe', [IO.SearchOption]::AllDirectories)) {
+            $baseName = [IO.Path]::GetFileNameWithoutExtension($file)
+            if (-not [string]::IsNullOrWhiteSpace($baseName)) {
+                [void]$names.Add($baseName)
+            }
+        }
+        return ,$names
+    } catch {
+        # Fall back to scanning all running processes if directory enumeration is restricted.
+        return $null
+    }
 }
 
-function Test-ProcessHasWindow([int]$ProcessId) {
-    try {
-        $proc = [Diagnostics.Process]::GetProcessById($ProcessId)
-        return $proc.MainWindowHandle -ne [IntPtr]::Zero
-    } catch {
-        return $false
+$installCandidateNames = Get-DirectoryExeNames $installRoot
+
+function Get-InstalledProcesses {
+    if ($null -ne $installCandidateNames -and $installCandidateNames.Count -eq 0) {
+        return @()
     }
+    $matched = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($null -ne $installCandidateNames -and -not $installCandidateNames.Contains($proc.ProcessName)) {
+            continue
+        }
+        $ep = $null
+        try { $ep = $proc.Path } catch {}
+        if ($ep -and $ep.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            $hwnd = [IntPtr]::Zero
+            try { $hwnd = $proc.MainWindowHandle } catch {}
+            [void]$matched.Add([PSCustomObject]@{
+                ProcessId = [int]$proc.Id
+                Name = "$($proc.ProcessName).exe"
+                ExecutablePath = $ep
+                MainWindowHandle = $hwnd
+            })
+        }
+    }
+    return $matched.ToArray()
+}
+
+function Test-ProcessHasWindow($Process) {
+    if ($null -eq $Process) { return $false }
+    return $Process.MainWindowHandle -ne [IntPtr]::Zero
+}
+
+function Format-InstalledProcessDiagnostics($Processes) {
+    $procList = @($Processes)
+    if ($procList.Count -eq 0) { return '' }
+    $cimById = @{}
+    $idClauses = @(foreach ($proc in $procList) { "ProcessId = $([int]$proc.ProcessId)" })
+    try {
+        foreach ($cim in @(Get-CimInstance Win32_Process -Filter ($idClauses -join ' OR ') -Property ProcessId,ParentProcessId,Name,CommandLine -ErrorAction SilentlyContinue)) {
+            $cimById[[int]$cim.ProcessId] = $cim
+        }
+    } catch {}
+    $items = @(foreach ($proc in $procList) {
+        $procId = [int]$proc.ProcessId
+        $cim = if ($cimById.ContainsKey($procId)) { $cimById[$procId] } else { $null }
+        $name = if ($null -ne $cim -and $null -ne $cim.Name) { [string]$cim.Name } else { [string]$proc.Name }
+        $ppid = if ($null -ne $cim -and $null -ne $cim.ParentProcessId) { [int]$cim.ParentProcessId } else { 0 }
+        $cmdRaw = if ($null -ne $cim -and $null -ne $cim.CommandLine) { ([string]$cim.CommandLine).Trim() } else { '' }
+        $cmdTrimmed = if ($cmdRaw.Length -gt 200) { $cmdRaw.Substring(0, 200) + '...' } else { $cmdRaw }
+        "$name (pid=$procId, ppid=$ppid, cmd=$cmdTrimmed)"
+    })
+    return ($items -join '; ')
+}
+
+function Stop-InstalledProcessTrees([int[]]$ProcessIds) {
+    $liveIds = New-Object 'System.Collections.Generic.List[int]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($procId in @($ProcessIds)) {
+        if ($procId -le 0 -or $procId -eq $PID -or -not $seen.Add($procId)) { continue }
+        if ($null -ne (Get-Process -Id $procId -ErrorAction SilentlyContinue)) {
+            [void]$liveIds.Add($procId)
+        }
+    }
+    if ($liveIds.Count -eq 0) { return }
+    $taskkillArgs = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($procId in $liveIds) {
+        [void]$taskkillArgs.Add('/PID')
+        [void]$taskkillArgs.Add("$procId")
+    }
+    [void]$taskkillArgs.Add('/T')
+    [void]$taskkillArgs.Add('/F')
+    try {
+        $taskkill = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') -ArgumentList $taskkillArgs.ToArray() -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue
+        if ($null -ne $taskkill) {
+            $taskkill.WaitForExit(10000) | Out-Null
+            $taskkill.Dispose()
+        }
+    } catch {}
+    foreach ($procId in $liveIds) {
+        Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Stop-AllInstalledProcesses($Processes, [string]$Reason) {
+    $remaining = @($Processes)
+    if ($remaining.Count -eq 0) { return }
+    Write-UpdateLog ("{0}: {1}" -f $Reason, (Format-InstalledProcessDiagnostics $remaining))
+    $orderedIds = New-Object 'System.Collections.Generic.List[int]'
+    $parentPidInt = if ($null -ne $parentPid) { [int]$parentPid } else { $null }
+    if ($null -ne $parentPidInt) {
+        $parentMatch = @($remaining | Where-Object { [int]$_.ProcessId -eq $parentPidInt })
+        if ($parentMatch.Count -gt 0) {
+            [void]$orderedIds.Add($parentPidInt)
+        }
+    }
+    foreach ($proc in $remaining) {
+        [void]$orderedIds.Add([int]$proc.ProcessId)
+    }
+    Stop-InstalledProcessTrees $orderedIds.ToArray()
 }
 
 function Show-Message([string]$Text, [string]$Title, [string]$Icon) {
@@ -210,30 +315,42 @@ try {
     Show-Step 1 '等待 CoByte 退出'
     $script:exitWatch = [Diagnostics.Stopwatch]::StartNew()
     $script:readySeenWatch = $null
-    $script:terminatedStuckParent = $false
+    $script:parentGoneWatch = $null
+    $script:lastReapWatch = $null
     $exited = Wait-Until {
         $procs = @(Get-InstalledProcesses)
         if ($procs.Count -eq 0) { return $true }
-        if (-not $script:terminatedStuckParent -and $null -ne $parentPid -and $procs.Count -eq 1 -and ([int]$procs[0].ProcessId -eq [int]$parentPid)) {
-            $readyExists = (-not [string]::IsNullOrWhiteSpace($shutdownReadyPath)) -and (Test-Path -LiteralPath $shutdownReadyPath)
-            if ($readyExists) {
-                if ($null -eq $script:readySeenWatch) { $script:readySeenWatch = [Diagnostics.Stopwatch]::StartNew() }
-                if ($script:readySeenWatch.Elapsed.TotalSeconds -ge 3) {
-                    Write-UpdateLog "CoByte 已完成数据与后端清理，结束滞留主进程 ($parentPid)"
-                    Stop-Process -Id ([int]$parentPid) -Force -ErrorAction SilentlyContinue
-                    $script:terminatedStuckParent = $true
-                }
-            } elseif ($script:exitWatch.Elapsed.TotalSeconds -ge 25 -and -not (Test-ProcessHasWindow ([int]$parentPid))) {
-                Write-UpdateLog "CoByte 窗口与后端均已关闭，结束 25 秒仍未退出的滞留主进程 ($parentPid)"
-                Stop-Process -Id ([int]$parentPid) -Force -ErrorAction SilentlyContinue
-                $script:terminatedStuckParent = $true
+
+        $canReapNow = ($null -eq $script:lastReapWatch) -or ($script:lastReapWatch.Elapsed.TotalSeconds -ge 2)
+        if (-not $canReapNow) { return $false }
+
+        $parentPidInt = if ($null -ne $parentPid) { [int]$parentPid } else { $null }
+        $parentPresent = ($null -ne $parentPidInt) -and (@($procs | Where-Object { [int]$_.ProcessId -eq $parentPidInt }).Count -gt 0)
+        $anyWindowed = @($procs | Where-Object { Test-ProcessHasWindow $_ }).Count -gt 0
+        $readyExists = (-not [string]::IsNullOrWhiteSpace($shutdownReadyPath)) -and (Test-Path -LiteralPath $shutdownReadyPath)
+
+        if ($readyExists) {
+            if ($null -eq $script:readySeenWatch) { $script:readySeenWatch = [Diagnostics.Stopwatch]::StartNew() }
+            if ($script:readySeenWatch.Elapsed.TotalSeconds -ge 5) {
+                Stop-AllInstalledProcesses $procs "CoByte shutdown-ready observed; terminating remaining installed processes after grace period"
+                $script:lastReapWatch = [Diagnostics.Stopwatch]::StartNew()
             }
+        } elseif ($null -ne $parentPidInt -and -not $parentPresent -and -not $anyWindowed) {
+            if ($null -eq $script:parentGoneWatch) { $script:parentGoneWatch = [Diagnostics.Stopwatch]::StartNew() }
+            if ($script:parentGoneWatch.Elapsed.TotalSeconds -ge 5) {
+                Stop-AllInstalledProcesses $procs "Parent process ($parentPidInt) already exited; terminating remaining headless installed processes"
+                $script:lastReapWatch = [Diagnostics.Stopwatch]::StartNew()
+            }
+        } elseif ($script:exitWatch.Elapsed.TotalSeconds -ge 25 -and -not $anyWindowed) {
+            Stop-AllInstalledProcesses $procs "No CoByte windows remain after 25s; terminating stuck installed processes"
+            $script:lastReapWatch = [Diagnostics.Stopwatch]::StartNew()
         }
         return $false
     } 90 150
     if (-not $exited) {
-        $names = (Get-InstalledProcesses | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '
-        throw "CoByte 在 90 秒内没有完全退出，安装没有改动。仍在运行：$names"
+        $remainingDiagnostics = Format-InstalledProcessDiagnostics (Get-InstalledProcesses)
+        Write-UpdateLog "Timed out waiting 90s for CoByte processes to exit: $remainingDiagnostics"
+        throw "CoByte did not exit within 90 seconds; installation was not modified. Still running: $remainingDiagnostics"
     }
 
     $stage = 2

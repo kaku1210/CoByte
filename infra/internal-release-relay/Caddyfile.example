@@ -1,0 +1,28 @@
+# Example Caddy configuration for CoByte Internal Release Relay.
+#
+# SECURITY REQUIREMENT:
+# Always proxy requests through the authenticated Node service on 127.0.0.1:8788.
+# NEVER expose the relay's /data directory with Caddy's `file_server` directive:
+# doing so would bypass device bearer token authentication for /internal.json
+# and /downloads/* artifacts.
+
+updates-internal.example.com {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Allow large desktop installer uploads from GitHub Actions staging jobs.
+	request_body {
+		max_size 1GB
+	}
+
+	reverse_proxy 127.0.0.1:8788 {
+		# Preserve Authorization headers and stream large downloads without buffering.
+		flush_interval -1
+	}
+}

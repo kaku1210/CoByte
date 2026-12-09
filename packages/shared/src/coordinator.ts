@@ -1742,14 +1742,14 @@ export interface CoordinatorMainModelCostDisciplineInput {
 }
 
 /**
- * Reports whether the resident L0 main model belongs to a pay-as-you-go or premium tier
- * where fragmented serial tool calls and verbose child dumps multiply per-request cost.
+ * Reports whether the resident L0 main model uses pay-as-you-go billing where fragmented serial
+ * tool calls and verbose child dumps multiply per-request cost (subscription tiers return false).
  */
 export function isPayAsYouGoOrPremiumMainModel(
   input: CoordinatorMainModelCostDisciplineInput | undefined,
 ): boolean {
   if (!input) return false;
-  return input.billingMode === "pay_as_you_go" || input.tierClass === "premium";
+  return input.billingMode === "pay_as_you_go";
 }
 
 /** Turn-item shapes the auto-routing guardrail counts as read-only recon work. */
@@ -1813,7 +1813,8 @@ export function turnOutputTokens(input: {
   return tokenUsage?.outputTokens ?? 0;
 }
 
-export const AUTO_ROUTING_RECON_READ_THRESHOLD = 3;
+/** Triggers non-PAYG auto-routing advisory once combined direct ops exceed 6 (>= 7). */
+export const AUTO_ROUTING_RECON_READ_THRESHOLD = 7;
 export const AUTO_ROUTING_PAYG_DIRECT_TOOL_THRESHOLD = 2;
 export const AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD = 12_000;
 
@@ -1850,7 +1851,7 @@ export interface AutoRoutingGuardrailInput {
 
 /**
  * Advisory-only auto-routing guardrail: in `auto` mode stuck on the default `direct` route,
- * a heavy single turn (>= 3 recon reads/ops, >= 2 for pay-as-you-go/premium L0, or >= 12k
+ * a heavy single turn (> 6 recon reads/ops, i.e. >= 7; >= 2 for pay-as-you-go L0; or >= 12k
  * output tokens) asks L0 to switch to `background_split`. Returns the compact
  * advisory line, or `null` when no nudge applies.
  */
@@ -1861,20 +1862,20 @@ export function evaluateAutoRoutingGuardrail(input: AutoRoutingGuardrailInput): 
   }
   const directOps = Math.max(0, Math.floor(input.directExecutionOps ?? 0));
   const totalDirectOps = input.reconReads + directOps;
-  const isPaygOrPremium = input.payAsYouGoOrPremiumMainModel === true;
+  const isPayg = input.payAsYouGoOrPremiumMainModel === true;
   const opThreshold =
     input.reconReadThreshold ??
-    (isPaygOrPremium ? AUTO_ROUTING_PAYG_DIRECT_TOOL_THRESHOLD : AUTO_ROUTING_RECON_READ_THRESHOLD);
+    (isPayg ? AUTO_ROUTING_PAYG_DIRECT_TOOL_THRESHOLD : AUTO_ROUTING_RECON_READ_THRESHOLD);
   const tokenThreshold = input.outputTokenThreshold ?? AUTO_ROUTING_OUTPUT_TOKEN_THRESHOLD;
   if (totalDirectOps < opThreshold && input.outputTokens < tokenThreshold) return null;
   const outputK = Math.round(input.outputTokens / 1000);
-  if (isPaygOrPremium) {
+  if (isPayg) {
     const opsSummary =
       directOps > 0
         ? `${input.reconReads} recon reads, ${directOps} direct shell/edit ops`
         : `${input.reconReads} recon reads`;
     return (
-      `- Advisory (pay-as-you-go/premium L0): STOP continuing in direct mode (${opsSummary}, ` +
+      `- Advisory (pay-as-you-go L0): STOP continuing in direct mode (${opsSummary}, ` +
       `${outputK}k output tokens). Offload remaining recon, routine edits, and shell/verification chores to L2/L1 via \`delegate_task\` (\`background_split\`); reserve L0 strictly for high-value architecture/root-cause analysis, trade-offs, and final acceptance.`
     );
   }
@@ -1891,7 +1892,7 @@ export function evaluateAutoRoutingGuardrail(input: AutoRoutingGuardrailInput): 
 }
 
 /**
- * Builds compact, high-density anti-fragmentation rules for pay-as-you-go / uncached premium
+ * Builds compact, high-density anti-fragmentation rules for pay-as-you-go
  * L0 coordinator sessions while staying well within Codex's per-entry byte budget.
  */
 export function buildPayAsYouGoAntiFragmentationRules(
@@ -1899,19 +1900,19 @@ export function buildPayAsYouGoAntiFragmentationRules(
 ): ReadonlyArray<string> {
   if (sceneMode === "general") {
     return [
-      "- Cost discipline (pay-as-you-go/premium L0, minimize turns & context):",
+      "- Cost discipline (pay-as-you-go L0, minimize turns & context):",
       "  - Reserve L0 for strategy, trade-offs, framing, and acceptance (<=2 quick local tool calls); delegate recon, drafting, and routine chores to L2/L1.",
       "  - Bundle recon: merge multi-file reads, corpus searches, or web research into 1 L2 recon subtask; no serial L0 searches or large-document reads.",
-      "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, exact refs, verification; <=1500 chars), never paste full docs.",
+      "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, edge cases, exact refs, verification; <=8000 chars), never paste full docs.",
       "  - Batch & spot-check: launch independent subtasks in parallel; spot-read <=80 lines only if needed; batch minor closing edits in 1 turn.",
       "  - No L0 ops loops: delegate repetitive multi-step batch/publishing/polling loops to L2/L1 (`background_split`).",
     ];
   }
   return [
-    "- Cost discipline (pay-as-you-go/premium L0, minimize turns & context):",
+    "- Cost discipline (pay-as-you-go L0, minimize turns & context):",
     "  - Reserve L0 for architecture/root-cause/trade-offs/acceptance (<=2 quick local tool calls); delegate recon, routine edits, and shell/test chores to L2/L1.",
     "  - Bundle recon: merge multi-file reads, repo search, or web research into 1 L2 recon subtask; no serial L0 searches or large-file reads.",
-    "  - No raw dumps: require subtasks to return structured summaries only (conclusion, exact file:line, cmd/results; <=1500 chars), never paste full files.",
+    "  - No raw dumps: require subtasks to return structured summaries only (conclusion, key findings, edge cases, exact file:line, verification; <=8000 chars), never paste full files.",
     "  - Batch & spot-check: launch independent subtasks in parallel; spot-read <=80 lines only if needed; batch minor closing edits in 1 turn.",
     "  - No L0 ops loops: delegate multi-step Bash/ops (git merges, worktrees, packaging, CI polling) to L2/L1 (`background_split`).",
   ];

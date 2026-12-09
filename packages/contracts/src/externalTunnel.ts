@@ -6,6 +6,7 @@ export const ExternalTunnelSettings = Schema.Struct({
   entryPath: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   args: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   healthUrl: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  allowLegacyHealthFallback: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   logPath: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   monitorIntervalSec: Schema.Int.pipe(Schema.withDecodingDefault(Effect.succeed(30))),
   alertOnFailure: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -61,6 +62,7 @@ export const ExternalTunnelStatusSchema = Schema.Struct({
   lastCheckedAt: Schema.NullOr(Schema.String),
   alert: Schema.NullOr(ExternalTunnelAlertSchema),
   recentLogs: Schema.Array(Schema.String),
+  autoStartPaused: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type ExternalTunnelStatus = typeof ExternalTunnelStatusSchema.Type;
 

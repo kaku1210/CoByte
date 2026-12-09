@@ -108,6 +108,18 @@ describe("prepareLocalTrackSwitch", () => {
       }),
     ).toMatchObject({ ok: true, local: { channel: "beta", availableVersion: "0.2.0-beta.1" } });
 
+    const internalReady = fakeBridge("0.2.0-internal.20261208.1");
+    expect(
+      await prepareLocalTrackSwitch(internalReady.bridge, {
+        channel: "internal",
+        version: DIRECT_FEED_SWITCH_FLOOR_VERSION,
+        reinstall: true,
+      }),
+    ).toMatchObject({
+      ok: true,
+      local: { channel: "internal", availableVersion: "0.2.0-internal.20261208.1" },
+    });
+
     const betaMissing = fakeBridge(null);
     expect(
       await prepareLocalTrackSwitch(betaMissing.bridge, {

@@ -292,9 +292,12 @@ function layerTest(input: {
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setUpdateChannel: () => Effect.die("unexpected update channel change"),
+    setUpdateReleaseFloor: () => Effect.die("unexpected update release floor change"),
+    getOrCreateInternalDeviceId: Effect.die("unexpected internal device id creation"),
     setInternalDeviceRegistration: () =>
       Effect.die("unexpected internal device registration update"),
-    clearInternalDeviceRegistration: Effect.die("unexpected internal device registration clear"),
+    clearInternalDeviceRegistration: () =>
+      Effect.die("unexpected internal device registration clear"),
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
     setWslOnly: () => Effect.die("unexpected WSL-only toggle"),

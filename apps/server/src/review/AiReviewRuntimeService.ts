@@ -37,6 +37,7 @@ import {
 import { captureInvocationAccountingSnapshot } from "@cobyte/shared/coordinatorAccounting";
 import {
   AI_REVIEW_PROTOCOL_REVISION,
+  buildPriorReviewLedger,
   buildReviewIdentity,
   buildSendableReviewPacket,
   computeReviewContentFingerprint,
@@ -48,7 +49,9 @@ import {
   mapReviewStageToKind,
   mapReviewVerdictToStatus,
   parseStructuredReviewVerdict,
+  REVIEW_VERDICT_SUMMARY_MAX_CHARS,
   routeReviewFindingsToOwner,
+  type PriorReviewLedger,
   type ReviewHierarchyNode,
   type ReviewManifestInputEntry,
   type ReviewManifestVerificationEntry,
@@ -85,6 +88,10 @@ import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 const MAX_REVIEW_RECEIPTS = 48;
 const MAX_REVIEW_ATTEMPTS = 96;
 
+function capVerdictSummary(summary: string): string {
+  return summary.trim().slice(0, REVIEW_VERDICT_SUMMARY_MAX_CHARS);
+}
+
 export interface ReviewPersistenceError {
   readonly message: string;
 }
@@ -119,11 +126,16 @@ export interface DeepReviewDispatchRequest {
   readonly sandboxPolicy: DeepReviewSandboxPolicy;
   readonly authorizedRepairScope: ReadonlyArray<string>;
   readonly writableRoots: ReadonlyArray<string>;
+  readonly continueChildThreadId?: string | null | undefined;
+  readonly priorReviewId?: string | null | undefined;
+  readonly roundOrdinal?: number | undefined;
+  readonly isIncrementalFollowUp?: boolean | undefined;
 }
 
 export interface DeepReviewDispatchResult {
   readonly reviewRunId: string;
   readonly childThreadId?: string | undefined;
+  readonly continuedSameSession?: boolean | undefined;
   readonly completedVerdictText?: string | undefined;
   readonly observedModel?: string | null | undefined;
   readonly observedRawModel?: string | null | undefined;
@@ -144,7 +156,8 @@ export interface DispatchAiReviewOutcome {
     | "blocked"
     | "dispatched"
     | "reused"
-    | "joined";
+    | "joined"
+    | "round_limit_escalated";
   readonly taskId: string;
   readonly stage: CoordinatorReviewStage;
   readonly method: CoordinatorReviewMethod | null;
@@ -160,6 +173,12 @@ export interface DispatchAiReviewOutcome {
   readonly updatedMode: ThreadCoordinatorMode;
   readonly manualHandoffPacket?: string | undefined;
   readonly blockedCode?: string | undefined;
+  readonly roundOrdinal?: number | undefined;
+  readonly maxPolicyRounds?: number | undefined;
+  readonly continuedSameSession?: boolean | undefined;
+  readonly stopRedispatching?: boolean | undefined;
+  readonly escalatedToUser?: boolean | undefined;
+  readonly unresolvedBlockingFindings?: ReadonlyArray<string> | undefined;
 }
 
 interface InFlightEntry {
@@ -650,6 +669,8 @@ export interface DispatchAiReviewInput {
   readonly manifestInputs?: ReadonlyArray<ReviewManifestInputEntry> | undefined;
   readonly manifestVerifications?: ReadonlyArray<ReviewManifestVerificationEntry> | undefined;
   readonly baseline?: string | undefined;
+  readonly deltaDiff?: string | undefined;
+  readonly continueSameSession?: boolean | undefined;
   readonly question: string;
   readonly judgmentInstructions?: ReadonlyArray<string> | undefined;
   readonly criteria?: ReadonlyArray<string> | undefined;
@@ -780,6 +801,19 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     };
   }
 
+  const latestBeforeDecision =
+    (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? initialMode;
+  const priorLedger: PriorReviewLedger = buildPriorReviewLedger({
+    receipts: latestBeforeDecision.reviewReceipts,
+    taskId,
+    stage: input.stage,
+    artifactScope: input.artifactScope,
+  });
+  const priorRoundHadBlocking =
+    priorLedger.latestCompletedReceipt !== null
+      ? priorLedger.openBlockingFindings.length > 0
+      : undefined;
+
   // Step 1: Decision matrix (evidence-first, policy-aware, never mutates stored policies).
   const decision = evaluateReviewDecisionMatrix({
     stage: input.stage,
@@ -789,9 +823,17 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     missingObtainableEvidence: input.missingObtainableEvidence,
     isSmallVerifiedChange: input.isSmallVerifiedChange,
     hasMaterialRisk: input.hasMaterialRisk,
-    packetSelfContained: input.packetSelfContained,
+    packetSelfContained:
+      input.packetSelfContained ??
+      (priorLedger.completedRounds > 0 &&
+      Boolean(input.deltaDiff?.trim()) &&
+      input.needsWorkspaceInspection !== true
+        ? true
+        : undefined),
     needsWorkspaceInspection: input.needsWorkspaceInspection,
     isDesignOnly: input.thread.interactionMode === "plan",
+    priorCompletedRounds: priorLedger.completedRounds,
+    priorRoundHadBlockingFindings: priorRoundHadBlocking,
   });
 
   if (decision.outcome === "skip") {
@@ -811,6 +853,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       missingEvidence: [],
       record: null,
       updatedMode,
+      ...(priorLedger.completedRounds > 0
+        ? {
+            roundOrdinal: priorLedger.completedRounds,
+            maxPolicyRounds: priorLedger.maxPolicyRounds,
+            stopRedispatching: true,
+          }
+        : {}),
     };
   }
 
@@ -850,6 +899,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       question: input.question,
       judgmentInstructions: input.judgmentInstructions,
       baseline: input.baseline,
+      deltaDiff: input.deltaDiff,
       criteria: input.criteria,
       evidence: input.evidence,
       verification: input.verification,
@@ -878,7 +928,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         artifactVersion: contentFingerprint,
         status: "blocked",
         verdict: null,
-        verdictSummary: blockedReason,
+        verdictSummary: capVerdictSummary(blockedReason),
         blockedReason,
         trigger,
         provenanceSource: "host_deep_review_dispatch",
@@ -927,7 +977,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         artifactVersion: contentFingerprint,
         status: "blocked",
         verdict: null,
-        verdictSummary: blockedReason,
+        verdictSummary: capVerdictSummary(blockedReason),
         blockedReason,
         trigger,
         provenanceSource: "host_deep_review_dispatch",
@@ -979,7 +1029,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         artifactVersion: contentFingerprint,
         status: "blocked",
         verdict: null,
-        verdictSummary: blockedReason,
+        verdictSummary: capVerdictSummary(blockedReason),
         blockedReason,
         trigger,
         provenanceSource: "host_deep_review_dispatch",
@@ -1195,7 +1245,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       artifactVersion: contentFingerprint,
       status: "blocked",
       verdict: null,
-      verdictSummary: targetResolution.reason,
+      verdictSummary: capVerdictSummary(targetResolution.reason),
       blockedReason: targetResolution.reason,
       manualHandoffPacket: manualPacket,
       trigger,
@@ -1334,6 +1384,89 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     }
   }
 
+  const latestPriorLedger = buildPriorReviewLedger({
+    receipts: latestBeforeLookup.reviewReceipts,
+    taskId,
+    stage: input.stage,
+    artifactScope: input.artifactScope,
+  });
+
+  // Step 4.5: Hard automatic policy round ceiling (design <= 1, delivery <= 2).
+  // Explicit user requests (`trigger === "explicit_user_once"`, e.g. `$ai-review`) are exempt.
+  if (
+    trigger === "policy" &&
+    latestPriorLedger.completedRounds >= latestPriorLedger.maxPolicyRounds
+  ) {
+    const latestCompleted = latestPriorLedger.latestCompletedReceipt;
+    const hasUnresolvedBlocking = latestPriorLedger.openBlockingFindings.length > 0;
+    if (hasUnresolvedBlocking) {
+      const escalationReason = `Automatic ${input.stage} review reached the ${latestPriorLedger.maxPolicyRounds}-round limit (${latestPriorLedger.completedRounds}/${latestPriorLedger.maxPolicyRounds}) with unresolved blocking findings. Automatic re-review is halted; stop spawning rework/review loops and present the remaining blocking findings and options directly to the user for decision.`;
+      const escalatedRecord: CoordinatorReviewRecord | null = latestCompleted
+        ? {
+            ...latestCompleted,
+            roundOrdinal: latestPriorLedger.completedRounds,
+            maxPolicyRounds: latestPriorLedger.maxPolicyRounds,
+            stopRedispatching: true,
+            escalatedToUser: true,
+            nextOwner: "user",
+            nextAction: escalationReason,
+          }
+        : null;
+      const updatedMode = yield* persistReviewDelta(
+        escalatedRecord
+          ? { latestReview: escalatedRecord, upsertReceiptRecord: escalatedRecord }
+          : {},
+      );
+      return {
+        decision: "round_limit_escalated",
+        taskId,
+        stage: input.stage,
+        method: null,
+        trigger,
+        storedPolicy,
+        providerCalls: 0,
+        reused: false,
+        joinedInFlight: false,
+        stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
+        reason: escalationReason,
+        missingEvidence: [],
+        record: escalatedRecord,
+        updatedMode,
+        roundOrdinal: latestPriorLedger.completedRounds,
+        maxPolicyRounds: latestPriorLedger.maxPolicyRounds,
+        stopRedispatching: true,
+        escalatedToUser: true,
+        unresolvedBlockingFindings: latestPriorLedger.openBlockingFindings,
+      };
+    }
+
+    const cappedPassReason = `Automatic ${input.stage} review already completed ${latestPriorLedger.completedRounds}/${latestPriorLedger.maxPolicyRounds} round(s) with zero remaining blocking defects; skip further automatic review and proceed after local verification.`;
+    const updatedMode = yield* persistReviewDelta({});
+    return {
+      decision: "skip",
+      taskId,
+      stage: input.stage,
+      method: null,
+      trigger,
+      storedPolicy,
+      providerCalls: 0,
+      reused: false,
+      joinedInFlight: false,
+      stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
+      reason: cappedPassReason,
+      missingEvidence: [],
+      record: latestCompleted,
+      updatedMode,
+      roundOrdinal: latestPriorLedger.completedRounds,
+      maxPolicyRounds: latestPriorLedger.maxPolicyRounds,
+      stopRedispatching: true,
+      escalatedToUser: false,
+    };
+  }
+
+  const roundOrdinal = latestPriorLedger.completedRounds + 1;
+  const maxPolicyRounds = latestPriorLedger.maxPolicyRounds;
+
   // Step 5: Atomic in-flight join BEFORE dispatching any provider call.
   const registry = input.inFlightRegistry ?? defaultInFlightReviewRegistry;
   const joinKey = `${input.thread.id}\0${identityKey}`;
@@ -1378,7 +1511,28 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
   }
 
   const executeOwnedAttempt = Effect.gen(function* () {
-    const buildPacketForBinding = (bindingLabel: string) =>
+    const resolveSameSessionContinuationId = (binding: ModelSelection): string | null => {
+      if (
+        method !== "deep" ||
+        input.continueSameSession === false ||
+        input.userAuthorizedRepair === true ||
+        latestPriorLedger.completedRounds === 0 ||
+        !latestPriorLedger.reusableDeepChildThreadId
+      ) {
+        return null;
+      }
+      const priorBinding = latestPriorLedger.reusableDeepBinding;
+      if (!priorBinding) return null;
+      if (
+        priorBinding.instanceId !== binding.instanceId ||
+        priorBinding.model.toLowerCase() !== binding.model.toLowerCase()
+      ) {
+        return null;
+      }
+      return latestPriorLedger.reusableDeepChildThreadId;
+    };
+
+    const buildPacketForBinding = (bindingLabel: string, sameSession: boolean) =>
       buildSendableReviewPacket({
         reviewId,
         attemptId,
@@ -1396,14 +1550,23 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         authorizedEditScope: repairScope,
         criteria: input.criteria ?? [],
         evidence: input.evidence ?? [],
+        deltaDiff: input.deltaDiff,
         verification: input.verification,
         limitations: input.limitations,
         specialistStyleGuardrail: hasActiveConditionalRoutes,
+        roundOrdinal,
+        maxPolicyRounds,
+        priorLedger: latestPriorLedger.completedRounds > 0 ? latestPriorLedger : null,
+        continuedSameSession: sameSession,
       });
 
     let activeResolution = targetResolution;
     let activeFailoverNotice: string | null = preDispatchFailoverNotice;
-    let packet = buildPacketForBinding(activeResolution.bindingLabel);
+    let continueChildThreadId = resolveSameSessionContinuationId(activeResolution.resolvedBinding);
+    let packet = buildPacketForBinding(
+      activeResolution.bindingLabel,
+      continueChildThreadId !== null,
+    );
     const triedReviewKeys = new Set<string>([
       `${activeResolution.resolvedBinding.instanceId}\0${activeResolution.resolvedBinding.model.toLowerCase()}`,
     ]);
@@ -1424,9 +1587,11 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       return null;
     };
     const annotateSummaryWithFailover = (summary: string): string =>
-      activeFailoverNotice && !summary.includes(activeFailoverNotice)
-        ? `${activeFailoverNotice}\n\n${summary}`
-        : summary;
+      capVerdictSummary(
+        activeFailoverNotice && !summary.includes(activeFailoverNotice)
+          ? `${activeFailoverNotice}\n\n${summary}`
+          : summary,
+      );
 
     const pendingRecord: CoordinatorReviewRecord = {
       reviewId,
@@ -1439,6 +1604,11 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       artifactVersion: contentFingerprint,
       identityKey,
       identity,
+      roundOrdinal,
+      maxPolicyRounds,
+      ...(latestPriorLedger.priorReviewId
+        ? { continuedFromReviewId: latestPriorLedger.priorReviewId }
+        : {}),
       status: "pending",
       verdict: null,
       verdictSummary: annotateSummaryWithFailover(
@@ -1476,7 +1646,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           status: "blocked",
           verdict: null,
           blockedReason: reason,
-          verdictSummary: reason,
+          verdictSummary: capVerdictSummary(reason),
           manualHandoffPacket: packet,
           completedAt: nowIso,
         };
@@ -1624,7 +1794,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
               runtimeQuotaHit: true,
             });
             activeResolution = nextRes;
-            packet = buildPacketForBinding(activeResolution.bindingLabel);
+            continueChildThreadId = resolveSameSessionContinuationId(
+              activeResolution.resolvedBinding,
+            );
+            packet = buildPacketForBinding(
+              activeResolution.bindingLabel,
+              continueChildThreadId !== null,
+            );
             currentAttemptOrdinal += 1;
             currentAttemptId = `${attemptId}:failover:${currentAttemptOrdinal}`;
             continue;
@@ -1829,13 +2005,26 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         contentFingerprint,
         verdictPayload.blockingFindings,
       );
+      const roundLimitReachedWithBlocking =
+        trigger === "policy" &&
+        !isLateStale &&
+        verdictPayload.verdict === "changes_required" &&
+        roundOrdinal >= maxPolicyRounds;
       const routing = routeReviewFindingsToOwner({
         rootThreadId: input.thread.id,
         nodes: input.hierarchyNodes ?? [],
         affectedLeafThreadIds: input.affectedLeafThreadIds ?? [],
         repeatedUnresolvedWithoutNewEvidence: repeatedUnresolved,
+        roundLimitReachedWithBlocking,
         verdict: verdictPayload.verdict,
       });
+
+      const advisoryStop =
+        !isLateStale &&
+        verdictPayload.verdict === "pass" &&
+        verdictPayload.advisoryFindings.length > 0;
+      const shouldStopRedispatching = routing.stopRedispatching || advisoryStop;
+      const escalatedToUser = routing.escalatedToUser === true;
 
       const terminalStatus: CoordinatorReviewStatus = isLateStale
         ? "stale"
@@ -1847,6 +2036,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         verdictSummary: annotateSummaryWithFailover(verdictPayload.summary),
         ...(verdictPayload.blockingFindings.length > 0
           ? { blockingFindings: [...verdictPayload.blockingFindings] }
+          : {}),
+        ...(verdictPayload.advisoryFindings.length > 0
+          ? { advisoryFindings: [...verdictPayload.advisoryFindings] }
           : {}),
         ...(verdictPayload.missingEvidence.length > 0
           ? { missingEvidence: [...verdictPayload.missingEvidence] }
@@ -1864,6 +2056,8 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         ...(input.limitations && input.limitations.length > 0
           ? { limitations: [...input.limitations] }
           : {}),
+        ...(shouldStopRedispatching ? { stopRedispatching: true } : {}),
+        ...(escalatedToUser ? { escalatedToUser: true } : {}),
         observedModel: observed.observedModel,
         observedRawModel: observed.observedModel,
         observationSource: observed.observedModel !== null ? "provider_usage_record" : "unknown",
@@ -1874,7 +2068,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         observedUsage,
         billingProvenanceVerified: true,
         nextOwner: routing.nextOwnerLabel,
-        nextAction: routing.nextActionSummary,
+        nextAction: advisoryStop
+          ? "Passed with non-blocking advisory notes (0 blocking defects). Address worthwhile major/minor notes locally and verify gates without dispatching another automatic review round."
+          : routing.nextActionSummary,
         reworkParentThreadId: routing.responsibleParentThreadId,
         reworkTargetThreadId: routing.targetExecutorThreadId,
         ...(isLateStale
@@ -1905,10 +2101,22 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
         reason: isLateStale
           ? `Late review verdict received for superseded artifact ${contentFingerprint}; marked stale.`
-          : (terminalRecord.verdictSummary ?? verdictPayload.summary),
+          : escalatedToUser
+            ? `${terminalRecord.verdictSummary ?? verdictPayload.summary} (Round ${roundOrdinal}/${maxPolicyRounds} limit reached with unresolved blocking findings: stop automatic re-review and escalate to user decision.)`
+            : (terminalRecord.verdictSummary ?? verdictPayload.summary),
         missingEvidence: verdictPayload.missingEvidence,
         record: terminalRecord,
         updatedMode,
+        roundOrdinal,
+        maxPolicyRounds,
+        continuedSameSession: false,
+        stopRedispatching: shouldStopRedispatching,
+        escalatedToUser,
+        ...(escalatedToUser
+          ? {
+              unresolvedBlockingFindings: verdictPayload.blockingFindings,
+            }
+          : {}),
       };
     }
 
@@ -1920,7 +2128,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         status: "blocked",
         verdict: null,
         blockedReason: reason,
-        verdictSummary: reason,
+        verdictSummary: capVerdictSummary(reason),
         manualHandoffPacket: packet,
         completedAt: nowIso,
       };
@@ -1983,6 +2191,12 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           sandboxPolicy,
           authorizedRepairScope: repairScope,
           writableRoots: canonicalWritableRoots,
+          ...(continueChildThreadId !== null ? { continueChildThreadId } : {}),
+          ...(latestPriorLedger.priorReviewId
+            ? { priorReviewId: latestPriorLedger.priorReviewId }
+            : {}),
+          roundOrdinal,
+          isIncrementalFollowUp: latestPriorLedger.completedRounds > 0,
         }),
       );
       if (deepResult._tag === "Success") {
@@ -2008,7 +2222,13 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
             runtimeQuotaHit: true,
           });
           activeResolution = nextRes;
-          packet = buildPacketForBinding(activeResolution.bindingLabel);
+          continueChildThreadId = resolveSameSessionContinuationId(
+            activeResolution.resolvedBinding,
+          );
+          packet = buildPacketForBinding(
+            activeResolution.bindingLabel,
+            continueChildThreadId !== null,
+          );
           deepAttemptIndex += 1;
           deepAttemptId = `${attemptId}:failover:${deepAttemptIndex}`;
           continue;
@@ -2064,6 +2284,12 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
     }
 
     const dispatched = deepOutcome.dispatched;
+    const actualContinuedSameSession =
+      dispatched.continuedSameSession === true ||
+      (continueChildThreadId !== null &&
+        dispatched.continuedSameSession !== false &&
+        dispatched.childThreadId === continueChildThreadId);
+
     if (dispatched.completedVerdictText !== undefined) {
       const parsed = parseStructuredReviewVerdict(dispatched.completedVerdictText);
       const currentFingerprint = input.readCurrentArtifactFingerprint
@@ -2080,6 +2306,7 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       if (!parsed.ok) {
         const failedRecord: CoordinatorReviewRecord = {
           ...activeDeepBase,
+          ...(actualContinuedSameSession ? { continuedSameSession: true } : {}),
           reviewRunId: dispatched.reviewRunId,
           ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
           status: "failed",
@@ -2118,17 +2345,46 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
           missingEvidence: [],
           record: failedRecord,
           updatedMode,
+          roundOrdinal,
+          maxPolicyRounds,
+          continuedSameSession: actualContinuedSameSession,
+          stopRedispatching: false,
+          escalatedToUser: false,
         };
       }
       const verdictPayload = parsed.parsed;
+      const latestForDeepRepeatCheck =
+        (input.readLatestMode ? yield* input.readLatestMode() : undefined) ?? latestBeforeLookup;
+      const repeatedDeepUnresolved = detectRepeatedUnresolvedFinding(
+        latestForDeepRepeatCheck.reviewReceipts,
+        input.stage,
+        input.artifactScope,
+        contentFingerprint,
+        verdictPayload.blockingFindings,
+      );
+      const roundLimitReachedWithBlocking =
+        trigger === "policy" &&
+        !isLateStale &&
+        verdictPayload.verdict === "changes_required" &&
+        roundOrdinal >= maxPolicyRounds;
       const routing = routeReviewFindingsToOwner({
         rootThreadId: input.thread.id,
         nodes: input.hierarchyNodes ?? [],
         affectedLeafThreadIds: input.affectedLeafThreadIds ?? [],
+        repeatedUnresolvedWithoutNewEvidence: repeatedDeepUnresolved,
+        roundLimitReachedWithBlocking,
         verdict: verdictPayload.verdict,
       });
+      const advisoryStop =
+        !isLateStale &&
+        verdictPayload.verdict === "pass" &&
+        verdictPayload.advisoryFindings.length > 0;
+      const shouldStopRedispatching = routing.stopRedispatching || advisoryStop;
+      const escalatedToUser = routing.escalatedToUser === true;
+
       const terminalRecord: CoordinatorReviewRecord = {
         ...activeDeepBase,
+        ...(actualContinuedSameSession ? { continuedSameSession: true } : {}),
         reviewRunId: dispatched.reviewRunId,
         ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
         status: isLateStale ? "stale" : mapReviewVerdictToStatus(verdictPayload.verdict),
@@ -2136,6 +2392,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         verdictSummary: annotateSummaryWithFailover(verdictPayload.summary),
         ...(verdictPayload.blockingFindings.length > 0
           ? { blockingFindings: [...verdictPayload.blockingFindings] }
+          : {}),
+        ...(verdictPayload.advisoryFindings.length > 0
+          ? { advisoryFindings: [...verdictPayload.advisoryFindings] }
           : {}),
         ...(verdictPayload.missingEvidence.length > 0
           ? { missingEvidence: [...verdictPayload.missingEvidence] }
@@ -2147,6 +2406,8 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         ...(verdictPayload.inspectedDependencies.length > 0
           ? { inspectedDependencies: [...verdictPayload.inspectedDependencies] }
           : {}),
+        ...(shouldStopRedispatching ? { stopRedispatching: true } : {}),
+        ...(escalatedToUser ? { escalatedToUser: true } : {}),
         observedModel: dispatched.observedModel ?? null,
         observedRawModel: dispatched.observedRawModel ?? dispatched.observedModel ?? null,
         observationSource: dispatched.observedModel != null ? "provider_turn_receipt" : "unknown",
@@ -2158,7 +2419,9 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         nextAction:
           input.userAuthorizedRepair === true
             ? "Repair modified scoped files; compute a fresh content fingerprint and rerun affected checks before parent acceptance."
-            : routing.nextActionSummary,
+            : advisoryStop
+              ? "Passed with non-blocking advisory notes (0 blocking defects). Address worthwhile major/minor notes locally and verify gates without dispatching another automatic review round."
+              : routing.nextActionSummary,
         reworkParentThreadId: routing.responsibleParentThreadId,
         reworkTargetThreadId: routing.targetExecutorThreadId,
         ...(isLateStale
@@ -2187,23 +2450,38 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
         reused: false,
         joinedInFlight: false,
         stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
-        reason: terminalRecord.verdictSummary ?? verdictPayload.summary,
+        reason: escalatedToUser
+          ? `${terminalRecord.verdictSummary ?? verdictPayload.summary} (Round ${roundOrdinal}/${maxPolicyRounds} limit reached with unresolved blocking findings: stop automatic re-review and escalate to user decision.)`
+          : (terminalRecord.verdictSummary ?? verdictPayload.summary),
         missingEvidence: verdictPayload.missingEvidence,
         record: terminalRecord,
         updatedMode,
+        roundOrdinal,
+        maxPolicyRounds,
+        continuedSameSession: actualContinuedSameSession,
+        stopRedispatching: shouldStopRedispatching,
+        escalatedToUser,
+        ...(escalatedToUser
+          ? {
+              unresolvedBlockingFindings: verdictPayload.blockingFindings,
+            }
+          : {}),
       };
     }
 
     // Async child delegation proves dispatch only — NOT contacted provider calls or billing provenance.
     const activeDeepRecord: CoordinatorReviewRecord = {
       ...activeDeepBase,
+      ...(actualContinuedSameSession ? { continuedSameSession: true } : {}),
       reviewRunId: dispatched.reviewRunId,
       ...(dispatched.childThreadId ? { childThreadId: dispatched.childThreadId } : {}),
       observedProviderCalls: 0,
       workspaceAccessGranted: true,
       billingProvenanceVerified: false,
       verdictSummary: annotateSummaryWithFailover(
-        `Deep review delegated (${activeResolution.bindingLabel}, run ${dispatched.reviewRunId}; awaiting child execution).`,
+        actualContinuedSameSession
+          ? `Incremental deep review continued in same session (${activeResolution.bindingLabel}, round ${roundOrdinal}/${maxPolicyRounds}, run ${dispatched.reviewRunId}; awaiting child execution).`
+          : `Deep review delegated (${activeResolution.bindingLabel}, round ${roundOrdinal}/${maxPolicyRounds}, run ${dispatched.reviewRunId}; awaiting child execution).`,
       ),
     };
     const updatedMode = yield* persistReviewDelta({
@@ -2225,11 +2503,18 @@ export const dispatchAiReview = Effect.fn("AiReviewRuntimeService.dispatchAiRevi
       joinedInFlight: false,
       stopAfterDesignSignOff: decision.stopAfterDesignSignOff,
       reason: annotateSummaryWithFailover(
-        `Dispatched bounded deep review (${dispatched.reviewRunId}) with ${activeResolution.enforcedAccessMode}.`,
+        actualContinuedSameSession
+          ? `Continued incremental deep review in existing session ${dispatched.childThreadId} (${dispatched.reviewRunId}, round ${roundOrdinal}/${maxPolicyRounds}).`
+          : `Dispatched bounded deep review (${dispatched.reviewRunId}, round ${roundOrdinal}/${maxPolicyRounds}) with ${activeResolution.enforcedAccessMode}.`,
       ),
       missingEvidence: [],
       record: activeDeepRecord,
       updatedMode,
+      roundOrdinal,
+      maxPolicyRounds,
+      continuedSameSession: actualContinuedSameSession,
+      stopRedispatching: false,
+      escalatedToUser: false,
     };
   });
 
@@ -2282,6 +2567,7 @@ export interface RecordReviewOutcomeInput {
   readonly verdict?: CoordinatorReviewVerdict | null | undefined;
   readonly verdictSummary: string;
   readonly blockingFindings?: ReadonlyArray<string> | undefined;
+  readonly advisoryFindings?: ReadonlyArray<string> | undefined;
   readonly findings?: ReadonlyArray<CoordinatorReviewFinding> | undefined;
   readonly missingEvidence?: ReadonlyArray<string> | undefined;
   readonly coveredCriteria?: ReadonlyArray<string> | undefined;
@@ -2318,6 +2604,10 @@ export interface RecordedReviewOutcome {
   readonly method: CoordinatorReviewMethod;
   readonly trigger: CoordinatorReviewTrigger;
   readonly stopAfterPlanDelivery: boolean;
+  readonly roundOrdinal?: number | undefined;
+  readonly maxPolicyRounds?: number | undefined;
+  readonly stopRedispatching?: boolean | undefined;
+  readonly escalatedToUser?: boolean | undefined;
   readonly record: CoordinatorReviewRecord | null;
   readonly updatedMode: ThreadCoordinatorMode;
 }
@@ -2523,6 +2813,36 @@ export function recordFullIdentityReviewOutcome(
   const billingProvenanceVerified =
     provenanceSource === "host_provider_run" && observedProviderCalls > 0 && observedModel !== null;
 
+  const recordPriorLedger = buildPriorReviewLedger({
+    receipts: mode.reviewReceipts,
+    taskId,
+    stage,
+    artifactScope,
+  });
+  const roundOrdinal = pending?.roundOrdinal ?? recordPriorLedger.completedRounds + 1;
+  const maxPolicyRounds = pending?.maxPolicyRounds ?? recordPriorLedger.maxPolicyRounds;
+  const advisoryList = input.advisoryFindings ?? pending?.advisoryFindings ?? [];
+  const hasStructuredNonBlockingOnly =
+    effectiveStatus === "changes_requested" &&
+    input.findings !== undefined &&
+    input.findings.length > 0 &&
+    (input.blockingFindings === undefined || input.blockingFindings.length === 0) &&
+    input.findings.every((f) => f.severity !== "blocking");
+  const normalizedStatus: CoordinatorReviewStatus = hasStructuredNonBlockingOnly
+    ? "passed"
+    : effectiveStatus;
+  const normalizedVerdict: CoordinatorReviewVerdict | null = hasStructuredNonBlockingOnly
+    ? "pass"
+    : effectiveVerdict;
+
+  const roundLimitReachedWithBlocking =
+    trigger === "policy" &&
+    normalizedStatus === "changes_requested" &&
+    roundOrdinal >= maxPolicyRounds;
+  const advisoryStop =
+    normalizedStatus === "passed" && (advisoryList.length > 0 || hasStructuredNonBlockingOnly);
+  const shouldStopRedispatching = roundLimitReachedWithBlocking || advisoryStop;
+
   const record: CoordinatorReviewRecord = {
     ...pending,
     reviewId,
@@ -2535,10 +2855,13 @@ export function recordFullIdentityReviewOutcome(
     artifactVersion: contentFingerprint,
     identityKey,
     identity,
-    status: effectiveStatus,
-    verdict: effectiveVerdict,
-    verdictSummary:
-      blockedReason !== undefined ? blockedReason : input.verdictSummary.trim().slice(0, 600),
+    roundOrdinal,
+    maxPolicyRounds,
+    status: normalizedStatus,
+    verdict: normalizedVerdict,
+    verdictSummary: capVerdictSummary(
+      blockedReason !== undefined ? blockedReason : input.verdictSummary,
+    ),
     trigger,
     provenanceSource,
     // Manual handoffs and unverified callers NEVER claim provider-observed model or billing provenance.
@@ -2547,9 +2870,10 @@ export function recordFullIdentityReviewOutcome(
     observationSource,
     observedProviderCalls,
     billingProvenanceVerified,
-    ...(input.blockingFindings && input.blockingFindings.length > 0
+    ...(input.blockingFindings && input.blockingFindings.length > 0 && !hasStructuredNonBlockingOnly
       ? { blockingFindings: input.blockingFindings.slice(0, 20) }
       : {}),
+    ...(advisoryList.length > 0 ? { advisoryFindings: advisoryList.slice(0, 20) } : {}),
     ...(input.findings && input.findings.length > 0 ? { findings: [...input.findings] } : {}),
     ...(input.missingEvidence && input.missingEvidence.length > 0
       ? { missingEvidence: input.missingEvidence.slice(0, 20) }
@@ -2573,6 +2897,19 @@ export function recordFullIdentityReviewOutcome(
     ...(input.childThreadId !== undefined && input.childThreadId !== null
       ? { childThreadId: input.childThreadId }
       : {}),
+    ...(shouldStopRedispatching ? { stopRedispatching: true } : {}),
+    ...(roundLimitReachedWithBlocking
+      ? {
+          escalatedToUser: true,
+          nextOwner: "user",
+          nextAction: `Automatic ${stage} review reached the ${maxPolicyRounds}-round limit (${roundOrdinal}/${maxPolicyRounds}) with unresolved blocking findings; stop automatic re-review and present the remaining blocking findings and tradeoffs directly to the user for decision.`,
+        }
+      : advisoryStop
+        ? {
+            nextAction:
+              "Passed with non-blocking advisory notes (0 blocking defects). Address worthwhile major/minor notes locally and verify gates without dispatching another automatic review round.",
+          }
+        : {}),
     ...(isLateStale
       ? {
           stale: true,
@@ -2592,6 +2929,10 @@ export function recordFullIdentityReviewOutcome(
     method,
     trigger,
     stopAfterPlanDelivery,
+    roundOrdinal,
+    maxPolicyRounds,
+    ...(shouldStopRedispatching ? { stopRedispatching: true } : {}),
+    ...(roundLimitReachedWithBlocking ? { escalatedToUser: true } : {}),
     record,
     updatedMode: {
       ...mode,

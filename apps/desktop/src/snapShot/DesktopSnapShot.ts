@@ -221,6 +221,7 @@ export class DesktopSnapShot extends Context.Service<
     ) => Effect.Effect<void>;
     readonly dismissAnimation: (id: string) => Effect.Effect<void>;
     readonly acknowledge: (id: string) => Effect.Effect<void, DesktopSnapShotError>;
+    readonly shutdown: Effect.Effect<void>;
   }
 >()("@cobyte/desktop/snapShot/DesktopSnapShot") {}
 
@@ -1550,16 +1551,19 @@ export const make = Effect.gen(function* () {
     }
   }, configurationMutex.withPermits(1));
 
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      releaseShortcut();
-      flash.dispose();
-      transition.dispose();
-      closeLinuxFeedback();
-      accessibilityProcessPool.close();
-      regionSnapShotPool.close();
-    }),
-  );
+  let disposed = false;
+  const shutdown = Effect.sync(() => {
+    if (disposed) return;
+    disposed = true;
+    releaseShortcut();
+    flash.dispose();
+    transition.dispose();
+    closeLinuxFeedback();
+    accessibilityProcessPool.close();
+    regionSnapShotPool.close();
+  });
+
+  yield* Effect.addFinalizer(() => shutdown);
 
   const configDesktop = Effect.fn("desktop.snapShot.configDesktop")(function* (
     action: "preview-config" | "apply-config",
@@ -1815,6 +1819,7 @@ export const make = Effect.gen(function* () {
         ),
       );
     }),
+    shutdown,
   });
 });
 

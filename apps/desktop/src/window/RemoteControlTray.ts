@@ -26,10 +26,18 @@ export const installRemoteControlTray = Effect.gen(function* () {
   const icon = Option.getOrNull(Option.orElse(icons.png, () => icons.ico));
   if (!icon) {
     yield* Effect.logWarning("Remote device tray icon unavailable.");
-    return;
+    return Effect.void;
   }
   const tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 20, height: 20 }));
-  yield* Effect.addFinalizer(() => Effect.sync(() => tray.destroy()));
+  let destroyed = false;
+  const destroyTray = Effect.sync(() => {
+    if (destroyed) return;
+    destroyed = true;
+    if (!tray.isDestroyed()) {
+      tray.destroy();
+    }
+  });
+  yield* Effect.addFinalizer(() => destroyTray);
   tray.setToolTip(m(msg("CoByte remote access")));
   const client = yield* HttpClient.HttpClient;
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -121,4 +129,5 @@ export const installRemoteControlTray = Effect.gen(function* () {
   };
   tray.on("click", () => void openMenu());
   tray.on("right-click", () => void openMenu());
+  return destroyTray;
 });

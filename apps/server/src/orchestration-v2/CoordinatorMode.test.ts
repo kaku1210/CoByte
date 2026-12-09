@@ -1085,31 +1085,41 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
           0,
           turn1.run,
           turn1.captured,
-          ["Read", "Grep", "Glob"],
+          ["Read", "Grep", "Glob", "Read", "Grep"],
           "completed",
         );
 
-        // Turn 2: 3 prior recon reads -> advisory fires even with low output tokens.
+        // Turn 2: 5 prior recon reads (<= 6 allowed) -> still silent.
         const turn2 = yield* dispatchTurn(1);
-        assert.include(
-          turn2.captured.coordinatorInstructions ?? "",
-          "- Advisory: this turn is already heavy in direct mode (3 recon reads, 2k output tokens).",
-        );
-        assert.equal(turn2.projection.thread.coordinatorMode?.advisoryState?.reconReads, 3);
-        yield* finishTurnWithReads(1, turn2.run, turn2.captured, [], "completed");
+        assert.isFalse(turn2.captured.coordinatorInstructions?.includes("- Advisory:"));
+        yield* finishTurnWithReads(1, turn2.run, turn2.captured, ["Glob"], "completed");
 
-        // Turn 3: no new recon reads -> suppressed.
+        // Turn 3: 6 cumulative prior recon reads (<= 6 allowed) -> still silent.
         const turn3 = yield* dispatchTurn(2);
         assert.isFalse(turn3.captured.coordinatorInstructions?.includes("- Advisory:"));
-        yield* finishTurnWithReads(2, turn3.run, turn3.captured, ["Read", "Grep"], "interrupted");
+        yield* finishTurnWithReads(2, turn3.run, turn3.captured, ["Read"], "completed");
 
-        // Turn 4: 2 additional recon reads from an interrupted run -> advisory fires again.
+        // Turn 4: 7 cumulative prior recon reads (> 6 threshold) -> advisory fires even with low output tokens.
         const turn4 = yield* dispatchTurn(3);
         assert.include(
           turn4.captured.coordinatorInstructions ?? "",
-          "- Advisory: this turn is already heavy in direct mode (5 recon reads, 2k output tokens).",
+          "- Advisory: this turn is already heavy in direct mode (7 recon reads, 2k output tokens).",
         );
-        assert.equal(turn4.projection.thread.coordinatorMode?.advisoryState?.reconReads, 5);
+        assert.equal(turn4.projection.thread.coordinatorMode?.advisoryState?.reconReads, 7);
+        yield* finishTurnWithReads(3, turn4.run, turn4.captured, [], "completed");
+
+        // Turn 5: no new recon reads -> suppressed.
+        const turn5 = yield* dispatchTurn(4);
+        assert.isFalse(turn5.captured.coordinatorInstructions?.includes("- Advisory:"));
+        yield* finishTurnWithReads(4, turn5.run, turn5.captured, ["Read", "Grep"], "interrupted");
+
+        // Turn 6: 2 additional recon reads from an interrupted run -> advisory fires again.
+        const turn6 = yield* dispatchTurn(5);
+        assert.include(
+          turn6.captured.coordinatorInstructions ?? "",
+          "- Advisory: this turn is already heavy in direct mode (9 recon reads, 2k output tokens).",
+        );
+        assert.equal(turn6.projection.thread.coordinatorMode?.advisoryState?.reconReads, 9);
       }).pipe(Effect.provide(layer));
     },
   );
@@ -1277,10 +1287,187 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
         const turn2 = yield* dispatchTurn(1);
         assert.include(
           turn2.captured.coordinatorInstructions ?? "",
-          "STOP continuing in direct mode (1 recon reads, 1 direct shell/edit ops, 2k output tokens)",
+          "Advisory (pay-as-you-go L0): STOP continuing in direct mode (1 recon reads, 1 direct shell/edit ops, 2k output tokens)",
         );
+        assert.notInclude(turn2.captured.coordinatorInstructions ?? "", "pay-as-you-go/premium");
         assert.equal(turn2.projection.thread.coordinatorMode?.advisoryState?.reconReads, 1);
         assert.equal(turn2.projection.thread.coordinatorMode?.advisoryState?.directExecutionOps, 1);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "omits PAYG cost discipline and 2-op STOP advisory for subscription + premium L0 coordinators",
+    () => {
+      const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      const instanceId = ProviderInstanceId.make("codex");
+      const { modelSelection, layer } = makeCoordinatorTestLayer("advisory-sub-premium", {
+        supportsNativeCoordinatorInstructions: true,
+        capturedTurns,
+        providers: sampleProviders(instanceId),
+        serverSettings: {
+          coordinatorModelProfiles: {
+            "codex:model-alpha": {
+              providerInstanceId: instanceId,
+              model: "model-alpha",
+              tierClass: "premium",
+              allowedRoles: ["plan", "execute"],
+              reviewOnly: false,
+              billingMode: "subscription",
+            },
+          },
+        },
+      });
+
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("thread:advisory-sub-premium");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-advisory-sub-premium"),
+          threadId,
+          projectId: ProjectId.make("proj:advisory-sub-premium"),
+          title: "Subscription premium L0",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          coordinatorMode: {
+            enabled: true,
+            templateId: DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+            strategy: "auto",
+          },
+          branch: "main",
+          worktreePath: NodeOS.tmpdir(),
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const dispatchTurn = (step: number) =>
+          Effect.gen(function* () {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`cmd:sub-premium-step:${step}`),
+              threadId,
+              messageId: MessageId.make(`msg:sub-premium-step:${step}`),
+              text: `Sub premium step ${step}`,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* drainWorker;
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            const run = projection.runs.at(-1)!;
+            const captured = capturedTurns.find((turn) => turn.runId === run.id)!;
+            return { projection, run, captured };
+          });
+
+        const turn1 = yield* dispatchTurn(0);
+        assert.notInclude(
+          turn1.captured.coordinatorInstructions ?? "",
+          "Cost discipline (pay-as-you-go",
+        );
+        const now = yield* DateTime.now;
+        const turn1Id = ProviderTurnId.make("turn:sub-premium-step:0");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:sub-premium-read:0"),
+              type: "turn-item.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:sub-premium-read:0"),
+                threadId,
+                runId: turn1.run.id,
+                nodeId: turn1.captured.rootNodeId,
+                providerThreadId: turn1.captured.providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Read file",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "dynamic_tool",
+                toolName: "Read",
+                input: {},
+              },
+            },
+            {
+              id: EventId.make("event:sub-premium-cmd:0"),
+              type: "turn-item.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:sub-premium-cmd:0"),
+                threadId,
+                runId: turn1.run.id,
+                nodeId: turn1.captured.rootNodeId,
+                providerThreadId: turn1.captured.providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: "Run tests",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "command_execution",
+                input: "vp test run",
+              },
+            },
+            {
+              id: EventId.make("event:sub-premium-turn:0"),
+              type: "provider-turn.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: {
+                id: turn1Id,
+                providerThreadId: turn1.captured.providerThread.id,
+                nodeId: turn1.captured.rootNodeId,
+                runAttemptId: turn1.captured.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+                tokenUsage: {
+                  usedTokens: 2_000,
+                  outputTokens: 2_000,
+                  updatedAt: DateTime.formatIso(now),
+                },
+              },
+            },
+            {
+              id: EventId.make("event:sub-premium-run:0"),
+              type: "run.updated",
+              threadId,
+              runId: turn1.run.id,
+              occurredAt: now,
+              payload: { ...turn1.run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+
+        // Turn 2: 2 direct ops on subscription + premium L0 stays well below the 6-op non-PAYG threshold.
+        const turn2 = yield* dispatchTurn(1);
+        assert.notInclude(
+          turn2.captured.coordinatorInstructions ?? "",
+          "Cost discipline (pay-as-you-go",
+        );
+        assert.notInclude(
+          turn2.captured.coordinatorInstructions ?? "",
+          "STOP continuing in direct",
+        );
+        assert.notInclude(turn2.captured.coordinatorInstructions ?? "", "- Advisory");
       }).pipe(Effect.provide(layer));
     },
   );
@@ -1770,7 +1957,7 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
   );
 
   it.effect(
-    "injects pay-as-you-go anti-fragmentation rules into L0 coordinator instructions when the main model profile is pay_as_you_go or premium",
+    "injects pay-as-you-go anti-fragmentation rules into L0 coordinator instructions when the main model profile is pay_as_you_go",
     () => {
       const capturedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
       const instanceId = ProviderInstanceId.make("codex");
@@ -1835,13 +2022,14 @@ describe("L0 coordinator turn-start instruction injection (P3-B2)", () => {
         assert.strictEqual(capturedTurns.length, 1);
         const turn = capturedTurns[0]!;
         assert.isDefined(turn.coordinatorInstructions);
-        assert.include(turn.coordinatorInstructions!, "Cost discipline (pay-as-you-go/premium L0");
+        assert.include(turn.coordinatorInstructions!, "Cost discipline (pay-as-you-go L0");
+        assert.notInclude(turn.coordinatorInstructions!, "pay-as-you-go/premium");
         assert.include(turn.coordinatorInstructions!, "1 L2 recon subtask");
-        assert.include(turn.coordinatorInstructions!, "<=1500 chars");
+        assert.include(turn.coordinatorInstructions!, "<=8000 chars");
         assert.include(turn.coordinatorInstructions!, "<=80 lines");
         assert.include(turn.coordinatorInstructions!, "No L0 ops loops");
         assert.include(turn.message.text, "<cobyte_coordinator_instructions>");
-        assert.include(turn.message.text, "Cost discipline (pay-as-you-go/premium L0");
+        assert.include(turn.message.text, "Cost discipline (pay-as-you-go L0");
       }).pipe(Effect.provide(layer));
     },
   );

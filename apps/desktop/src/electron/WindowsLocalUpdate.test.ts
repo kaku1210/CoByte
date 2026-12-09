@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@cobyte/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -211,6 +212,7 @@ describe.runIf(process.platform === "win32")("Windows local update", () => {
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  // oxlint-disable-next-line cobyte/no-test-timeout-or-unreasoned-skip -- Waits out the real 5s shutdown grace window plus PowerShell startup.
   it.live(
     "recovers when the parent process stalls after writing shutdownReadyPath instead of timing out",
     () =>
@@ -218,32 +220,31 @@ describe.runIf(process.platform === "win32")("Windows local update", () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const env = yield* HostProcess.Environment;
+        const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows";
+        const cmdExe = path.join(systemRoot, "System32", "cmd.exe");
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-stuck-parent-" });
         const installDirectory = path.join(directory, "CoByte");
         const stagedDirectory = path.join(directory, ".cobyte-update-stage-stuck");
         yield* fs.makeDirectory(installDirectory, { recursive: true });
         yield* fs.makeDirectory(stagedDirectory, { recursive: true });
 
-        // Run a copy of powershell.exe from inside installDirectory to simulate a stuck CoByte.exe main process.
-        const psExe = yield* resolvePowerShellExe();
+        // Copy small cmd.exe (~332 KB) so Defender scans and process startup stay fast.
         const stuckExe = path.join(installDirectory, "CoByte.exe");
         const stagedExe = path.join(stagedDirectory, "CoByte.exe");
-        yield* fs.copyFile(psExe, stuckExe);
-        yield* fs.copyFile(psExe, stagedExe);
+        yield* fs.copyFile(cmdExe, stuckExe);
+        yield* fs.copyFile(cmdExe, stagedExe);
         yield* fs.writeFileString(path.join(stagedDirectory, "swapped.txt"), "ok");
         const stagedVersion = yield* readWindowsFileVersion(stagedExe);
 
         const stuckProcess = yield* spawner.spawn(
-          ChildProcess.make(
-            stuckExe,
-            ["-NoLogo", "-NoProfile", "-Command", "Start-Sleep -Seconds 60"],
-            {
-              stdin: "ignore",
-              stdout: "ignore",
-              stderr: "ignore",
-            },
-          ),
+          ChildProcess.make(stuckExe, ["/d", "/c", "echo READY & ping -n 60 127.0.0.1 >nul"], {
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "ignore",
+          }),
         );
+        yield* stuckProcess.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
 
         const shutdownReadyPath = path.join(directory, "shutdown-ready");
         yield* fs.writeFileString(shutdownReadyPath, `${stuckProcess.pid}\n`);
@@ -265,7 +266,147 @@ describe.runIf(process.platform === "win32")("Windows local update", () => {
         assert.equal(yield* runCoordinator(requestPath), 0);
         assert.equal(yield* fs.readFileString(path.join(installDirectory, "swapped.txt")), "ok");
         const log = yield* fs.readFileString(path.join(directory, "update.log"));
-        assert.include(log, "滞留主进程");
+        assert.include(log, "shutdown-ready observed");
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+    { timeout: 30_000 },
+  );
+
+  // oxlint-disable-next-line cobyte/no-test-timeout-or-unreasoned-skip -- Waits out the real 5s shutdown grace window plus PowerShell startup.
+  it.live(
+    "reaps both parent and headless helper processes under installDirectory after shutdownReadyPath",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const env = yield* HostProcess.Environment;
+        const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows";
+        const cmdExe = path.join(systemRoot, "System32", "cmd.exe");
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-multi-reap-" });
+        const installDirectory = path.join(directory, "CoByte");
+        const stagedDirectory = path.join(directory, ".cobyte-update-stage-multi");
+        yield* fs.makeDirectory(installDirectory, { recursive: true });
+        yield* fs.makeDirectory(stagedDirectory, { recursive: true });
+
+        const stuckParentExe = path.join(installDirectory, "CoByte.exe");
+        const stuckHelperExe = path.join(installDirectory, "cobyte-resource-monitor.exe");
+        const stagedExe = path.join(stagedDirectory, "CoByte.exe");
+        yield* fs.copyFile(cmdExe, stuckParentExe);
+        yield* fs.copyFile(cmdExe, stuckHelperExe);
+        yield* fs.copyFile(cmdExe, stagedExe);
+        yield* fs.writeFileString(path.join(stagedDirectory, "swapped.txt"), "multi-ok");
+        const stagedVersion = yield* readWindowsFileVersion(stagedExe);
+
+        const parentProc = yield* spawner.spawn(
+          ChildProcess.make(
+            stuckParentExe,
+            ["/d", "/c", "echo READY & ping -n 60 127.0.0.1 >nul"],
+            { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+          ),
+        );
+        const helperProc = yield* spawner.spawn(
+          ChildProcess.make(
+            stuckHelperExe,
+            ["/d", "/c", "echo READY & ping -n 60 127.0.0.1 >nul"],
+            { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+          ),
+        );
+        yield* parentProc.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+        yield* helperProc.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+
+        const shutdownReadyPath = path.join(directory, "shutdown-ready");
+        yield* fs.writeFileString(shutdownReadyPath, `${parentProc.pid}\n`);
+
+        const requestPath = path.join(directory, "request.json");
+        yield* fs.writeFileString(
+          requestPath,
+          yield* encodeRequest({
+            installer: path.join(directory, "unused.cmd"),
+            installDirectory,
+            executable: stuckParentExe,
+            targetVersion: stagedVersion,
+            stagedDirectory,
+            parentPid: Number(parentProc.pid),
+            shutdownReadyPath,
+          }),
+        );
+
+        assert.equal(yield* runCoordinator(requestPath), 0);
+        assert.equal(
+          yield* fs.readFileString(path.join(installDirectory, "swapped.txt")),
+          "multi-ok",
+        );
+        const log = yield* fs.readFileString(path.join(directory, "update.log"));
+        assert.include(log, "shutdown-ready observed");
+        assert.include(log, "cobyte-resource-monitor.exe");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+    { timeout: 30_000 },
+  );
+
+  // oxlint-disable-next-line cobyte/no-test-timeout-or-unreasoned-skip -- Waits out the real 5s parent-exit grace window plus PowerShell startup.
+  it.live(
+    "reaps orphaned headless helpers under installDirectory when parentPid already exited",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const env = yield* HostProcess.Environment;
+        const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows";
+        const cmdExe = path.join(systemRoot, "System32", "cmd.exe");
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-orphan-reap-" });
+        const installDirectory = path.join(directory, "CoByte");
+        const stagedDirectory = path.join(directory, ".cobyte-update-stage-orphan");
+        yield* fs.makeDirectory(installDirectory, { recursive: true });
+        yield* fs.makeDirectory(stagedDirectory, { recursive: true });
+
+        const helperExe = path.join(installDirectory, "CoByte.exe");
+        const stagedExe = path.join(stagedDirectory, "CoByte.exe");
+        yield* fs.copyFile(cmdExe, helperExe);
+        yield* fs.copyFile(cmdExe, stagedExe);
+        yield* fs.writeFileString(path.join(stagedDirectory, "swapped.txt"), "orphan-ok");
+        const stagedVersion = yield* readWindowsFileVersion(stagedExe);
+
+        // Spawn and immediately exit a dummy parent process to obtain a guaranteed exited PID.
+        const exitedParent = yield* spawner.spawn(
+          ChildProcess.make(cmdExe, ["/d", "/c", "exit 0"], {
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore",
+          }),
+        );
+        yield* exitedParent.exitCode;
+
+        const helperProc = yield* spawner.spawn(
+          ChildProcess.make(helperExe, ["/d", "/c", "echo READY & ping -n 60 127.0.0.1 >nul"], {
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "ignore",
+          }),
+        );
+        yield* helperProc.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+
+        const requestPath = path.join(directory, "request.json");
+        yield* fs.writeFileString(
+          requestPath,
+          yield* encodeRequest({
+            installer: path.join(directory, "unused.cmd"),
+            installDirectory,
+            executable: helperExe,
+            targetVersion: stagedVersion,
+            stagedDirectory,
+            parentPid: Number(exitedParent.pid),
+          }),
+        );
+
+        assert.equal(yield* runCoordinator(requestPath), 0);
+        assert.equal(
+          yield* fs.readFileString(path.join(installDirectory, "swapped.txt")),
+          "orphan-ok",
+        );
+        const log = yield* fs.readFileString(path.join(directory, "update.log"));
+        assert.include(log, "already exited");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+    { timeout: 30_000 },
   );
 });

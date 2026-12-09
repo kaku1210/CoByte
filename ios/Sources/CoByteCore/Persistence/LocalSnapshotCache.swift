@@ -44,7 +44,9 @@ public struct CachedThreadSnapshot: Codable, Equatable, Sendable {
     public let running: Bool
     public let historyCursor: String?
     public let messages: [RelayThreadMessageItem]
+    public let turnItems: [RelayTurnItem]?
     public let cards: [RelayPendingCard]
+    public let queuedMessages: [RelayQueuedMessageItem]?
     public let hostApprovals: [RelayHostApprovalItem]
     public let childThreads: [RelayThreadItem]
     public let model: RelayModelSummary?
@@ -59,7 +61,9 @@ public struct CachedThreadSnapshot: Codable, Equatable, Sendable {
         running: Bool = false,
         historyCursor: String? = nil,
         messages: [RelayThreadMessageItem] = [],
+        turnItems: [RelayTurnItem]? = nil,
         cards: [RelayPendingCard] = [],
+        queuedMessages: [RelayQueuedMessageItem]? = nil,
         hostApprovals: [RelayHostApprovalItem] = [],
         childThreads: [RelayThreadItem] = [],
         model: RelayModelSummary? = nil,
@@ -73,7 +77,9 @@ public struct CachedThreadSnapshot: Codable, Equatable, Sendable {
         self.running = running
         self.historyCursor = historyCursor
         self.messages = messages
+        self.turnItems = turnItems
         self.cards = cards
+        self.queuedMessages = queuedMessages
         self.hostApprovals = hostApprovals
         self.childThreads = childThreads
         self.model = model
@@ -83,18 +89,195 @@ public struct CachedThreadSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// Thread-safe in-memory + disk snapshot cache providing instant first-frame conversation list and
-/// message history rendering while incremental `afterSequence` sync runs in the background.
+/// Background actor coordinating debounced atomic disk writes and throttled LRU directory pruning
+/// so rapid SSE streaming never stalls the main actor or hammers flash storage.
+private actor SnapshotDiskCoordinator {
+    private struct PendingShellWrite {
+        let url: URL
+        let snapshot: CachedShellSnapshot
+    }
+
+    private struct PendingThreadWrite {
+        let scopeDigest: String
+        let url: URL
+        let threadsDir: URL
+        let snapshot: CachedThreadSnapshot
+    }
+
+    private let debounceInterval: TimeInterval
+    private let pruneInterval: TimeInterval
+    private let pruneWriteThreshold: Int
+    private let maxCachedThreads: Int
+
+    private var pendingShells: [String: PendingShellWrite] = [:]
+    private var pendingThreads: [String: PendingThreadWrite] = [:]
+    private var debounceTask: Task<Void, Never>?
+    private var lastPruneByScope: [String: Date] = [:]
+    private var newThreadWritesByScope: [String: Int] = [:]
+    private var knownThreadFilesByScope: [String: Set<String>] = [:]
+    private var completedDiskWrites: Int = 0
+    private var completedPruneScans: Int = 0
+
+    init(
+        debounceInterval: TimeInterval,
+        pruneInterval: TimeInterval,
+        pruneWriteThreshold: Int,
+        maxCachedThreads: Int
+    ) {
+        self.debounceInterval = max(0.01, debounceInterval)
+        self.pruneInterval = max(1.0, pruneInterval)
+        self.pruneWriteThreshold = max(1, pruneWriteThreshold)
+        self.maxCachedThreads = maxCachedThreads
+    }
+
+    func enqueueShell(scopeDigest: String, url: URL, snapshot: CachedShellSnapshot, immediate: Bool) {
+        pendingShells[scopeDigest] = PendingShellWrite(url: url, snapshot: snapshot)
+        if immediate {
+            flushPendingNow(forcePrune: false)
+        } else {
+            scheduleDebouncedFlush()
+        }
+    }
+
+    func enqueueThread(
+        scopeDigest: String,
+        threadId: String,
+        url: URL,
+        threadsDir: URL,
+        snapshot: CachedThreadSnapshot,
+        immediate: Bool
+    ) {
+        let key = "\(scopeDigest)::\(threadId)"
+        pendingThreads[key] = PendingThreadWrite(
+            scopeDigest: scopeDigest,
+            url: url,
+            threadsDir: threadsDir,
+            snapshot: snapshot
+        )
+        if knownThreadFilesByScope[scopeDigest, default: []].insert(threadId).inserted {
+            newThreadWritesByScope[scopeDigest, default: 0] += 1
+        }
+        if immediate {
+            flushPendingNow(forcePrune: false)
+        } else {
+            scheduleDebouncedFlush()
+        }
+    }
+
+    func flushNow(forcePrune: Bool = false) {
+        debounceTask?.cancel()
+        debounceTask = nil
+        flushPendingNow(forcePrune: forcePrune)
+    }
+
+    func removeScope(scopeDigest: String, directory: URL) {
+        pendingShells.removeValue(forKey: scopeDigest)
+        pendingThreads = pendingThreads.filter { $0.value.scopeDigest != scopeDigest }
+        lastPruneByScope.removeValue(forKey: scopeDigest)
+        newThreadWritesByScope.removeValue(forKey: scopeDigest)
+        knownThreadFilesByScope.removeValue(forKey: scopeDigest)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func removeAll(rootDirectory: URL) {
+        debounceTask?.cancel()
+        debounceTask = nil
+        pendingShells.removeAll()
+        pendingThreads.removeAll()
+        lastPruneByScope.removeAll()
+        newThreadWritesByScope.removeAll()
+        knownThreadFilesByScope.removeAll()
+        try? FileManager.default.removeItem(at: rootDirectory)
+    }
+
+    func loadShellFromDisk(url: URL) -> CachedShellSnapshot? {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(CachedShellSnapshot.self, from: data)
+        else {
+            return nil
+        }
+        return decoded
+    }
+
+    func loadThreadFromDisk(url: URL, expectedThreadId: String) -> CachedThreadSnapshot? {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(CachedThreadSnapshot.self, from: data),
+              decoded.threadId == expectedThreadId
+        else {
+            return nil
+        }
+        return decoded
+    }
+
+    func metrics() -> (diskWrites: Int, pruneScans: Int) {
+        (completedDiskWrites, completedPruneScans)
+    }
+
+    private func scheduleDebouncedFlush() {
+        debounceTask?.cancel()
+        let delayNs = UInt64(debounceInterval * 1_000_000_000.0)
+        debounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delayNs)
+            } catch {
+                return
+            }
+            await self?.flushPendingNow(forcePrune: false)
+        }
+    }
+
+    private func flushPendingNow(forcePrune: Bool) {
+        let shells = pendingShells
+        let threads = pendingThreads
+        pendingShells.removeAll(keepingCapacity: true)
+        pendingThreads.removeAll(keepingCapacity: true)
+
+        for (_, entry) in shells {
+            if LocalSnapshotCache.writeAtomicJSON(entry.snapshot, to: entry.url) {
+                completedDiskWrites += 1
+            }
+        }
+
+        var touchedDirsByScope: [String: URL] = [:]
+        for (_, entry) in threads {
+            if LocalSnapshotCache.writeAtomicJSON(entry.snapshot, to: entry.url) {
+                completedDiskWrites += 1
+                touchedDirsByScope[entry.scopeDigest] = entry.threadsDir
+            }
+        }
+
+        let now = Date()
+        for (scopeDigest, threadsDir) in touchedDirsByScope {
+            let lastPrune = lastPruneByScope[scopeDigest]
+            let newWrites = newThreadWritesByScope[scopeDigest] ?? 0
+            let intervalElapsed = lastPrune.map { now.timeIntervalSince($0) >= pruneInterval } ?? false
+            let thresholdReached = newWrites >= pruneWriteThreshold
+            if forcePrune || intervalElapsed || thresholdReached {
+                LocalSnapshotCache.pruneDiskThreadsIfNeeded(in: threadsDir, maxFiles: maxCachedThreads)
+                lastPruneByScope[scopeDigest] = now
+                newThreadWritesByScope[scopeDigest] = 0
+                completedPruneScans += 1
+            }
+        }
+    }
+}
+
+/// Thread-safe in-memory LRU + debounced async disk snapshot cache providing instant first-frame
+/// conversation list and message history rendering without synchronous streaming disk stalls.
 public final class LocalSnapshotCache: @unchecked Sendable {
     public static let shared = LocalSnapshotCache()
     public static let defaultMaxMessagesPerThread = 250
     public static let defaultMaxCachedThreads = 80
+    public static let defaultDebounceInterval: TimeInterval = 1.5
+    public static let defaultPruneInterval: TimeInterval = 60.0
+    public static let defaultPruneWriteThreshold: Int = 16
 
     private let rootDirectory: URL
     private let maxMessagesPerThread: Int
     private let maxCachedThreads: Int
     private let lock = NSLock()
-    private let ioQueue = DispatchQueue(label: "eat.didyou.cobyte.snapshot-cache", qos: .utility)
+    private let diskActor: SnapshotDiskCoordinator
+    private let syncIOQueue = DispatchQueue(label: "eat.didyou.cobyte.snapshot-cache.sync", qos: .utility)
 
     private var shellByScope: [String: CachedShellSnapshot] = [:]
     private var threadsByScope: [String: [String: CachedThreadSnapshot]] = [:]
@@ -102,7 +285,10 @@ public final class LocalSnapshotCache: @unchecked Sendable {
     public init(
         rootDirectory: URL? = nil,
         maxMessagesPerThread: Int = LocalSnapshotCache.defaultMaxMessagesPerThread,
-        maxCachedThreads: Int = LocalSnapshotCache.defaultMaxCachedThreads
+        maxCachedThreads: Int = LocalSnapshotCache.defaultMaxCachedThreads,
+        debounceInterval: TimeInterval = LocalSnapshotCache.defaultDebounceInterval,
+        pruneInterval: TimeInterval = LocalSnapshotCache.defaultPruneInterval,
+        pruneWriteThreshold: Int = LocalSnapshotCache.defaultPruneWriteThreshold
     ) {
         if let rootDirectory {
             self.rootDirectory = rootDirectory
@@ -113,20 +299,165 @@ public final class LocalSnapshotCache: @unchecked Sendable {
             ).first ?? FileManager.default.temporaryDirectory
             self.rootDirectory = appSupport.appendingPathComponent("CoByteSnapshotCache", isDirectory: true)
         }
-        self.maxMessagesPerThread = max(10, maxMessagesPerThread)
-        self.maxCachedThreads = max(5, maxCachedThreads)
+        let resolvedMessages = max(10, maxMessagesPerThread)
+        let resolvedThreads = max(5, maxCachedThreads)
+        self.maxMessagesPerThread = resolvedMessages
+        self.maxCachedThreads = resolvedThreads
+        self.diskActor = SnapshotDiskCoordinator(
+            debounceInterval: debounceInterval,
+            pruneInterval: pruneInterval,
+            pruneWriteThreshold: pruneWriteThreshold,
+            maxCachedThreads: resolvedThreads
+        )
     }
 
-    /// Loads the cached shell snapshot synchronously from memory or disk.
-    public func loadShell(scope: String) -> CachedShellSnapshot? {
+    // MARK: - Non-Blocking Async & In-Memory APIs (Preferred for Phase 2 UI)
+
+    /// Returns the cached shell snapshot purely from in-memory LRU without touching disk.
+    public func loadShellFromMemory(scope: String) -> CachedShellSnapshot? {
         let normalizedScope = Self.digestKey(scope)
         lock.lock()
-        if let hit = shellByScope[normalizedScope] {
-            lock.unlock()
-            return hit
+        defer { lock.unlock() }
+        return shellByScope[normalizedScope]
+    }
+
+    /// Returns the cached thread snapshot purely from in-memory LRU without touching disk.
+    public func loadThreadFromMemory(threadId: String, scope: String) -> CachedThreadSnapshot? {
+        guard !threadId.isEmpty else { return nil }
+        let normalizedScope = Self.digestKey(scope)
+        lock.lock()
+        defer { lock.unlock() }
+        return threadsByScope[normalizedScope]?[threadId]
+    }
+
+    /// Loads the cached shell snapshot asynchronously off the main thread and warms the in-memory cache.
+    public func loadShellAsync(scope: String) async -> CachedShellSnapshot? {
+        if let memoryHit = loadShellFromMemory(scope: scope) {
+            return memoryHit
         }
+        let normalizedScope = Self.digestKey(scope)
+        let url = shellFileURL(scopeDigest: normalizedScope)
+        guard let decoded = await diskActor.loadShellFromDisk(url: url) else {
+            return nil
+        }
+        lock.lock()
+        if shellByScope[normalizedScope] == nil {
+            shellByScope[normalizedScope] = decoded
+        }
+        let resolved = shellByScope[normalizedScope]
+        lock.unlock()
+        return resolved
+    }
+
+    /// Loads a cached thread snapshot asynchronously off the main thread and warms the in-memory cache.
+    public func loadThreadAsync(threadId: String, scope: String) async -> CachedThreadSnapshot? {
+        guard !threadId.isEmpty else { return nil }
+        if let memoryHit = loadThreadFromMemory(threadId: threadId, scope: scope) {
+            return memoryHit
+        }
+        let normalizedScope = Self.digestKey(scope)
+        let url = threadFileURL(scopeDigest: normalizedScope, threadId: threadId)
+        guard let decoded = await diskActor.loadThreadFromDisk(url: url, expectedThreadId: threadId) else {
+            return nil
+        }
+        lock.lock()
+        var map = threadsByScope[normalizedScope] ?? [:]
+        if map[threadId] == nil {
+            map[threadId] = decoded
+            threadsByScope[normalizedScope] = map
+        }
+        let resolved = map[threadId]
+        lock.unlock()
+        return resolved
+    }
+
+    /// Hydrates the shell snapshot for `scope` into memory asynchronously.
+    @discardableResult
+    public func hydrateAsync(scope: String) async -> CachedShellSnapshot? {
+        await loadShellAsync(scope: scope)
+    }
+
+    /// Saves a shell snapshot immediately in memory and schedules a debounced (1.5s) atomic disk write.
+    public func saveShellAsync(
+        _ snapshot: CachedShellSnapshot,
+        scope: String,
+        immediate: Bool = false
+    ) async {
+        let normalizedScope = Self.digestKey(scope)
+        lock.lock()
+        shellByScope[normalizedScope] = snapshot
         lock.unlock()
 
+        let url = shellFileURL(scopeDigest: normalizedScope)
+        await diskActor.enqueueShell(
+            scopeDigest: normalizedScope,
+            url: url,
+            snapshot: snapshot,
+            immediate: immediate
+        )
+    }
+
+    /// Saves a thread snapshot immediately in memory and schedules a debounced (1.5s) atomic disk write.
+    public func saveThreadAsync(
+        _ snapshot: CachedThreadSnapshot,
+        scope: String,
+        immediate: Bool = false
+    ) async {
+        guard !snapshot.threadId.isEmpty else { return }
+        let normalizedScope = Self.digestKey(scope)
+        let bounded = storeBoundedThreadInMemory(snapshot, scopeDigest: normalizedScope)
+        let url = threadFileURL(scopeDigest: normalizedScope, threadId: snapshot.threadId)
+        let threadsDir = threadsDirectoryURL(scopeDigest: normalizedScope)
+        await diskActor.enqueueThread(
+            scopeDigest: normalizedScope,
+            threadId: snapshot.threadId,
+            url: url,
+            threadsDir: threadsDir,
+            snapshot: bounded,
+            immediate: immediate
+        )
+    }
+
+    /// Immediately flushes all pending debounced shell and thread snapshots to disk (e.g. on backgrounding or turn end).
+    public func flushNow(forcePrune: Bool = false) async {
+        await diskActor.flushNow(forcePrune: forcePrune)
+    }
+
+    /// Asynchronously clears all cached snapshots for a specific scope.
+    public func clearAsync(scope: String) async {
+        let normalizedScope = Self.digestKey(scope)
+        lock.lock()
+        shellByScope.removeValue(forKey: normalizedScope)
+        threadsByScope.removeValue(forKey: normalizedScope)
+        lock.unlock()
+
+        let dir = scopeDirectoryURL(scopeDigest: normalizedScope)
+        await diskActor.removeScope(scopeDigest: normalizedScope, directory: dir)
+    }
+
+    /// Asynchronously clears all cached snapshots across every scope.
+    public func clearAllAsync() async {
+        lock.lock()
+        shellByScope.removeAll()
+        threadsByScope.removeAll()
+        lock.unlock()
+
+        await diskActor.removeAll(rootDirectory: rootDirectory)
+    }
+
+    /// Diagnostic counters reporting completed disk writes and directory prune scans.
+    public func persistenceMetrics() async -> (diskWrites: Int, pruneScans: Int) {
+        await diskActor.metrics()
+    }
+
+    // MARK: - Backward-Compatible Synchronous APIs (Used by Existing Views & Tests)
+
+    /// Loads the cached shell snapshot from memory or disk.
+    public func loadShell(scope: String) -> CachedShellSnapshot? {
+        if let hit = loadShellFromMemory(scope: scope) {
+            return hit
+        }
+        let normalizedScope = Self.digestKey(scope)
         let url = shellFileURL(scopeDigest: normalizedScope)
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(CachedShellSnapshot.self, from: data)
@@ -143,7 +474,8 @@ public final class LocalSnapshotCache: @unchecked Sendable {
         return resolved
     }
 
-    /// Saves the latest shell snapshot immediately in memory and persists it atomically on a background queue.
+    /// Saves the latest shell snapshot immediately in memory and schedules a debounced background write
+    /// (or flushes synchronously when `flushSynchronously == true`).
     public func saveShell(_ snapshot: CachedShellSnapshot, scope: String, flushSynchronously: Bool = false) {
         let normalizedScope = Self.digestKey(scope)
         lock.lock()
@@ -151,27 +483,30 @@ public final class LocalSnapshotCache: @unchecked Sendable {
         lock.unlock()
 
         let url = shellFileURL(scopeDigest: normalizedScope)
-        let writeBlock: @Sendable () -> Void = {
-            Self.writeAtomicJSON(snapshot, to: url)
-        }
         if flushSynchronously {
-            ioQueue.sync(execute: writeBlock)
+            syncIOQueue.sync {
+                _ = Self.writeAtomicJSON(snapshot, to: url)
+            }
         } else {
-            ioQueue.async(execute: writeBlock)
+            let actorRef = diskActor
+            Task.detached(priority: .utility) {
+                await actorRef.enqueueShell(
+                    scopeDigest: normalizedScope,
+                    url: url,
+                    snapshot: snapshot,
+                    immediate: false
+                )
+            }
         }
     }
 
-    /// Loads a cached thread conversation snapshot synchronously from memory or disk.
+    /// Loads a cached thread conversation snapshot from memory or disk.
     public func loadThread(threadId: String, scope: String) -> CachedThreadSnapshot? {
         guard !threadId.isEmpty else { return nil }
-        let normalizedScope = Self.digestKey(scope)
-        lock.lock()
-        if let hit = threadsByScope[normalizedScope]?[threadId] {
-            lock.unlock()
+        if let hit = loadThreadFromMemory(threadId: threadId, scope: scope) {
             return hit
         }
-        lock.unlock()
-
+        let normalizedScope = Self.digestKey(scope)
         let url = threadFileURL(scopeDigest: normalizedScope, threadId: threadId)
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(CachedThreadSnapshot.self, from: data),
@@ -191,8 +526,8 @@ public final class LocalSnapshotCache: @unchecked Sendable {
         return resolved
     }
 
-    /// Saves a thread conversation snapshot immediately in memory (bounding retained tail messages)
-    /// and persists it atomically on disk.
+    /// Saves a thread snapshot immediately in memory (bounding retained tail messages)
+    /// and schedules a debounced background disk write (or flushes synchronously when `flushSynchronously == true`).
     public func saveThread(
         _ snapshot: CachedThreadSnapshot,
         scope: String,
@@ -200,6 +535,79 @@ public final class LocalSnapshotCache: @unchecked Sendable {
     ) {
         guard !snapshot.threadId.isEmpty else { return }
         let normalizedScope = Self.digestKey(scope)
+        let bounded = storeBoundedThreadInMemory(snapshot, scopeDigest: normalizedScope)
+        let url = threadFileURL(scopeDigest: normalizedScope, threadId: snapshot.threadId)
+        let threadsDir = threadsDirectoryURL(scopeDigest: normalizedScope)
+
+        if flushSynchronously {
+            let limit = self.maxCachedThreads
+            syncIOQueue.sync {
+                _ = Self.writeAtomicJSON(bounded, to: url)
+                Self.pruneDiskThreadsIfNeeded(in: threadsDir, maxFiles: limit)
+            }
+        } else {
+            let actorRef = diskActor
+            let threadId = snapshot.threadId
+            Task.detached(priority: .utility) {
+                await actorRef.enqueueThread(
+                    scopeDigest: normalizedScope,
+                    threadId: threadId,
+                    url: url,
+                    threadsDir: threadsDir,
+                    snapshot: bounded,
+                    immediate: false
+                )
+            }
+        }
+    }
+
+    /// Clears all cached snapshots for a specific device scope.
+    public func clear(scope: String, flushSynchronously: Bool = false) {
+        let normalizedScope = Self.digestKey(scope)
+        lock.lock()
+        shellByScope.removeValue(forKey: normalizedScope)
+        threadsByScope.removeValue(forKey: normalizedScope)
+        lock.unlock()
+
+        let dir = scopeDirectoryURL(scopeDigest: normalizedScope)
+        if flushSynchronously {
+            syncIOQueue.sync {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        } else {
+            let actorRef = diskActor
+            Task.detached(priority: .utility) {
+                await actorRef.removeScope(scopeDigest: normalizedScope, directory: dir)
+            }
+        }
+    }
+
+    /// Clears all cached snapshots across every scope (used on unpair or explicit cache reset).
+    public func clearAll(flushSynchronously: Bool = false) {
+        lock.lock()
+        shellByScope.removeAll()
+        threadsByScope.removeAll()
+        lock.unlock()
+
+        let dir = rootDirectory
+        if flushSynchronously {
+            syncIOQueue.sync {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        } else {
+            let actorRef = diskActor
+            Task.detached(priority: .utility) {
+                await actorRef.removeAll(rootDirectory: dir)
+            }
+        }
+    }
+
+    // MARK: - Internal Helpers
+
+    private func storeBoundedThreadInMemory(
+        _ snapshot: CachedThreadSnapshot,
+        scopeDigest: String
+    ) -> CachedThreadSnapshot {
         let boundedMessages: [RelayThreadMessageItem]
         if snapshot.messages.count > maxMessagesPerThread {
             boundedMessages = Array(snapshot.messages.suffix(maxMessagesPerThread))
@@ -213,7 +621,9 @@ public final class LocalSnapshotCache: @unchecked Sendable {
             running: snapshot.running,
             historyCursor: snapshot.historyCursor,
             messages: boundedMessages,
+            turnItems: snapshot.turnItems,
             cards: snapshot.cards,
+            queuedMessages: snapshot.queuedMessages,
             hostApprovals: snapshot.hostApprovals,
             childThreads: snapshot.childThreads,
             model: snapshot.model,
@@ -223,7 +633,7 @@ public final class LocalSnapshotCache: @unchecked Sendable {
         )
 
         lock.lock()
-        var map = threadsByScope[normalizedScope] ?? [:]
+        var map = threadsByScope[scopeDigest] ?? [:]
         map[snapshot.threadId] = bounded
         if map.count > maxCachedThreads {
             let sortedKeys = map.values
@@ -234,58 +644,9 @@ public final class LocalSnapshotCache: @unchecked Sendable {
                 map.removeValue(forKey: evictedId)
             }
         }
-        threadsByScope[normalizedScope] = map
+        threadsByScope[scopeDigest] = map
         lock.unlock()
-
-        let url = threadFileURL(scopeDigest: normalizedScope, threadId: snapshot.threadId)
-        let threadsDir = threadsDirectoryURL(scopeDigest: normalizedScope)
-        let limit = self.maxCachedThreads
-        let writeBlock: @Sendable () -> Void = {
-            Self.writeAtomicJSON(bounded, to: url)
-            Self.pruneDiskThreadsIfNeeded(in: threadsDir, maxFiles: limit)
-        }
-        if flushSynchronously {
-            ioQueue.sync(execute: writeBlock)
-        } else {
-            ioQueue.async(execute: writeBlock)
-        }
-    }
-
-    /// Clears all cached snapshots for a specific device scope.
-    public func clear(scope: String, flushSynchronously: Bool = false) {
-        let normalizedScope = Self.digestKey(scope)
-        lock.lock()
-        shellByScope.removeValue(forKey: normalizedScope)
-        threadsByScope.removeValue(forKey: normalizedScope)
-        lock.unlock()
-
-        let dir = scopeDirectoryURL(scopeDigest: normalizedScope)
-        let removeBlock: @Sendable () -> Void = {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        if flushSynchronously {
-            ioQueue.sync(execute: removeBlock)
-        } else {
-            ioQueue.async(execute: removeBlock)
-        }
-    }
-
-    /// Clears all cached snapshots across every scope (used on unpair or explicit cache reset).
-    public func clearAll(flushSynchronously: Bool = false) {
-        lock.lock()
-        shellByScope.removeAll()
-        threadsByScope.removeAll()
-        lock.unlock()
-
-        let dir = rootDirectory
-        let removeBlock: @Sendable () -> Void = {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        if flushSynchronously {
-            ioQueue.sync(execute: removeBlock)
-        } else {
-            ioQueue.async(execute: removeBlock)
-        }
+        return bounded
     }
 
     private func scopeDirectoryURL(scopeDigest: String) -> URL {
@@ -312,7 +673,8 @@ public final class LocalSnapshotCache: @unchecked Sendable {
         return Data(SHA256.hash(data: Data(input.utf8))).base64URLEncodedString()
     }
 
-    private static func writeAtomicJSON<T: Encodable>(_ value: T, to url: URL) {
+    @discardableResult
+    internal static func writeAtomicJSON<T: Encodable>(_ value: T, to url: URL) -> Bool {
         let directory = url.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -322,12 +684,14 @@ public final class LocalSnapshotCache: @unchecked Sendable {
             #else
             try data.write(to: url, options: [.atomic])
             #endif
+            return true
         } catch {
             // Cache persistence is best-effort and never blocks live UI rendering.
+            return false
         }
     }
 
-    private static func pruneDiskThreadsIfNeeded(in directory: URL, maxFiles: Int) {
+    internal static func pruneDiskThreadsIfNeeded(in directory: URL, maxFiles: Int) {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey],

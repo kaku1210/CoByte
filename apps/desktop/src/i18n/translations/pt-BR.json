@@ -147,5 +147,9 @@
   "9c1b20fbc881de5d": "Configuração do desktop",
   "1b14230874f19eb9": "Imagens",
   "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Interna"
+  "4a743b4187d71938": "Interna",
+  "154e539eadd4d8d0": "Esta compilação {channel} oferece suporte ao esquema de banco de dados {target}, que é mais antigo que o banco de dados desta máquina ({current}).",
+  "f7b7b0ae77a68bb2": "Esta compilação {channel} não declara a versão do esquema do banco de dados e não pode fazer downgrade a partir do banco de dados desta máquina ({current}).",
+  "75aa8c898af13989": "O feed de atualização Estável não tem um repositório GitHub configurado.",
+  "bd20b30235f6874b": "Não foi possível verificar o esquema do banco de dados local desta máquina antes de fazer downgrade para {channel} ({reason})."
 }

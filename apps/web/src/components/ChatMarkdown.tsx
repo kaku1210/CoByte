@@ -89,7 +89,7 @@ import React, {
 } from "react";
 import { parseAssistantCitationHref } from "@cobyte/shared/assistantCitations";
 import { parseComposerContextHref } from "@cobyte/shared/composerContextReferences";
-import { parseThreadLinkHref } from "@cobyte/shared/threadLinks";
+import { parseThreadLinkHref, type ThreadLink } from "@cobyte/shared/threadLinks";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { artifactTemplateFromHastProperties } from "@cobyte/shared/codexArtifactTemplates";
@@ -1161,6 +1161,37 @@ function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
   };
 }
 
+const INLINE_CODE_MARKDOWN_THREAD_LINK =
+  /^\[([^[\]\r\n]+)\]\((?:<([^\s<>\r\n]+)>|([^\s()\r\n]+))\)$/;
+
+function parseInlineCodeThreadLink(
+  rawText: string,
+): { readonly link: ThreadLink; readonly label: string | null } | null {
+  const trimmed = rawText.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+
+  const markdownMatch = INLINE_CODE_MARKDOWN_THREAD_LINK.exec(trimmed);
+  if (markdownMatch) {
+    const label = markdownMatch[1]?.trim() ?? "";
+    const href = markdownMatch[2] ?? markdownMatch[3] ?? "";
+    if (!label) return null;
+    const link = parseThreadLinkHref(href);
+    if (!link) return null;
+    return { link, label: parseThreadLinkHref(label) === null ? label : null };
+  }
+
+  if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length > 2) {
+    const inner = trimmed.slice(1, -1);
+    if (/\s|[<>]/.test(inner)) return null;
+    const link = parseThreadLinkHref(inner);
+    return link ? { link, label: null } : null;
+  }
+
+  if (/\s/.test(trimmed)) return null;
+  const link = parseThreadLinkHref(trimmed);
+  return link ? { link, label: null } : null;
+}
+
 const CHAT_MARKDOWN_COMPONENTS = {
   h1: markdownHeadingRenderer(1),
   h2: markdownHeadingRenderer(2),
@@ -1608,11 +1639,33 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   code: function MarkdownCode({ node, children, className, ...props }) {
-    const { cwd, imageBaseDir, inlineCodeFileLinkMetaByText, fileLinkChip } = use(
-      ChatMarkdownRendererContext,
-    );
+    const gt = useGT();
+    const insideLink = use(MarkdownLinkContext);
+    const {
+      cwd,
+      environmentId,
+      threadRef,
+      imageBaseDir,
+      inlineCodeFileLinkMetaByText,
+      fileLinkChip,
+    } = use(ChatMarkdownRendererContext);
     if (node?.properties?.dataInlineCode != null) {
       const codeText = nodeToPlainText(children);
+      if (!insideLink) {
+        const inlineThreadLink = parseInlineCodeThreadLink(codeText);
+        if (inlineThreadLink) {
+          return environmentId ? (
+            <MarkdownThreadLink
+              environmentId={environmentId}
+              threadRef={threadRef}
+              link={inlineThreadLink.link}
+              label={inlineThreadLink.label}
+            />
+          ) : (
+            <span>{inlineThreadLink.label ?? gt("Thread")}</span>
+          );
+        }
+      }
       const fileLinkMeta =
         inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
         resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd);
@@ -1997,6 +2050,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "code": {
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
+          if (parseInlineCodeThreadLink(codeText) !== null) return true;
           return (
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd)) != null

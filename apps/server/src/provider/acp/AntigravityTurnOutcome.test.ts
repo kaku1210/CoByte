@@ -80,6 +80,9 @@ const MISSING_SIGNATURE_ERROR = errorPayload(
 const INVALID_SIGNATURE_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block"}}, Status: INVALID_ARGUMENT, Details: []',
 );
+const PLAN_MODEL_NOT_SPECIFIED_ERROR = errorPayload(
+  "failed to construct executor: plan model not specified; you must specify a valid model",
+);
 const NOT_FOUND_ERROR = errorPayload(
   "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []",
 );
@@ -303,6 +306,23 @@ describe("watchAntigravityPromptOutcome", () => {
         assert.equal(outcome?.failure.code, "INVALID_THINKING_SIGNATURE");
         assert.equal(outcome?.threadDisposition, "broken");
       }
+      // Cold-start session/new can leave the executor without a bound plan model.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, PLAN_MODEL_NOT_SPECIFIED_ERROR],
+        ]),
+        {
+          failure: {
+            class: "provider_error",
+            message:
+              "Antigravity did not finish binding a model during session startup. The next message starts a fresh Antigravity session with this thread's context.",
+            code: "PLAN_MODEL_NOT_SPECIFIED",
+            retryable: true,
+          },
+          threadDisposition: "broken",
+        },
+      );
       // A completed tool keeps its usage, and the turn still fails.
       assert.equal(
         (yield* turn(

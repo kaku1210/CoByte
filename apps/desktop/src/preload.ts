@@ -342,6 +342,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   downloadUpdate: () => ipcRenderer.invoke(IpcChannels.UPDATE_DOWNLOAD_CHANNEL),
   installUpdate: (expectedVersion) =>
     ipcRenderer.invoke(IpcChannels.UPDATE_INSTALL_CHANNEL, expectedVersion),
+  getInternalDeviceRegistration: () =>
+    ipcRenderer.invoke(IpcChannels.UPDATE_GET_INTERNAL_REGISTRATION_CHANNEL),
+  registerInternalDevice: (input) =>
+    ipcRenderer.invoke(IpcChannels.UPDATE_REGISTER_INTERNAL_DEVICE_CHANNEL, input),
+  clearInternalDeviceRegistration: (options) =>
+    ipcRenderer.invoke(IpcChannels.UPDATE_CLEAR_INTERNAL_REGISTRATION_CHANNEL, options),
   cliCommand: {
     getState: () => ipcRenderer.invoke(IpcChannels.CLI_COMMAND_GET_STATE_CHANNEL),
     install: () => ipcRenderer.invoke(IpcChannels.CLI_COMMAND_INSTALL_CHANNEL),

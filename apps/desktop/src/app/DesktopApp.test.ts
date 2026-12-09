@@ -82,6 +82,7 @@ interface StubbedDesktop {
   readonly windowStarted: Deferred.Deferred<void>;
   readonly registerLinuxUrlHandler: Effect.Effect<void>;
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
+  readonly shutdownSnapShot?: Effect.Effect<void>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
@@ -176,6 +177,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         } as unknown as DesktopLegacyLocalStorage.DesktopLegacyLocalStorage["Service"]),
         Effect.provideService(DesktopSnapShot.DesktopSnapShot, {
           initialize: Effect.void,
+          shutdown: stub.shutdownSnapShot ?? Effect.void,
         } as DesktopSnapShot.DesktopSnapShot["Service"]),
         Effect.provideService(DesktopState.DesktopState, {
           quitting,
@@ -399,7 +401,7 @@ it.effect(
 );
 
 it.effect(
-  "writes the shutdown ready marker only after backend stop and history flush complete",
+  "writes the shutdown ready marker only after backend stop, snapshot disposal, and history flush complete",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -409,6 +411,8 @@ it.effect(
       const windowStarted = yield* Deferred.make<void>();
       const stopStarted = yield* Deferred.make<void>();
       const releaseStop = yield* Deferred.make<void>();
+      const snapShotShutdownStarted = yield* Deferred.make<void>();
+      const releaseSnapShotShutdown = yield* Deferred.make<void>();
       const historyStarted = yield* Deferred.make<void>();
       const releaseHistory = yield* Deferred.make<void>();
 
@@ -427,6 +431,10 @@ it.effect(
               ),
           },
         ],
+        shutdownSnapShot: Deferred.succeed(snapShotShutdownStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseSnapShotShutdown)),
+          Effect.asVoid,
+        ),
         flushRendererHistory: Deferred.succeed(historyStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseHistory)),
           Effect.asVoid,
@@ -442,6 +450,10 @@ it.effect(
       assert.isFalse(yield* fs.exists(markerPath));
 
       yield* Deferred.succeed(releaseStop, undefined);
+      yield* Deferred.await(snapShotShutdownStarted);
+      assert.isFalse(yield* fs.exists(markerPath));
+
+      yield* Deferred.succeed(releaseSnapShotShutdown, undefined);
       yield* Deferred.await(historyStarted);
       assert.isFalse(yield* fs.exists(markerPath));
 

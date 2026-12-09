@@ -163,6 +163,7 @@ interface MakeInstanceInput {
     DesktopTelemetryPublisher.DesktopTelemetryPublisher["Service"]
   >;
   readonly pruneRuntimes?: (distro: string | null, runtimeId: string) => Effect.Effect<void>;
+  readonly killWindowsProcessTree?: (pid: number) => Effect.Effect<void>;
 }
 
 function makeTestInstance(input: MakeInstanceInput) {
@@ -217,7 +218,13 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onMigrationProgress ? { onMigrationProgress: input.onMigrationProgress } : {}),
   });
 
-  return instance.pipe(Effect.provide(layerServices));
+  return instance.pipe(
+    Effect.provide(layerServices),
+    Effect.provideService(
+      DesktopBackendManager.WindowsProcessTreeKiller,
+      input.killWindowsProcessTree ?? (() => Effect.void),
+    ),
+  );
 }
 
 describe("DesktopBackendManager", () => {
@@ -1059,6 +1066,118 @@ describe("DesktopBackendManager", () => {
       yield* TestClock.adjust(Duration.seconds(1));
       yield* Fiber.join(quitFiber);
       assert.isTrue(yield* Deferred.isDone(teardownFinished));
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "kills only the captured backend process tree on Windows after graceful teardown and on stop timeout",
+    () =>
+      Effect.gen(function* () {
+        const spawned = yield* Deferred.make<void>();
+        const teardownStarted = yield* Deferred.make<void>();
+        const teardownFinished = yield* Deferred.make<void>();
+        const events: Array<string> = [];
+        const killedPids: Array<number> = [];
+
+        const instance = yield* makeTestInstance({
+          killWindowsProcessTree: (pid) =>
+            Effect.sync(() => {
+              killedPids.push(pid);
+              events.push(`taskkill:${pid}`);
+            }),
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.gen(function* () {
+                const scope = yield* Scope.Scope;
+                yield* Deferred.succeed(spawned, undefined);
+                yield* Scope.addFinalizer(
+                  scope,
+                  Effect.sync(() => {
+                    events.push("graceful-teardown-start");
+                  }).pipe(
+                    Effect.andThen(Deferred.succeed(teardownStarted, undefined)),
+                    Effect.andThen(Effect.sleep(Duration.seconds(10))),
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        events.push("graceful-teardown-end");
+                      }),
+                    ),
+                    Effect.andThen(Deferred.succeed(teardownFinished, undefined)),
+                    Effect.asVoid,
+                  ),
+                );
+                return makeProcess({
+                  exitCode: Deferred.await(teardownFinished).pipe(
+                    Effect.as(ChildProcessSpawner.ExitCode(0)),
+                  ),
+                });
+              }),
+            ),
+          ),
+          httpClientLayer: layerHttpClient(() => Effect.never),
+        }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+        yield* instance.start;
+        yield* Deferred.await(spawned);
+
+        const stopFiber = yield* instance
+          .stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(teardownStarted);
+        // Before the quit timeout expires, graceful teardown runs without premature force tree-kill.
+        assert.deepStrictEqual(killedPids, []);
+
+        yield* TestClock.adjust(DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT);
+        assert.deepStrictEqual(killedPids, [123]);
+
+        yield* TestClock.adjust(Duration.seconds(3));
+        yield* Fiber.join(stopFiber);
+        assert.deepStrictEqual(events, [
+          "graceful-teardown-start",
+          "taskkill:123",
+          "graceful-teardown-end",
+          "taskkill:123",
+        ]);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("does not invoke Windows process tree killer on non-Windows platforms", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const killedPids: Array<number> = [];
+
+      const instance = yield* makeTestInstance({
+        killWindowsProcessTree: (pid) =>
+          Effect.sync(() => {
+            killedPids.push(pid);
+          }),
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.acquireRelease(
+              Deferred.succeed(spawned, undefined).pipe(
+                Effect.as(
+                  makeProcess({
+                    exitCode: Deferred.await(exit),
+                    kill: () =>
+                      Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
+                  }),
+                ),
+              ),
+              (handle) => handle.kill().pipe(Effect.ignore),
+            ),
+          ),
+        ),
+        httpClientLayer: layerHttpClient(() => Effect.never),
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+
+      yield* instance.start;
+      yield* Deferred.await(spawned);
+      yield* instance.stop();
+      assert.deepStrictEqual(killedPids, []);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });

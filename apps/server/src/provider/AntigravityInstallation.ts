@@ -73,6 +73,7 @@ const InstalledRelease = Schema.Struct({
 });
 type InstalledRelease = typeof InstalledRelease.Type;
 const encodeActiveRelease = Schema.encodeEffect(Schema.fromJsonString(ActiveRelease));
+const decodeActiveRelease = Schema.decodeEffect(Schema.fromJsonString(ActiveRelease));
 const encodeInstalledRelease = Schema.encodeEffect(Schema.fromJsonString(InstalledRelease));
 const decodeInstalledRelease = Schema.decodeEffect(Schema.fromJsonString(InstalledRelease));
 
@@ -217,6 +218,18 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     );
   const gate = yield* Semaphore.make(1);
   const leases = new Map<string, number>();
+  let cachedActiveManaged:
+    | {
+        readonly executable: AntigravityExecutable;
+        readonly releaseId: string;
+        readonly activeContents: string;
+        readonly executableSize: number;
+        readonly executableMtimeMs: number;
+      }
+    | undefined;
+  const invalidateActiveCache = () => {
+    cachedActiveManaged = undefined;
+  };
   let running: { readonly operationId: string; readonly fiber: Fiber.Fiber<void> } | undefined;
   const state = yield* SubscriptionRef.make<ProviderInstallState>({
     driver: DRIVER,
@@ -634,6 +647,91 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     return candidates;
   });
 
+  const recordActiveCache = Effect.fn("AntigravityInstallation.recordActiveCache")(function* (
+    executable: AntigravityExecutable,
+    releaseId: string,
+    activeContents: string,
+  ) {
+    const info = yield* fs.stat(executable.executablePath).pipe(Effect.option);
+    if (Option.isNone(info) || info.value.type !== "File" || Option.isNone(info.value.mtime)) {
+      invalidateActiveCache();
+      return;
+    }
+    cachedActiveManaged = {
+      executable,
+      releaseId,
+      activeContents,
+      executableSize: Number(info.value.size),
+      executableMtimeMs: info.value.mtime.value.getTime(),
+    };
+  });
+
+  // Fast-path validation for the active managed release to avoid proper-lockfile contention
+  // on repeated probes and concurrent session launches. Falls back to locked resolve on any miss.
+  const tryCachedActiveResolve = Effect.fn("AntigravityInstallation.tryCachedActiveResolve")(
+    function* (): Effect.fn.Return<AntigravityExecutable | null> {
+      const cached = cachedActiveManaged;
+      if (cached === undefined || cached.executable.version === null) return null;
+      if (isRunning(yield* SubscriptionRef.get(state))) {
+        invalidateActiveCache();
+        return null;
+      }
+      if (yield* isWithdrawn(cached.executable.version)) {
+        invalidateActiveCache();
+        return null;
+      }
+      if (yield* hasSymlinkedManagedRoot) {
+        invalidateActiveCache();
+        return null;
+      }
+      if (yield* isSymlink(activePath)) {
+        invalidateActiveCache();
+        return null;
+      }
+      const activeInfo = yield* fs.stat(activePath).pipe(Effect.option);
+      if (
+        Option.isNone(activeInfo) ||
+        activeInfo.value.type !== "File" ||
+        Number(activeInfo.value.size) > RECORD_MAX_BYTES
+      ) {
+        invalidateActiveCache();
+        return null;
+      }
+      const currentActive = yield* fs
+        .readFileString(activePath)
+        .pipe(Effect.orElseSucceed((): string | undefined => undefined));
+      if (currentActive !== cached.activeContents) {
+        invalidateActiveCache();
+        return null;
+      }
+      const inspected = yield* inspectRelease(cached.releaseId).pipe(Effect.option);
+      if (
+        Option.isNone(inspected) ||
+        inspected.value._tag !== "valid" ||
+        inspected.value.executable.executablePath !== cached.executable.executablePath ||
+        inspected.value.executable.version !== cached.executable.version ||
+        inspected.value.executable.managedVersionDirectory !==
+          cached.executable.managedVersionDirectory
+      ) {
+        invalidateActiveCache();
+        return null;
+      }
+      const info = yield* fs.stat(cached.executable.executablePath).pipe(Effect.option);
+      if (
+        Option.isNone(info) ||
+        info.value.type !== "File" ||
+        Option.isNone(info.value.mtime) ||
+        Number(info.value.size) !== cached.executableSize ||
+        info.value.mtime.value.getTime() !== cached.executableMtimeMs ||
+        (platform !== "win32" && (info.value.mode & 0o111) === 0)
+      ) {
+        invalidateActiveCache();
+        return null;
+      }
+      return cached.executable;
+    },
+  );
+
   const resolveUnlocked = Effect.fn("AntigravityInstallation.resolveUnlocked")(function* (
     binaryPath?: string,
     processEnvironment?: NodeJS.ProcessEnv,
@@ -651,13 +749,28 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     }
     if (yield* fs.exists(activePath)) {
       yield* ensureRealManagedRoot("resolve");
-      const active = yield* readRecord(activePath, ActiveRelease);
+      if (yield* isSymlink(activePath)) {
+        return yield* installationError(
+          "resolve",
+          "The managed runtime record is invalid. Reinstall Antigravity.",
+        );
+      }
+      const activeInfo = yield* fs.stat(activePath);
+      if (activeInfo.type !== "File" || Number(activeInfo.size) > RECORD_MAX_BYTES) {
+        return yield* installationError(
+          "resolve",
+          "The managed runtime record is invalid. Reinstall Antigravity.",
+        );
+      }
+      const activeContents = yield* fs.readFileString(activePath);
+      const active = yield* decodeActiveRelease(activeContents);
       const installed = yield* completedRelease(active.releaseId);
       if (yield* isWithdrawn(installed.version))
         return yield* installationError(
           "resolve",
           `Antigravity ${installed.version} no longer works with this CoByte release. Update it in Antigravity setup.`,
         );
+      yield* recordActiveCache(installed, active.releaseId, activeContents);
       return installed;
     }
     for (const candidate of yield* commandCandidates("agy", processEnvironment)) {
@@ -683,6 +796,9 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           "override",
         );
         if (external !== null) return external;
+      } else {
+        const cached = yield* tryCachedActiveResolve();
+        if (cached !== null) return cached;
       }
       const lookup = resolveUnlocked(binaryPath, processEnvironment);
       if (!(yield* fs.exists(managedDirectory))) return yield* lookup;
@@ -863,6 +979,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           mode: 0o600,
         });
         yield* fs.rename(pointerPath, activePath);
+        invalidateActiveCache();
         yield* pruneInactiveReleasesBody.pipe(Effect.ignore);
         yield* SubscriptionRef.update(
           state,
@@ -1252,6 +1369,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   });
 
   const start = Effect.gen(function* () {
+    invalidateActiveCache();
     const current = yield* SubscriptionRef.get(state);
     if (isRunning(current)) return current;
     yield* refreshRelease(true);
@@ -1372,6 +1490,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     function* (protectedBinaryPaths: ReadonlyArray<string> = []) {
       yield* gate.withPermit(
         Effect.gen(function* () {
+          invalidateActiveCache();
           if (isRunning(yield* SubscriptionRef.get(state)) || leases.size > 0) {
             return yield* installationError(
               "remove",
