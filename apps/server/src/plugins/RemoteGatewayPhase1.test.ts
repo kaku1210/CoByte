@@ -5893,6 +5893,59 @@ it.effect(
       });
       yield* Scope.close(adminRetry.scope, Exit.void);
 
+      for (const endpoint of ["exchange", "events"] as const) {
+        const pairing = yield* bootInstance();
+        const paired = yield* pairBootstrap(pairing.origin, `Before disable during ${endpoint}`);
+        if (!paired.ok) throw new Error("Expected a paired device before restart.");
+        yield* Scope.close(pairing.scope, Exit.void);
+
+        const startupRead = Promise.withResolvers<void>();
+        blockedRead = {
+          name: marker,
+          wait: async () => {
+            startupRead.resolve();
+            throw new Error("Injected one-shot startup marker read failure");
+          },
+        };
+        const retry = yield* bootInstance(true);
+        yield* Effect.promise(() => startupRead.promise);
+        const requestRead = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        blockedRead = {
+          name: marker,
+          wait: () => {
+            requestRead.resolve();
+            return resume.promise;
+          },
+        };
+        const request = async () =>
+          endpoint === "exchange"
+            ? heartbeat(retry.origin, paired.session)
+            : fetch(`${retry.origin}/v1/remote/events`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(
+                  await sealRequest(paired.session, "stream.thread", { threadId }),
+                ),
+              });
+        const inFlight = request();
+        try {
+          yield* Effect.promise(() => requestRead.promise);
+          const disabled = yield* retry.plane.setPluginEnabled({
+            pluginId: "builtin.remote-gateway",
+            enabled: false,
+            actor: { kind: "host-client", actorId: "disable-test" },
+          });
+          expect(disabled.status).toBe("applied");
+        } finally {
+          resume.resolve();
+        }
+        expect((yield* Effect.promise(() => inFlight)).status).toBe(403);
+        expect((yield* Effect.promise(request)).status).toBe(403);
+        expect(Option.isNone(yield* secretStore.get(devicesMeta))).toBe(true);
+        yield* Scope.close(retry.scope, Exit.void);
+      }
+
       for (const [endpoint, failRead] of [
         ["exchange", false],
         ["events", false],

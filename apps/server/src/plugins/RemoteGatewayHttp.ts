@@ -2294,21 +2294,30 @@ const routes = Effect.gen(function* () {
     }
   };
   let recoveredRevocation = false;
-  const finishRevocationCleanup = async (recoveringBeforePause?: boolean) => {
+  const finishRevocationCleanup = async (
+    options: { forceRevoke?: boolean; recoveringBeforePause?: boolean } = {},
+  ) => {
     try {
-      const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
+      const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME).catch(
+        (error: unknown) => {
+          if (options.forceRevoke || pluginSyncDisabled) {
+            activeLifecyclePendingFirstDisable = false;
+            pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
+          }
+          throw error;
+        },
+      );
       const enabled = await isRemotePluginEnabled();
       if (!enabled) pendingAutoResume = false;
       const hadPendingInMemory = pendingRevocation !== undefined;
-      const liveFirstTry = current !== undefined && !hadPendingInMemory;
-      let isRecovering = hadPendingInMemory || marker !== undefined;
-      if (!isRecovering) {
+      if (!options.forceRevoke && !hadPendingInMemory && marker === undefined) {
         if (enabled) return true;
-        if (!liveFirstTry) {
-          if (!(await serializePersistence(hasPersistedDeviceStateUnlocked))) return false;
-          isRecovering = true;
-        }
+        if (!current && !(await serializePersistence(hasPersistedDeviceStateUnlocked)))
+          return false;
       }
+      const isFirstTry =
+        activeLifecyclePendingFirstDisable && !hadPendingInMemory && marker === undefined;
+      activeLifecyclePendingFirstDisable = false;
       pendingAutoResume = false;
       pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
       if (current) await shutdown();
@@ -2328,7 +2337,7 @@ const routes = Effect.gen(function* () {
       });
       pendingRevocation = undefined;
       // pause() classifies its attempt before creating its own marker.
-      recoveredRevocation ||= recoveringBeforePause ?? isRecovering;
+      recoveredRevocation ||= options.recoveringBeforePause ?? !isFirstTry;
       return false;
     } catch (error) {
       throw storageUnavailable(error);
@@ -2353,7 +2362,6 @@ const routes = Effect.gen(function* () {
       }
       epoch++;
       const gateway = current;
-      const wasLive = gateway !== undefined;
       const previousRelayUrl = activeRelay?.url ?? null;
       current = undefined;
       apnsWatcherAbort?.abort();
@@ -2372,10 +2380,11 @@ const routes = Effect.gen(function* () {
             recovering =
               pendingRevocation !== undefined ||
               (await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined ||
-              (!wasLive &&
+              (!activeLifecyclePendingFirstDisable &&
                 !(await isRemotePluginEnabled()) &&
                 (await serializePersistence(hasPersistedDeviceStateUnlocked)));
           } finally {
+            activeLifecyclePendingFirstDisable = false;
             pendingRevocation ??= { relayUrl: previousRelayUrl };
             await recordPause(disablePlugin);
           }
@@ -2383,7 +2392,7 @@ const routes = Effect.gen(function* () {
         const [recorded, stopped] = await Promise.allSettled([pauseRecording, gateway?.pause()]);
         if (recorded.status === "rejected") throw recorded.reason;
         if (stopped.status === "rejected") throw stopped.reason;
-        await finishRevocationCleanup(recovering);
+        await finishRevocationCleanup({ recoveringBeforePause: recovering });
       } catch (error) {
         await gateway?.shutdown();
         throw storageUnavailable(error);
@@ -2546,6 +2555,7 @@ const routes = Effect.gen(function* () {
     }
     apnsClient = directApnsClient;
     current = gateway;
+    activeLifecyclePendingFirstDisable = true;
     recoveredRevocation = false;
     startApnsEventWatcher(gateway);
     options.onLocalReady?.();
@@ -2600,8 +2610,7 @@ const routes = Effect.gen(function* () {
     if (pluginSyncDisabled || !(await isRemotePluginEnabled())) {
       pendingAutoResume = false;
       // Disable raced a live restore, even if activation failed before publishing the gateway.
-      pendingRevocation = { relayUrl: activeRelay?.url ?? null };
-      await finishRevocationCleanup(false);
+      await finishRevocationCleanup({ forceRevoke: true });
       return current;
     }
     if (restoreError !== undefined) throw storageUnavailable(restoreError);
@@ -2624,6 +2633,8 @@ const routes = Effect.gen(function* () {
   );
 
   const shouldAutoResume = yield* plane.isPluginEnabled(id).pipe(Effect.orElseSucceed(() => false));
+  // An enabled lifecycle begins before startup storage reads can publish a gateway.
+  let activeLifecyclePendingFirstDisable = shouldAutoResume;
   if (shouldAutoResume) {
     pendingAutoResume = true;
     let resolveLocalReady!: () => void;
