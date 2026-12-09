@@ -1621,6 +1621,55 @@ describe("AcpSessionRuntime", () => {
     );
   });
 
+  it.effect(
+    "dispatches setModel over JSON-RPC for the advertised model only when resendCurrentValue is set",
+    () => {
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "acp-runtime-"));
+      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
+      const readSentModelValues = () =>
+        NodeFS.readFileSync(requestLogPath, "utf8")
+          .trim()
+          .split("\n")
+          .filter((line) => line.length > 0)
+          .map((line) => JSON.parse(line) as { method?: string; params?: { value?: unknown } })
+          .filter((message) => message.method === "session/set_config_option")
+          .map((message) => message.params?.value);
+      return Effect.gen(function* () {
+        const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+        yield* runtime.start();
+        const modelOption = (yield* runtime.getConfigOptions).find(
+          (option) => option.id === "model",
+        );
+        const advertisedCurrentModel =
+          modelOption?.type === "select" ? modelOption.currentValue : undefined;
+        expect(advertisedCurrentModel).toBeDefined();
+        if (advertisedCurrentModel === undefined) return;
+
+        yield* runtime.setModel(advertisedCurrentModel);
+        expect(readSentModelValues()).toEqual([]);
+
+        yield* runtime.setModel(advertisedCurrentModel, { resendCurrentValue: true });
+        expect(readSentModelValues()).toEqual([advertisedCurrentModel]);
+      }).pipe(
+        Effect.provide(
+          AcpSessionRuntime.layer({
+            ...mockRuntimeOptions,
+            spawn: {
+              command: mockAgentCommand,
+              args: mockAgentArgs,
+              env: { COBYTE_ACP_REQUEST_LOG_PATH: requestLogPath },
+            },
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
   it.effect.each(
     (["interrupt", "wait-for-prompt"] as const).flatMap((cancelBehavior) =>
       (
