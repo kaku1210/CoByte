@@ -9,7 +9,10 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { act, render } from "../../test/render";
-import { startMainAppLocationTracking } from "../components/sidebar/mainAppLocation";
+import {
+  getAppModalReturnThreadTarget,
+  startMainAppLocationTracking,
+} from "../components/sidebar/mainAppLocation";
 import { useShownThreadRouteTarget } from "./useShownThreadRouteTarget";
 
 function ShownThread() {
@@ -35,15 +38,15 @@ function createAppRouter(initialPath: string) {
     path: "$environmentId/$threadId",
   });
   const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "settings" });
-  const settingsGeneralRoute = createRoute({
+  const settingsCatchAllRoute = createRoute({
     getParentRoute: () => settingsRoute,
-    path: "general",
+    path: "$",
   });
   const newRoute = createRoute({ getParentRoute: () => rootRoute, path: "new" });
   return createRouter({
     routeTree: rootRoute.addChildren([
       threadRoute,
-      settingsRoute.addChildren([settingsGeneralRoute]),
+      settingsRoute.addChildren([settingsCatchAllRoute]),
       newRoute,
     ]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
@@ -51,36 +54,25 @@ function createAppRouter(initialPath: string) {
 }
 
 describe("useShownThreadRouteTarget", () => {
-  it("keeps the thread that opened Settings shown until the user leaves for another page", async () => {
+  it("yields the workspace slot to in-place Block 7 Settings while preserving return thread target", async () => {
     const router = createAppRouter("/env-1/thread-a");
     await router.load();
-    // The hook reads thread params and modal paths from real routes, which the default router lacks.
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
     await using screen = await render(<RouterProvider router={router} />, { router: false });
     const shown = screen.getByRole("status");
     await expect.element(shown).toHaveTextContent("thread-a");
 
-    await act(() => router.navigate({ to: "/settings/general" }));
-    await expect.element(shown).toHaveTextContent("thread-a");
+    await act(() => router.navigate({ to: "/settings/$", params: { _splat: "general" } }));
+    await expect.element(shown).toHaveTextContent("none");
+    expect(getAppModalReturnThreadTarget()).toMatchObject({
+      kind: "server",
+      threadRef: { threadId: "thread-a" },
+    });
 
     await act(() => router.navigate({ href: "/env-1/thread-b" }));
     await expect.element(shown).toHaveTextContent("thread-b");
 
     await act(() => router.navigate({ to: "/new" }));
     await expect.element(shown).toHaveTextContent("none");
-
-    await act(() => router.navigate({ to: "/settings/general" }));
-    await expect.element(shown).toHaveTextContent("none");
-  });
-
-  it("shows the thread behind Settings when it mounts while Settings is already open", async () => {
-    const router = createAppRouter("/env-1/thread-a");
-    await router.load();
-    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
-    await router.navigate({ to: "/settings/general" });
-
-    // The hook reads thread params and modal paths from real routes, which the default router lacks.
-    await using screen = await render(<RouterProvider router={router} />, { router: false });
-
-    await expect.element(screen.getByRole("status")).toHaveTextContent("thread-a");
   });
 });

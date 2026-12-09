@@ -1514,12 +1514,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
         onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
       >
+        {/* cobyte-idea-sync:cobyte-web-ui-v2 */}
         <div
           ref={observeLaneWidth}
           // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+          className={cn(
+            "v2-prose chat-content-lane",
+            item.kind !== "html-render" && "overflow-x-clip",
+          )}
           data-timeline-root="true"
         >
+          {/* end-cobyte-idea-sync:cobyte-web-ui-v2 */}
           <AudioPreviewUnmountContext value={onAudioUnmount}>
             <TimelineRowContent row={item} />
           </AudioPreviewUnmountContext>

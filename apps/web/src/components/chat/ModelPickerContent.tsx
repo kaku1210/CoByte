@@ -261,7 +261,7 @@ function ModelPickerProviderNotices({
               <InlineButton
                 onClick={() => {
                   onRequestClose?.();
-                  void navigate({ to: "/settings/providers" });
+                  void navigate({ to: "/settings/$", params: { _splat: "providers" } });
                 }}
               >
                 <T>Provider settings</T>

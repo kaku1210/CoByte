@@ -94,7 +94,7 @@ export function ExternalTunnelAlertBanner() {
                 type="button"
                 size="xs"
                 variant="outline"
-                onClick={() => void navigate({ to: "/settings/tunnel" })}
+                onClick={() => void navigate({ to: "/settings/$", params: { _splat: "tunnel" } })}
               >
                 <Settings2Icon aria-hidden className="size-3.5" />
                 {gt("Tunnel settings")}

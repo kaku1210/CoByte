@@ -13,10 +13,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import type { EnvironmentProject } from "@cobyte/client-runtime/state/shell";
-import type { EnvironmentId } from "@cobyte/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "~/lib/utils";
-import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
 import { resolveSidebarRowAccessibility } from "../Sidebar.logic";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -44,21 +42,7 @@ const EMPTY_COMPOSER_PARTS = {
   reviewComments: [],
 } as const;
 
-/** Terminal labels for draft threads; an unsent draft stays listed while it has a terminal. */
-export function useDraftTerminalLabels(): ReadonlyMap<string, string> {
-  const environmentIds = useComposerDraftStore((store) => {
-    const ids = new Set<string>();
-    for (const session of Object.values(store.draftThreadsByThreadKey)) {
-      if (session.promotedTo == null) ids.add(session.environmentId);
-    }
-    return [...ids].toSorted().join("\n");
-  });
-  return useTerminalLabelsByThreadKey(
-    environmentIds === "" ? [] : (environmentIds.split("\n") as EnvironmentId[]),
-  );
-}
-
-export function draftTerminalLabel(
+function draftTerminalLabel(
   session: DraftSessionState,
   terminalLabels: ReadonlyMap<string, string>,
 ): string | null {

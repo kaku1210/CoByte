@@ -83,7 +83,7 @@ import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog
 import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
 import { CodexSetupSection } from "../settings/CodexSetupSection";
 import { readCodexSetupMode } from "../settings/CodexSetupSection.logic";
-import { TerminalViewport } from "../ThreadTerminalDrawer";
+import { TerminalViewport } from "~/terminal/TerminalViewport";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ACPRegistryIcon } from "../Icons";
 import { Button } from "../ui/button";
@@ -504,7 +504,8 @@ function AgentsSection({
         aria-label={gt("{action}: {agent}", { action: actionLabel, agent: name })}
         render={
           <Link
-            to="/settings/providers"
+            to="/settings/$"
+            params={{ _splat: "providers" }}
             search={{ environmentId, instanceId: provider.instanceId }}
           />
         }

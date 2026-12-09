@@ -13,6 +13,8 @@ import {
   type ReviewBranchCommitsResult,
   type ScopedThreadRef,
   type RunId,
+  type ThreadId,
+  type TurnItemId,
 } from "@cobyte/contracts";
 import {
   ArrowRightIcon,
@@ -225,11 +227,50 @@ function DiffFileHeaderSuffix({
   );
 }
 
+function normalizeDiffComparePath(filePath: string): string {
+  return filePath.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "");
+}
+
+function matchesBoundDiffFilePath(
+  candidatePath: string,
+  boundPath: string,
+  workspaceCwd?: string,
+): boolean {
+  const normalizedCandidate = normalizeDiffComparePath(candidatePath);
+  const normalizedBound = normalizeDiffComparePath(boundPath);
+  if (!normalizedCandidate || !normalizedBound) return false;
+  if (normalizedCandidate === normalizedBound) return true;
+  if (workspaceCwd) {
+    const normalizedCwd = normalizeDiffComparePath(workspaceCwd).replace(/\/+$/, "");
+    if (
+      normalizedCwd &&
+      normalizedBound.startsWith(`${normalizedCwd}/`) &&
+      normalizedCandidate === normalizedBound.slice(normalizedCwd.length + 1)
+    ) {
+      return true;
+    }
+  }
+  return (
+    normalizedBound.endsWith(`/${normalizedCandidate}`) ||
+    normalizedCandidate.endsWith(`/${normalizedBound}`)
+  );
+}
+
+export interface BoundToolDiffTarget {
+  readonly threadId: ThreadId;
+  readonly itemId: TurnItemId;
+  readonly revision?: string | null | undefined;
+  readonly filePath?: string | null | undefined;
+}
+
 interface DiffPanelProps {
   mode?: DiffPanelMode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   visible: boolean;
+  boundThreadRef?: ScopedThreadRef | null | undefined;
+  boundToolDiff?: BoundToolDiffTarget | null | undefined;
+  boundFilePath?: string | null | undefined;
 }
 
 export default function DiffPanel({
@@ -237,6 +278,9 @@ export default function DiffPanel({
   composerDraftTarget,
   workspaceMutationId,
   visible,
+  boundThreadRef = null,
+  boundToolDiff = null,
+  boundFilePath = null,
 }: DiffPanelProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -264,8 +308,9 @@ export default function DiffPanel({
   const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
 
   const routeThreadRef = useThreadRouteRef();
-  const activeThreadId = routeThreadRef?.threadId ?? null;
-  const activeThread = useQuietThreadShell(routeThreadRef);
+  const effectiveThreadRef = boundThreadRef ?? routeThreadRef;
+  const activeThreadId = effectiveThreadRef?.threadId ?? null;
+  const activeThread = useQuietThreadShell(effectiveThreadRef);
   const fileAccess = useFilesystemReadAccess(activeThread?.environmentId ?? null, messages);
   const { canReadFiles } = fileAccess;
   const activeProjectId = activeThread?.projectId ?? null;
@@ -299,12 +344,12 @@ export default function DiffPanel({
     gitStatusQuery.data?.workingTree.rootPath ??
     (activeThread?.worktreePath ? undefined : activeProject?.repositoryIdentity?.rootPath);
   const storedDiffSelection = useDiffPanelStore((state) =>
-    selectThreadDiffPanelSelection(state.byThreadKey, routeThreadRef),
+    selectThreadDiffPanelSelection(state.byThreadKey, effectiveThreadRef),
   );
   const threadFolderIsRepo = gitStatusQuery.data?.isRepo ?? true;
   // The checkout the Git scopes read: the thread's folder, or a repository the thread changed.
   // A plain folder has no history of its own, so it starts on the latest one changed.
-  const repositoryStructure = useQuietThreadProjection(routeThreadRef);
+  const repositoryStructure = useQuietThreadProjection(effectiveThreadRef);
   const tracksFolders = (activeProject?.trackedFolders?.length ?? 0) > 0;
   const threadWorktreePath = activeThread?.worktreePath ?? null;
   // Unchanged repositories are listed too: work done outside a turn only shows in these scopes.
@@ -339,7 +384,7 @@ export default function DiffPanel({
     (threadFolderIsRepo ? null : (gitRepositories[0] ?? null));
   const gitCwd = gitRepository?.cwd ?? activeCwd;
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
-  const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadRef);
+  const turnDiffSummaries = useThreadCheckpointSummaries(effectiveThreadRef);
   const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
     if (left.checkpointTurnCount !== right.checkpointTurnCount) {
       return right.checkpointTurnCount - left.checkpointTurnCount;
@@ -353,20 +398,53 @@ export default function DiffPanel({
   // A plain folder holding tracked repositories has no branch or working tree of its own; every
   // way into the panel lands on its latest turn.
   const turnDiffsOnly = !isGitRepo && hasRepositoryChanges;
+  const rememberedBaseRef = useDiffPanelStore((state) =>
+    selectThreadBranchBaseRef(state, effectiveThreadRef),
+  );
+  const normalizedBoundFilePath =
+    (boundToolDiff?.filePath ?? boundFilePath ?? null)?.trim() || null;
+  const boundScopeSignature = boundToolDiff
+    ? `tool:${boundToolDiff.threadId}:${boundToolDiff.itemId}:${boundToolDiff.revision ?? ""}:${normalizedBoundFilePath ?? ""}`
+    : normalizedBoundFilePath
+      ? `file:${effectiveThreadRef?.environmentId ?? ""}:${effectiveThreadRef?.threadId ?? ""}:${normalizedBoundFilePath}`
+      : null;
+  const [localSelectionOverride, setLocalSelectionOverride] = useState<{
+    readonly scopeSignature: string | null;
+    readonly selection: DiffPanelSelection;
+  } | null>(null);
+  const activeLocalSelection =
+    boundScopeSignature !== null &&
+    localSelectionOverride !== null &&
+    localSelectionOverride.scopeSignature === boundScopeSignature
+      ? localSelectionOverride.selection
+      : null;
+  const isBoundDiffPane = boundScopeSignature !== null;
+  const activeBoundFilePath = activeLocalSelection === null ? normalizedBoundFilePath : null;
+  const boundToolCallSelection: DiffPanelSelection | null = boundToolDiff
+    ? {
+        kind: "tool-call",
+        threadId: boundToolDiff.threadId,
+        itemId: boundToolDiff.itemId,
+        revision: boundToolDiff.revision ?? "",
+      }
+    : null;
+  const baseDiffSelection: DiffPanelSelection =
+    activeLocalSelection ??
+    boundToolCallSelection ??
+    (activeBoundFilePath !== null && storedDiffSelection.kind === "tool-call"
+      ? { kind: "branch", baseRef: rememberedBaseRef }
+      : storedDiffSelection);
   const diffSelection: DiffPanelSelection =
     turnDiffsOnly &&
     latestTurn !== undefined &&
-    storedDiffSelection.kind !== "turn" &&
-    storedDiffSelection.kind !== "tool-call"
+    baseDiffSelection.kind !== "turn" &&
+    baseDiffSelection.kind !== "tool-call"
       ? { kind: "turn", turnId: latestTurn.runId, filePath: null, revealRequestId: 0 }
-      : storedDiffSelection;
-  const rememberedBaseRef = useDiffPanelStore((state) =>
-    selectThreadBranchBaseRef(state, routeThreadRef),
-  );
+      : baseDiffSelection;
   const toolCallSelection = diffSelection.kind === "tool-call" ? diffSelection : null;
   const toolCallThreadRef =
-    toolCallSelection && routeThreadRef
-      ? scopeThreadRef(routeThreadRef.environmentId, toolCallSelection.threadId)
+    toolCallSelection && effectiveThreadRef
+      ? scopeThreadRef(effectiveThreadRef.environmentId, toolCallSelection.threadId)
       : null;
   const toolCallThread = useQuietThreadShell(toolCallThreadRef);
   const effectiveDiffCwd =
@@ -382,10 +460,10 @@ export default function DiffPanel({
     diffSelection.kind === "commit";
   const toolCallItems = useQuietThreadVisibleTurnItems(toolCallThreadRef);
   const toolCallDetail = useTurnItemDetail(
-    toolCallSelection && routeThreadRef
+    toolCallSelection && effectiveThreadRef
       ? {
           ...resolveToolCallDiffTarget(toolCallSelection, toolCallItems),
-          environmentId: routeThreadRef.environmentId,
+          environmentId: effectiveThreadRef.environmentId,
         }
       : null,
   );
@@ -393,12 +471,12 @@ export default function DiffPanel({
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- rewrites the persisted diff store selection to the latest turn when the selected turn disappears
   useEffect(() => {
-    if (!routeThreadRef || storedDiffSelection.kind !== "turn") return;
+    if (!effectiveThreadRef || isBoundDiffPane || storedDiffSelection.kind !== "turn") return;
     useDiffPanelStore.getState().reconcileTurnSelection(
-      routeThreadRef,
+      effectiveThreadRef,
       orderedTurnDiffSummaries.map((summary) => summary.runId),
     );
-  }, [storedDiffSelection, orderedTurnDiffSummaries, routeThreadRef]);
+  }, [isBoundDiffPane, storedDiffSelection, orderedTurnDiffSummaries, effectiveThreadRef]);
 
   const selectedRunId = diffSelection.kind === "turn" ? diffSelection.turnId : null;
   const selectedGitScope =
@@ -426,8 +504,9 @@ export default function DiffPanel({
       : selectedCommitSha !== null
         ? `commit:${selectedCommitSha}`
         : selectedGitScope;
-  const collapseScopeKey = routeThreadRef
-    ? `${routeThreadRef.environmentId}:${routeThreadRef.threadId}:${reviewSectionId}`
+  const boundFileKeySuffix = activeBoundFilePath ? `:file:${activeBoundFilePath}` : "";
+  const collapseScopeKey = effectiveThreadRef
+    ? `${effectiveThreadRef.environmentId}:${effectiveThreadRef.threadId}:${reviewSectionId}${boundFileKeySuffix}`
     : null;
   const codeViewMountKey = collapseScopeKey ?? reviewSectionId;
   const selectedCheckpointRange =
@@ -494,8 +573,8 @@ export default function DiffPanel({
     messages,
   );
   const branchCommits = openCommitMenu ?? branchCommitsQuery.data;
-  const activeThreadRefreshKey = routeThreadRef
-    ? `${routeThreadRef.environmentId}:${routeThreadRef.threadId}`
+  const activeThreadRefreshKey = effectiveThreadRef
+    ? `${effectiveThreadRef.environmentId}:${effectiveThreadRef.threadId}`
     : null;
 
   const selectedGitSource = branchDiffPreview.data?.sources.find(
@@ -545,7 +624,7 @@ export default function DiffPanel({
   const commitLinkIdentity = gitRepository === null ? activeProject?.repositoryIdentity : null;
   const selectedCommitUrl =
     headerCommitSha !== null ? projectCommitUrl(commitLinkIdentity, headerCommitSha) : null;
-  const openLink = useOpenLink(routeThreadRef);
+  const openLink = useOpenLink(effectiveThreadRef);
   // A SHA link goes to the code host; it must not route back into this pane's commit selection.
   const openCommitUrl = (event: MouseEvent<HTMLElement>, url: string) => {
     event.stopPropagation();
@@ -764,15 +843,35 @@ export default function DiffPanel({
     return { ...entry, fileKey: `${pathKey}:${occurrence}` };
   });
   const diffFileKeys = renderableFileEntries.map((file) => file.fileKey);
+  const matchingBoundEntries =
+    activeBoundFilePath !== null
+      ? renderableFileEntries.filter(({ fileDiff }) =>
+          matchesBoundDiffFilePath(
+            resolveFileDiffPath(fileDiff),
+            activeBoundFilePath,
+            effectiveDiffCwd,
+          ),
+        )
+      : null;
+  const hasBoundFileMatch = matchingBoundEntries !== null && matchingBoundEntries.length > 0;
+  const effectiveSelectedFilePath = hasBoundFileMatch
+    ? resolveFileDiffPath(matchingBoundEntries[0]!.fileDiff)
+    : selectedFilePath;
+  const effectiveSelectedFileRevealRequestId = hasBoundFileMatch
+    ? selectedFileRevealRequestId || 1
+    : selectedFileRevealRequestId;
   const testFileCount = renderableFiles.filter((file) =>
     isTestChangedFile(resolveFileDiffPath(file)),
   ).length;
   // Hiding is display-only: lazy loading indexes into the full list. A requested file stays visible.
   const isFileShown = (file: FileDiffMetadata) => {
     const path = resolveFileDiffPath(file);
-    return !hideTestFiles || path === selectedFilePath || !isTestChangedFile(path);
+    return !hideTestFiles || path === effectiveSelectedFilePath || !isTestChangedFile(path);
   };
-  const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
+  const shownFileEntries = hasBoundFileMatch
+    ? matchingBoundEntries
+    : renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
+  const visibleRenderableFiles = shownFileEntries.map((entry) => entry.fileDiff);
   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
   const defaultCollapsedDiffFileKeys = settings.diffFilesCollapsed
     ? new Set(diffFileKeys)
@@ -801,12 +900,12 @@ export default function DiffPanel({
     collapsed:
       collapsedDiffFileKeys.has(fileKey) || fileDiff.cacheKey?.endsWith(":pending") === true,
   }));
-  const pendingFiles = renderableFiles.filter(
-    (file) => file.cacheKey?.endsWith(":pending") && isFileShown(file),
-  );
+  const pendingFiles = visibleRenderableFiles.filter((file) => file.cacheKey?.endsWith(":pending"));
   const allDiffFilesCollapsed = areAllDiffFilesCollapsed(shownFileKeys, collapsedDiffFileKeys);
-  const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
-  const fileTreeEntries = diffFileTreeEntries(renderableFiles.filter(isFileShown));
+  const diffLineStat = hasBoundFileMatch
+    ? getDiffLineStat(visibleRenderableFiles)
+    : (sourceLineStat ?? getDiffLineStat(renderableFiles));
+  const fileTreeEntries = diffFileTreeEntries(visibleRenderableFiles);
   const codeViewReveal = useCodeViewFileReveal();
   // Lazy files that sat above the saved position load again only when asked for.
   const codeViewScroll = useCodeViewScrollRestore(
@@ -844,16 +943,25 @@ export default function DiffPanel({
   const externalRevealRef = useRef<string | null>(null);
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- reveals an externally requested file in the diff viewer, retrying as the diff DOM loads
   useEffect(() => {
-    if (!selectedFilePath) {
+    if (!effectiveSelectedFilePath) {
       externalRevealRef.current = null;
       return;
     }
-    const key = JSON.stringify([collapseScopeKey, selectedFilePath, selectedFileRevealRequestId]);
+    const key = JSON.stringify([
+      collapseScopeKey,
+      effectiveSelectedFilePath,
+      effectiveSelectedFileRevealRequestId,
+    ]);
     if (externalRevealRef.current === key) return;
-    if (revealDiffFile(selectedFilePath)) {
+    if (revealDiffFile(effectiveSelectedFilePath)) {
       externalRevealRef.current = key;
     }
-  }, [collapseScopeKey, selectedFilePath, selectedFileRevealRequestId, revealDiffFile]);
+  }, [
+    collapseScopeKey,
+    effectiveSelectedFilePath,
+    effectiveSelectedFileRevealRequestId,
+    revealDiffFile,
+  ]);
 
   // A tracked repository's file is named from the thread's folder; on disk it belongs to the
   // repository's own folder, which may sit outside the thread's.
@@ -876,7 +984,7 @@ export default function DiffPanel({
     const repositoryFile = repositoryFileTarget(filePath);
     openDiffFilePrimaryAction({
       // The file viewer reads below the thread's folder; a repository outside it opens in the editor.
-      threadRef: repositoryFile?.insideThreadFolder === false ? null : routeThreadRef,
+      threadRef: repositoryFile?.insideThreadFolder === false ? null : effectiveThreadRef,
       filePath: repositoryFile?.insideThreadFolder === false ? repositoryFile.path : filePath,
       activeCwd:
         repositoryFile?.insideThreadFolder === false ? repositoryFile.cwd : effectiveDiffCwd,
@@ -887,10 +995,10 @@ export default function DiffPanel({
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             console.warn("Failed to open diff file in editor.", {
               operation: "open-diff-file",
-              ...(routeThreadRef
+              ...(effectiveThreadRef
                 ? {
-                    environmentId: routeThreadRef.environmentId,
-                    threadId: routeThreadRef.threadId,
+                    environmentId: effectiveThreadRef.environmentId,
+                    threadId: effectiveThreadRef.threadId,
                   }
                 : {}),
               ...safeErrorLogAttributes(squashAtomCommandFailure(result)),
@@ -930,16 +1038,40 @@ export default function DiffPanel({
   };
 
   const selectTurn = (runId: RunId) => {
-    if (!routeThreadRef) return;
-    useDiffPanelStore.getState().selectTurn(routeThreadRef, runId);
+    if (isBoundDiffPane) {
+      setLocalSelectionOverride({
+        scopeSignature: boundScopeSignature,
+        selection: { kind: "turn", turnId: runId, filePath: null, revealRequestId: 0 },
+      });
+      return;
+    }
+    if (!effectiveThreadRef) return;
+    useDiffPanelStore.getState().selectTurn(effectiveThreadRef, runId);
   };
   const selectGitScope = (scope: "branch" | "unstaged") => {
-    if (!routeThreadRef) return;
-    useDiffPanelStore.getState().selectGitScope(routeThreadRef, scope);
+    if (isBoundDiffPane) {
+      setLocalSelectionOverride({
+        scopeSignature: boundScopeSignature,
+        selection:
+          scope === "branch"
+            ? { kind: "branch", baseRef: selectedBaseRef ?? rememberedBaseRef }
+            : { kind: "unstaged" },
+      });
+      return;
+    }
+    if (!effectiveThreadRef) return;
+    useDiffPanelStore.getState().selectGitScope(effectiveThreadRef, scope);
   };
   const selectBranchBaseRef = (baseRef: string | null) => {
-    if (!routeThreadRef) return;
-    useDiffPanelStore.getState().selectBranchBaseRef(routeThreadRef, baseRef);
+    if (isBoundDiffPane) {
+      setLocalSelectionOverride({
+        scopeSignature: boundScopeSignature,
+        selection: { kind: "branch", baseRef: baseRef?.trim() || null },
+      });
+      return;
+    }
+    if (!effectiveThreadRef) return;
+    useDiffPanelStore.getState().selectBranchBaseRef(effectiveThreadRef, baseRef);
   };
   const selectGitRepository = (value: string) => {
     const nextPath = value === THREAD_FOLDER ? null : value;
@@ -960,14 +1092,25 @@ export default function DiffPanel({
         ? "latest"
         : selectedTurnValue;
   const selectRepository = (key: string) => {
-    if (!routeThreadRef || !selectedTurn) return;
+    if (!selectedTurn) return;
+    const nextRepo = key === ALL_REPOSITORIES ? null : key;
+    if (isBoundDiffPane) {
+      setLocalSelectionOverride({
+        scopeSignature: boundScopeSignature,
+        selection: {
+          kind: "turn",
+          turnId: selectedTurn.runId,
+          filePath: null,
+          revealRequestId: 0,
+          ...(nextRepo === null ? {} : { repository: nextRepo }),
+        },
+      });
+      return;
+    }
+    if (!effectiveThreadRef) return;
     useDiffPanelStore
       .getState()
-      .selectTurnRepository(
-        routeThreadRef,
-        selectedTurn.runId,
-        key === ALL_REPOSITORIES ? null : key,
-      );
+      .selectTurnRepository(effectiveThreadRef, selectedTurn.runId, nextRepo);
   };
   const selectScopeValue = (value: string) => {
     if (value === "unstaged" || value === "branch") {
@@ -975,8 +1118,14 @@ export default function DiffPanel({
     } else if (value === selectedCommitValue) {
       selectGitScope("branch");
     } else if (value.startsWith("commit:")) {
-      if (routeThreadRef) {
-        useDiffPanelStore.getState().selectCommit(routeThreadRef, value.slice("commit:".length));
+      const sha = value.slice("commit:".length);
+      if (isBoundDiffPane) {
+        setLocalSelectionOverride({
+          scopeSignature: boundScopeSignature,
+          selection: { kind: "commit", sha, baseRef: selectedBaseRef ?? rememberedBaseRef },
+        });
+      } else if (effectiveThreadRef) {
+        useDiffPanelStore.getState().selectCommit(effectiveThreadRef, sha);
       }
     } else if (value === "latest") {
       if (latestTurn) selectTurn(latestTurn.runId);
@@ -1586,7 +1735,13 @@ export default function DiffPanel({
   );
 
   return (
-    <DiffPanelShell mode={mode} header={headerRow}>
+    <DiffPanelShell
+      mode={mode}
+      header={headerRow}
+      threadId={effectiveThreadRef?.threadId}
+      boundFile={boundToolDiff?.filePath ?? boundFilePath ?? undefined}
+      boundItemId={boundToolDiff?.itemId ?? undefined}
+    >
       {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Select a thread to inspect turn diffs.</T>
@@ -1806,8 +1961,8 @@ export default function DiffPanel({
                     <DiffFileTree
                       ariaLabel={gt("{section} files", { section: reviewSectionTitle })}
                       entries={fileTreeEntries}
-                      selectedPath={selectedFilePath}
-                      revealRequestId={selectedFileRevealRequestId}
+                      selectedPath={effectiveSelectedFilePath}
+                      revealRequestId={effectiveSelectedFileRevealRequestId}
                       onSelectFile={revealDiffFile}
                     />
                   </FileExplorerPane>

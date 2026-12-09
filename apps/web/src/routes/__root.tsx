@@ -15,7 +15,7 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
-import { AppSidebarLayout } from "../components/AppSidebarLayout";
+import { V2AppShellFrame } from "../components/workspace/V2AppShellFrame";
 import { CommandPalette } from "../components/CommandPalette";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
@@ -86,7 +86,7 @@ export const Route = createRootRoute({
       shouldResumeSnapShotSetupOnStartup() &&
       location.pathname !== "/settings/snap-shot"
     ) {
-      throw redirect({ to: "/settings/snap-shot", replace: true });
+      throw redirect({ to: "/settings/$", params: { _splat: "snap-shot" }, replace: true });
     }
     return {
       authGateState,
@@ -190,9 +190,9 @@ function RootRouteBranch() {
   const appShell = (
     <CommandPalette>
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <AppSidebarLayout showSidebar={!isWelcome}>
+      <V2AppShellFrame showSidebar={!isWelcome}>
         <Outlet />
-      </AppSidebarLayout>
+      </V2AppShellFrame>
     </CommandPalette>
   );
 

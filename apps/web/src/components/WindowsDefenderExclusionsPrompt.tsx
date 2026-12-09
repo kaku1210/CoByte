@@ -106,7 +106,7 @@ export function WindowsDefenderExclusionsPrompt() {
                 size="xs"
                 variant="outline"
                 disabled={applying}
-                onClick={() => void navigate({ to: "/settings/general" })}
+                onClick={() => void navigate({ to: "/settings/$", params: { _splat: "general" } })}
               >
                 <Settings2Icon aria-hidden className="size-3.5" />
                 <T>Settings</T>

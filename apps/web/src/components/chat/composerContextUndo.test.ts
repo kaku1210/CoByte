@@ -45,17 +45,22 @@ function retention(): RetainedAttachmentContextPayloads {
 }
 
 describe("reconcileAttachmentContextReferences", () => {
-  it("restores an annotation and its screenshot attachment after undo", () => {
+  it("keeps Layer-1 draft annotations alive when Layer-2 inline chips are backspaced and restores explicitly retained annotations on undo", () => {
     const retained = retention();
-    const removed = reconcileAttachmentContextReferences({
+    const unreferenced = reconcileAttachmentContextReferences({
       referencedContextIds: new Set(),
       files: [],
       images: [image],
       previewAnnotations: [annotation],
       retained,
     });
-    expect(removed.annotationIdsToRemove).toEqual(["annotation-1"]);
+    expect(unreferenced.annotationIdsToRemove).toEqual([]);
+    expect(unreferenced.filesToRemove).toEqual([]);
 
+    retained.previewAnnotations.set(previewAnnotationContextId(annotation.id), {
+      annotation,
+      image,
+    });
     const restored = reconcileAttachmentContextReferences({
       referencedContextIds: new Set([previewAnnotationContextId(annotation.id)]),
       files: [],

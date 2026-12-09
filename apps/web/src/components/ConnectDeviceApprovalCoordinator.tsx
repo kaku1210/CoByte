@@ -133,7 +133,11 @@ function NewConnectDeviceToast({
         onClick: () => {
           markSeen();
           close();
-          void navigate({ to: "/settings/access", search: { machine: environmentId } });
+          void navigate({
+            to: "/settings/$",
+            params: { _splat: "access" },
+            search: { machine: environmentId },
+          });
         },
       },
       data: {
@@ -279,7 +283,11 @@ function ConnectDeviceRequestToasts({
               props: {
                 children: m(msg("Review", { $context: "verb, opens the device in settings" })),
                 onClick: () =>
-                  void navigate({ to: "/settings/access", search: { machine: environmentId } }),
+                  void navigate({
+                    to: "/settings/$",
+                    params: { _splat: "access" },
+                    search: { machine: environmentId },
+                  }),
               },
             },
           ],

@@ -11,7 +11,6 @@ import ChatView from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
-import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import {
@@ -29,8 +28,6 @@ import {
   resolveThreadRouteRenderState,
   type ThreadRouteTarget,
 } from "../threadRoutes";
-
-export { useOpenThreadFamily };
 
 /**
  * Unkeyed so navigating between server threads reuses one ChatView. Rendered by the `_chat`
@@ -240,12 +237,12 @@ export function ThreadRouteView({
   }
 
   return (
-    <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+    <div
+      className="flex h-svh min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-y-none md:h-dvh"
       inert={background}
     >
       {content}
-    </SidebarInset>
+    </div>
   );
 }
 
@@ -261,7 +258,7 @@ function UnreachableEnvironmentState() {
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button render={<Link to="/settings/connections" />} size="sm">
+        <Button render={<Link to="/settings/$" params={{ _splat: "connections" }} />} size="sm">
           <T>Open Environments</T>
         </Button>
       </EmptyContent>

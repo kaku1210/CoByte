@@ -372,7 +372,8 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           <div className="flex shrink-0 items-center gap-2">
             {scheduledTaskId ? (
               <Link
-                to="/settings/scheduled-tasks"
+                to="/settings/$"
+                params={{ _splat: "scheduled-tasks" }}
                 search={{ environmentId: ctx.activeThreadEnvironmentId, taskId: scheduledTaskId }}
                 className="rounded-sm text-xs text-muted-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
@@ -955,12 +956,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   );
   return (
     <div
-      className="group @container flex flex-col items-end gap-1"
+      className="group @container flex flex-col items-start gap-1"
       data-user-message-attribution={folded ? "agent" : undefined}
     >
       {userMessage.attribution === "cobyte" ? (
         <p
-          className="me-1 text-2xs text-muted-foreground/70"
+          className="ms-1 text-2xs text-muted-foreground/70"
           data-user-message-attribution="cobyte"
         >
           <T>Sent by CoByte</T>
@@ -975,7 +976,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         />
       ) : null}
       {mediaAboveText ? (
-        <div className="flex max-w-[80%] justify-end">
+        <div className="flex max-w-[80%] justify-start">
           {/* The heading leads the media so screen readers reach it before the images. */}
           <MessageAuthorHeading>
             {gt("You", { $context: "author of the user's own message" })}
@@ -985,15 +986,20 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       ) : null}
       <div
         className={cn(
-          "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
-          (mediaAboveText || row.groupedWithPrevious) && "rounded-tr-md",
-          row.groupedWithNext && "rounded-br-md",
+          "v2-user-prompt-block relative min-w-0 max-w-full text-message-foreground",
           BUBBLE_CHIP_CLASS_NAME,
-          !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
-          !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
+          !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "w-full",
           folded && expanded && "w-full",
         )}
         data-user-message-bubble=""
+        onClick={(event) => {
+          if (typeof revertTurnCount !== "number") return;
+          const target = event.target as HTMLElement | null;
+          if (target?.closest("a, button, input, textarea, [data-slot=context-chip]")) return;
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed) return;
+          ctx.onRevertToTurnCount(revertTurnCount, row.message.id);
+        }}
       >
         {/* Outside the fold so a collapsed message still has a heading to navigate to. */}
         {mediaAboveText ? null : (
@@ -1164,7 +1170,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       {!folded || expanded ? (
         <div
           className={cn(
-            "flex w-full max-w-[80%] justify-end pe-1",
+            "flex w-full justify-start ps-1",
             floatActions && "@min-[37rem]:hidden",
             ACTIONS_REVEAL_CLASS_NAME,
           )}
@@ -1264,18 +1270,20 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   const revealForFind = () => setExpanded(true);
   const revealRef = findRevealRef(revealForFind);
   const hasVisibleBody = props.text.trim().length > 0;
-  const { ref: contentRef, tallEnough: canCollapse } = useTallEnoughToFold(
+  const exceedsEightLines = props.collapsible !== false && props.text.split(/\r?\n/).length > 8;
+  const { ref: contentRef, tallEnough } = useTallEnoughToFold(
     props.collapsible !== false && hasVisibleBody,
   );
+  const canCollapse = exceedsEightLines || tallEnough;
   const isCollapsed = canCollapse && !expanded;
   const showCollapseControl = canCollapse;
 
   return (
-    <div>
+    <div data-folded={isCollapsed ? "true" : undefined}>
       {hasVisibleBody ? (
         <div
           ref={revealRef}
-          className={cn("relative", isCollapsed && "max-h-44 overflow-hidden")}
+          className={cn("v2-prompt-text relative", isCollapsed && "max-h-44 overflow-hidden")}
           data-user-message-body="true"
           data-thread-find-text="true"
           data-thread-find-fold={isCollapsed ? "" : undefined}

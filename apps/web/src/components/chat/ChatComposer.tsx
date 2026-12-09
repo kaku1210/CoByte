@@ -1,4 +1,24 @@
 import { copySnapshot } from "./copySnapshot";
+import type { ContextWindowSnapshot } from "@cobyte/client-runtime/state/context-window";
+import {
+  clearActiveV2ObjectDragPayload,
+  countInlineRefsByContextId,
+  decodeV2ObjectDragPayload,
+  removeSourceAndStripAllInlineRefs,
+  V2_OBJECT_DRAG_MIME,
+} from "~/lib/v2ComposerTwoLayerRefs";
+import { registerV2ObjectDropInComposerDraft } from "~/lib/v2ComposerDropRegistration";
+import {
+  V2ComposerFourInOnePopover,
+  V2RunningQueueAndStopControls,
+  type V2CollabMode,
+  type V2ComposerMode,
+  type V2PermissionTier,
+  type V2PopoverModel,
+  type V2QueuedMessage,
+  type V2ReasoningEffort,
+} from "./v2/V2ComposerFourInOnePopover";
+import { V2ComposerTopShelf, type V2ComposerSource } from "./v2/V2ComposerTopShelfAndMarkup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
@@ -33,6 +53,7 @@ import type {
   EnvironmentContextRecord,
   ResolvedKeybindingsConfig,
   RuntimeMode,
+  ProviderInteractionMode,
   RuntimeRequestId,
   RunId,
   ScopedThreadRef,
@@ -45,6 +66,7 @@ import type {
 import {
   EnvironmentRequestInvalidError,
   AuthOrchestrationOperateScope,
+  DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -539,6 +561,12 @@ export interface ChatComposerProps {
   setThreadError: (threadId: ThreadId | null, error: string | null) => void;
   onExpandImage: (preview: ExpandedImagePreview) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
+  contextWindow?: ContextWindowSnapshot | null | undefined;
+  onCompact?: (() => void) | undefined;
+  queuedRuns?: ReadonlyArray<V2QueuedMessage> | undefined;
+  onPopQueuedRun?: ((queuedId: string) => void) | undefined;
+  interactionMode?: ProviderInteractionMode | undefined;
+  onSetInteractionMode?: ((mode: ProviderInteractionMode) => void) | undefined;
 }
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
@@ -1108,6 +1136,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
+  const [isV2FourInOneOpen, setIsV2FourInOneOpen] = useState(false);
+  const [v2FastMode, setV2FastMode] = useState(false);
+  const [v2AiReviewDeep, setV2AiReviewDeep] = useState(false);
+  const [v2SourceNotesById, setV2SourceNotesById] = useState<Readonly<Record<string, string>>>({});
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
@@ -1737,6 +1769,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
+    // V2 two-layer invariant: backspacing a Layer-2 inline `cobyte-context://` chip ONLY
+    // decrements `refCount` on the Layer-1 top source shelf; Layer-1 draft records stay alive
+    // until explicitly dismissed via `×` on the top shelf. Undo/redo may still restore retained items.
     const referenced = new Set(contextIds);
     const retained = retainedContextPayloads;
 
@@ -1748,18 +1783,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const context = retained.terminals.get(contextId);
       return context ? [context] : [];
     });
-    const nextTerminals = [
-      ...composerTerminalContexts.filter((context) =>
-        referenced.has(terminalContextReference(context).contextId),
-      ),
-      ...restoredTerminals,
-    ];
-    for (const context of composerTerminalContexts) {
-      const contextId = terminalContextReference(context).contextId;
-      if (!referenced.has(contextId)) retained.terminals.set(contextId, context);
-    }
-    if (nextTerminals.length !== composerTerminalContexts.length || restoredTerminals.length > 0) {
-      setComposerDraftTerminalContexts(composerDraftTarget, nextTerminals);
+    if (restoredTerminals.length > 0) {
+      setComposerDraftTerminalContexts(composerDraftTarget, [
+        ...composerTerminalContexts,
+        ...restoredTerminals,
+      ]);
     }
 
     const liveThreadIds = new Set<string>(composerThreadContexts.map((record) => record.contextId));
@@ -1768,15 +1796,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const record = retained.threads.get(contextId);
       return record ? [record] : [];
     });
-    const nextThreads = [
-      ...composerThreadContexts.filter((record) => referenced.has(record.contextId)),
-      ...restoredThreads,
-    ];
-    for (const record of composerThreadContexts) {
-      if (!referenced.has(record.contextId)) retained.threads.set(record.contextId, record);
-    }
-    if (nextThreads.length !== composerThreadContexts.length || restoredThreads.length > 0) {
-      setComposerDraftThreadContexts(composerDraftTarget, nextThreads);
+    if (restoredThreads.length > 0) {
+      setComposerDraftThreadContexts(composerDraftTarget, [
+        ...composerThreadContexts,
+        ...restoredThreads,
+      ]);
     }
 
     const liveEnvironmentIds = new Set<string>(
@@ -1787,27 +1811,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const record = retained.environments.get(contextId);
       return record ? [record] : [];
     });
-    const nextEnvironments = [
-      ...composerEnvironmentContexts.filter((record) => referenced.has(record.contextId)),
-      ...restoredEnvironments,
-    ];
-    for (const record of composerEnvironmentContexts) {
-      if (!referenced.has(record.contextId)) retained.environments.set(record.contextId, record);
-    }
-    if (
-      nextEnvironments.length !== composerEnvironmentContexts.length ||
-      restoredEnvironments.length > 0
-    ) {
-      setComposerDraftEnvironmentContexts(composerDraftTarget, nextEnvironments);
+    if (restoredEnvironments.length > 0) {
+      setComposerDraftEnvironmentContexts(composerDraftTarget, [
+        ...composerEnvironmentContexts,
+        ...restoredEnvironments,
+      ]);
     }
 
-    for (const comment of composerReviewComments) {
-      const contextId = reviewCommentContextId(comment.id);
-      if (!referenced.has(contextId)) {
-        retained.reviewComments.set(contextId, comment);
-        removeComposerDraftReviewComment(composerDraftTarget, comment.id);
-      }
-    }
     const liveReviewIds = new Set<string>(
       composerReviewComments.map((comment) => reviewCommentContextId(comment.id)),
     );
@@ -1834,17 +1844,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       previewAnnotations: composerPreviewAnnotations,
       retained: retainedContextPayloads,
     });
-    for (const annotationId of attachmentChanges.annotationIdsToRemove) {
-      removeComposerDraftPreviewAnnotation(composerDraftTarget, annotationId);
-    }
     for (const restored of attachmentChanges.annotationsToRestore) {
       if (restored.image) addComposerDraftImages(attachmentDraftTarget, [restored.image]);
       addComposerDraftPreviewAnnotation(composerDraftTarget, restored.annotation, {
         appendReference: false,
       });
-    }
-    for (const fileId of attachmentChanges.filesToRemove) {
-      removeComposerDraftFile(attachmentDraftTarget, fileId);
     }
     if (attachmentChanges.filesToRestore.length > 0) {
       addComposerDraftFiles(attachmentDraftTarget, attachmentChanges.filesToRestore);
@@ -3598,6 +3602,251 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerAttachButton = showComposerAttachAction ? (
     <ComposerAttachButton onOpenPicker={() => composerAttachInputRef.current?.click()} />
   ) : null;
+
+  const v2InlineRefCounts = countInlineRefsByContextId(prompt);
+  const v2ComposerSources: V2ComposerSource[] = [
+    ...composerImages.map((image): V2ComposerSource => {
+      const contextId = toKindScopedComposerContextId("image", image.id);
+      return {
+        contextId,
+        kind: "image",
+        inlineKind: "image",
+        label: image.name,
+        thumbUrl: image.previewUrl,
+        previewUrl: image.previewUrl,
+        refCount: v2InlineRefCounts[contextId] ?? 0,
+        note: v2SourceNotesById[contextId],
+      };
+    }),
+    ...composerFiles.map((file): V2ComposerSource => {
+      const contextId = toKindScopedComposerContextId("file", file.id);
+      return {
+        contextId,
+        kind: "file",
+        inlineKind: "file",
+        label: file.name,
+        refCount: v2InlineRefCounts[contextId] ?? 0,
+        note: v2SourceNotesById[contextId],
+      };
+    }),
+    ...composerPreviewAnnotations.map((annotation): V2ComposerSource => {
+      const contextId = previewAnnotationContextId(annotation.id);
+      return {
+        contextId,
+        kind: "preview",
+        inlineKind: "preview-annotation",
+        label: annotation.pageTitle || annotation.pageUrl,
+        previewUrl: annotation.screenshot?.dataUrl,
+        refCount: v2InlineRefCounts[contextId] ?? 0,
+        note: v2SourceNotesById[contextId] ?? annotation.comment,
+      };
+    }),
+    ...composerReviewComments.map((comment): V2ComposerSource => {
+      const contextId = reviewCommentContextId(comment.id);
+      return {
+        contextId,
+        kind: "diff",
+        inlineKind: "review-comment",
+        label: comment.filePath ?? comment.text.slice(0, 32),
+        refCount: v2InlineRefCounts[contextId] ?? 0,
+        note: v2SourceNotesById[contextId] ?? comment.text,
+      };
+    }),
+    ...composerTerminalContexts.map((terminal): V2ComposerSource => {
+      const ref = terminalContextReference(terminal);
+      return {
+        contextId: ref.contextId,
+        kind: "quote",
+        inlineKind: "terminal",
+        label: ref.label,
+        refCount: v2InlineRefCounts[ref.contextId] ?? 0,
+        note: v2SourceNotesById[ref.contextId] ?? terminal.text,
+      };
+    }),
+    ...composerThreadContexts.map((threadRecord): V2ComposerSource => {
+      const ref = threadContextReference(threadRecord);
+      return {
+        contextId: ref.contextId,
+        kind: "thread",
+        inlineKind: "thread",
+        label: ref.label,
+        refCount: v2InlineRefCounts[ref.contextId] ?? 0,
+        note: v2SourceNotesById[ref.contextId],
+      };
+    }),
+  ];
+
+  const handleRemoveV2ComposerSource = (contextId: string) => {
+    const nextPrompt = removeSourceAndStripAllInlineRefs(promptRef.current, contextId);
+    if (nextPrompt !== promptRef.current) {
+      promptRef.current = nextPrompt;
+      setPrompt(nextPrompt);
+    }
+    const image = composerImages.find(
+      (candidate) => toKindScopedComposerContextId("image", candidate.id) === contextId,
+    );
+    if (image) {
+      removeComposerImage(image.id);
+      return;
+    }
+    const file = composerFiles.find(
+      (candidate) => toKindScopedComposerContextId("file", candidate.id) === contextId,
+    );
+    if (file) {
+      removeComposerFileFromDraft(file.id);
+      return;
+    }
+    const annotation = composerPreviewAnnotations.find(
+      (candidate) => previewAnnotationContextId(candidate.id) === contextId,
+    );
+    if (annotation) {
+      removeComposerDraftPreviewAnnotation(composerDraftTarget, annotation.id);
+      return;
+    }
+    const reviewComment = composerReviewComments.find(
+      (candidate) => reviewCommentContextId(candidate.id) === contextId,
+    );
+    if (reviewComment) {
+      removeComposerDraftReviewComment(composerDraftTarget, reviewComment.id);
+      return;
+    }
+    if (
+      composerTerminalContexts.some(
+        (candidate) => terminalContextReference(candidate).contextId === contextId,
+      )
+    ) {
+      setComposerDraftTerminalContexts(
+        composerDraftTarget,
+        composerTerminalContexts.filter(
+          (candidate) => terminalContextReference(candidate).contextId !== contextId,
+        ),
+      );
+      return;
+    }
+    if (composerThreadContexts.some((candidate) => candidate.contextId === contextId)) {
+      setComposerDraftThreadContexts(
+        composerDraftTarget,
+        composerThreadContexts.filter((candidate) => candidate.contextId !== contextId),
+      );
+      return;
+    }
+    if (composerEnvironmentContexts.some((candidate) => candidate.contextId === contextId)) {
+      setComposerDraftEnvironmentContexts(
+        composerDraftTarget,
+        composerEnvironmentContexts.filter((candidate) => candidate.contextId !== contextId),
+      );
+    }
+  };
+
+  const handleInsertV2ComposerSourceAtCaret = (contextId: string) => {
+    const source = v2ComposerSources.find((candidate) => candidate.contextId === contextId);
+    if (!source) return;
+    insertContextReferencesAtCaret([
+      {
+        kind: source.inlineKind ?? "file",
+        contextId: contextId as ComposerContextId,
+        label: source.label,
+      },
+    ]);
+  };
+
+  const handleSaveV2SourceMarkup = (contextId: string, dataUrl: string) => {
+    if (!dataUrl) return;
+    const image = composerImages.find(
+      (candidate) => toKindScopedComposerContextId("image", candidate.id) === contextId,
+    );
+    if (!image) return;
+    addComposerDraftImages(attachmentDraftTarget, [{ ...image, previewUrl: dataUrl }]);
+  };
+
+  const v2PopoverModels: V2PopoverModel[] = selectedProviderModels.map((model, index) => ({
+    id: model.slug,
+    label: model.name,
+    shortLabel: model.name,
+    starred: index < 4,
+    hotkey: index < 4 ? `⌘${index + 1}` : undefined,
+    supportsFastMode: true,
+    supportsEffort: true,
+    traits: [
+      {
+        label: gt("Reasoning"),
+        on: selectedPromptEffort !== null && selectedPromptEffort !== "low",
+      },
+      { label: gt("Fast"), on: v2FastMode },
+    ],
+  }));
+
+  const v2Effort: V2ReasoningEffort =
+    selectedPromptEffort === "low" ||
+    selectedPromptEffort === "high" ||
+    selectedPromptEffort === "max"
+      ? selectedPromptEffort
+      : "med";
+
+  const v2CollabMode: V2CollabMode =
+    props.coordinatorMode?.strategy === "background_split"
+      ? "split"
+      : props.coordinatorMode?.enabled
+        ? "auto"
+        : "off";
+
+  const v2PermissionTier: V2PermissionTier =
+    compatibleRuntimeMode === "full-access"
+      ? "full"
+      : compatibleRuntimeMode === "approval-required"
+        ? "manual"
+        : "auto";
+
+  const v2Mode: V2ComposerMode = props.interactionMode === "plan" ? "plan" : "default";
+
+  const v2ContextPct =
+    props.contextWindow?.maxTokens != null && props.contextWindow.maxTokens > 0
+      ? Math.round((props.contextWindow.usedTokens / props.contextWindow.maxTokens) * 100)
+      : null;
+
+  const v2SelectedModelEntry =
+    selectedProviderModels.find((candidate) => candidate.slug === selectedModel) ?? null;
+
+  const v2IsRunning = (phase === "running" || phase === "connecting") && !draftRunsLocally;
+  const v2QueuedMessages: ReadonlyArray<V2QueuedMessage> = props.queuedRuns ?? [];
+
+  const handleV2ObjectDropCapture = (event: React.DragEvent<HTMLFormElement>): boolean => {
+    const dataTransfer = event.dataTransfer;
+    if (!dataTransfer || !Array.from(dataTransfer.types).includes(V2_OBJECT_DRAG_MIME)) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDragOverComposer(false);
+    clearActiveV2ObjectDragPayload();
+    const payload = decodeV2ObjectDragPayload(dataTransfer.getData(V2_OBJECT_DRAG_MIME));
+    if (!payload) return true;
+    const registration = registerV2ObjectDropInComposerDraft({
+      payload,
+      targetEnvironmentId: environmentId,
+      targetThreadId: activeThreadId,
+      composerDraftTarget,
+      attachmentDraftTarget,
+      targetDraftKey: composerDraftTargetKey,
+      resolveThreadTitle: (ref) => readThreadShell(ref)?.title,
+    });
+    if (!registration.ok) {
+      toastManager.add({
+        type: "error",
+        title: gt("Unable to add to chat"),
+        description:
+          registration.reason === "attachment-rejected"
+            ? gt("This attachment could not be added to the draft.")
+            : gt("The dragged source is no longer available."),
+      });
+      return true;
+    }
+    insertComposerTextStable(`${registration.markdown} `, "cursor", {
+      ensureLeadingBoundary: true,
+    });
+    return true;
+  };
+
   return (
     <form
       ref={composerFormRef}
@@ -3644,10 +3893,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }}
       onDragEnterCapture={(event) => {
         if (isInsideRestingComposerControlScope(event.target)) return;
+        if (
+          event.dataTransfer &&
+          Array.from(event.dataTransfer.types).includes(V2_OBJECT_DRAG_MIME)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          setIsDragOverComposer(true);
+          return;
+        }
         composerMentionDragHandlers.onDragEnter(event);
       }}
       onDragOverCapture={(event) => {
         if (isInsideRestingComposerControlScope(event.target)) return;
+        if (
+          event.dataTransfer &&
+          Array.from(event.dataTransfer.types).includes(V2_OBJECT_DRAG_MIME)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = "copy";
+          setIsDragOverComposer(true);
+          return;
+        }
         composerMentionDragHandlers.onDragOver(event);
       }}
       onDragLeaveCapture={(event) => {
@@ -3656,9 +3924,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }}
       onDropCapture={(event) => {
         if (isInsideRestingComposerControlScope(event.target)) return;
+        if (handleV2ObjectDropCapture(event)) return;
         composerMentionDragHandlers.onDrop(event);
       }}
-      className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
+      className="composer-drop-zone mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
+      data-v2-composer-drop-zone="true"
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
@@ -3875,6 +4145,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   />
                 )}
 
+              {!isComposerCollapsedMobile && v2ComposerSources.length > 0 ? (
+                <V2ComposerTopShelf
+                  sources={v2ComposerSources}
+                  sourceDraftKey={composerDraftTargetKey}
+                  sourceThreadId={activeThreadId ?? undefined}
+                  sourceEnvironmentId={environmentId}
+                  onRemoveSource={handleRemoveV2ComposerSource}
+                  onInsertAtCaret={handleInsertV2ComposerSourceAtCaret}
+                  onSaveNote={(contextId, note) =>
+                    setV2SourceNotesById((prev) => ({ ...prev, [contextId]: note }))
+                  }
+                  onSaveMarkup={handleSaveV2SourceMarkup}
+                />
+              ) : null}
+
               {composerAttachmentMediaRow}
 
               {composerAttachmentFileList}
@@ -4012,12 +4297,121 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  "flex min-w-0 flex-col gap-1 overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions && "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                <div className="v2-composer-rail relative">
+                  {composerAttachButton ? <div className="me-1">{composerAttachButton}</div> : null}
+                  {props.onOpenSideChat ? (
+                    <button
+                      type="button"
+                      className="v2-sidechat-ghost"
+                      data-v2-sidechat-trigger="true"
+                      disabled={!(props.sideChatAvailable === true && canOperateThread)}
+                      onClick={() => props.onOpenSideChat?.()}
+                      aria-label={gt("Open Side Chat")}
+                    >
+                      💬
+                    </button>
+                  ) : null}
+                  {v2PopoverModels.length > 0 ? (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        className="v2-model-trigger"
+                        data-v2-model-trigger="true"
+                        aria-expanded={isV2FourInOneOpen}
+                        onClick={() => setIsV2FourInOneOpen((open) => !open)}
+                      >
+                        <span>{v2SelectedModelEntry?.name ?? selectedModel}</span>
+                        <span className="v2-model-trigger__suffix">
+                          · {v2Effort.toUpperCase()} ▾
+                        </span>
+                      </button>
+                      <V2ComposerFourInOnePopover
+                        open={isV2FourInOneOpen}
+                        state={{
+                          selectedModelId: selectedModel,
+                          effort: v2Effort,
+                          fastMode: v2FastMode,
+                          mode: v2Mode,
+                          collab: v2CollabMode,
+                          collabTemplateId: props.coordinatorMode?.templateId,
+                          aiReviewDeep: v2AiReviewDeep,
+                          permission: v2PermissionTier,
+                        }}
+                        models={v2PopoverModels}
+                        collabTemplates={[]}
+                        onClose={() => setIsV2FourInOneOpen(false)}
+                        onSelectModel={(modelId) => {
+                          if (selectedInstanceId) {
+                            onProviderModelSelect(selectedInstanceId, modelId);
+                          }
+                          setIsV2FourInOneOpen(false);
+                        }}
+                        onSetEffort={(effort) => {
+                          editPromptFromTraitsStable((prev) => prev);
+                          if (effort === "max" || effort === "high" || effort === "med") {
+                            setIsV2FourInOneOpen(false);
+                          }
+                        }}
+                        onToggleFastMode={() => setV2FastMode((prev) => !prev)}
+                        onSetMode={(nextMode) => props.onSetInteractionMode?.(nextMode)}
+                        onSetCollab={(nextCollab) => {
+                          props.onCoordinatorModeChange?.({
+                            enabled: nextCollab !== "off",
+                            templateId:
+                              props.coordinatorMode?.templateId ??
+                              DEFAULT_COORDINATOR_ROLE_TEMPLATE_ID,
+                            strategy:
+                              nextCollab === "split"
+                                ? "background_split"
+                                : nextCollab === "auto"
+                                  ? "auto"
+                                  : "off",
+                          });
+                        }}
+                        onSetCollabTemplate={(templateId) => {
+                          props.onCoordinatorModeChange?.({
+                            enabled: true,
+                            strategy: props.coordinatorMode?.strategy ?? "auto",
+                            templateId: templateId as CoordinatorRoleTemplateId,
+                          });
+                        }}
+                        onToggleAiReviewDeep={() => setV2AiReviewDeep((prev) => !prev)}
+                        onSetPermission={(tier) => {
+                          if (tier === "full") handleRuntimeModeChange("full-access");
+                          else if (tier === "manual") handleRuntimeModeChange("approval-required");
+                          else handleRuntimeModeChange("auto-accept-edits");
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                  {v2ContextPct !== null && v2ContextPct >= 75 ? (
+                    <button
+                      type="button"
+                      className="v2-context-indicator"
+                      data-v2-context-indicator="true"
+                      onClick={() => props.onCompact?.()}
+                      aria-label={gt("Compact context ({pct}%)", { pct: v2ContextPct })}
+                    >
+                      {v2ContextPct}% · {gt("Compact")}
+                    </button>
+                  ) : null}
+                  <V2RunningQueueAndStopControls
+                    isRunning={v2IsRunning}
+                    queued={v2QueuedMessages}
+                    isSteering={canSteer && v2IsRunning}
+                    onQueueNext={() => submitComposerStable(undefined, "queue")}
+                    onPopLatest={(queuedId) => props.onPopQueuedRun?.(queuedId)}
+                    onSteer={() => submitComposerStable(undefined, "steer")}
+                    onStop={handleInterruptPrimaryActionStable}
+                    canSend={hasMessageToSend && !isSendBusy}
+                    onSend={() => submitComposerStable()}
+                  />
+                </div>
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"
@@ -4040,7 +4434,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     compact={isComposerPrimaryActionsCompact}
                     canOperateThread={canOperateThread}
                     pendingAction={pendingPrimaryAction}
-                    isRunning={(phase === "running" || phase === "connecting") && !draftRunsLocally}
+                    isRunning={v2IsRunning}
                     canInterrupt={canInterrupt}
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}

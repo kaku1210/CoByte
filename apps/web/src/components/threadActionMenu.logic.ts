@@ -43,60 +43,6 @@ export type DraftActionMenuId =
   | "project-settings"
   | "discard";
 
-export function buildDraftActionMenuItems(
-  options: {
-    readonly hasPath: boolean;
-    readonly hasBranch: boolean;
-    readonly hasProject: boolean;
-  },
-  resolve: MessageResolver = m,
-): ReadonlyArray<ContextMenuItem<DraftActionMenuId>> {
-  return [
-    {
-      id: "copy",
-      label: resolve(msg("Copy", { $context: "submenu of things to copy" })),
-      icon: "copy",
-      disabled: !options.hasPath && !options.hasBranch,
-      children: [
-        ...(options.hasPath
-          ? [
-              {
-                id: "copy-path" as const,
-                label: resolve(msg("Path", { $context: "copy the file path" })),
-                icon: "folder",
-              },
-            ]
-          : []),
-        ...(options.hasBranch
-          ? [
-              {
-                id: "copy-branch" as const,
-                label: resolve(msg("Branch", { $context: "copy the git branch name" })),
-                icon: "git-branch",
-              },
-            ]
-          : []),
-      ],
-    },
-    ...(options.hasProject
-      ? [
-          {
-            id: "project-settings" as const,
-            label: resolve(msg("Project settings")),
-            icon: "settings",
-          },
-        ]
-      : []),
-    {
-      id: "discard",
-      label: resolve(msg("Discard draft")),
-      icon: "trash",
-      destructive: true,
-      separatorBefore: true,
-    },
-  ];
-}
-
 export interface ThreadActionMenuState {
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */

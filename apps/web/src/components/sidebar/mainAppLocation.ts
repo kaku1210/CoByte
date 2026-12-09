@@ -3,12 +3,18 @@ import { useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
 import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../../threadRoutes";
 
-/** Settings opens as a modal over the last main-app view. */
-export function isAppModalPage(pathname: string) {
+/** True for Block 7 Settings routes rendered in-place over the right workspace. */
+export function isSettingsPage(pathname: string) {
   return pathname === "/settings" || pathname.startsWith("/settings/");
 }
 
-export function isSidebarUtilityPage(pathname: string) {
+/** V2 Block 7 renders Settings in-place over the right workspace without a modal backdrop. */
+export function isAppModalPage(pathname: string) {
+  void pathname;
+  return false;
+}
+
+function isSidebarUtilityPage(pathname: string) {
   return (
     pathname.startsWith("/projects/") || pathname === "/pull-requests" || pathname === "/issues"
   );
@@ -30,7 +36,9 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
   initialHistoryIndex = router.state.location.state.__TSR_index;
   const record = () => {
     const { pathname } = router.state.location;
-    if (isAppModalPage(pathname) || SHELL_LESS_PATHS.has(pathname)) return;
+    if (isAppModalPage(pathname) || isSettingsPage(pathname) || SHELL_LESS_PATHS.has(pathname)) {
+      return;
+    }
     const href = withoutAssistantCitationHash(router.state.location.href);
     appModalReturnHref = href;
     // Only an entry that is exactly the return location can be stepped back to.

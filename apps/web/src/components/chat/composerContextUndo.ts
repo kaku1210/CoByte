@@ -88,16 +88,13 @@ export function reconcileAttachmentContextReferences(input: {
   annotationIdsToRemove: string[];
   annotationsToRestore: RetainedPreviewAnnotation[];
 } {
+  // V2 two-layer invariant: backspacing a Layer-2 inline `cobyte-context://` chip only decrements
+  // `refCount` and never deletes Layer-1 draft `files` or `previewAnnotations`. Layer-1 sources are
+  // only removed when explicitly dismissed via `×` on the top source shelf.
   const liveFileContextIds = new Set<string>(
     input.files.map((file) => fileContextReference(file).contextId),
   );
   const filesToRemove: string[] = [];
-  for (const file of input.files) {
-    const contextId = fileContextReference(file).contextId;
-    if (input.referencedContextIds.has(contextId)) continue;
-    input.retained.files.set(contextId, file);
-    filesToRemove.push(file.id);
-  }
   const filesToRestore = [...input.referencedContextIds].flatMap((contextId) => {
     if (liveFileContextIds.has(contextId)) return [];
     const file = input.retained.files.get(contextId);
@@ -121,20 +118,10 @@ export function reconcileAttachmentContextReferences(input: {
     return [entry.attachment];
   });
 
-  const imagesById = new Map(input.images.map((image) => [image.id, image]));
   const liveAnnotationContextIds = new Set<string>(
     input.previewAnnotations.map((annotation) => previewAnnotationContextId(annotation.id)),
   );
   const annotationIdsToRemove: string[] = [];
-  for (const annotation of input.previewAnnotations) {
-    const contextId = previewAnnotationContextId(annotation.id);
-    if (input.referencedContextIds.has(contextId)) continue;
-    input.retained.previewAnnotations.set(contextId, {
-      annotation,
-      image: imagesById.get(annotation.id),
-    });
-    annotationIdsToRemove.push(annotation.id);
-  }
   const annotationsToRestore = [...input.referencedContextIds].flatMap((contextId) => {
     if (liveAnnotationContextIds.has(contextId)) return [];
     const retained = input.retained.previewAnnotations.get(contextId);

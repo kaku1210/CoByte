@@ -1,5 +1,10 @@
 @layer theme, base, components, utilities;
 @import "tailwindcss";
+/* V2 optical material engine (materials, glass tiers, Smart Breathing Seam).
+   Unlayered on purpose: material custom properties must override Tailwind's
+   layered theme tokens; its rules stay out of the V1 layer order. */
+@import "./styles/v2-optical-materials.css";
+@import "./styles/v2-surfaces.css";
 
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));

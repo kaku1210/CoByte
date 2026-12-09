@@ -5,7 +5,6 @@ import {
   settledShelfFrontier,
   sortOlderSettledScopes,
   unloadedOlderSettledCount,
-  wantedOlderSettledPages,
   type OlderSettledScope,
 } from "@cobyte/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId } from "@cobyte/contracts";
@@ -78,24 +77,6 @@ export function useOlderSettledShelf(input: {
       }
     },
   };
-}
-
-/** Reads the next pages while the shelf lists fewer rows than it shows. */
-export function useOlderSettledShelfGrowth(
-  shelf: ReturnType<typeof useOlderSettledShelf>,
-  listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>,
-) {
-  const wanted = wantedOlderSettledPages({
-    requested: shelf.pages,
-    environments: shelf.environments,
-    listedCount: listedSettledThreads.length,
-    visibleCount: shelf.visibleCount,
-  });
-  const { grow, pages } = shelf;
-  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- requests more older settled pages when the listed threads cannot fill the visible count
-  useEffect(() => {
-    if (wanted !== pages) grow(wanted);
-  }, [wanted, pages, grow]);
 }
 
 /**

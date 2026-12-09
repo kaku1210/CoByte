@@ -204,7 +204,7 @@ export function useConnectLinkedEnvironment(
   );
   const addWithCode = (prefill: AddEnvironmentPrefill) => {
     setPrefill(prefill);
-    void navigate({ to: "/settings/connections" });
+    void navigate({ to: "/settings/$", params: { _splat: "connections" } });
   };
   const connect = async () => {
     setState({ phase: "connecting" });

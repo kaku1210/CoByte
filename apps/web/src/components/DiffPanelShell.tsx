@@ -22,11 +22,18 @@ export function DiffPanelShell(props: {
   mode: DiffPanelMode;
   header: ReactNode;
   children: ReactNode;
+  threadId?: string | undefined;
+  boundFile?: string | undefined;
+  boundItemId?: string | undefined;
 }) {
   const shouldUseDragRegion = isElectron && props.mode !== "sheet" && props.mode !== "embedded";
 
   return (
     <div
+      data-diff-panel-root="true"
+      data-diff-thread-id={props.threadId}
+      data-diff-bound-file={props.boundFile}
+      data-diff-bound-item-id={props.boundItemId}
       className={cn(
         "flex h-full min-w-0 flex-col bg-background",
         props.mode === "inline"

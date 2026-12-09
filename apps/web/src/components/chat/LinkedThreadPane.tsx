@@ -274,14 +274,3 @@ export function LinkedThread(props: {
     </div>
   );
 }
-
-/** A linked environment's thread as a right panel tab. Key it by its surface id. */
-export function LinkedThreadPane(props: {
-  /** The thread whose panel shows the tab. */
-  readonly panelRef: ScopedThreadRef;
-  readonly surface: LinkedThreadSurface;
-  /** Whether the tab is showing. */
-  readonly visible: boolean;
-}) {
-  return <LinkedThread panelRef={props.panelRef} surface={props.surface} visible={props.visible} />;
-}

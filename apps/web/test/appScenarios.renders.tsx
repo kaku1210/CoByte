@@ -410,7 +410,12 @@ it("app-toggle-diff-panel", async () => {
 
 const openSettings =
   (router: AppRouter, to: "/settings/general" | "/settings/appearance") => async () => {
-    await act(() => router.navigate({ to }));
+    await act(() =>
+      router.navigate({
+        to: "/settings/$",
+        params: { _splat: to.replace(/^\/settings\//, "") },
+      }),
+    );
     // A section title from each page, since neither page has a heading that names it.
     const name = to === "/settings/general" ? "Time format" : "Interface";
     await expect.element(page.getByRole("heading", { name, exact: true })).toBeVisible();

@@ -5,7 +5,6 @@ import { WorkspaceDockShell } from "../components/workspace/WorkspaceDockShell";
 import { ExternalTunnelAlertBanner } from "../components/ExternalTunnelAlertBanner";
 import { WindowsDefenderExclusionsPrompt } from "../components/WindowsDefenderExclusionsPrompt";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
-import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
@@ -32,7 +31,7 @@ function ChatRouteLayout() {
           )}
         />
       ) : modalOpen ? (
-        <SidebarInset className="h-dvh" />
+        <div className="flex h-dvh min-h-0 min-w-0 flex-1 flex-col" />
       ) : (
         <Outlet />
       )}

@@ -2350,7 +2350,7 @@ export function CoordinatorModeControl({
                   data-testid="coordinator-manage-templates"
                   onClick={() => {
                     setOpen(false);
-                    void navigate({ to: "/settings/threads" });
+                    void navigate({ to: "/settings/$", params: { _splat: "threads" } });
                   }}
                 >
                   <Settings2Icon aria-hidden />
@@ -2383,7 +2383,7 @@ export function CoordinatorModeControl({
                   data-testid="coordinator-manage-templates"
                   onClick={() => {
                     setOpen(false);
-                    void navigate({ to: "/settings/threads" });
+                    void navigate({ to: "/settings/$", params: { _splat: "threads" } });
                   }}
                 >
                   <Settings2Icon aria-hidden />

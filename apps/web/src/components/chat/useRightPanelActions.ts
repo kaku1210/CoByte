@@ -40,6 +40,7 @@ import { openDeviceSetupDialog } from "./ChatOverlayHosts";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { registerActiveChatPanelHandlers } from "../workspace/activeChatActionsBridge";
+import { useWorkspaceLayoutStore } from "../workspace/workspaceLayoutStore";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
@@ -105,6 +106,14 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   } = input;
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  const openV2DockPanel = (kind: "diff" | "files" | "preview") => {
+    if (!activeThreadRef) return;
+    useWorkspaceLayoutStore.getState().openPanel({
+      kind,
+      environmentId: activeThreadRef.environmentId,
+      threadId: activeThreadRef.threadId,
+    });
+  };
   const onToggleDiff = () => {
     if (!isServerThread) {
       return;
@@ -114,11 +123,13 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }
     if (activeThreadRef) {
       useRightPanelStore.getState().toggle(activeThreadRef, "diff");
+      openV2DockPanel("diff");
     }
   };
   const onToggleDiffStable = useStableCallback(onToggleDiff);
   const createBrowserSurface = (profileId?: string, duplicateFrom?: PreviewSessionSnapshot) => {
     if (!activeThreadRef || !canOperatePreview) return;
+    openV2DockPanel("preview");
     void addBrowserSurface({
       threadRef: activeThreadRef,
       openPreview,
@@ -149,6 +160,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     if (!activeThreadRef || !isServerThread || !diffAvailable) return;
     useDiffPanelStore.getState().selectGitScope(activeThreadRef, "branch");
     useRightPanelStore.getState().open(activeThreadRef, "diff");
+    openV2DockPanel("diff");
     onDiffPanelOpen?.();
   };
   const addDiffSurfaceStable = useStableCallback(addDiffSurface);
@@ -159,6 +171,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const addFilesSurface = () => {
     if (!activeThreadRef || !activeProject) return;
     useRightPanelStore.getState().open(activeThreadRef, "files");
+    openV2DockPanel("files");
   };
   const addFilesSurfaceStable = useStableCallback(addFilesSurface);
   const addPullRequestsSurface = () => {
@@ -183,6 +196,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const openFileSurface = (relativePath: string) => {
     if (!activeThreadRef || !activeProject) return;
     useRightPanelStore.getState().openFile(activeThreadRef, relativePath);
+    openV2DockPanel("files");
   };
   const openFileSurfaceStable = useStableCallback(openFileSurface);
   const closePreviewPanel = () => {
@@ -213,6 +227,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     const activeTabId = activePreviewState.activeTabId;
     if (activeTabId) {
       useRightPanelStore.getState().openBrowser(activeThreadRef, activeTabId);
+      openV2DockPanel("preview");
     } else {
       createBrowserSurface();
     }
@@ -324,6 +339,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     if (!isServerThread || !activeThreadRef) return;
     useDiffPanelStore.getState().selectToolCall(activeThreadRef, target);
     useRightPanelStore.getState().open(activeThreadRef, "diff");
+    openV2DockPanel("diff");
     onDiffPanelOpen?.();
   });
   const toggleDiffQuickAction = useStableCallback(() => {

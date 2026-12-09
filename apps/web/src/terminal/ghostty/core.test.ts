@@ -9,10 +9,7 @@ import {
   type TerminalBufferState,
 } from "@cobyte/client-runtime/state/terminal";
 
-import {
-  terminalPromptNavigationData,
-  writeTerminalOutputUpdate,
-} from "../../components/ThreadTerminalDrawer";
+import { terminalPromptNavigationData, writeTerminalOutputUpdate } from "../TerminalViewport";
 import { GHOSTTY_CELL_WIDE, GhosttyTerminalCore, ghosttyCellText } from "./core";
 import { loadGhosttyRuntime } from "./runtime";
 import { terminalNavigationShortcutData } from "../../keybindings";

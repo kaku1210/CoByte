@@ -4,7 +4,7 @@ import type {
   PullRequestListResult,
 } from "@cobyte/contracts";
 
-import type { PullRequestTabStatusSeed } from "~/components/RightPanelTabs";
+import type { PullRequestTabStatusSeed } from "./pullRequestTabTypes";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
 import {
   comparePullRequestsByRecency,

@@ -1083,7 +1083,7 @@ function OpenCommandPaletteDialog(props: {
 
   const openSourceControlSettings = () => {
     setOpen(false);
-    void navigate({ to: "/settings/source-control" });
+    void navigate({ to: "/settings/$", params: { _splat: "source-control" } });
   };
 
   const buildAddProjectSourceGroups = (
@@ -1265,7 +1265,7 @@ function OpenCommandPaletteDialog(props: {
 
   const openConnectionSettings = () => {
     setOpen(false);
-    void navigate({ to: "/settings/connections" });
+    void navigate({ to: "/settings/$", params: { _splat: "connections" } });
   };
   const addProjectEntry =
     addProjectParentRef !== null
@@ -1800,8 +1800,10 @@ function OpenCommandPaletteDialog(props: {
     ...(item.secondary ? { secondary: true } : {}),
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
+      const splat = item.to.replace(/^\/settings\/?/, "");
       await navigate({
-        to: item.to,
+        to: "/settings/$",
+        params: { _splat: splat },
         hash: item.targetId ?? item.id,
         replace: pathname === item.to,
         hashScrollIntoView: false,

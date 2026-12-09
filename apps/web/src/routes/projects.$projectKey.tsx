@@ -9,7 +9,8 @@ export const Route = createFileRoute("/projects/$projectKey")({
       throw redirect({ to: "/pair", replace: true });
     }
     throw redirect({
-      to: "/settings/projects",
+      to: "/settings/$",
+      params: { _splat: "projects" },
       search: { project: params.projectKey, machine: undefined },
       replace: true,
     });

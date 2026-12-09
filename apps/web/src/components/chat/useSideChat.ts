@@ -25,6 +25,7 @@ import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { useWorkspaceLayoutStore } from "../workspace/workspaceLayoutStore";
 
 function appendCitation(threadRef: ScopedThreadRef, citation: AssistantCitation) {
   const drafts = useComposerDraftStore.getState();
@@ -225,6 +226,16 @@ export function useSideChat(input: {
         appendCitation,
         openThread: (parentRef, targetThreadId) => {
           useRightPanelStore.getState().openThread(parentRef, targetThreadId);
+          useWorkspaceLayoutStore.getState().openPanel({
+            id: `session:${parentRef.environmentId}:${targetThreadId}`,
+            kind: "session",
+            environmentId: parentRef.environmentId,
+            threadId: targetThreadId,
+            parentThreadId: parentRef.threadId,
+            isSideChat: true,
+            // oxlint-disable-next-line cobyte/no-untranslated-copy -- matches server-stored side chat title
+            title: "Side chat",
+          });
         },
         newThreadId,
         newMessageId,

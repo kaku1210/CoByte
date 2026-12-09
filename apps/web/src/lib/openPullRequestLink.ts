@@ -44,7 +44,7 @@ export function usePullRequestPreviewTarget(environmentId: EnvironmentId | null,
 }
 
 /** Where a click on this link opens the in-app panel, read at call time as the click reads it. */
-export function pullRequestLinkPanelTarget(input: {
+function pullRequestLinkPanelTarget(input: {
   readonly url: string;
   readonly environmentId: EnvironmentId | undefined;
   readonly primaryEnvironmentId: EnvironmentId | null;

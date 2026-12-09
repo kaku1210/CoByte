@@ -41,7 +41,10 @@ export function HostedEmptyState() {
           </EmptyHeader>
           <EmptyContent>
             {localEnvironmentOff ? (
-              <Button render={<Link to="/settings/connections" />} size="sm">
+              <Button
+                render={<Link to="/settings/$" params={{ _splat: "connections" }} />}
+                size="sm"
+              >
                 <T>Open Environments</T>
               </Button>
             ) : (
@@ -63,7 +66,7 @@ function PairingSteps() {
         <RunOnComputer command="t3 pair" />
       </SetupStep>
       <SetupStep number={2}>
-        <Button render={<Link to="/settings/connections" />} size="sm">
+        <Button render={<Link to="/settings/$" params={{ _splat: "connections" }} />} size="sm">
           <T>Add pairing link</T>
         </Button>
       </SetupStep>
