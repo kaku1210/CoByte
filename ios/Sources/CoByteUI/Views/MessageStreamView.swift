@@ -1709,7 +1709,11 @@ public struct MessageStreamView: View {
         let routeMode = connectionManager?.activeRouteMode ?? .relay
 
         let recentAttachmentIds = Set(messages.suffix(3).flatMap { $0.attachments.map(\.id) })
-        tracker.setForegroundRecentAttachmentIds(scope: scope, attachmentIds: recentAttachmentIds)
+        tracker.setForegroundRecentAttachmentIds(
+            scope: scope,
+            threadId: threadId,
+            attachmentIds: recentAttachmentIds
+        )
 
         let relayMessages = messages.map { $0.toRelayItem() }
         let promotionCandidates = Array(relayMessages.suffix(6)).filter { !($0.attachments ?? []).isEmpty }
