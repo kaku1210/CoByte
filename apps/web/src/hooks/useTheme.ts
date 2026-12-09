@@ -25,6 +25,7 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
+import { applyV2AppearanceToRoot } from "../v2Appearance";
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -335,6 +336,10 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
   );
   applyThemePalette(resolveThemeHalf(theme, themeHalves, resolvedAppearance), resolvedAppearance);
   document.documentElement.classList.toggle("dark", resolvedAppearance === "dark");
+  // Keep the V2 optical material attributes aligned with the rendered day/
+  // night state; system mode leaves them unset so the CSS tone defaults
+  // follow the `.dark` class V1 just toggled.
+  applyV2AppearanceToRoot();
   lastAppliedTheme = { theme, systemDark, followSystem, appearanceMode, themeHalves };
   syncBrowserChromeTheme();
   syncDesktopTheme(theme, followSystem, appearanceMode);

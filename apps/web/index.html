@@ -19,6 +19,7 @@
         const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "cobyte:theme-follow-system";
         const THEME_APPEARANCE_MODE_STORAGE_KEY = "cobyte:theme-appearance-mode";
         const THEME_HALVES_STORAGE_KEY = "cobyte:theme-halves:v1";
+        const V2_APPEARANCE_STORAGE_KEY = "cobyte:v2-appearance:v1";
         const SPLASH_COLORS = {
           light: {
             background: "#ffffff",
@@ -30,6 +31,62 @@
             foreground: "#f5f5f5",
             accent: "#818cf8",
           },
+        };
+        // CoByte V2 optical material engine: pre-paint the active material and
+        // glass tier from persisted settings so reloads show the correct
+        // surface with zero FOUC. `system` leaves the material unset so the
+        // CSS per-tone defaults (paired with `.dark` above) stay in charge.
+        const V2_LIGHT_MATERIALS = ["daylight-ice"];
+        const V2_DARK_MATERIALS = ["obsidian-aurora", "titanium-obsidian", "nebula-translucent"];
+        const syncV2MaterialBoot = () => {
+          const root = document.documentElement;
+          root.dataset.v2Material = null;
+          root.dataset.v2GlassTier = null;
+          let settings = {};
+          try {
+            settings = JSON.parse(window.localStorage.getItem(V2_APPEARANCE_STORAGE_KEY) ?? "{}");
+          } catch {}
+          if (
+            typeof settings.appearanceMode !== "string" ||
+            !["system", "light", "dark"].includes(settings.appearanceMode)
+          ) {
+            return;
+          }
+          // Manual mode pins the concrete material; system mode defers to the
+          // CSS tone defaults so the V1 `.dark` class remains authoritative.
+          if (settings.appearanceMode === "light") {
+            root.dataset.v2ToneMode = "light";
+            if (
+              typeof settings.lightMaterial === "string" &&
+              V2_LIGHT_MATERIALS.includes(settings.lightMaterial)
+            ) {
+              root.dataset.v2Material = settings.lightMaterial;
+            }
+          } else if (settings.appearanceMode === "dark") {
+            root.dataset.v2ToneMode = "dark";
+            if (
+              typeof settings.darkMaterial === "string" &&
+              V2_DARK_MATERIALS.includes(settings.darkMaterial)
+            ) {
+              root.dataset.v2Material = settings.darkMaterial;
+            }
+          }
+          if (
+            typeof settings.glassTierPreference === "string" &&
+            ["t0", "t1", "t2"].includes(settings.glassTierPreference)
+          ) {
+            // Accessibility floor: the host prefers reduced transparency.
+            let reducedTransparency = false;
+            try {
+              reducedTransparency = window.matchMedia(
+                "(prefers-reduced-transparency: reduce)",
+              ).matches;
+            } catch {}
+            // t2 is the default glass budget, so only override on t0 / t1.
+            if (!reducedTransparency && settings.glassTierPreference !== "t2") {
+              root.dataset.v2GlassTier = settings.glassTierPreference;
+            }
+          }
         };
         // These are the runtime defaults used to complete a custom palette
         // when a stored theme omits a role. Keep them separate from the
@@ -378,6 +435,9 @@
             }
           }
           setThemeColor(chromeColor);
+          // CoByte V2 optical material engine: pre-paint the active material
+          // and glass tier so reloads never flash the wrong surface.
+          syncV2MaterialBoot();
         } catch {
           let prefersDark = true;
           try {
@@ -389,6 +449,7 @@
           const fallbackColor = prefersDark ? DARK_BACKGROUND : LIGHT_BACKGROUND;
           document.documentElement.style.backgroundColor = fallbackColor;
           setThemeColor(fallbackColor);
+          syncV2MaterialBoot();
         }
       })();
     </script>

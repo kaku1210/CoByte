@@ -1,10 +1,4 @@
 {
-  "b8943d04b0ab505a": "Registrieren Sie dieses Gerät erneut, um auf interne Updates zuzugreifen.",
-  "b4cff99a83ebcd80": "Die Updatequelle für {channel} hat keinen gültigen HTTPS-Endpunkt.",
-  "87b1e100adbf54d1": "Das Update-Manifest für {channel} ist ungültig.",
-  "d641c38f28e4fde5": "Prüfen und bestätigen Sie eine kompatible Version, bevor Sie den Updatekanal wechseln.",
-  "d648b6a4795a6634": "Die automatische Updatesuche muss verfügbar sein, um einen Kanalwechsel zu prüfen.",
-  "b92037377daea151": "Es wurde kein kompatibles Update für {channel} gefunden.",
   "338a0375f200ee63": "CoByte konnte nicht gestartet werden",
   "45e444e807bececb": "Dieses T3-Home ist nicht verfügbar",
   "97665653aa9129ad": "Nach einer neueren Version wird gesucht…",
@@ -30,6 +24,7 @@
   "cf4abdc367d8162f": "Der CoByte-Hintergrunddienst verwendet dieses T3-Home (PID {pid}, Port {port}). Stoppe ihn mit `t3 service uninstall` und übergib dabei `--base-dir` mit diesem T3-Home, und öffne CoByte dann erneut. Du kannst auch ein separates COBYTE_HOME setzen und mit dem laufenden Server koppeln.",
   "1e0859c132e34d31": "Ein anderer CoByte-Server (zum Beispiel `t3 serve` oder einer, der über SSH gestartet wurde) verwendet dieses T3-Home (PID {pid}, Port {port}, Version {version}). Wenn eine CoByte-App auf einem anderen Rechner ihn über SSH gestartet hat, startet diese App ihn neu: Entferne oder trenne dort diese SSH-Umgebung oder beende diese App. Stoppe dann den Server und öffne CoByte erneut. Du kannst auch ein separates COBYTE_HOME setzen und mit dem laufenden Server koppeln.",
   "76bec8f3defad4c4": "Ein anderer CoByte-Server (zum Beispiel `t3 serve` oder einer, der über SSH gestartet wurde) verwendet dieses T3-Home (PID {pid}, Port {port}). Wenn eine CoByte-App auf einem anderen Rechner ihn über SSH gestartet hat, startet diese App ihn neu: Entferne oder trenne dort diese SSH-Umgebung oder beende diese App. Stoppe dann den Server und öffne CoByte erneut. Du kannst auch ein separates COBYTE_HOME setzen und mit dem laufenden Server koppeln.",
+  "b8943d04b0ab505a": "Registrieren Sie dieses Gerät erneut, um auf interne Updates zuzugreifen.",
   "6574442caf8bfd15": "Bildschirmaufnahme einrichten",
   "a8210440c691b062": "Bedienungshilfen einrichten",
   "0cbbbd8abd25f9d4": "Festplattenvollzugriff einrichten",
@@ -68,6 +63,13 @@
   "6994444f4fec4070": "Browservorschau",
   "49de6209699eb616": "Unbenannter Passkey",
   "b4a5bb1075d95154": "Passkey auswählen",
+  "b4cff99a83ebcd80": "Die Updatequelle für {channel} hat keinen gültigen HTTPS-Endpunkt.",
+  "87b1e100adbf54d1": "Das Update-Manifest für {channel} ist ungültig.",
+  "d641c38f28e4fde5": "Prüfen und bestätigen Sie eine kompatible Version, bevor Sie den Updatekanal wechseln.",
+  "d648b6a4795a6634": "Die automatische Updatesuche muss verfügbar sein, um einen Kanalwechsel zu prüfen.",
+  "b92037377daea151": "Es wurde kein kompatibles Update für {channel} gefunden.",
+  "7eb475da7a8f5d35": "Beta",
+  "4a743b4187d71938": "Intern",
   "f3430cac09a505a0": "Stable",
   "1f12213f4d809e89": "Du bist auf dem neuesten Stand!",
   "db3f461747993ba4": "CoByte {version} ist derzeit die neueste verfügbare Version.",
@@ -145,7 +147,5 @@
   "74a9647a6bff53a1": "Gerät trennen",
   "bccdf13da0357729": "Keine verbundenen Geräte",
   "9c1b20fbc881de5d": "Desktop-Konfiguration",
-  "1b14230874f19eb9": "Bilder",
-  "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Intern"
+  "1b14230874f19eb9": "Bilder"
 }

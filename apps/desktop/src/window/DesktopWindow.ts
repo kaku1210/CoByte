@@ -51,7 +51,7 @@ import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 
-const TITLEBAR_HEIGHT = 40;
+const TITLEBAR_HEIGHT = 36;
 
 class ContextMenuImageCopyError extends Schema.TaggedError<ContextMenuImageCopyError>()(
   "ContextMenuImageCopyError",
@@ -61,9 +61,10 @@ class ContextMenuImageCopyError extends Schema.TaggedError<ContextMenuImageCopyE
     return "Could not copy the context-menu image.";
   }
 }
-// Match --workspace-topbar-height in apps/web/src/index.css; native macOS buttons stay 14 points at any zoom.
-const MACOS_WORKSPACE_TOPBAR_HEIGHT = 52;
+// Match V2's 36px trough-free pane header; native macOS buttons stay 14pt at any zoom inside the 72px left safe zone.
+const MACOS_WORKSPACE_TOPBAR_HEIGHT = 36;
 const MACOS_WINDOW_BUTTON_RADIUS = 7;
+const MACOS_TRAFFIC_LIGHT_X = 14;
 
 function parseMailtoAddress(rawUrl: string): Option.Option<string> {
   let url: URL;
@@ -80,20 +81,26 @@ function parseMailtoAddress(rawUrl: string): Option.Option<string> {
   }
 }
 
-function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
-  if (window.isDestroyed() || window.isFullScreen()) return;
-  window.setWindowButtonPosition({
-    x: 16,
-    y: Math.round(
-      (MACOS_WORKSPACE_TOPBAR_HEIGHT * window.webContents.getZoomFactor()) / 2 -
-        MACOS_WINDOW_BUTTON_RADIUS,
+function getMacosTrafficLightPosition(zoomFactor = 1): Electron.Point {
+  return {
+    x: MACOS_TRAFFIC_LIGHT_X,
+    y: Math.max(
+      0,
+      Math.round((MACOS_WORKSPACE_TOPBAR_HEIGHT * zoomFactor) / 2 - MACOS_WINDOW_BUTTON_RADIUS),
     ),
-  });
+  };
 }
 
+function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
+  if (window.isDestroyed() || window.isFullScreen()) return;
+  window.setWindowButtonPosition(getMacosTrafficLightPosition(window.webContents.getZoomFactor()));
+}
+
+const WINDOW_DARK_BACKGROUND_COLOR = "#090c14";
+const WINDOW_LIGHT_BACKGROUND_COLOR = "#ffffff";
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
-const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
-const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
+const TITLEBAR_LIGHT_SYMBOL_COLOR = "#161b26";
+const TITLEBAR_DARK_SYMBOL_COLOR = "#eef2fb";
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
 const RENDERER_RECOVERY_RELOAD_DELAY_MS = 500;
@@ -104,6 +111,11 @@ const DEVELOPMENT_RETRYABLE_LOAD_ERROR_CODES = new Set([-2, -7, -9, -102, -105, 
 type WindowTitleBarOptions = Pick<
   Electron.BrowserWindowConstructorOptions,
   "titleBarOverlay" | "titleBarStyle" | "trafficLightPosition"
+>;
+
+type WindowMaterialOptions = Pick<
+  Electron.BrowserWindowConstructorOptions,
+  "backgroundMaterial" | "vibrancy" | "visualEffectState"
 >;
 
 type DesktopWindowRuntimeServices =
@@ -170,7 +182,7 @@ function getIconOption(
 }
 
 function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
-  return shouldUseDarkColors ? "#000000" : "#ffffff";
+  return shouldUseDarkColors ? WINDOW_DARK_BACKGROUND_COLOR : WINDOW_LIGHT_BACKGROUND_COLOR;
 }
 
 type DisplayBounds = Pick<Electron.Rectangle, "x" | "y" | "width" | "height">;
@@ -338,10 +350,7 @@ function getWindowTitleBarOptions(
   if (platform === "darwin") {
     return {
       titleBarStyle: "hiddenInset",
-      trafficLightPosition: {
-        x: 16,
-        y: MACOS_WORKSPACE_TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS,
-      },
+      trafficLightPosition: getMacosTrafficLightPosition(),
     };
   }
 
@@ -353,6 +362,21 @@ function getWindowTitleBarOptions(
       symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
     },
   };
+}
+
+function getWindowMaterialOptions(platform: NodeJS.Platform): WindowMaterialOptions {
+  if (platform === "darwin") {
+    return {
+      vibrancy: "under-window",
+      visualEffectState: "active",
+    };
+  }
+  if (platform === "win32") {
+    return {
+      backgroundMaterial: "mica",
+    };
+  }
+  return {};
 }
 
 function syncWindowAppearance(
@@ -496,6 +520,7 @@ export const make = Effect.gen(function* () {
       autoHideMenuBar: true,
       ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
       backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+      ...getWindowMaterialOptions(environment.platform),
       ...iconOption,
       title: environment.displayName,
       ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),

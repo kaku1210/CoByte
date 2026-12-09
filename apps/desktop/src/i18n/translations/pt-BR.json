@@ -1,10 +1,4 @@
 {
-  "b8943d04b0ab505a": "Registre este dispositivo novamente para acessar as atualizações internas.",
-  "b4cff99a83ebcd80": "A fonte de atualizações do canal {channel} não tem um endpoint HTTPS válido.",
-  "87b1e100adbf54d1": "O manifesto de atualização do canal {channel} é inválido.",
-  "d641c38f28e4fde5": "Revise e confirme uma versão compatível antes de mudar o canal de atualização.",
-  "d648b6a4795a6634": "A verificação automática de atualizações precisa estar disponível para verificar a mudança de canal.",
-  "b92037377daea151": "Nenhuma atualização compatível foi encontrada para o canal {channel}.",
   "338a0375f200ee63": "O CoByte não conseguiu iniciar",
   "45e444e807bececb": "Este T3 home não está disponível",
   "97665653aa9129ad": "Verificando se há uma versão mais recente…",
@@ -30,6 +24,7 @@
   "cf4abdc367d8162f": "O serviço em segundo plano do CoByte está usando este T3 home (PID {pid}, porta {port}). Pare-o com `t3 service uninstall`, passando `--base-dir` com este T3 home, e reabra o CoByte. Você também pode definir um COBYTE_HOME separado e parear com o servidor em execução.",
   "1e0859c132e34d31": "Outro servidor do CoByte (por exemplo, `t3 serve` ou um iniciado por SSH) está usando este T3 home (PID {pid}, porta {port}, versão {version}). Se um app do CoByte em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o CoByte. Você também pode definir um COBYTE_HOME separado e parear com o servidor em execução.",
   "76bec8f3defad4c4": "Outro servidor do CoByte (por exemplo, `t3 serve` ou um iniciado por SSH) está usando este T3 home (PID {pid}, porta {port}). Se um app do CoByte em outra máquina o iniciou por SSH, esse app o reinicia: remova ou desconecte esse ambiente SSH lá ou feche esse app. Depois, pare o servidor e reabra o CoByte. Você também pode definir um COBYTE_HOME separado e parear com o servidor em execução.",
+  "b8943d04b0ab505a": "Registre este dispositivo novamente para acessar as atualizações internas.",
   "6574442caf8bfd15": "Configurar Gravação de Tela",
   "a8210440c691b062": "Configurar Acessibilidade",
   "0cbbbd8abd25f9d4": "Configurar Acesso Total ao Disco",
@@ -68,6 +63,13 @@
   "6994444f4fec4070": "Pré-visualização do navegador",
   "49de6209699eb616": "Chave de acesso sem nome",
   "b4a5bb1075d95154": "Escolha uma chave de acesso",
+  "b4cff99a83ebcd80": "A fonte de atualizações do canal {channel} não tem um endpoint HTTPS válido.",
+  "87b1e100adbf54d1": "O manifesto de atualização do canal {channel} é inválido.",
+  "d641c38f28e4fde5": "Revise e confirme uma versão compatível antes de mudar o canal de atualização.",
+  "d648b6a4795a6634": "A verificação automática de atualizações precisa estar disponível para verificar a mudança de canal.",
+  "b92037377daea151": "Nenhuma atualização compatível foi encontrada para o canal {channel}.",
+  "7eb475da7a8f5d35": "Beta",
+  "4a743b4187d71938": "Interna",
   "f3430cac09a505a0": "Estável",
   "1f12213f4d809e89": "Você está atualizado!",
   "db3f461747993ba4": "O CoByte {version} é a versão mais recente disponível.",
@@ -145,7 +147,5 @@
   "74a9647a6bff53a1": "Desconectar dispositivo",
   "bccdf13da0357729": "Nenhum dispositivo remoto",
   "9c1b20fbc881de5d": "Configuração do desktop",
-  "1b14230874f19eb9": "Imagens",
-  "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Interna"
+  "1b14230874f19eb9": "Imagens"
 }

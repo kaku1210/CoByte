@@ -1,0 +1,872 @@
+/* ==========================================================================
+   CoByte V2 Optical Material Engine — "Still as Paper, Fluid as Glass"
+   (docs/cobyte/web-ui-v2-design-spec.md §2 / §4, Track 2.2)
+
+   Material palettes: daylight-ice / obsidian-aurora / titanium-obsidian /
+   nebula-translucent. Manual mode pins the material via
+   html[data-v2-material]; system mode leaves the attribute unset and the
+   :root (light) / html.dark (dark) defaults take over, so the V1 theme
+   system stays authoritative for `.dark`.
+
+   Tone contract (spec §2.3): each material declares all four reading-paper
+   palettes as `--v2-pg-bg` (the active tone, default tone-0) plus
+   `--v2-pg-bg-1..3`; `html[data-v2-tone]` or an explicit material re-points
+   `--v2-pg-bg`. `.v2-panel-group[data-tone]` maps its tone onto the public
+   `--pg-bg` / `--pg-bg-breathing` pair consumed by `.v2-panel`.
+   ========================================================================== */
+
+/* ---- Geometry & safe-zone tokens (Zero Independent Window Topbar) ------- */
+:root {
+  /* Native titlebar control pane: top-right pane headers must clear the
+     Windows/Linux window-control overlay and the macOS traffic lights. */
+  --v2-wco-inset-right: 0px;
+  --v2-traffic-inset-left: 0px;
+  /* Smart Breathing Seam choreography (spec §4.1 --ease-std/--dock). */
+  --v2-seam-gap: 7px;
+  --v2-card-radius: 13px;
+  --v2-seam-rail: 2.5px;
+  --v2-ease-dock: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --v2-ease-spring: cubic-bezier(0.25, 1.15, 0.35, 1);
+  /* Static fractal noise grain (3–5% iron law: composited once, zero
+     animation). */
+  --v2-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+html.wco,
+html.electron-windows {
+  --v2-wco-inset-right: 138px;
+}
+/* macOS non-fullscreen: top-left pane headers clear the traffic lights. */
+html:not(.electron-fullscreen).electron-macos {
+  --v2-traffic-inset-left: 72px;
+}
+
+/* ---- Adaptive Glass Tiers: T2 is the default (attribute unset) ---------
+   t0 / t1 override only when data-v2-glass-tier is present. t1 is applied
+   to floating groups, the Arc drawer, and popovers only; scrolling
+   timeline/editor/terminal leaves and resize rails NEVER get a
+   backdrop-filter at any tier. */
+:root {
+  --v2-glass-blur: blur(32px) saturate(200%);
+  /* Opaque mica fallbacks are t0-only. */
+  --v2-opaque-frame: #fbfcfe;
+  --v2-opaque-panel: #ffffff;
+  --v2-opaque-floating: #f7f9fd;
+}
+html[data-v2-glass-tier="t0"] {
+  --v2-glass-blur: none;
+}
+html[data-v2-glass-tier="t1"] {
+  --v2-glass-blur: blur(16px) saturate(140%);
+}
+
+/* ---- Default Light material: daylight-ice ------------------------------ */
+:root {
+  --ink: #161b26;
+  --ink-2: rgba(22, 27, 38, 0.64);
+  --ink-3: rgba(22, 27, 38, 0.38);
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --ok: #16a34a;
+  --think: #3b82f6;
+  --warn: #f7a23b;
+  --danger: #f45b5b;
+  --sidechat-violet: #8a7dff;
+  --frame-bg: rgba(255, 255, 255, 0.36);
+  --frame-glow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.94), inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+    0 24px 55px rgba(35, 48, 85, 0.22);
+  --win-main-bg: #ffffff;
+  --win-main-glow: 0 6px 24px rgba(35, 50, 95, 0.09);
+  --glass-bg: rgba(255, 255, 255, 0.92);
+  --glass-glow: inset 0 1px 1px #ffffff, 0 18px 42px rgba(22, 34, 68, 0.24);
+  --panel-sheen: inset 0 1.2px 0 rgba(255, 255, 255, 0.96), 0 6px 18px rgba(35, 50, 95, 0.09);
+  --pill-glass: rgba(255, 255, 255, 0.58);
+  --hint-glass: rgba(255, 255, 255, 0.5);
+  --row-hover: rgba(22, 27, 38, 0.042);
+  --tab-strip-bg: rgba(22, 27, 38, 0.048);
+  --tab-off: rgba(22, 27, 38, 0.45);
+  --pill-on: #ffffff;
+  --pill-on-ink: var(--ink);
+  --pill-on-glow: 0 2px 6px rgba(25, 42, 85, 0.13), inset 0 1px 0 #ffffff;
+  --ask-bg: rgba(37, 99, 235, 0.085);
+  --ask-ink: #1e3a8a;
+  --code-bg: rgba(22, 27, 38, 0.044);
+  --composer-bg: rgba(22, 27, 38, 0.042);
+  --code-ok: #15803d;
+  --code-bad: #be123c;
+  --seam-glow: rgba(37, 99, 235, 0.65);
+  --dot-idle: rgba(22, 27, 38, 0.28);
+  --grain-op: 0.03;
+  --aux-line: 0 0 0 0.5px rgba(22, 27, 38, 0.08);
+  --v2-ambient: linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+  /* Four-tier 100% opaque reading paper; `--v2-pg-bg` is the active tone. */
+  --v2-pg-bg: #ffffff;
+  --v2-pg-bg-breathing: rgba(255, 255, 255, 0.9);
+  --v2-pg-bg-1: #f1f5fc;
+  --v2-pg-bg-1-breathing: rgba(241, 245, 252, 0.86);
+  --v2-pg-bg-2: #f7f9fe;
+  --v2-pg-bg-2-breathing: rgba(247, 249, 254, 0.85);
+  --v2-pg-bg-3: #ebf1fa;
+  --v2-pg-bg-3-breathing: rgba(235, 241, 250, 0.84);
+}
+html[data-v2-material="daylight-ice"] {
+  --ink: #161b26;
+  --ink-2: rgba(22, 27, 38, 0.64);
+  --ink-3: rgba(22, 27, 38, 0.38);
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --ok: #16a34a;
+  --think: #3b82f6;
+  --warn: #f7a23b;
+  --danger: #f45b5b;
+  --sidechat-violet: #8a7dff;
+  --frame-bg: rgba(255, 255, 255, 0.36);
+  --frame-glow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.94), inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+    0 24px 55px rgba(35, 48, 85, 0.22);
+  --win-main-bg: #ffffff;
+  --win-main-glow: 0 6px 24px rgba(35, 50, 95, 0.09);
+  --glass-bg: rgba(255, 255, 255, 0.92);
+  --glass-glow: inset 0 1px 1px #ffffff, 0 18px 42px rgba(22, 34, 68, 0.24);
+  --panel-sheen: inset 0 1.2px 0 rgba(255, 255, 255, 0.96), 0 6px 18px rgba(35, 50, 95, 0.09);
+  --pill-glass: rgba(255, 255, 255, 0.58);
+  --hint-glass: rgba(255, 255, 255, 0.5);
+  --row-hover: rgba(22, 27, 38, 0.042);
+  --tab-strip-bg: rgba(22, 27, 38, 0.048);
+  --tab-off: rgba(22, 27, 38, 0.45);
+  --pill-on: #ffffff;
+  --pill-on-ink: var(--ink);
+  --pill-on-glow: 0 2px 6px rgba(25, 42, 85, 0.13), inset 0 1px 0 #ffffff;
+  --ask-bg: rgba(37, 99, 235, 0.085);
+  --ask-ink: #1e3a8a;
+  --code-bg: rgba(22, 27, 38, 0.044);
+  --composer-bg: rgba(22, 27, 38, 0.042);
+  --code-ok: #15803d;
+  --code-bad: #be123c;
+  --seam-glow: rgba(37, 99, 235, 0.65);
+  --dot-idle: rgba(22, 27, 38, 0.28);
+  --grain-op: 0.03;
+  --aux-line: 0 0 0 0.5px rgba(22, 27, 38, 0.08);
+  --v2-ambient: linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+  --v2-pg-bg: #ffffff;
+  --v2-pg-bg-breathing: rgba(255, 255, 255, 0.9);
+  --v2-pg-bg-1: #f1f5fc;
+  --v2-pg-bg-1-breathing: rgba(241, 245, 252, 0.86);
+  --v2-pg-bg-2: #f7f9fe;
+  --v2-pg-bg-2-breathing: rgba(247, 249, 254, 0.85);
+  --v2-pg-bg-3: #ebf1fa;
+  --v2-pg-bg-3-breathing: rgba(235, 241, 250, 0.84);
+}
+
+/* ---- Default Dark material: obsidian-aurora ---------------------------- */
+html.dark:not([data-v2-material]) {
+  --ink: #eef2fb;
+  --ink-2: rgba(238, 242, 251, 0.68);
+  --ink-3: rgba(238, 242, 251, 0.4);
+  --accent: #7fb4ff;
+  --accent-soft: rgba(127, 180, 255, 0.14);
+  --ok: #3fd98a;
+  --think: #6ea8ff;
+  --warn: #f7a23b;
+  --danger: #f45b5b;
+  --sidechat-violet: #a87aff;
+  --frame-bg: rgba(7, 10, 18, 0.56);
+  --frame-glow:
+    inset 1.5px 2px 2px rgba(255, 255, 255, 0.22),
+    inset -1.5px -1.5px 2px rgba(255, 255, 255, 0.05), inset 0 -1px 1px rgba(255, 255, 255, 0.06),
+    0 30px 70px rgba(0, 0, 0, 0.55);
+  --win-main-bg: rgba(9, 12, 20, 0.72);
+  --win-main-glow: 0 8px 26px rgba(0, 0, 0, 0.42);
+  --glass-bg: rgba(12, 16, 26, 0.86);
+  --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.16), 0 20px 44px rgba(0, 0, 0, 0.55);
+  --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 6px 18px rgba(0, 0, 0, 0.35);
+  --pill-glass: rgba(255, 255, 255, 0.09);
+  --hint-glass: rgba(255, 255, 255, 0.06);
+  --row-hover: rgba(255, 255, 255, 0.055);
+  --tab-strip-bg: rgba(255, 255, 255, 0.05);
+  --tab-off: rgba(238, 242, 251, 0.42);
+  --pill-on: rgba(255, 255, 255, 0.1);
+  --pill-on-ink: #f4f7ff;
+  --pill-on-glow: 0 3px 9px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --ask-bg: rgba(127, 180, 255, 0.13);
+  --ask-ink: #aecdff;
+  --code-bg: rgba(255, 255, 255, 0.045);
+  --composer-bg: rgba(255, 255, 255, 0.05);
+  --code-ok: #4ade80;
+  --code-bad: #fb7185;
+  --seam-glow: rgba(127, 180, 255, 0.75);
+  --dot-idle: rgba(238, 242, 251, 0.25);
+  --grain-op: 0.05;
+  --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  --v2-ambient: linear-gradient(148deg, #0a0f1d 0%, #0d1528 34%, #0a1a24 68%, #140f2e 100%);
+  --v2-opaque-frame: #0a0e17;
+  --v2-opaque-panel: rgba(16, 20, 30, 0.96);
+  --v2-opaque-floating: rgba(12, 16, 26, 0.97);
+  /* 4-tier obsidian mica sheets. */
+  --v2-pg-bg: rgba(16, 20, 30, 0.92);
+  --v2-pg-bg-breathing: rgba(16, 20, 30, 0.9);
+  --v2-pg-bg-1: rgba(13, 17, 27, 0.89);
+  --v2-pg-bg-1-breathing: rgba(13, 17, 27, 0.86);
+  --v2-pg-bg-2: rgba(20, 25, 38, 0.92);
+  --v2-pg-bg-2-breathing: rgba(20, 25, 38, 0.9);
+  --v2-pg-bg-3: rgba(11, 14, 22, 0.93);
+  --v2-pg-bg-3-breathing: rgba(11, 14, 22, 0.92);
+}
+html[data-v2-material="obsidian-aurora"] {
+  --ink: #eef2fb;
+  --ink-2: rgba(238, 242, 251, 0.68);
+  --ink-3: rgba(238, 242, 251, 0.4);
+  --accent: #7fb4ff;
+  --accent-soft: rgba(127, 180, 255, 0.14);
+  --ok: #3fd98a;
+  --think: #6ea8ff;
+  --warn: #f7a23b;
+  --danger: #f45b5b;
+  --sidechat-violet: #a87aff;
+  --frame-bg: rgba(7, 10, 18, 0.56);
+  --frame-glow:
+    inset 1.5px 2px 2px rgba(255, 255, 255, 0.22),
+    inset -1.5px -1.5px 2px rgba(255, 255, 255, 0.05), inset 0 -1px 1px rgba(255, 255, 255, 0.06),
+    0 30px 70px rgba(0, 0, 0, 0.55);
+  --win-main-bg: rgba(9, 12, 20, 0.72);
+  --win-main-glow: 0 8px 26px rgba(0, 0, 0, 0.42);
+  --glass-bg: rgba(12, 16, 26, 0.86);
+  --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.16), 0 20px 44px rgba(0, 0, 0, 0.55);
+  --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 6px 18px rgba(0, 0, 0, 0.35);
+  --pill-glass: rgba(255, 255, 255, 0.09);
+  --hint-glass: rgba(255, 255, 255, 0.06);
+  --row-hover: rgba(255, 255, 255, 0.055);
+  --tab-strip-bg: rgba(255, 255, 255, 0.05);
+  --tab-off: rgba(238, 242, 251, 0.42);
+  --pill-on: rgba(255, 255, 255, 0.1);
+  --pill-on-ink: #f4f7ff;
+  --pill-on-glow: 0 3px 9px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --ask-bg: rgba(127, 180, 255, 0.13);
+  --ask-ink: #aecdff;
+  --code-bg: rgba(255, 255, 255, 0.045);
+  --composer-bg: rgba(255, 255, 255, 0.05);
+  --code-ok: #4ade80;
+  --code-bad: #fb7185;
+  --seam-glow: rgba(127, 180, 255, 0.75);
+  --dot-idle: rgba(238, 242, 251, 0.25);
+  --grain-op: 0.05;
+  --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  --v2-ambient: linear-gradient(148deg, #0a0f1d 0%, #0d1528 34%, #0a1a24 68%, #140f2e 100%);
+  --v2-opaque-frame: #0a0e17;
+  --v2-opaque-panel: rgba(16, 20, 30, 0.96);
+  --v2-opaque-floating: rgba(12, 16, 26, 0.97);
+  --v2-pg-bg: rgba(16, 20, 30, 0.92);
+  --v2-pg-bg-breathing: rgba(16, 20, 30, 0.9);
+  --v2-pg-bg-1: rgba(13, 17, 27, 0.89);
+  --v2-pg-bg-1-breathing: rgba(13, 17, 27, 0.86);
+  --v2-pg-bg-2: rgba(20, 25, 38, 0.92);
+  --v2-pg-bg-2-breathing: rgba(20, 25, 38, 0.9);
+  --v2-pg-bg-3: rgba(11, 14, 22, 0.93);
+  --v2-pg-bg-3-breathing: rgba(11, 14, 22, 0.92);
+}
+
+/* ---- Optional Dark 2: titanium-obsidian (Raycast × Linear) ------------- */
+html[data-v2-material="titanium-obsidian"] {
+  --ink: #e7e9ee;
+  --ink-2: rgba(231, 233, 238, 0.66);
+  --ink-3: rgba(231, 233, 238, 0.38);
+  --accent: #8fa7e8;
+  --accent-soft: rgba(143, 167, 232, 0.12);
+  --ok: #59c98d;
+  --think: #8fa7e8;
+  --warn: #f7a23b;
+  --danger: #f45b5b;
+  --sidechat-violet: #9a90d8;
+  --frame-bg: rgba(11, 12, 16, 0.62);
+  --frame-glow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.15), inset 0 -1px 1px rgba(255, 255, 255, 0.045),
+    0 26px 62px rgba(0, 0, 0, 0.62);
+  --win-main-bg: rgba(10, 11, 14, 0.78);
+  --win-main-glow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  --glass-bg: rgba(12, 13, 17, 0.9);
+  --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.13), 0 20px 44px rgba(0, 0, 0, 0.55);
+  --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.38);
+  --pill-glass: rgba(255, 255, 255, 0.08);
+  --hint-glass: rgba(255, 255, 255, 0.05);
+  --row-hover: rgba(255, 255, 255, 0.045);
+  --tab-strip-bg: rgba(255, 255, 255, 0.045);
+  --tab-off: rgba(231, 233, 238, 0.4);
+  --pill-on: rgba(255, 255, 255, 0.09);
+  --pill-on-ink: #eef0f4;
+  --pill-on-glow: 0 3px 8px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --ask-bg: rgba(143, 167, 232, 0.11);
+  --ask-ink: #b9c8ef;
+  --code-bg: rgba(255, 255, 255, 0.038);
+  --composer-bg: rgba(255, 255, 255, 0.045);
+  --code-ok: #5bd88f;
+  --code-bad: #f27d94;
+  --seam-glow: rgba(143, 167, 232, 0.7);
+  --dot-idle: rgba(231, 233, 238, 0.24);
+  --grain-op: 0.04;
+  --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --v2-ambient:
+    radial-gradient(1300px 640px at 50% -8%, #1d2129 0%, rgba(13, 14, 18, 0) 70%), #0b0c10;
+  --v2-opaque-frame: #0c0d11;
+  --v2-opaque-panel: #141519;
+  --v2-opaque-floating: #101116;
+  /* Opaque cool dark titanium sheets. */
+  --v2-pg-bg: #141519;
+  --v2-pg-bg-breathing: rgba(20, 21, 25, 0.9);
+  --v2-pg-bg-1: #101115;
+  --v2-pg-bg-1-breathing: rgba(16, 17, 21, 0.9);
+  --v2-pg-bg-2: #181a20;
+  --v2-pg-bg-2-breathing: rgba(24, 26, 32, 0.9);
+  --v2-pg-bg-3: #0c0d10;
+  --v2-pg-bg-3-breathing: rgba(12, 13, 16, 0.92);
+}
+
+/* ---- Optional Dark 3: nebula-translucent (Arc Midnight) ---------------- */
+html[data-v2-material="nebula-translucent"] {
+  --ink: #eef1fc;
+  --ink-2: rgba(238, 241, 252, 0.68);
+  --ink-3: rgba(238, 241, 252, 0.4);
+  --accent: #8f7bff;
+  --accent-soft: rgba(143, 123, 255, 0.15);
+  --ok: #39d98a;
+  --think: #8f7bff;
+  --warn: #f7a23b;
+  --danger: #f45b5b;
+  --sidechat-violet: #b39cff;
+  --frame-bg: rgba(10, 13, 24, 0.42);
+  --frame-glow:
+    inset 1px 1.5px 1px rgba(255, 255, 255, 0.18), inset -1px -1.5px 2px rgba(255, 255, 255, 0.05),
+    0 28px 66px rgba(2, 4, 12, 0.6);
+  --win-main-bg: rgba(10, 13, 23, 0.38);
+  --win-main-glow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --glass-bg: rgba(13, 17, 30, 0.74);
+  --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.14), 0 22px 46px rgba(0, 0, 0, 0.5);
+  --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 20px rgba(0, 0, 0, 0.35);
+  --pill-glass: rgba(255, 255, 255, 0.085);
+  --hint-glass: rgba(255, 255, 255, 0.05);
+  --row-hover: rgba(255, 255, 255, 0.06);
+  --tab-strip-bg: rgba(255, 255, 255, 0.05);
+  --tab-off: rgba(238, 241, 252, 0.44);
+  --pill-on: rgba(255, 255, 255, 0.12);
+  --pill-on-ink: #f6f8ff;
+  --pill-on-glow: 0 4px 10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --ask-bg: rgba(143, 123, 255, 0.15);
+  --ask-ink: #cfc6ff;
+  --code-bg: rgba(255, 255, 255, 0.05);
+  --composer-bg: rgba(255, 255, 255, 0.055);
+  --code-ok: #43e08a;
+  --code-bad: #ff8ba0;
+  --seam-glow: rgba(143, 123, 255, 0.8);
+  --dot-idle: rgba(238, 241, 252, 0.25);
+  --grain-op: 0.05;
+  --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --v2-ambient:
+    radial-gradient(
+      900px 520px at 78% 8%,
+      rgba(143, 123, 255, 0.16) 0%,
+      rgba(143, 123, 255, 0) 65%
+    ),
+    radial-gradient(700px 460px at 12% 86%, rgba(60, 110, 255, 0.12) 0%, rgba(60, 110, 255, 0) 60%),
+    linear-gradient(160deg, #0a0d1a 0%, #0d1224 55%, #070a14 100%);
+  --v2-opaque-frame: #0c101e;
+  --v2-opaque-panel: rgba(14, 18, 31, 0.95);
+  --v2-opaque-floating: rgba(13, 17, 30, 0.96);
+  /* Light-transmission gradients separate adjacent columns (64–80%). */
+  --v2-pg-bg: rgba(14, 18, 31, 0.78);
+  --v2-pg-bg-breathing: rgba(14, 18, 31, 0.76);
+  --v2-pg-bg-1: rgba(11, 14, 25, 0.72);
+  --v2-pg-bg-1-breathing: rgba(11, 14, 25, 0.7);
+  --v2-pg-bg-2: rgba(21, 26, 44, 0.64);
+  --v2-pg-bg-2-breathing: rgba(21, 26, 44, 0.62);
+  --v2-pg-bg-3: rgba(8, 11, 20, 0.8);
+  --v2-pg-bg-3-breathing: rgba(8, 11, 20, 0.78);
+}
+
+/* Explicit tone selection (manual material mode): re-point the active
+   palette. Default tone-0 stays implicit when the attribute is unset. */
+html[data-v2-tone="1"] {
+  --v2-pg-bg: var(--v2-pg-bg-1);
+  --v2-pg-bg-breathing: var(--v2-pg-bg-1-breathing, var(--v2-pg-bg-1));
+}
+html[data-v2-tone="2"] {
+  --v2-pg-bg: var(--v2-pg-bg-2);
+  --v2-pg-bg-breathing: var(--v2-pg-bg-2-breathing, var(--v2-pg-bg-2));
+}
+html[data-v2-tone="3"] {
+  --v2-pg-bg: var(--v2-pg-bg-3);
+  --v2-pg-bg-breathing: var(--v2-pg-bg-3-breathing, var(--v2-pg-bg-3));
+}
+
+/* ---- Outer desktop frame (.v2-dock-shell) -------------------------------
+   Concentric geometry: shell 18px, arena 14px (spec §4.1). The shell is
+   the single root glass layer of the tier budget; it carries the ambient
+   backdrop, the specular frame glow, and the static grain overlay. */
+.v2-dock-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 18px;
+  padding: 6px;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    linear-gradient(var(--frame-bg), var(--frame-bg)) padding-box,
+    var(--v2-ambient);
+  backdrop-filter: var(--v2-glass-blur);
+  -webkit-backdrop-filter: var(--v2-glass-blur);
+  box-shadow: var(--frame-glow);
+}
+/* T0: opaque mica fallback — zero backdrop-filter layers. */
+html[data-v2-glass-tier="t0"] .v2-dock-shell {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--v2-opaque-frame);
+}
+/* Static fractal grain: composited once, zero animation. */
+.v2-dock-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: var(--grain-op);
+  background-image: var(--v2-grain);
+  background-size: 140px 140px;
+}
+
+/* ---- Concentric paper arena (.v2-dock-arena) ---------------------------- */
+.v2-dock-arena {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--win-main-bg);
+  box-shadow: var(--win-main-glow);
+}
+/* Maximized / web: full-bleed, zero arena radius. */
+.v2-dock-shell[data-maximized="true"] {
+  border-radius: 0;
+  padding: 0;
+}
+.v2-dock-shell[data-maximized="true"] .v2-dock-arena,
+.v2-dock-shell.v2-dock-shell-web .v2-dock-arena {
+  border-radius: 0;
+}
+
+/* ---- Panel groups: 0px seam at rest, tone-stepped paper separation ----
+   Resting groups have zero gap, zero inner radius, and zero 1px borders;
+   adjacent panes separate purely via stepped paper/mica backgrounds. */
+.v2-panel-group {
+  --pg-bg: var(--v2-pg-bg, var(--v2-opaque-panel));
+  --pg-bg-breathing: var(--v2-pg-bg-breathing, var(--v2-pg-bg));
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 0;
+  container-type: inline-size;
+  transition:
+    gap 180ms var(--v2-ease-dock),
+    border-radius 180ms var(--v2-ease-dock);
+}
+.v2-panel-group[data-tone="1"] {
+  --pg-bg: var(--v2-pg-bg-1, var(--v2-opaque-panel));
+  --pg-bg-breathing: var(--v2-pg-bg-1-breathing, var(--v2-pg-bg-1, var(--v2-opaque-panel)));
+}
+.v2-panel-group[data-tone="2"] {
+  --pg-bg: var(--v2-pg-bg-2, var(--v2-opaque-panel));
+  --pg-bg-breathing: var(--v2-pg-bg-2-breathing, var(--v2-pg-bg-2, var(--v2-opaque-panel)));
+}
+.v2-panel-group[data-tone="3"] {
+  --pg-bg: var(--v2-pg-bg-3, var(--v2-opaque-panel));
+  --pg-bg-breathing: var(--v2-pg-bg-3-breathing, var(--v2-pg-bg-3, var(--v2-opaque-panel)));
+}
+.v2-panel-group[data-direction="vertical"] {
+  flex-direction: column;
+}
+.v2-panel-group > .v2-panel {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 0;
+  background: var(--pg-bg);
+  transition:
+    border-radius 180ms var(--v2-ease-dock),
+    box-shadow 180ms var(--v2-ease-dock);
+}
+/* Translucent breathing paper crossfades in via ::before so the opaque
+   reading paper (zero blur cost) is preserved at rest. */
+.v2-panel-group > .v2-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: var(--pg-bg-breathing);
+  transition: opacity 180ms var(--v2-ease-dock);
+}
+
+/* ---- Smart Breathing Seam (active drag) --------------------------------
+   The arena opens a 7px breathing gap; groups lift into 13px concentric
+   frosted cards. Cards are translucent only on t2; t0/t1 keep opaque
+   mica (0 backdrop-filter layers on the moving region). */
+.v2-dock-arena[data-breathing="true"] .v2-panel-group {
+  gap: var(--v2-seam-gap);
+}
+.v2-dock-arena[data-breathing="true"] .v2-panel-group > .v2-panel {
+  border-radius: var(--v2-card-radius);
+  box-shadow: var(--panel-sheen);
+}
+.v2-dock-arena[data-breathing="true"] .v2-panel-group > .v2-panel::before {
+  opacity: 1;
+}
+.v2-dock-arena[data-glass-tier="t2"] .v2-panel-group[data-breathing-cards="true"] > .v2-panel {
+  backdrop-filter: var(--v2-glass-blur);
+  -webkit-backdrop-filter: var(--v2-glass-blur);
+}
+
+/* ---- Seam handles: 0px layout thickness, 10px invisible hit-zone ------
+   Zero visible border at rest; a subtle filament on prolonged hover; the
+   active drag illuminates a 2.5px pure-gradient magnetic guide rail
+   (strictly zero backdrop-filter on the moving rail). */
+.v2-seam-handle {
+  flex: 0 0 10px;
+  align-self: stretch;
+  position: relative;
+  z-index: 2;
+  touch-action: none;
+  cursor: col-resize;
+}
+.v2-panel-group[data-direction="vertical"] > .v2-seam-handle {
+  flex: 0 0 10px;
+  width: 100%;
+  cursor: row-resize;
+}
+.v2-seam-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0;
+  border-radius: 2px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    var(--seam-glow, rgba(128, 128, 128, 0.65)) 50%,
+    transparent
+  );
+  box-shadow: 0 0 10px 1px var(--seam-glow, transparent);
+  transition: opacity 140ms var(--v2-ease-dock);
+}
+/* Vertical (col-resize) rail: 2.5px wide, full group height. */
+.v2-panel-group:not([data-direction="vertical"]) > .v2-seam-handle::after {
+  width: var(--v2-seam-rail);
+  height: 100%;
+}
+/* Horizontal (row-resize) rail: 2.5px tall, full group width. */
+.v2-panel-group[data-direction="vertical"] > .v2-seam-handle::after {
+  width: 100%;
+  height: var(--v2-seam-rail);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--seam-glow, rgba(128, 128, 128, 0.65)) 50%,
+    transparent
+  );
+}
+.v2-seam-handle:hover::after {
+  opacity: 0.25;
+}
+.v2-seam-handle[data-active="true"]::after {
+  opacity: 1;
+}
+
+/* ---- Floating tear-off glass groups ------------------------------------- */
+.v2-floating-group {
+  position: relative;
+  z-index: 4;
+  min-width: 180px;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 15px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--v2-glass-blur);
+  -webkit-backdrop-filter: var(--v2-glass-blur);
+  box-shadow: var(--glass-glow);
+}
+/* 0.5px optical rim (inset hairline reads crisp on Retina without a 1px
+   border). */
+.v2-floating-group::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--v2-floating-rim, rgba(255, 255, 255, 0.08));
+}
+html[data-v2-material="daylight-ice"] .v2-floating-group,
+:root:not(.dark) .v2-floating-group {
+  --v2-floating-rim: rgba(255, 255, 255, 0.65);
+}
+html.dark .v2-floating-group {
+  --v2-floating-rim: rgba(255, 255, 255, 0.1);
+}
+html[data-v2-glass-tier="t0"] .v2-floating-group {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--v2-opaque-floating);
+  box-shadow:
+    var(--glass-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* ---- Arc floating directory drawer -------------------------------------- */
+.v2-arc-drawer-trigger {
+  position: absolute;
+  left: 0;
+  top: 44%;
+  z-index: 6;
+  width: 8px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  border-radius: 0 6px 6px 0;
+  background: linear-gradient(90deg, transparent, var(--pill-glass, rgba(255, 255, 255, 0.1)));
+  opacity: 0.55;
+  transition:
+    opacity 140ms var(--v2-ease-dock),
+    width 140ms var(--v2-ease-dock);
+}
+.v2-arc-drawer-trigger:hover,
+.v2-arc-drawer-trigger:focus-visible {
+  opacity: 1;
+  width: 12px;
+}
+.v2-arc-drawer {
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  z-index: 7;
+  width: 220px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--v2-glass-blur);
+  -webkit-backdrop-filter: var(--v2-glass-blur);
+  box-shadow: var(--glass-glow);
+  transform: translateX(-106%);
+  transition: transform 200ms var(--v2-ease-dock);
+}
+.v2-arc-drawer[data-open="true"] {
+  transform: translateX(0);
+}
+html[data-v2-glass-tier="t0"] .v2-arc-drawer {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--v2-opaque-floating);
+}
+
+/* ---- Magnetic drop previews (root-perimeter / local-split / center-hinge /
+   float) — pure gradient + transform/opacity only, no backdrop-filter on
+   the moving regions. */
+.v2-dock-drop-preview {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  display: none;
+  opacity: 0;
+  transition:
+    opacity 140ms var(--v2-ease-dock),
+    transform 140ms var(--v2-ease-dock);
+}
+.v2-dock-drop-preview[data-zone="root-perimeter"] {
+  display: block;
+  inset: 0;
+  padding: 3px;
+}
+.v2-dock-drop-preview[data-zone="root-perimeter"]::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 12px;
+  opacity: 0.23;
+  background: linear-gradient(180deg, var(--seam-glow, var(--accent, #2563eb)), transparent 45%);
+}
+.v2-dock-drop-preview[data-zone="root-perimeter"][data-edge="left"]::before {
+  inset: 3px auto 3px 3px;
+  width: 24%;
+  border-radius: 0 12px 12px 0;
+}
+.v2-dock-drop-preview[data-zone="root-perimeter"][data-edge="right"]::before {
+  inset: 3px 3px 3px auto;
+  width: 24%;
+  border-radius: 12px 0 0 12px;
+}
+.v2-dock-drop-preview[data-zone="root-perimeter"][data-edge="top"]::before {
+  inset: 3px 3px auto 3px;
+  height: 23%;
+  border-radius: 12px 12px 0 0;
+}
+.v2-dock-drop-preview[data-zone="root-perimeter"][data-edge="bottom"]::before {
+  inset: auto 3px 3px 3px;
+  height: 23%;
+  border-radius: 0 0 12px 12px;
+}
+.v2-dock-drop-preview[data-zone="local-split"] {
+  display: block;
+  left: 50%;
+  top: 50%;
+  width: 46%;
+  aspect-ratio: 16 / 9;
+  transform: translate(-50%, -50%) scale(0.97);
+  border-radius: 10px;
+  background: var(--accent-soft, rgba(128, 128, 128, 0.1));
+  box-shadow: var(--aux-line, 0 0 0 0.5px rgba(128, 128, 128, 0.25));
+}
+.v2-dock-drop-preview[data-zone="center-hinge"] {
+  display: block;
+  inset: 6px;
+}
+.v2-dock-drop-preview[data-zone="center-hinge"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  opacity: 0.3;
+  background: radial-gradient(
+    closest-side,
+    transparent 72%,
+    var(--seam-glow, var(--accent, #2563eb))
+  );
+}
+.v2-dock-drop-preview[data-zone="float"] {
+  display: block;
+  left: 50%;
+  top: 8px;
+  padding: 3px 12px;
+  border-radius: 99px;
+  color: var(--ink, #161b26);
+  background: var(--pill-glass, rgba(255, 255, 255, 0.58));
+  box-shadow: var(--aux-line, 0 0 0 0.5px rgba(22, 27, 38, 0.08));
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.v2-dock-drop-preview[data-active="true"] {
+  opacity: 1;
+}
+.v2-dock-drop-preview[data-active="true"][data-zone="local-split"] {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* Composer object-drop priority zone marker (spec §3.5 / 4-Gesture Grammar). */
+.composer-drop-zone {
+  position: relative;
+}
+
+/* ---- Signature V2 Micro-Interactions (Tasks 4.2 / spec §6) -------------- */
+
+/* 1. Ink-Bloom: 300ms ease-out 2px radial bloom around live status dots. */
+@keyframes v2-ink-bloom-pulse {
+  0% {
+    box-shadow: 0 0 0 0
+      color-mix(in srgb, var(--v2-ink-bloom-color, var(--accent, #2563eb)) 48%, transparent);
+    transform: scale(0.92);
+  }
+  55% {
+    box-shadow: 0 0 0 2px
+      color-mix(in srgb, var(--v2-ink-bloom-color, var(--accent, #2563eb)) 34%, transparent);
+    transform: scale(1.06);
+  }
+  100% {
+    box-shadow: 0 0 0 2px
+      color-mix(in srgb, var(--v2-ink-bloom-color, var(--accent, #2563eb)) 0%, transparent);
+    transform: scale(1);
+  }
+}
+
+.v2-ink-bloom {
+  position: relative;
+  animation: v2-ink-bloom-pulse 300ms ease-out 1 both;
+  will-change: transform, box-shadow;
+}
+
+/* 2. Card-Whisper: 200ms spring settle when hinge-stack cards mount or reorder. */
+@keyframes v2-card-whisper-settle {
+  0% {
+    opacity: 0.72;
+    transform: translateY(3px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.v2-card-whisper {
+  animation: v2-card-whisper-settle 200ms var(--v2-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) 1
+    both;
+  will-change: transform, opacity;
+}
+
+/* 3. Aurora-Follow: 600ms ease outer .v2-dock-shell ambient tint shift (6%–8%). */
+.v2-aurora-follow,
+.v2-dock-shell.v2-aurora-follow {
+  transition:
+    background-color 600ms ease,
+    background-image 600ms ease,
+    box-shadow 600ms ease;
+  background-image:
+    radial-gradient(
+      900px 520px at 14% 0%,
+      color-mix(in srgb, var(--v2-aurora-accent, var(--accent, #2563eb)) 7%, transparent),
+      transparent 68%
+    ),
+    radial-gradient(
+      760px 440px at 90% 100%,
+      color-mix(in srgb, var(--v2-aurora-accent, var(--accent, #2563eb)) 6%, transparent),
+      transparent 72%
+    );
+}
+
+/* ---- Reduced motion: freeze non-essential motion (spec §4.1 fallback) -- */
+@media (prefers-reduced-motion: reduce) {
+  .v2-panel-group,
+  .v2-panel-group > .v2-panel,
+  .v2-panel-group > .v2-panel::before,
+  .v2-seam-handle::after,
+  .v2-arc-drawer-trigger,
+  .v2-dock-drop-preview,
+  .v2-aurora-follow,
+  .v2-dock-shell.v2-aurora-follow {
+    transition-duration: 0.01ms;
+  }
+  .v2-ink-bloom,
+  .v2-card-whisper {
+    animation: none;
+    transform: none;
+    opacity: 1;
+  }
+  .v2-arc-drawer {
+    transition: opacity 120ms linear;
+    transform: none;
+  }
+  .v2-arc-drawer[data-open="true"] {
+    opacity: 1;
+  }
+}

@@ -7,9 +7,11 @@ import {
   FileDiffIcon,
   FileTextIcon,
   FolderIcon,
+  GlobeIcon,
   LayoutGridIcon,
   MessageSquareIcon,
   MessageSquareTextIcon,
+  PanelLeftIcon,
   PinIcon,
   PlusIcon,
   PuzzleIcon,
@@ -69,6 +71,20 @@ export function DockPanelKindIcon({
   readonly className?: string | undefined;
 }) {
   switch (kind) {
+    case "session":
+      return <MessageSquareTextIcon className={className} />;
+    case "session-directory":
+      return <PanelLeftIcon className={className} />;
+    case "terminal":
+      return <TerminalSquareIcon className={className} />;
+    case "diff":
+      return <FileDiffIcon className={className} />;
+    case "preview":
+      return <GlobeIcon className={className} />;
+    case "files":
+      return <FolderIcon className={className} />;
+    case "settings":
+      return <SettingsIcon className={className} />;
     case "workspace-main":
       return <MessageSquareIcon className={className} />;
     case "plugin-dock":

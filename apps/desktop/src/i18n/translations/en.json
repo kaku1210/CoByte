@@ -1,10 +1,4 @@
 {
-  "b8943d04b0ab505a": "Register this device again to access Internal updates.",
-  "b4cff99a83ebcd80": "The {channel} update feed has no valid HTTPS endpoint.",
-  "87b1e100adbf54d1": "The {channel} update manifest is invalid.",
-  "d641c38f28e4fde5": "Review and confirm a compatible release before changing the update channel.",
-  "d648b6a4795a6634": "Automatic update checking must be available to verify a channel switch.",
-  "b92037377daea151": "No compatible {channel} update was found.",
   "338a0375f200ee63": "CoByte failed to start",
   "45e444e807bececb": "This T3 home is unavailable",
   "97665653aa9129ad": "Checking for a newer version…",
@@ -30,6 +24,7 @@
   "cf4abdc367d8162f": "The CoByte background service is using this T3 home (PID {pid}, port {port}). Stop it with `t3 service uninstall`, passing `--base-dir` with this T3 home, and reopen CoByte. You can also set a separate COBYTE_HOME and pair with the running server.",
   "1e0859c132e34d31": "Another CoByte server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID {pid}, port {port}, version {version}). If a CoByte app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen CoByte. You can also set a separate COBYTE_HOME and pair with the running server.",
   "76bec8f3defad4c4": "Another CoByte server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID {pid}, port {port}). If a CoByte app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen CoByte. You can also set a separate COBYTE_HOME and pair with the running server.",
+  "b8943d04b0ab505a": "Register this device again to access Internal updates.",
   "6574442caf8bfd15": "Set up Screen Recording",
   "a8210440c691b062": "Set up Accessibility",
   "0cbbbd8abd25f9d4": "Set up Full Disk Access",
@@ -68,6 +63,13 @@
   "6994444f4fec4070": "Browser preview",
   "49de6209699eb616": "Unnamed passkey",
   "b4a5bb1075d95154": "Choose a passkey",
+  "b4cff99a83ebcd80": "The {channel} update feed has no valid HTTPS endpoint.",
+  "87b1e100adbf54d1": "The {channel} update manifest is invalid.",
+  "d641c38f28e4fde5": "Review and confirm a compatible release before changing the update channel.",
+  "d648b6a4795a6634": "Automatic update checking must be available to verify a channel switch.",
+  "b92037377daea151": "No compatible {channel} update was found.",
+  "7eb475da7a8f5d35": "Beta",
+  "4a743b4187d71938": "Internal",
   "f3430cac09a505a0": "Stable",
   "1f12213f4d809e89": "You're up to date!",
   "db3f461747993ba4": "CoByte {version} is currently the newest version available.",
@@ -145,7 +147,5 @@
   "74a9647a6bff53a1": "Disconnect device",
   "bccdf13da0357729": "No remote devices",
   "9c1b20fbc881de5d": "Desktop config",
-  "1b14230874f19eb9": "Images",
-  "7eb475da7a8f5d35": "Beta",
-  "4a743b4187d71938": "Internal"
+  "1b14230874f19eb9": "Images"
 }

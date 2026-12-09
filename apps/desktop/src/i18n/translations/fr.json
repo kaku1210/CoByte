@@ -1,10 +1,4 @@
 {
-  "b8943d04b0ab505a": "Enregistrez à nouveau cet appareil pour accéder aux mises à jour internes.",
-  "b4cff99a83ebcd80": "La source des mises à jour de {channel} ne dispose d’aucun point d’accès HTTPS valide.",
-  "87b1e100adbf54d1": "Le manifeste de mise à jour de {channel} est invalide.",
-  "d641c38f28e4fde5": "Vérifiez et confirmez une version compatible avant de changer de canal de mise à jour.",
-  "d648b6a4795a6634": "La recherche automatique de mises à jour doit être disponible pour vérifier le changement de canal.",
-  "b92037377daea151": "Aucune mise à jour compatible n’a été trouvée pour {channel}.",
   "338a0375f200ee63": "Échec du démarrage de CoByte",
   "45e444e807bececb": "Ce home T3 n’est pas disponible",
   "97665653aa9129ad": "Recherche d’une version plus récente…",
@@ -30,6 +24,7 @@
   "cf4abdc367d8162f": "Le service en arrière-plan de CoByte utilise ce home T3 (PID {pid}, port {port}). Arrêtez-le avec `t3 service uninstall` en passant `--base-dir` avec ce home T3, puis rouvrez CoByte. Vous pouvez aussi définir un COBYTE_HOME distinct et vous appairer avec le serveur en cours d’exécution.",
   "1e0859c132e34d31": "Un autre serveur CoByte (par exemple `t3 serve`, ou un serveur démarré via SSH) utilise ce home T3 (PID {pid}, port {port}, version {version}). Si une app CoByte sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez CoByte. Vous pouvez aussi définir un COBYTE_HOME distinct et vous appairer avec le serveur en cours d’exécution.",
   "76bec8f3defad4c4": "Un autre serveur CoByte (par exemple `t3 serve`, ou un serveur démarré via SSH) utilise ce home T3 (PID {pid}, port {port}). Si une app CoByte sur une autre machine l’a démarré via SSH, cette app le redémarre : supprimez ou déconnectez-y cet environnement SSH, ou quittez cette app. Arrêtez ensuite le serveur et rouvrez CoByte. Vous pouvez aussi définir un COBYTE_HOME distinct et vous appairer avec le serveur en cours d’exécution.",
+  "b8943d04b0ab505a": "Enregistrez à nouveau cet appareil pour accéder aux mises à jour internes.",
   "6574442caf8bfd15": "Configurer l’enregistrement de l’écran",
   "a8210440c691b062": "Configurer l’accessibilité",
   "0cbbbd8abd25f9d4": "Configurer l’accès complet au disque",
@@ -68,6 +63,13 @@
   "6994444f4fec4070": "Aperçu du navigateur",
   "49de6209699eb616": "Clé d’accès sans nom",
   "b4a5bb1075d95154": "Choisir une clé d’accès",
+  "b4cff99a83ebcd80": "La source des mises à jour de {channel} ne dispose d’aucun point d’accès HTTPS valide.",
+  "87b1e100adbf54d1": "Le manifeste de mise à jour de {channel} est invalide.",
+  "d641c38f28e4fde5": "Vérifiez et confirmez une version compatible avant de changer de canal de mise à jour.",
+  "d648b6a4795a6634": "La recherche automatique de mises à jour doit être disponible pour vérifier le changement de canal.",
+  "b92037377daea151": "Aucune mise à jour compatible n’a été trouvée pour {channel}.",
+  "7eb475da7a8f5d35": "Bêta",
+  "4a743b4187d71938": "Interne",
   "f3430cac09a505a0": "Stable",
   "1f12213f4d809e89": "Vous êtes à jour !",
   "db3f461747993ba4": "CoByte {version} est actuellement la version la plus récente.",
@@ -145,7 +147,5 @@
   "74a9647a6bff53a1": "Déconnecter l’appareil",
   "bccdf13da0357729": "Aucun appareil distant",
   "9c1b20fbc881de5d": "Configuration du bureau",
-  "1b14230874f19eb9": "Images",
-  "7eb475da7a8f5d35": "Bêta",
-  "4a743b4187d71938": "Interne"
+  "1b14230874f19eb9": "Images"
 }

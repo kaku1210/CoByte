@@ -257,6 +257,7 @@ function layerTest(input: {
   readonly focusedWindow?: Electron.BrowserWindow;
   readonly fallbackWindow?: Electron.BrowserWindow;
   readonly platform?: NodeJS.Platform;
+  readonly shouldUseDarkColors?: boolean;
   readonly appearanceWindows?: ReadonlyArray<{
     readonly window: Electron.BrowserWindow;
     readonly titleBarOverlay: boolean;
@@ -368,7 +369,13 @@ function layerTest(input: {
           openSystemSettings: () => Effect.succeed(true),
           copyText: input.onCopyText ?? (() => Effect.void),
         } satisfies ElectronShell.ElectronShell["Service"]),
-        layerElectronTheme,
+        input.shouldUseDarkColors === undefined
+          ? layerElectronTheme
+          : Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(input.shouldUseDarkColors),
+              setSource: () => Effect.void,
+              onUpdated: () => Effect.void,
+            } satisfies ElectronTheme.ElectronTheme["Service"]),
         layerElectronWindow,
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
@@ -1374,7 +1381,136 @@ describe("DesktopWindow", () => {
       assert.deepEqual(vi.mocked(framed.window.setBackgroundColor).mock.calls, [["#ffffff"]]);
       assert.lengthOf(vi.mocked(framed.window.setTitleBarOverlay).mock.calls, 0);
       assert.deepEqual(vi.mocked(overlay.window.setBackgroundColor).mock.calls, [["#ffffff"]]);
-      assert.lengthOf(vi.mocked(overlay.window.setTitleBarOverlay).mock.calls, 1);
+      assert.deepEqual(vi.mocked(overlay.window.setTitleBarOverlay).mock.calls, [
+        [{ color: "#01000000", height: 36, symbolColor: "#161b26" }],
+      ]);
+    }),
+  );
+
+  it.effect.each([
+    {
+      shouldUseDarkColors: true,
+      backgroundColor: "#090c14",
+      symbolColor: "#eef2fb",
+    },
+    {
+      shouldUseDarkColors: false,
+      backgroundColor: "#ffffff",
+      symbolColor: "#161b26",
+    },
+  ])(
+    "configures Windows 11 Mica material and 36px WCO titleBarOverlay (dark: $shouldUseDarkColors)",
+    ({ shouldUseDarkColors, backgroundColor, symbolColor }) =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createdWindowOptions: Electron.BrowserWindowConstructorOptions[] = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          createdWindowOptions,
+          platform: "win32",
+          shouldUseDarkColors,
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          yield* desktopWindow.syncAppearance;
+        }).pipe(Effect.provide(layer));
+
+        const options = createdWindowOptions[0];
+        assert.isDefined(options);
+        assert.equal(options.backgroundMaterial, "mica");
+        assert.equal(options.backgroundColor, backgroundColor);
+        assert.equal(options.titleBarStyle, "hidden");
+        assert.deepEqual(options.titleBarOverlay, {
+          color: "#01000000",
+          height: 36,
+          symbolColor,
+        });
+        assert.isUndefined(options.vibrancy);
+        assert.isUndefined(options.visualEffectState);
+        assert.deepEqual(vi.mocked(fakeWindow.window.setBackgroundColor).mock.calls, [
+          [backgroundColor],
+        ]);
+        assert.deepEqual(vi.mocked(fakeWindow.window.setTitleBarOverlay).mock.calls, [
+          [{ color: "#01000000", height: 36, symbolColor }],
+        ]);
+      }),
+  );
+
+  it.effect(
+    "configures macOS under-window vibrancy and 36px-centered traffic lights with zoom sync",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createdWindowOptions: Electron.BrowserWindowConstructorOptions[] = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          createdWindowOptions,
+          platform: "darwin",
+          shouldUseDarkColors: true,
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          const options = createdWindowOptions[0];
+          assert.isDefined(options);
+          assert.equal(options.titleBarStyle, "hiddenInset");
+          assert.equal(options.vibrancy, "under-window");
+          assert.equal(options.visualEffectState, "active");
+          assert.equal(options.backgroundColor, "#090c14");
+          assert.deepEqual(options.trafficLightPosition, { x: 14, y: 11 });
+          assert.isUndefined(options.backgroundMaterial);
+          assert.isUndefined(options.titleBarOverlay);
+
+          yield* desktopWindow.zoomMain("in");
+          yield* desktopWindow.zoomMain("in");
+          yield* desktopWindow.zoomMain("reset");
+        }).pipe(Effect.provide(layer));
+
+        assert.deepEqual(fakeWindow.setWindowButtonPosition.mock.calls, [
+          [{ x: 14, y: 13 }],
+          [{ x: 14, y: 15 }],
+          [{ x: 14, y: 11 }],
+        ]);
+      }),
+  );
+
+  it.effect("keeps Linux titleBarOverlay at 36px without Windows or macOS window materials", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createdWindowOptions: Electron.BrowserWindowConstructorOptions[] = [];
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        createdWindowOptions,
+        platform: "linux",
+        shouldUseDarkColors: true,
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+      }).pipe(Effect.provide(layer));
+
+      const options = createdWindowOptions[0];
+      assert.isDefined(options);
+      assert.equal(options.titleBarStyle, "hidden");
+      assert.deepEqual(options.titleBarOverlay, {
+        color: "#01000000",
+        height: 36,
+        symbolColor: "#eef2fb",
+      });
+      assert.isUndefined(options.backgroundMaterial);
+      assert.isUndefined(options.vibrancy);
+      assert.isUndefined(options.visualEffectState);
     }),
   );
 
