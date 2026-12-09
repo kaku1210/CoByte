@@ -135,50 +135,43 @@ final class LocalMediaCacheTests: XCTestCase {
         XCTAssertEqual(firstPayload.count, secondPayload.count)
 
         await cache.stageOutboundUpload(
+            data: firstPayload,
             scope: scope,
             threadId: threadId,
             fileName: "photo.jpg",
             mimeType: "IMAGE/JPEG; charset=utf-8",
-            data: firstPayload,
             nowMs: nowMs
         )
         await cache.stageOutboundUpload(
+            data: secondPayload,
             scope: scope,
             threadId: threadId,
             fileName: "photo.jpg",
             mimeType: "image/jpeg",
-            data: secondPayload,
             nowMs: nowMs + 10
         )
 
-        let echoedMessages = [
-            RelayThreadMessageItem(
-                id: "msg-1",
-                role: "user",
-                text: "Uploaded two photos",
-                createdAtMs: nowMs + 50,
-                attachments: [
-                    RelayAttachmentItem(
-                        id: "att-server-1",
-                        name: "photo.jpg",
-                        mimeType: "image/jpeg",
-                        sizeBytes: firstPayload.count
-                    ),
-                    RelayAttachmentItem(
-                        id: "att-server-2",
-                        name: "photo.jpg",
-                        mimeType: "image/jpeg",
-                        sizeBytes: secondPayload.count
-                    ),
-                ]
+        let echoedAttachments = [
+            RelayAttachmentItem(
+                id: "att-server-1",
+                name: "photo.jpg",
+                mimeType: "image/jpeg",
+                sizeBytes: firstPayload.count
+            ),
+            RelayAttachmentItem(
+                id: "att-server-2",
+                name: "photo.jpg",
+                mimeType: "image/jpeg",
+                sizeBytes: secondPayload.count
             ),
         ]
 
         let context = MediaEvictionContext(maxCacheBytes: prefs.maxCacheBytes, nowMs: nowMs + 100)
         let promotedCount = await cache.promoteStagedUploads(
+            for: echoedAttachments,
             scope: scope,
             threadId: threadId,
-            messages: echoedMessages,
+            messageId: "msg-1",
             evictionContext: context,
             nowMs: nowMs + 100
         )
@@ -492,15 +485,15 @@ final class LocalMediaCacheTests: XCTestCase {
     // MARK: - AC-6: Bilingual Labels & Dynamic Trim Banner Resolution
 
     func testBilingualCacheOptionsAndTrimBannersResolveAcrossLocaleSwitches() {
-        XCTAssertEqual(MediaCacheCapOption.off.localizedTitle(in: .en), "Off (0 MB)")
-        XCTAssertEqual(MediaCacheCapOption.off.localizedTitle(in: .zhHans), "关闭 (0 MB)")
+        XCTAssertEqual(MediaCacheCapOption.off.localizedTitle(in: .en), "Off (Memory Only)")
+        XCTAssertEqual(MediaCacheCapOption.off.localizedTitle(in: .zhHans), "关闭（仅内存）")
         XCTAssertEqual(CellularPrefetchCapOption.thumbnailsOnly.localizedTitle(in: .en), "Thumbnails Only")
         XCTAssertEqual(CellularPrefetchCapOption.thumbnailsOnly.localizedTitle(in: .zhHans), "仅缩略图")
 
         let freedResult = MediaTrimResult(
             freedBytes: 42 * mib,
             remainingBytes: 98 * mib,
-            evictedEntryCount: 3,
+            evictedCount: 3,
             deferredPinnedBytes: 0
         )
         let freedBanner = MediaCacheFormatting.trimBannerMessage(result: freedResult, targetBytes: 100 * mib)
@@ -511,7 +504,7 @@ final class LocalMediaCacheTests: XCTestCase {
         let withinResult = MediaTrimResult(
             freedBytes: 0,
             remainingBytes: 50 * mib,
-            evictedEntryCount: 0,
+            evictedCount: 0,
             deferredPinnedBytes: 0
         )
         let withinBanner = MediaCacheFormatting.trimBannerMessage(result: withinResult, targetBytes: 100 * mib)

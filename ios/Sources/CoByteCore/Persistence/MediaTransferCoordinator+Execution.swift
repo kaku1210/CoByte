@@ -347,7 +347,7 @@ extension MediaTransferCoordinator {
         }
         let waiterId = UUID()
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled || cancelledWaiterIds.remove(waiterId) != nil {
                     continuation.resume(throwing: CancellationError())
                     return
@@ -419,7 +419,7 @@ extension MediaTransferCoordinator {
         }
         let waiterId = UUID()
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled || cancelledWaiterIds.remove(waiterId) != nil {
                     continuation.resume(throwing: CancellationError())
                     return

@@ -236,6 +236,8 @@ public struct MediaEvictionContext: Equatable, Sendable {
 
 /// Aggregated disk usage and rolling 24h cellular prefetch metrics for one host scope.
 public struct MediaCacheScopeStats: Equatable, Sendable {
+    public static let empty = MediaCacheScopeStats()
+
     public let originalsBytes: Int64
     public let thumbnailsBytes: Int64
     public let totalBytes: Int64

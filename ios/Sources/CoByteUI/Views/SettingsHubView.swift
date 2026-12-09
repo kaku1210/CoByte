@@ -27,8 +27,8 @@ public struct SettingsHubView: View {
     @State private var isConfirmingUnpair = false
 
     @State private var mediaStats: MediaCacheScopeStats = .empty
-    @State private var mediaCacheCap: MediaCacheCapOption = MediaCachePreferences.shared.maxCacheOption
-    @State private var cellularPrefetchCap: CellularPrefetchCapOption = MediaCachePreferences.shared.cellularPrefetchOption
+    @State private var mediaCacheCap: MediaCacheCapOption = MediaCachePreferences.shared.cacheCap
+    @State private var cellularPrefetchCap: CellularPrefetchCapOption = MediaCachePreferences.shared.cellularPrefetchCap
     @State private var mediaCacheBanner: LocalizedBannerMessage?
     @State private var isTrimmingMediaCache = false
     @State private var isCustomTrimAlertPresented = false
@@ -397,8 +397,8 @@ public struct SettingsHubView: View {
         }
         .onAppear {
             pushNotificationsEnabled = pushPreferences.isPushEnabled
-            mediaCacheCap = MediaCachePreferences.shared.maxCacheOption
-            cellularPrefetchCap = MediaCachePreferences.shared.cellularPrefetchOption
+            mediaCacheCap = MediaCachePreferences.shared.cacheCap
+            cellularPrefetchCap = MediaCachePreferences.shared.cellularPrefetchCap
         }
         .task(id: cacheScope) {
             await refreshMediaStats()
@@ -415,11 +415,11 @@ public struct SettingsHubView: View {
     private func handleCacheCapChanged(_ next: MediaCacheCapOption) {
         CoByteHaptics.selection()
         mediaCacheCap = next
-        MediaCachePreferences.shared.maxCacheOption = next
+        MediaCachePreferences.shared.cacheCap = next
         Task { @MainActor in
             let currentStats = await connectionManager.mediaCache.stats(scope: cacheScope)
-            if currentStats.totalBytes > next.bytes {
-                await trimMediaCache(toTargetBytes: next.bytes)
+            if currentStats.totalBytes > next.maxBytes {
+                await trimMediaCache(toTargetBytes: next.maxBytes)
             } else {
                 mediaStats = currentStats
             }
@@ -429,7 +429,7 @@ public struct SettingsHubView: View {
     private func handleCellularCapChanged(_ next: CellularPrefetchCapOption) {
         CoByteHaptics.selection()
         cellularPrefetchCap = next
-        MediaCachePreferences.shared.cellularPrefetchOption = next
+        MediaCachePreferences.shared.cellularPrefetchCap = next
     }
 
     @MainActor
