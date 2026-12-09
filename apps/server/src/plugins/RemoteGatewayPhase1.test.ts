@@ -6146,6 +6146,105 @@ it.effect(
         expect((yield* Effect.promise(() => probe("events"))).status).toBe(403);
         yield* Scope.close(retry.scope, Exit.void);
       }
+
+      for (const [inactiveStart, failRead, admin] of [
+        [false, false, true],
+        [false, true, true],
+        [false, false, false],
+        [true, false, true],
+      ] as const) {
+        if (inactiveStart) {
+          const seeded = yield* bootInstance();
+          expect(
+            (yield* Effect.promise(() => postControl(seeded.origin, { action: "pause" }))).status,
+          ).toBe(200);
+          yield* Scope.close(seeded.scope, Exit.void);
+        } else {
+          failApnsMetaRead = true;
+        }
+        const retry = yield* bootInstance(!inactiveStart);
+        if (!inactiveStart) {
+          const probeExchange = () =>
+            fetch(`${retry.origin}/v1/remote/exchange`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: "{}",
+            });
+          expect((yield* Effect.promise(probeExchange)).status).toBe(503);
+          failApnsMetaRead = false;
+        }
+        const pairCode = yield* environmentAuth.issuePairingCredential({
+          label: `Concurrent pause during pair (${inactiveStart}-${failRead}-${admin})`,
+        });
+        const pairKeys = yield* Effect.promise(makeKeys);
+        const pairWithSameCode = () =>
+          fetch(`${retry.origin}/v1/remote/pair`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              pairingCode: pairCode.credential,
+              clientPublicKey: pairKeys.clientPublicKey,
+              clientSigningKey: pairKeys.clientSigningKey,
+            }),
+          });
+        const beforePairExchange = credentialExchangeCount;
+        const restoring = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        blockedRead = {
+          name: inactiveStart ? marker : devicesMeta,
+          wait: () => {
+            restoring.resolve();
+            return resume.promise;
+          },
+        };
+        const inFlightPair = pairWithSameCode();
+        let adminPauseRequest: Promise<Response> | undefined;
+        try {
+          yield* Effect.promise(() => restoring.promise);
+          if (admin) {
+            notifyNextControlAuth = true;
+            const authEntered = Promise.withResolvers<void>();
+            resolveControlAuthEntered = authEntered.resolve;
+            adminPauseRequest = postControl(retry.origin, { action: "pause" });
+            yield* Effect.promise(() => authEntered.promise);
+            expect(
+              (yield* Effect.promise(() => postControl(retry.origin, { action: "status" }))).status,
+            ).toBe(200);
+          } else {
+            const disabled = yield* retry.plane.setPluginEnabled({
+              pluginId: "builtin.remote-gateway",
+              enabled: false,
+              actor: { kind: "host-client", actorId: "disable-pair-test" },
+            });
+            expect(disabled.status).toBe("applied");
+          }
+          if (failRead) resume.reject(new Error("Injected pair restore read failure"));
+        } finally {
+          resume.resolve();
+        }
+        if (adminPauseRequest) {
+          const pauseResponse = yield* Effect.promise(() => adminPauseRequest!);
+          expect(pauseResponse.status).toBe(200);
+          expect(yield* Effect.promise(() => pauseResponse.json())).toMatchObject({
+            enabled: false,
+            devices: [],
+          });
+        }
+        expect((yield* Effect.promise(() => inFlightPair)).status).toBe(503);
+        expect(credentialExchangeCount).toBe(beforePairExchange);
+        expect(
+          yield* Effect.promise(async () =>
+            (await postControl(retry.origin, { action: "status" })).json(),
+          ),
+        ).toMatchObject({
+          enabled: false,
+          devices: [],
+        });
+        const rePaired = yield* Effect.promise(pairWithSameCode);
+        expect(rePaired.status).toBe(200);
+        expect(credentialExchangeCount).toBe(beforePairExchange + 1);
+        yield* Scope.close(retry.scope, Exit.void);
+      }
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),
 );
 

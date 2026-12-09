@@ -2300,6 +2300,7 @@ const routes = Effect.gen(function* () {
   const persistLifecycle = (state: "active" | "paused_clean" | "revoked_recovered") =>
     writeVerifiedSecret(REMOTE_LIFECYCLE_STATE_SECRET_NAME, state);
   let recoveredRevocation = false;
+  let disableSignalEpoch = 0;
   const gatewayPauses = new WeakMap<RemoteGateway, Promise<void>>();
   let requestedPause: { disablePlugin: boolean; runUnderPermit: () => Promise<void> } | undefined;
   const finishRevocationCleanup = async (
@@ -2437,6 +2438,7 @@ const routes = Effect.gen(function* () {
   };
   // A restore holding the permit can finish the same pause that is queued behind it.
   const pause = (disablePlugin = false) => {
+    disableSignalEpoch++;
     if (requestedPause) {
       requestedPause.disablePlugin ||= disablePlugin;
       return withLifecycle(requestedPause.runUnderPermit);
@@ -2668,7 +2670,10 @@ const routes = Effect.gen(function* () {
   };
   const restoreGatewayForRequest = async () => {
     if (await finishRequestedPause()) return current;
-    if (!(await finishRevocationCleanup())) return current;
+    if (!(await finishRevocationCleanup())) {
+      await finishRequestedPause();
+      return current;
+    }
     let restoreError: unknown;
     try {
       await resumeGatewayIfPending();
@@ -2682,6 +2687,7 @@ const routes = Effect.gen(function* () {
       pendingAutoResume = false;
       // Disable raced a live restore, even if activation failed before publishing the gateway.
       await finishRevocationCleanup({ forceRevoke: true });
+      await finishRequestedPause();
       return current;
     }
     if (restoreError !== undefined) throw storageUnavailable(restoreError);
@@ -2689,7 +2695,11 @@ const routes = Effect.gen(function* () {
   };
 
   const unsubscribe = plane.onPluginsSynced((state) => {
-    pluginSyncDisabled = !state.enabledByPlugin[id];
+    const nextDisabled = !state.enabledByPlugin[id];
+    if (nextDisabled && !pluginSyncDisabled) {
+      disableSignalEpoch++;
+    }
+    pluginSyncDisabled = nextDisabled;
     if (!pluginSyncDisabled) return;
     const needsPause = current || pendingAutoResume;
     pendingAutoResume = false;
@@ -3386,6 +3396,27 @@ const routes = Effect.gen(function* () {
       yield* Effect.promise(waitForStartupRestore);
       return yield* lifecycle.withPermit(
         Effect.gen(function* () {
+          const entryDisableEpoch = disableSignalEpoch;
+          const pauseQueuedAtEntry = requestedPause !== undefined;
+          const hasConcurrentPause = () =>
+            pauseQueuedAtEntry ||
+            requestedPause !== undefined ||
+            disableSignalEpoch !== entryDisableEpoch;
+          const finishConcurrentPauseIfAny = async () => {
+            if (!hasConcurrentPause()) return false;
+            await finishRequestedPause();
+            if (pluginSyncDisabled || !(await isRemotePluginEnabled())) {
+              pendingAutoResume = false;
+              await finishRevocationCleanup();
+              await finishRequestedPause();
+            }
+            return true;
+          };
+          const pausedPairResponse = () =>
+            pairingCode.length === 0 && parseBearerToken(request) === null
+              ? json({ error: "Invalid or expired pairing code." }, 401)
+              : json({ error: "Remote gateway paused during pairing; please retry." }, 503);
+
           const now = yield* DateTime.now;
           const proof = verifyBootstrapProof(
             payload.clientProof,
@@ -3397,7 +3428,11 @@ const routes = Effect.gen(function* () {
             return json({ error: "Invalid bootstrap proof" }, 401);
           const restore = yield* Effect.tryPromise({
             try: async () => {
-              if (await restoreGatewayForRequest()) return;
+              if (await restoreGatewayForRequest()) {
+                if (await finishConcurrentPauseIfAny()) return { paused: true as const };
+                return { paused: false as const };
+              }
+              if (await finishConcurrentPauseIfAny()) return { paused: true as const };
               // Pause has finished clearing storage. Hold its permit through exchange and activation
               // so this read stays current and a restore outage leaves the credential unspent.
               const host = await resolveHostInfo();
@@ -3406,25 +3441,30 @@ const routes = Effect.gen(function* () {
                 host.environmentId,
                 cleanup,
               ).loadDevices();
-              return { records, cleanup };
+              if (await finishConcurrentPauseIfAny()) return { paused: true as const };
+              return { paused: false as const, snapshot: { records, cleanup } };
             },
             catch: (error) => responseError(storageUnavailable(error)),
           }).pipe(Effect.result);
           if (restore._tag === "Failure") return restore.failure;
+          if (restore.success.paused) return pausedPairResponse();
           const recovery = yield* Effect.tryPromise({
             try: async () => {
-              return current?.reclaimBootstrapPair(
+              const paired = await current?.reclaimBootstrapPair(
                 clientPublicKey,
                 clientSigningKey,
                 proof,
                 now.epochMilliseconds,
               );
+              if (await finishConcurrentPauseIfAny()) return { paused: true as const };
+              return { paused: false as const, paired };
             },
             catch: responseError,
           }).pipe(Effect.result);
           if (recovery._tag === "Failure") return recovery.failure;
-          if (recovery.success) {
-            const paired = recovery.success;
+          if (recovery.success.paused) return pausedPairResponse();
+          if (recovery.success.paired) {
+            const paired = recovery.success.paired;
             yield* Effect.promise(initializeLanDirectOnPairIfUnset);
             return json(yield* Effect.promise(() => pairResponse(paired)));
           }
@@ -3496,7 +3536,9 @@ const routes = Effect.gen(function* () {
                 if (!current)
                   await activateGateway({
                     base: baseOrigin,
-                    ...(restore.success ? { deviceSnapshot: restore.success } : {}),
+                    ...(restore.success.snapshot
+                      ? { deviceSnapshot: restore.success.snapshot }
+                      : {}),
                   });
                 const gateway = current;
                 if (!gateway) throw new Error("Remote gateway unavailable.");
