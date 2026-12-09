@@ -731,6 +731,10 @@
     "./cobytePaths": {
       "types": "./src/cobytePaths.ts",
       "import": "./src/cobytePaths.ts"
+    },
+    "./externalTunnelLauncher": {
+      "types": "./src/externalTunnelLauncher.ts",
+      "import": "./src/externalTunnelLauncher.ts"
     }
   },
   "scripts": {

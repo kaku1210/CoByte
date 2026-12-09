@@ -16,6 +16,8 @@ import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { openMediaFile } from "./assets/MediaFile.ts";
 
 import {
@@ -25,7 +27,12 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@cobyte/shared/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@cobyte/contracts";
+import {
+  EnvironmentHttpApi,
+  EnvironmentId,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  type ExecutionEnvironmentDescriptor,
+} from "@cobyte/contracts";
 import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
@@ -33,6 +40,7 @@ import {
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@cobyte/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
+import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -555,6 +563,84 @@ it.layer(
       expect(head.headers["content-length"]).toBe(String(Buffer.byteLength(nextHtml)));
       expect(yield* head.text).toBe("");
     }),
+  );
+
+  it.effect(
+    "returns 404 for unknown /.well-known and /api paths in staticDir mode while real layerServerEnvironmentHttpApi serves ExecutionEnvironmentDescriptor on /.well-known/cobyte/environment",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "cobyte-static-404-" });
+        yield* fs.writeFileString(path.join(staticDir, "index.html"), "<html>SPA</html>");
+
+        const expectedDescriptor: ExecutionEnvironmentDescriptor = {
+          environmentId: EnvironmentId.make("env-static-real-route"),
+          label: "Test Host",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.1.6-test",
+          orchestrationProtocolVersion: 2,
+          capabilities: {
+            repositoryIdentity: true,
+            connectionProbe: true,
+          },
+        };
+
+        class EnvironmentMetadataTestApi extends HttpApi.make("environment").add(
+          EnvironmentHttpApi.groups.metadata,
+        ) {}
+
+        const realEnvRoute = HttpApiBuilder.layer(EnvironmentMetadataTestApi).pipe(
+          Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.succeed(expectedDescriptor.environmentId),
+              getDescriptor: Effect.succeed(expectedDescriptor),
+            }),
+          ),
+        );
+
+        const layerApp = Layer.mergeAll(
+          realEnvRoute,
+          ServerHttp.layerStaticAndDevRoute,
+          ServerHttp.layerHttpCompression,
+        ).pipe(Layer.provideMerge(NodeHttpPlatform.layer));
+
+        const services = yield* Layer.build(
+          HttpRouter.serve(layerApp, { disableListenLog: true }).pipe(
+            Layer.provideMerge(ServerConfig.layer({ ...config, devUrl: undefined, staticDir })),
+            Layer.provideMerge(Layer.succeed(FileSystem.FileSystem, fs)),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+          ),
+        );
+        const client = Context.get(services, HttpClient.HttpClient);
+
+        const knownEnv = yield* client.execute(
+          HttpClientRequest.get("/.well-known/cobyte/environment"),
+        );
+        expect(knownEnv.status).toBe(200);
+        expect(knownEnv.headers["content-type"]).toContain("application/json");
+        const body = (yield* knownEnv.json) as ExecutionEnvironmentDescriptor;
+        expect(body.environmentId).toBe(expectedDescriptor.environmentId);
+        expect(body.platform).toEqual(expectedDescriptor.platform);
+        expect(body.serverVersion).toBe(expectedDescriptor.serverVersion);
+        expect(body.capabilities).toEqual(expectedDescriptor.capabilities);
+
+        const legacyEnv = yield* client.execute(
+          HttpClientRequest.get("/.well-known/t3/environment"),
+        );
+        expect(legacyEnv.status).toBe(404);
+        expect(yield* legacyEnv.text).not.toContain("<html>SPA</html>");
+
+        const unknownApi = yield* client.execute(HttpClientRequest.get("/api/unknown"));
+        expect(unknownApi.status).toBe(404);
+        expect(yield* unknownApi.text).not.toContain("<html>SPA</html>");
+
+        const spaRoute = yield* client.execute(HttpClientRequest.get("/threads/example"));
+        expect(spaRoute.status).toBe(200);
+        expect(yield* spaRoute.text).toBe("<html>SPA</html>");
+      }),
   );
 
   it.effect("closes static descriptors after GET, HEAD, 304, and request cancellation", () =>
