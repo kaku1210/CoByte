@@ -812,7 +812,8 @@ final class CoByteL10nTests: XCTestCase {
             ],
         ]
 
-        let navTarget = try XCTUnwrap(await manager.routeNotificationTap(userInfo: hostAThreadUserInfo))
+        let routedTarget = try await manager.routeNotificationTap(userInfo: hostAThreadUserInfo)
+        let navTarget = try XCTUnwrap(routedTarget)
         XCTAssertEqual(navTarget.hostId, "host-a")
         XCTAssertEqual(navTarget.deviceId, sessionA.deviceId)
         XCTAssertEqual(navTarget.threadId, "thr-host-a-99")
