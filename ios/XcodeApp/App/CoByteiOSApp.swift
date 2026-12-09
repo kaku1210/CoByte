@@ -462,6 +462,11 @@ struct CoByteiOSApp: App {
             LocalSnapshotCache.shared.clear(scope: previousDeviceId)
         }
         LocalSnapshotCache.shared.clearAll()
+        HotThreadTracker.shared.clearAll()
+        Task {
+            await MediaTransferCoordinator.shared.cancelAll()
+            await LocalMediaCache.shared.clearAllAsync()
+        }
         try? WidgetSnapshotStore.shared.clear()
         Task { @MainActor in
             await CoByteLiveActivityController.shared.endActivity(dismissalPolicy: .immediate)

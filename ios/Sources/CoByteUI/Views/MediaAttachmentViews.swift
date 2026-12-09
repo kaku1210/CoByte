@@ -7,95 +7,13 @@ import UIKit
 import AppKit
 #endif
 
-/// Decoded reply returned by `media.thumb` and `media.chunk` over E2EE Relay/LAN.
-struct RelayMediaChunkReply: Codable, Equatable, Sendable {
-    let index: Int
-    let total: Int
-    let mimeType: String
-    let data: String
-}
-
-/// Thread-safe in-memory thumbnail & chunked full-media loader using `Data(base64URLEncoded:)`.
-actor MediaAttachmentLoader {
-    static let shared = MediaAttachmentLoader()
-
-    private var thumbCache: [String: Data] = [:]
-    private var fullCache: [String: Data] = [:]
-
-    func loadThumbnail(
-        attachmentId: String,
-        connector: RelayClientConnector
-    ) async throws -> Data {
-        if let cached = thumbCache[attachmentId] {
-            return cached
-        }
-        let reply = try await connector.sendRequest(
-            op: "media.thumb",
-            params: [
-                "attachmentId": .string(attachmentId),
-                "index": .int(0),
-            ],
-            as: RelayMediaChunkReply.self
-        )
-        guard let bytes = Data(base64URLEncoded: reply.data) ?? Data(base64Encoded: reply.data) else {
-            throw RelayClientConnectorError.malformedResponse(
-                LocalizedText("Invalid base64url thumbnail data.", zh: "缩略图 base64url 数据无效。")
-            )
-        }
-        if thumbCache.count > 120 {
-            thumbCache.removeAll(keepingCapacity: true)
-        }
-        thumbCache[attachmentId] = bytes
-        return bytes
-    }
-
-    func loadFullAttachment(
-        attachmentId: String,
-        connector: RelayClientConnector,
-        onProgress: (@Sendable (Double) -> Void)? = nil
-    ) async throws -> Data {
-        if let cached = fullCache[attachmentId] {
-            onProgress?(1.0)
-            return cached
-        }
-        var assembled = Data()
-        var index = 0
-        var total = 1
-
-        while index < total {
-            try Task.checkCancellation()
-            let reply = try await connector.sendRequest(
-                op: "media.chunk",
-                params: [
-                    "attachmentId": .string(attachmentId),
-                    "index": .int(Int64(index)),
-                ],
-                as: RelayMediaChunkReply.self
-            )
-            total = max(1, reply.total)
-            guard let chunk = Data(base64URLEncoded: reply.data) ?? Data(base64Encoded: reply.data) else {
-                throw RelayClientConnectorError.malformedResponse(
-                    LocalizedText("Invalid base64url media chunk \(index).", zh: "媒体分片 \(index) 的 base64url 数据无效。")
-                )
-            }
-            assembled.append(chunk)
-            index += 1
-            onProgress?(Double(index) / Double(total))
-        }
-
-        if fullCache.count > 24 {
-            fullCache.removeAll(keepingCapacity: true)
-        }
-        fullCache[attachmentId] = assembled
-        return assembled
-    }
-}
-
 /// Horizontal strip of lazy-loaded encrypted image thumbnails and document chips attached to a message.
 public struct MediaAttachmentStripView: View {
     @ObservedObject private var language = AppLanguageController.shared
 
     public let attachments: [RelayAttachmentItem]
+    public let threadId: String
+    public let cacheScope: String
     public let connector: RelayClientConnector?
     public let onInspectDocument: ((RelayAttachmentItem) -> Void)?
 
@@ -103,10 +21,14 @@ public struct MediaAttachmentStripView: View {
 
     public init(
         attachments: [RelayAttachmentItem],
+        threadId: String = "",
+        cacheScope: String = "default",
         connector: RelayClientConnector?,
         onInspectDocument: ((RelayAttachmentItem) -> Void)? = nil
     ) {
         self.attachments = attachments
+        self.threadId = threadId
+        self.cacheScope = cacheScope
         self.connector = connector
         self.onInspectDocument = onInspectDocument
     }
@@ -120,7 +42,12 @@ public struct MediaAttachmentStripView: View {
                             CoByteHaptics.selection()
                             activeLightboxItem = item
                         } label: {
-                            EncryptedThumbCard(item: item, connector: connector)
+                            EncryptedThumbCard(
+                                item: item,
+                                threadId: threadId,
+                                cacheScope: cacheScope,
+                                connector: connector
+                            )
                         }
                         .buttonStyle(.plain)
                     } else {
@@ -143,6 +70,8 @@ public struct MediaAttachmentStripView: View {
         .sheet(item: $activeLightboxItem) { item in
             MediaLightboxSheetView(
                 item: item,
+                threadId: threadId,
+                cacheScope: cacheScope,
                 connector: connector,
                 onClose: { activeLightboxItem = nil }
             )
@@ -184,6 +113,8 @@ public struct MediaAttachmentStripView: View {
 
 private struct EncryptedThumbCard: View {
     let item: RelayAttachmentItem
+    let threadId: String
+    let cacheScope: String
     let connector: RelayClientConnector?
 
     @State private var imageData: Data?
@@ -219,11 +150,13 @@ private struct EncryptedThumbCard: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(CoByteTheme.separator.opacity(0.45), lineWidth: 0.8)
         )
-        .task(id: item.id) {
-            guard imageData == nil, let connector else { return }
+        .task(id: "\(cacheScope)::\(item.id)") {
+            guard imageData == nil else { return }
             do {
-                imageData = try await MediaAttachmentLoader.shared.loadThumbnail(
-                    attachmentId: item.id,
+                imageData = try await MediaTransferCoordinator.shared.loadThumbnail(
+                    item: item,
+                    scope: cacheScope,
+                    threadId: threadId,
                     connector: connector
                 )
             } catch {
@@ -243,11 +176,13 @@ private struct EncryptedThumbCard: View {
     }
 }
 
-/// Full-resolution chunked lightbox viewer with pinch-to-zoom and local file export/share.
+/// Full-resolution offline-first lightbox viewer with pinch-to-zoom, leased local file share, and automatic cleanup.
 public struct MediaLightboxSheetView: View {
     @ObservedObject private var language = AppLanguageController.shared
 
     public let item: RelayAttachmentItem
+    public let threadId: String
+    public let cacheScope: String
     public let connector: RelayClientConnector?
     public let onClose: () -> Void
 
@@ -257,13 +192,19 @@ public struct MediaLightboxSheetView: View {
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
     @State private var shareFileURL: URL?
+    @State private var activeLease: MediaCacheFileLease?
+    @State private var ephemeralTempDir: URL?
 
     public init(
         item: RelayAttachmentItem,
+        threadId: String = "",
+        cacheScope: String = "default",
         connector: RelayClientConnector?,
         onClose: @escaping () -> Void
     ) {
         self.item = item
+        self.threadId = threadId
+        self.cacheScope = cacheScope
         self.connector = connector
         self.onClose = onClose
     }
@@ -355,21 +296,22 @@ public struct MediaLightboxSheetView: View {
                     }
                 }
             }
-            .task(id: item.id) {
+            .task(id: "\(cacheScope)::\(item.id)") {
                 await downloadChunks()
+            }
+            .onDisappear {
+                releaseResources()
             }
         }
     }
 
     @MainActor
     private func downloadChunks() async {
-        guard let connector else {
-            errorMessage = LocalizedBannerMessage("No active host connection.", zh: "当前没有活跃的主机连接。")
-            return
-        }
         do {
-            let bytes = try await MediaAttachmentLoader.shared.loadFullAttachment(
-                attachmentId: item.id,
+            let (bytes, lease) = try await MediaTransferCoordinator.shared.loadOriginal(
+                item: item,
+                scope: cacheScope,
+                threadId: threadId,
                 connector: connector,
                 onProgress: { value in
                     Task { @MainActor in
@@ -378,12 +320,37 @@ public struct MediaLightboxSheetView: View {
                 }
             )
             fullData = bytes
-            let safeName = item.name.replacingOccurrences(of: "/", with: "_")
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("cobyte-\(item.id)-\(safeName)")
-            try? bytes.write(to: tempURL, options: .atomic)
-            shareFileURL = tempURL
+            if let lease {
+                activeLease?.release()
+                activeLease = lease
+                shareFileURL = lease.fileURL
+            } else {
+                let tempDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("CoByteShareTemp", isDirectory: true)
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                let safeName = item.name.replacingOccurrences(of: "/", with: "_")
+                let tempURL = tempDir.appendingPathComponent(safeName.isEmpty ? "attachment.bin" : safeName)
+                #if os(iOS)
+                try? bytes.write(to: tempURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                #else
+                try? bytes.write(to: tempURL, options: [.atomic])
+                #endif
+                ephemeralTempDir = tempDir
+                shareFileURL = tempURL
+            }
         } catch {
             errorMessage = LocalizedBannerMessage(prefix: "Could not load attachment", zh: "无法加载附件", error: error)
+        }
+    }
+
+    @MainActor
+    private func releaseResources() {
+        activeLease?.release()
+        activeLease = nil
+        if let ephemeralTempDir {
+            try? FileManager.default.removeItem(at: ephemeralTempDir)
+            self.ephemeralTempDir = nil
         }
     }
 }

@@ -125,6 +125,9 @@ public final class AppConnectionManager: ObservableObject {
     public let keychain: SessionKeychain
     public let outbox: PersistentOutbox
     public let snapshotCache: LocalSnapshotCache
+    public let mediaCache: LocalMediaCache
+    public let hotThreadTracker: HotThreadTracker
+    public let mediaTransferCoordinator: MediaTransferCoordinator
 
     private let pathMonitor: any NetworkPathObserving
     private let transportFactory: TransportFactory
@@ -155,6 +158,9 @@ public final class AppConnectionManager: ObservableObject {
         keychain: SessionKeychain = SessionKeychain(accessibility: SessionKeychain.lockScreenAccessibility),
         outbox: PersistentOutbox = PersistentOutbox(),
         snapshotCache: LocalSnapshotCache = .shared,
+        mediaCache: LocalMediaCache = .shared,
+        hotThreadTracker: HotThreadTracker = .shared,
+        mediaTransferCoordinator: MediaTransferCoordinator = .shared,
         pathMonitor: any NetworkPathObserving = SystemNetworkPathMonitor(),
         transportFactory: @escaping TransportFactory = { URLSessionRelayTransport() },
         lanProbeHandlerFactory: @escaping LanProbeHandlerFactory = { config, session, transport in
@@ -171,6 +177,9 @@ public final class AppConnectionManager: ObservableObject {
         self.keychain = keychain
         self.outbox = outbox
         self.snapshotCache = snapshotCache
+        self.mediaCache = mediaCache
+        self.hotThreadTracker = hotThreadTracker
+        self.mediaTransferCoordinator = mediaTransferCoordinator
         self.pathMonitor = pathMonitor
         self.pendingServerPairs = pendingServerPairs
         self.transportFactory = transportFactory
@@ -402,6 +411,12 @@ public final class AppConnectionManager: ObservableObject {
 
     /// Switches the active connection to another paired host in the Keychain vault.
     public func switchHost(hostId: String) async throws {
+        let previousScope = activeCacheScope
+        if case .thread(let previousThreadId) = activeWatchTarget {
+            hotThreadTracker.recordThreadLeave(scope: previousScope, threadId: previousThreadId)
+        }
+        await mediaTransferCoordinator.cancelAll()
+
         let keychainRef = self.keychain
         let record = try await Task.detached(priority: .userInitiated) {
             try keychainRef.setActiveHost(hostId: hostId)
@@ -412,6 +427,9 @@ public final class AppConnectionManager: ObservableObject {
         self.pairedHosts = updatedList
         await installActiveHostRecord(record)
         _ = await snapshotCache.hydrateAsync(scope: activeCacheScope)
+        if case .thread(let currentThreadId) = activeWatchTarget {
+            hotThreadTracker.recordThreadEnter(scope: activeCacheScope, threadId: currentThreadId)
+        }
 
         if !isBackgrounded, networkPath.isSatisfied {
             await runOnlineHandshakeAndDrain()
@@ -529,12 +547,39 @@ public final class AppConnectionManager: ObservableObject {
     /// Deletes a paired host from the vault, clears its outbox/cache, and transitions to the next host if needed.
     public func removeHost(hostId: String) async throws {
         let wasActive = activeHost?.hostId == hostId
+        let keychainRef = self.keychain
+
+        // Resolve all possible cache scopes BEFORE deleting the host from the Keychain.
+        var scopesToClear: Set<String> = []
+        if let matchedSummary = (activeHost?.hostId == hostId ? activeHost : nil)
+            ?? pairedHosts.first(where: { $0.hostId == hostId })
+        {
+            scopesToClear.insert("\(matchedSummary.relayURL.absoluteString)::\(matchedSummary.hostId)")
+            if let envId = matchedSummary.environmentId, !envId.isEmpty {
+                scopesToClear.insert("\(matchedSummary.relayURL.absoluteString)::\(envId)")
+            }
+        }
+        let storedRecord: VaultHostRecord? = await Task.detached(priority: .userInitiated) {
+            try? keychainRef.loadHost(hostId: hostId)
+        }.value
+        if let storedRecord {
+            scopesToClear.insert("\(storedRecord.relayURL.absoluteString)::\(storedRecord.hostId)")
+            if let envId = storedRecord.environmentId, !envId.isEmpty {
+                scopesToClear.insert("\(storedRecord.relayURL.absoluteString)::\(envId)")
+            }
+        }
+
         if wasActive {
             cancelActiveStream()
             cancelLanProbe()
+            await mediaTransferCoordinator.cancelAll()
         }
         try? await outbox.clear(hostId: hostId)
-        let keychainRef = self.keychain
+        for scope in scopesToClear {
+            await snapshotCache.clearAsync(scope: scope)
+            await mediaCache.clearAsync(scope: scope)
+            hotThreadTracker.clearScope(scope)
+        }
         try await Task.detached(priority: .userInitiated) {
             try keychainRef.deleteHost(hostId: hostId)
         }.value
@@ -601,7 +646,17 @@ public final class AppConnectionManager: ObservableObject {
             return
         }
 
+        let previousTarget = activeWatchTarget
         activeWatchTarget = target
+        if previousTarget != target {
+            let scope = activeCacheScope
+            if case .thread(let oldThreadId) = previousTarget {
+                hotThreadTracker.recordThreadLeave(scope: scope, threadId: oldThreadId)
+            }
+            if case .thread(let newThreadId) = target {
+                hotThreadTracker.recordThreadEnter(scope: scope, threadId: newThreadId)
+            }
+        }
         cancelActiveStream()
 
         guard target != .none,
@@ -648,6 +703,9 @@ public final class AppConnectionManager: ObservableObject {
             payload: payload,
             commandId: commandId
         )
+        if !threadId.isEmpty {
+            hotThreadTracker.recordUserInteraction(scope: activeCacheScope, threadId: threadId)
+        }
         if !isBackgrounded, networkPath.isSatisfied, activeConnector != nil {
             Task { @MainActor [weak self] in
                 await self?.drainOutboxForActiveHost()
@@ -671,21 +729,29 @@ public final class AppConnectionManager: ObservableObject {
 
     // MARK: - Foreground / Background Lifecycle
 
-    /// Suspends all SSE streams and probing when the app enters background, flushing cached snapshots to disk.
+    /// Suspends all SSE streams and probing when the app enters background, flushing cached snapshots and media manifests to disk.
     public func suspendForBackground() async {
         isBackgrounded = true
+        if case .thread(let currentThreadId) = activeWatchTarget {
+            hotThreadTracker.recordThreadLeave(scope: activeCacheScope, threadId: currentThreadId)
+        }
         resumeTask?.cancel()
         resumeTask = nil
         cancelLanProbe()
         cancelActiveStream()
+        await mediaTransferCoordinator.cancelAll()
         updateStatus(.backgroundPaused)
         await snapshotCache.flushNow()
+        await mediaCache.flushNow()
     }
 
     /// Coalesced foreground resume: probes connectivity/LAN once, drains `PersistentOutbox`,
     /// and resumes the single active SSE stream from its last seen sequence.
     public func resumeFromBackground() async {
         isBackgrounded = false
+        if case .thread(let currentThreadId) = activeWatchTarget {
+            hotThreadTracker.recordThreadEnter(scope: activeCacheScope, threadId: currentThreadId)
+        }
 
         if let existing = resumeTask,
            let startedAt = lastResumeStartedAt,
@@ -727,6 +793,8 @@ public final class AppConnectionManager: ObservableObject {
         outboxObserverTask = nil
         resumeTask?.cancel()
         resumeTask = nil
+        let coordinator = mediaTransferCoordinator
+        Task { await coordinator.cancelAll() }
     }
 
     // MARK: - LAN Direct Probing & Network Transitions
@@ -875,6 +943,7 @@ public final class AppConnectionManager: ObservableObject {
         if !next.isSatisfied {
             cancelActiveStream()
             cancelLanProbe()
+            await mediaTransferCoordinator.cancelAll()
             if let lanController = activeLanController {
                 _ = await lanController.resetToRelay(reason: "network_unsatisfied")
                 activeRouteMode = .relay

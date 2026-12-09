@@ -174,6 +174,8 @@ public struct MessageStreamView: View {
     @State private var isSubagentsSheetPresented = false
     @State private var isRefreshingSubagents = false
     @State private var checkpointPendingRollback: RelayTurnItem?
+    @StateObject private var quickLookCoordinator = NativeQuickLookCoordinator()
+    @State private var fallbackLightboxItem: RelayAttachmentItem?
 
     public init(
         threadId: String? = nil,
@@ -588,6 +590,8 @@ public struct MessageStreamView: View {
                 isFocused: $isComposerFocused,
                 projectId: projectId,
                 worktreePath: worktreePath,
+                threadId: threadId,
+                cacheScope: cacheScope,
                 modelSummaryLabel: modelSummaryLabel,
                 permissionLabel: permissionLabel,
                 queuedCount: queuedMessages.count,
@@ -718,6 +722,20 @@ public struct MessageStreamView: View {
         .sheet(isPresented: $isSubagentsSheetPresented) {
             subagentsSheet
         }
+        .sheet(item: $quickLookCoordinator.activeItem) { previewItem in
+            NativeQuickLookSheetView(item: previewItem) {
+                quickLookCoordinator.dismissAndCleanup()
+            }
+        }
+        .sheet(item: $fallbackLightboxItem) { item in
+            MediaLightboxSheetView(
+                item: item,
+                threadId: threadId ?? "",
+                cacheScope: cacheScope,
+                connector: effectiveConnector,
+                onClose: { fallbackLightboxItem = nil }
+            )
+        }
         .alert(
             L10n.tr("Rollback to Checkpoint?", zh: "回滚到检查点？"),
             isPresented: Binding(
@@ -751,6 +769,7 @@ public struct MessageStreamView: View {
         .onDisappear {
             deltaFlushTask?.cancel()
             flushPendingDeltasNow()
+            quickLookCoordinator.dismissAndCleanup()
             updateForegroundPushFocus(isVisible: false)
             if let connectionManager {
                 connectionManager.setWatchTarget(.shell)
@@ -824,7 +843,12 @@ public struct MessageStreamView: View {
                         if !message.attachments.isEmpty {
                             MediaAttachmentStripView(
                                 attachments: message.attachments,
-                                connector: effectiveConnector
+                                threadId: threadId ?? "",
+                                cacheScope: cacheScope,
+                                connector: effectiveConnector,
+                                onInspectDocument: { item in
+                                    openDocumentAttachment(item)
+                                }
                             )
                         }
                         if !message.text.isEmpty {
@@ -863,7 +887,12 @@ public struct MessageStreamView: View {
                     if !message.attachments.isEmpty {
                         MediaAttachmentStripView(
                             attachments: message.attachments,
-                            connector: effectiveConnector
+                            threadId: threadId ?? "",
+                            cacheScope: cacheScope,
+                            connector: effectiveConnector,
+                            onInspectDocument: { item in
+                                openDocumentAttachment(item)
+                            }
                         )
                     }
 
@@ -961,8 +990,8 @@ public struct MessageStreamView: View {
     private func hydrateAndObserveThread() async {
         guard let threadId, !threadId.isEmpty else { return }
 
-        // 1. Asynchronous cache hydration (zero main-thread disk stalls)
-        if effectiveConnector != nil,
+        // 1. Asynchronous cache hydration (zero main-thread disk stalls, works offline)
+        if (effectiveConnector != nil || messages.isEmpty),
            let cached = await snapshotCache.loadThreadAsync(threadId: threadId, scope: cacheScope)
         {
             applyCachedThreadSnapshot(cached)
@@ -1071,6 +1100,7 @@ public struct MessageStreamView: View {
         if let coord = cached.coordinator { currentCoordinator = coord }
         if let mode = cached.runtimeMode, !mode.isEmpty { currentRuntimeMode = mode }
         hasHydratedThread = true
+        syncMediaCacheAndPrefetch(for: syncedMessages)
     }
 
     @MainActor
@@ -1106,6 +1136,7 @@ public struct MessageStreamView: View {
         }
         hasHydratedThread = true
         errorMessage = nil
+        syncMediaCacheAndPrefetch(for: syncedMessages)
     }
 
     @MainActor
@@ -1175,6 +1206,7 @@ public struct MessageStreamView: View {
             }
             hasHydratedThread = true
             errorMessage = nil
+            syncMediaCacheAndPrefetch(for: syncedMessages)
             await persistThreadCacheAsync()
             return true
         } catch is CancellationError {
@@ -1203,6 +1235,8 @@ public struct MessageStreamView: View {
             onSendMessage(text)
             return
         }
+        (connectionManager?.hotThreadTracker ?? HotThreadTracker.shared)
+            .recordUserInteraction(scope: cacheScope, threadId: threadId)
 
         if let connectionManager, connectionManager.activeHost != nil {
             Task {
@@ -1363,6 +1397,8 @@ public struct MessageStreamView: View {
         defer { resolvingDecisionIds.remove(card.id) }
         do {
             _ = try await connector.respondToApproval(threadId: threadId, requestId: card.id, allow: allow)
+            (connectionManager?.hotThreadTracker ?? HotThreadTracker.shared)
+                .recordUserInteraction(scope: cacheScope, threadId: threadId)
             cachedCards.removeAll { $0.id == card.id }
             await persistThreadCacheAsync()
             onRespondApproval?(ApprovalPrompt(id: card.id, text: card.text, isHostApproval: false), allow)
@@ -1380,6 +1416,8 @@ public struct MessageStreamView: View {
         defer { resolvingDecisionIds.remove(card.id) }
         do {
             _ = try await connector.respondToQuestion(requestId: card.id, threadId: threadId, answers: answers)
+            (connectionManager?.hotThreadTracker ?? HotThreadTracker.shared)
+                .recordUserInteraction(scope: cacheScope, threadId: threadId)
             cachedCards.removeAll { $0.id == card.id }
             await persistThreadCacheAsync()
             _ = await refreshThreadState(forceFull: false)
@@ -1401,6 +1439,8 @@ public struct MessageStreamView: View {
                 values: values,
                 cancelled: cancelled
             )
+            (connectionManager?.hotThreadTracker ?? HotThreadTracker.shared)
+                .recordUserInteraction(scope: cacheScope, threadId: threadId)
             cachedCards.removeAll { $0.id == card.id }
             await persistThreadCacheAsync()
             _ = await refreshThreadState(forceFull: false)
@@ -1632,6 +1672,76 @@ public struct MessageStreamView: View {
             runtimeMode: currentRuntimeMode
         )
         await snapshotCache.saveThreadAsync(snapshot, scope: cacheScope)
+    }
+
+    @MainActor
+    private func openDocumentAttachment(_ item: RelayAttachmentItem) {
+        #if os(iOS) && canImport(QuickLook) && canImport(UIKit)
+        let activeThreadId = threadId ?? ""
+        let scope = cacheScope
+        let activeConnector = effectiveConnector
+        Task { @MainActor in
+            await quickLookCoordinator.openAttachmentPreview(
+                item: item,
+                threadId: activeThreadId,
+                scope: scope,
+                connector: activeConnector
+            )
+            if quickLookCoordinator.activeItem == nil && quickLookCoordinator.errorMessage != nil {
+                quickLookCoordinator.errorMessage = nil
+                fallbackLightboxItem = item
+            }
+        }
+        #else
+        fallbackLightboxItem = item
+        #endif
+    }
+
+    @MainActor
+    private func syncMediaCacheAndPrefetch(for messages: [StreamMessage]) {
+        guard let threadId, !threadId.isEmpty else { return }
+        let tracker = connectionManager?.hotThreadTracker ?? HotThreadTracker.shared
+        let mediaCache = connectionManager?.mediaCache ?? LocalMediaCache.shared
+        let coordinator = connectionManager?.mediaTransferCoordinator ?? MediaTransferCoordinator.shared
+        let scope = cacheScope
+        let activeConnector = effectiveConnector
+        let networkPath = connectionManager?.networkPath ?? NetworkPathSnapshot()
+        let routeMode = connectionManager?.activeRouteMode ?? .relay
+
+        let recentAttachmentIds = Set(messages.suffix(3).flatMap { $0.attachments.map(\.id) })
+        tracker.setForegroundRecentAttachmentIds(
+            scope: scope,
+            threadId: threadId,
+            attachmentIds: recentAttachmentIds
+        )
+
+        let relayMessages = messages.map { $0.toRelayItem() }
+        let promotionCandidates = Array(relayMessages.suffix(6)).filter { !($0.attachments ?? []).isEmpty }
+        Task {
+            if !promotionCandidates.isEmpty {
+                let context = tracker.evictionContext(
+                    scope: scope,
+                    maxCacheBytes: MediaCachePreferences.shared.maxCacheBytes
+                )
+                for msg in promotionCandidates {
+                    _ = await mediaCache.promoteStagedUploads(
+                        for: msg.attachments ?? [],
+                        scope: scope,
+                        threadId: threadId,
+                        messageId: msg.id,
+                        evictionContext: context
+                    )
+                }
+            }
+            await coordinator.schedulePrefetchForMessages(
+                relayMessages,
+                threadId: threadId,
+                scope: scope,
+                connector: activeConnector,
+                networkPath: networkPath,
+                routeMode: routeMode
+            )
+        }
     }
 
     private static func hasDirectStreamFields(_ payload: RelayStreamEventPayload) -> Bool {

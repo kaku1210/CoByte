@@ -32,6 +32,8 @@ public struct SuperComposerView: View {
     @FocusState.Binding public var isFocused: Bool
     public let projectId: String?
     public let worktreePath: String?
+    public let threadId: String?
+    public let cacheScope: String
     public let modelSummaryLabel: String
     public let permissionLabel: String
     public let queuedCount: Int
@@ -66,6 +68,8 @@ public struct SuperComposerView: View {
         isFocused: FocusState<Bool>.Binding,
         projectId: String? = nil,
         worktreePath: String? = nil,
+        threadId: String? = nil,
+        cacheScope: String = "default",
         modelSummaryLabel: String,
         permissionLabel: String,
         queuedCount: Int = 0,
@@ -84,6 +88,8 @@ public struct SuperComposerView: View {
         self._isFocused = isFocused
         self.projectId = projectId
         self.worktreePath = worktreePath
+        self.threadId = threadId
+        self.cacheScope = cacheScope
         self.modelSummaryLabel = modelSummaryLabel
         self.permissionLabel = permissionLabel
         self.queuedCount = queuedCount
@@ -591,6 +597,15 @@ public struct SuperComposerView: View {
                 }
             )
             uploadedAttachments.append(result)
+            if let threadId, !threadId.isEmpty {
+                await LocalMediaCache.shared.stageOutboundUpload(
+                    data: data,
+                    scope: cacheScope,
+                    threadId: threadId,
+                    fileName: result.name,
+                    mimeType: result.mimeType
+                )
+            }
             CoByteHaptics.success()
         } catch {
             uploadError = LocalizedBannerMessage(prefix: "Photo upload failed", zh: "照片上传失败", error: error)
@@ -634,6 +649,15 @@ public struct SuperComposerView: View {
                         }
                     )
                     uploadedAttachments.append(uploaded)
+                    if let threadId, !threadId.isEmpty {
+                        await LocalMediaCache.shared.stageOutboundUpload(
+                            data: data,
+                            scope: cacheScope,
+                            threadId: threadId,
+                            fileName: uploaded.name,
+                            mimeType: uploaded.mimeType
+                        )
+                    }
                     CoByteHaptics.success()
                 } catch {
                     uploadError = LocalizedBannerMessage(prefix: "File upload failed", zh: "文件上传失败", error: error)
