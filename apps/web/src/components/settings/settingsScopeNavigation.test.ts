@@ -11,8 +11,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveSettingsScope } from "./settingsScope";
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
 
-import { validateScheduledTasksSearch } from "./scheduledTasksSettings.logic";
-
 const checkoutSearch = {
   project: "repository:cobyte",
   machine: "remote-server",
@@ -24,58 +22,40 @@ function createSettingsRouter(initialEntry = "/settings/general") {
   const settings = createRoute({
     getParentRoute: () => root,
     path: "settings",
-    validateSearch: validateSettingsRouteSearch,
-    search: { middlewares: [retainSettingsScope] },
-    beforeLoad: ({ location }) => {
-      if (location.pathname === "/settings") {
-        throw redirect({ to: "/settings/general", replace: true });
-      }
-    },
-  });
-  const general = createRoute({ getParentRoute: () => settings, path: "general" });
-  const projects = createRoute({ getParentRoute: () => settings, path: "projects" });
-  const integrations = createRoute({ getParentRoute: () => settings, path: "integrations" });
-  const sourceControl = createRoute({ getParentRoute: () => settings, path: "source-control" });
-  const providers = createRoute({
-    getParentRoute: () => settings,
-    path: "providers",
     validateSearch: (raw: Record<string, unknown>) => ({
+      ...validateSettingsRouteSearch(raw),
       ...(typeof raw.environmentId === "string" && raw.environmentId.trim()
         ? { environmentId: EnvironmentId.make(raw.environmentId) }
         : {}),
       ...(typeof raw.instanceId === "string" && raw.instanceId.trim()
         ? { instanceId: ProviderInstanceId.make(raw.instanceId) }
         : {}),
+      ...(typeof raw.taskId === "string" && raw.taskId.trim()
+        ? { taskId: ScheduledTaskId.make(raw.taskId) }
+        : {}),
     }),
+    search: { middlewares: [retainSettingsScope] },
+    beforeLoad: ({ location }) => {
+      if (location.pathname === "/settings") {
+        throw redirect({ to: "/settings/$", params: { _splat: "general" }, replace: true });
+      }
+    },
   });
-  const scheduledTasks = createRoute({
-    getParentRoute: () => settings,
-    path: "scheduled-tasks",
-    validateSearch: validateScheduledTasksSearch,
-  });
+  const settingsCatchAll = createRoute({ getParentRoute: () => settings, path: "$" });
   const legacyProject = createRoute({
     getParentRoute: () => root,
     path: "projects/$projectKey",
     beforeLoad: ({ params }) => {
       throw redirect({
-        to: "/settings/projects",
+        to: "/settings/$",
+        params: { _splat: "projects" },
         search: { project: params.projectKey, machine: undefined },
         replace: true,
       });
     },
   });
   return createRouter({
-    routeTree: root.addChildren([
-      settings.addChildren([
-        general,
-        projects,
-        integrations,
-        sourceControl,
-        providers,
-        scheduledTasks,
-      ]),
-      legacyProject,
-    ]),
+    routeTree: root.addChildren([settings.addChildren([settingsCatchAll]), legacyProject]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
 }
@@ -83,9 +63,15 @@ function createSettingsRouter(initialEntry = "/settings/general") {
 describe("settings scope navigation", () => {
   it("clears a checkout when selecting all environments and all projects", async () => {
     const router = createSettingsRouter();
-    await router.navigate({ to: "/settings/general", search: checkoutSearch, hash: "old-setting" });
     await router.navigate({
-      to: "/settings/general",
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: checkoutSearch,
+      hash: "old-setting",
+    });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
       search: { project: undefined, machine: undefined, checkout: undefined },
       hash: "",
     });
@@ -95,22 +81,45 @@ describe("settings scope navigation", () => {
 
   it("preserves the checkout through category and settings-search navigation", async () => {
     const router = createSettingsRouter();
-    await router.navigate({ to: "/settings/general", search: checkoutSearch, hash: "new-threads" });
-    await router.navigate({ to: "/settings/integrations", hash: "", replace: true });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: checkoutSearch,
+      hash: "new-threads",
+    });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "integrations" },
+      hash: "",
+      replace: true,
+    });
     expect(router.state.location.search).toEqual(checkoutSearch);
     expect(router.state.location.hash).toBe("");
-    await router.navigate({ to: "/settings/source-control", hash: "source-control-writing-style" });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "source-control" },
+      hash: "source-control-writing-style",
+    });
     expect(router.state.location.search).toEqual(checkoutSearch);
     expect(router.state.location.hash).toBe("source-control-writing-style");
-    await router.navigate({ to: "/settings/projects", hash: "project-defaults" });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "projects" },
+      hash: "project-defaults",
+    });
     expect(router.state.location.search).toEqual(checkoutSearch);
   });
 
-  it.each(["/settings/projects", "/settings/scheduled-tasks"] as const)(
-    "keeps %s when regrouping or selecting a target from the shared settings layout",
-    async (to) => {
+  it.each(["projects", "scheduled-tasks"] as const)(
+    "keeps /settings/%s when regrouping or selecting a target from the shared settings layout",
+    async (splat) => {
+      const to = `/settings/${splat}`;
       const router = createSettingsRouter();
-      await router.navigate({ to, search: checkoutSearch });
+      await router.navigate({
+        to: "/settings/$",
+        params: { _splat: splat },
+        search: checkoutSearch,
+      });
 
       const regroupedCheckout = { ...checkoutSearch, project: "separate:cobyte" };
       await router.navigate({
@@ -154,9 +163,14 @@ describe("settings scope navigation", () => {
 
   it("honors an explicit provider environment and drops its instance on category navigation", async () => {
     const router = createSettingsRouter();
-    await router.navigate({ to: "/settings/general", search: checkoutSearch });
     await router.navigate({
-      to: "/settings/providers",
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: checkoutSearch,
+    });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "providers" },
       search: {
         environmentId: EnvironmentId.make("provider-server"),
         instanceId: ProviderInstanceId.make("codex-work"),
@@ -167,7 +181,7 @@ describe("settings scope navigation", () => {
       environmentId: "provider-server",
       instanceId: "codex-work",
     });
-    await router.navigate({ to: "/settings/general", hash: "" });
+    await router.navigate({ to: "/settings/$", params: { _splat: "general" }, hash: "" });
     expect(router.state.location.search).toEqual({ machine: "provider-server" });
   });
 
@@ -176,14 +190,22 @@ describe("settings scope navigation", () => {
       "/settings/providers?environmentId=provider-server&instanceId=codex-work",
     );
     await router.load();
-    await router.navigate({ to: "/settings/general" });
+    await router.navigate({ to: "/settings/$", params: { _splat: "general" } });
     expect(router.state.location.search).toEqual({ machine: "provider-server" });
   });
 
   it("retains an explicit unavailable target rather than reviving the previous environment", async () => {
     const router = createSettingsRouter();
-    await router.navigate({ to: "/settings/general", search: { machine: "online" } });
-    await router.navigate({ to: "/settings/general", search: { machine: "removed" } });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: { machine: "online" },
+    });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: { machine: "removed" },
+    });
     expect(router.state.location.search).toEqual({ machine: "removed" });
     expect(
       resolveSettingsScope(
@@ -200,22 +222,38 @@ describe("settings scope navigation", () => {
 
   it("preserves escaped checkout identifiers across reload and browser history", async () => {
     const router = createSettingsRouter();
-    await router.navigate({ to: "/settings/general", search: checkoutSearch });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: checkoutSearch,
+    });
     const checkoutHref = router.state.location.href;
-    await router.navigate({ to: "/settings/general", search: { machine: "another" } });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: { machine: "another" },
+    });
     router.history.back();
     await router.load();
     expect(router.state.location.search).toEqual(checkoutSearch);
     const reloaded = createSettingsRouter(checkoutHref);
     await reloaded.load();
     expect(reloaded.state.location.search).toEqual(checkoutSearch);
-    await reloaded.navigate({ to: "/settings/integrations", hash: "agent-browser-access" });
+    await reloaded.navigate({
+      to: "/settings/$",
+      params: { _splat: "integrations" },
+      hash: "agent-browser-access",
+    });
     expect(reloaded.state.location.search).toEqual(checkoutSearch);
   });
 
   it("redirects legacy project links without carrying the prior checkout scope", async () => {
     const router = createSettingsRouter();
-    await router.navigate({ to: "/settings/general", search: checkoutSearch });
+    await router.navigate({
+      to: "/settings/$",
+      params: { _splat: "general" },
+      search: checkoutSearch,
+    });
     await router.navigate({
       to: "/projects/$projectKey",
       params: { projectKey: "legacy-project" },
@@ -240,7 +278,8 @@ describe("scheduled task scope navigation", () => {
   it("opens a task link on its owning environment, then clears the task when changing filters", async () => {
     const router = createSettingsRouter();
     await router.navigate({
-      to: "/settings/scheduled-tasks",
+      to: "/settings/$",
+      params: { _splat: "scheduled-tasks" },
       search: {
         environmentId: EnvironmentId.make("remote-server"),
         taskId: ScheduledTaskId.make("task-1"),

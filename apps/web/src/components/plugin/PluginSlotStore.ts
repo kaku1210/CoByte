@@ -2,7 +2,16 @@ import type { DesktopRelayHostApproval, EnvironmentId, ScopedThreadRef } from "@
 import { useSyncExternalStore } from "react";
 import type { JsonNode } from "@cobyte/plugin-ui-renderer/protocol";
 
-export type CoByteModalTab = "plugins" | "xray" | "bots" | "sync" | "import";
+import { resolveV2ControlCenterTabTarget } from "../../lib/v2SettingsDeepLinkResolver";
+
+export type CoByteModalTab =
+  | "plugins"
+  | "xray"
+  | "bots"
+  | "sync"
+  | "import"
+  | "security"
+  | "approvals";
 export type CoByteModalHost = "settings" | "chat";
 
 export interface TokenOptimizerRuntimeConfig {
@@ -129,6 +138,7 @@ let state: PluginSlotState = {
 const listeners = new Set<() => void>();
 const processedCommandIds = new Set<string>();
 const navigateHandlers: Array<(safePath: string) => void> = [];
+const closeControlCenterHandlers: Array<() => void> = [];
 const mountedModalHosts: Record<CoByteModalHost, number> = {
   settings: 0,
   chat: 0,
@@ -184,6 +194,39 @@ export function registerUiNavigateHandler(handler: (safePath: string) => void): 
   };
 }
 
+export function registerUiCloseControlCenterHandler(handler: () => void): () => void {
+  closeControlCenterHandlers.push(handler);
+  return () => {
+    const idx = closeControlCenterHandlers.lastIndexOf(handler);
+    if (idx >= 0) {
+      closeControlCenterHandlers.splice(idx, 1);
+    }
+  };
+}
+
+function resolveControlCenterSettingsUrl(
+  tab: CoByteModalTab,
+  environmentId: EnvironmentId | null | undefined,
+): string {
+  const target = resolveV2ControlCenterTabTarget(
+    tab,
+    environmentId ? { environmentId } : undefined,
+  );
+  return target.url;
+}
+
+function dispatchControlCenterNavigation(
+  tab: CoByteModalTab,
+  environmentId: EnvironmentId | null | undefined,
+  navigateFn?: (safePath: string) => void,
+) {
+  const url = resolveControlCenterSettingsUrl(tab, environmentId);
+  const nav = navigateFn ?? navigateHandlers[navigateHandlers.length - 1];
+  if (nav && isSafeInternalRoutePath(url)) {
+    nav(url);
+  }
+}
+
 export function registerCoByteModalHost(host: CoByteModalHost): () => void {
   mountedModalHosts[host] += 1;
   let unregistered = false;
@@ -208,6 +251,8 @@ export function openCoByteModal(
   environmentId?: EnvironmentId | null,
 ) {
   const targetHost = host ?? resolvePreferredModalHost();
+  const resolvedEnvironmentId =
+    environmentId !== undefined ? environmentId : state.modalEnvironmentId;
   state = {
     ...state,
     modalOpen: true,
@@ -217,12 +262,7 @@ export function openCoByteModal(
     ...(threadRef !== undefined ? { activeThread: threadRef } : {}),
   };
   emit();
-}
-
-export function setCoByteModalEnvironmentId(environmentId: EnvironmentId | null) {
-  if (state.modalEnvironmentId === environmentId) return;
-  state = { ...state, modalEnvironmentId: environmentId };
-  emit();
+  dispatchControlCenterNavigation(tab, resolvedEnvironmentId);
 }
 
 export function setActiveObservabilityThread(threadRef: ScopedThreadRef) {
@@ -263,16 +303,14 @@ export function setTokenOptimizerRuntimeConfig(config: TokenOptimizerRuntimeConf
   emit();
 }
 
-export function closeCoByteModal() {
-  if (!state.modalOpen && state.modalEnvironmentId === null) return;
-  state = { ...state, modalOpen: false, modalEnvironmentId: null };
-  emit();
-}
-
-export function setCoByteModalTab(tab: CoByteModalTab) {
-  if (state.modalTab === tab) return;
-  state = { ...state, modalTab: tab };
-  emit();
+function closeCoByteModal() {
+  const changed = state.modalOpen || state.modalEnvironmentId !== null;
+  if (changed) {
+    state = { ...state, modalOpen: false, modalEnvironmentId: null };
+    emit();
+  }
+  const closeHandler = closeControlCenterHandlers[closeControlCenterHandlers.length - 1];
+  closeHandler?.();
 }
 
 function setActivePluginDockPanel(pluginId: string, node: JsonNode) {
@@ -401,8 +439,23 @@ export function applyUiControlCommand(
             ? "xray"
             : command.tab === "bots"
               ? "bots"
-              : "plugins";
-    openCoByteModal(tab, resolvePreferredModalHost(), undefined, environmentId);
+              : command.tab === "security"
+                ? "security"
+                : command.tab === "approvals"
+                  ? "approvals"
+                  : "plugins";
+    const targetHost = resolvePreferredModalHost();
+    const resolvedEnvironmentId =
+      environmentId !== undefined ? environmentId : state.modalEnvironmentId;
+    state = {
+      ...state,
+      modalOpen: true,
+      modalTab: tab,
+      modalHost: targetHost,
+      ...(environmentId !== undefined ? { modalEnvironmentId: environmentId } : {}),
+    };
+    emit();
+    dispatchControlCenterNavigation(tab, resolvedEnvironmentId, navigateFn);
     return { applied: true };
   }
 
@@ -593,6 +646,7 @@ export function handleControlPlaneStreamPayload(
 export function resetPluginSlotStoreForTest() {
   processedCommandIds.clear();
   navigateHandlers.length = 0;
+  closeControlCenterHandlers.length = 0;
   mountedModalHosts.settings = 0;
   mountedModalHosts.chat = 0;
   state = {

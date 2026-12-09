@@ -34,6 +34,19 @@ import {
   type Thread,
   type Tier,
 } from "./model";
+import {
+  EMPTY_STAGE_STRIP_STATE,
+  clearAllStageStripStorage,
+  deriveRemoteStageStripItems,
+  readHostStageStripState,
+  recordStageStripSelection,
+  removeHostStageStripState,
+  resolveReconnectThreadId,
+  toggleStageStripPin,
+  writeHostStageStripState,
+  type RemoteStageStripItem,
+  type RemoteStageStripPersistedState,
+} from "./stageStrip";
 import "./style.css";
 
 let fragment = location.hash.slice(1);
@@ -74,6 +87,7 @@ const pushConfig = signal<HostPushConfig>({
 });
 const pushNote = signal("");
 const hostAccess = signal<"read" | "chat">("chat");
+const stageStripState = signal<RemoteStageStripPersistedState>(EMPTY_STAGE_STRIP_STATE);
 
 // Keep iPhone Safari / PWA layout pinned cleanly above the virtual keyboard without CLS.
 if (typeof window !== "undefined" && window.visualViewport) {
@@ -103,6 +117,43 @@ const pendingDraftClears = new Map<
   string,
   { hostId: string; threadId: string; clearQuote: () => void }
 >();
+const stageStripByHost = new Map<string, RemoteStageStripPersistedState>();
+let hasAttemptedReconnectTakeover = false;
+
+function clearStageStripMemory(hostId?: string) {
+  if (!hostId) {
+    stageStripByHost.clear();
+    stageStripState.value = EMPTY_STAGE_STRIP_STATE;
+    hasAttemptedReconnectTakeover = false;
+    return;
+  }
+  stageStripByHost.delete(hostId);
+  if (activeHost.value?.hostId === hostId) {
+    stageStripState.value = EMPTY_STAGE_STRIP_STATE;
+  }
+}
+
+function commitStageStripState(next: RemoteStageStripPersistedState) {
+  stageStripState.value = next;
+  const hostId = activeHost.value?.hostId;
+  if (!hostId) return;
+  stageStripByHost.set(hostId, next);
+  writeHostStageStripState(hostId, next, tier.value);
+}
+
+function loadStageStripForHost(hostId: string, hostTier: Tier) {
+  const next =
+    hostTier === 0
+      ? (stageStripByHost.get(hostId) ?? EMPTY_STAGE_STRIP_STATE)
+      : readHostStageStripState(hostId, hostTier);
+  stageStripByHost.set(hostId, next);
+  stageStripState.value = next;
+  hasAttemptedReconnectTakeover = false;
+}
+
+function toggleStagePin(threadId: string) {
+  commitStageStripState(toggleStageStripPin(stageStripState.value, threadId));
+}
 
 function draftKey(hostId: string | undefined, threadId: string): string {
   return `${hostId ?? ""}\0${threadId}`;
@@ -136,6 +187,7 @@ function drive(action: Action) {
       error.value = "The secure worker could not complete the request.";
     };
   }
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Web Worker postMessage does not accept a targetOrigin argument
   worker.postMessage(action);
 }
 
@@ -162,6 +214,7 @@ function clearFrame() {
 function clearActiveConversationView() {
   clearFrame();
   pendingDraftClears.clear();
+  hasAttemptedReconnectTakeover = false;
   batch(() => {
     shell.value = emptyShell;
     thread.value = emptyThread;
@@ -197,6 +250,7 @@ function lock(reason: string) {
   clearFrame();
   // Always clear in-memory drafts on lock so private or locked drafts cannot leak to another host or user.
   clearHostDrafts();
+  clearStageStripMemory();
   pendingDraftClears.clear();
   batch(() => {
     paired.value = false;
@@ -225,9 +279,14 @@ function lock(reason: string) {
 
 function select(id: string | null) {
   clearFrame();
+  hasAttemptedReconnectTakeover = true;
   thread.value = emptyThread;
   selected.value = id;
   const hostId = activeHost.value?.hostId;
+  if (id) {
+    const meta = shell.value.threads.find((t) => t.id === id);
+    commitStageStripState(recordStageStripSelection(stageStripState.value, id, meta?.updatedAtMs));
+  }
   composerDraft.value = id ? (draftsByThread.get(draftKey(hostId, id)) ?? "") : "";
   openPanel.value = false;
   if (!id) focusedRequestId.value = null;
@@ -305,6 +364,7 @@ function receive(msg: Notice) {
         addingHost.value = false;
         error.value = "";
       });
+      loadStageStripForHost(msg.host.hostId, msg.tier);
       fragment = "";
       drive({ type: "visible", active: !document.hidden });
       activity();
@@ -325,6 +385,8 @@ function receive(msg: Notice) {
       break;
     case "host.removed":
       clearHostDrafts(msg.hostId);
+      clearStageStripMemory(msg.hostId);
+      removeHostStageStripState(msg.hostId);
       forgetHostPushOwnership(msg.hostId);
       batch(() => {
         hosts.value = msg.items;
@@ -338,6 +400,28 @@ function receive(msg: Notice) {
       shell.value = msg.value;
       if (selected.value && !msg.value.threads.some((t) => t.id === selected.value)) select(null);
       applyDeepLinkIfReady();
+      if (
+        !hasAttemptedReconnectTakeover &&
+        !selected.value &&
+        !pendingDeepLink.value &&
+        msg.value.threads.length > 0
+      ) {
+        hasAttemptedReconnectTakeover = true;
+        const reconnectId = resolveReconnectThreadId(msg.value.threads, stageStripState.value);
+        if (reconnectId) select(reconnectId);
+      } else if (selected.value) {
+        const currentRow = msg.value.threads.find((t) => t.id === selected.value);
+        if (
+          currentRow &&
+          !currentRow.running &&
+          typeof currentRow.updatedAtMs === "number" &&
+          currentRow.updatedAtMs > (stageStripState.value.seenCompletedAtById?.[currentRow.id] ?? 0)
+        ) {
+          commitStageStripState(
+            recordStageStripSelection(stageStripState.value, currentRow.id, currentRow.updatedAtMs),
+          );
+        }
+      }
       break;
     case "thread":
       if (msg.id === selected.value) {
@@ -444,6 +528,8 @@ function start(action: Action) {
   error.value = "";
   if (action.type === "forget" || (action.type === "begin" && action.tier === 0)) {
     clearHostDrafts();
+    clearStageStripMemory();
+    clearAllStageStripStorage();
     void clearOfflineShell()
       .then(() => {
         drive(action);
@@ -865,13 +951,160 @@ function HostApprovalsBanner() {
   );
 }
 
+const STAGE_LONG_PRESS_MS = 450;
+
+function StageStripDroplet({
+  item,
+  disabled,
+  onSelect,
+  onTogglePin,
+}: {
+  item: RemoteStageStripItem;
+  disabled: boolean;
+  onSelect: (threadId: string) => void;
+  onTogglePin: (threadId: string) => void;
+}) {
+  const timerRef = useRef<number | null>(null);
+  const pressRef = useRef<{ x: number; y: number; triggered: boolean } | null>(null);
+
+  const cancelLongPress = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => cancelLongPress(), []);
+
+  return (
+    <div
+      class={
+        "stage-droplet" + (item.selected ? " is-selected" : "") + (item.pinned ? " is-pinned" : "")
+      }
+      data-thread-id={item.id}
+      data-beacon={item.beacon}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={item.selected}
+        disabled={disabled}
+        class="stage-droplet-trigger"
+        onPointerDown={(e) => {
+          if (disabled || e.button !== 0) return;
+          pressRef.current = { x: e.clientX, y: e.clientY, triggered: false };
+          cancelLongPress();
+          timerRef.current = window.setTimeout(() => {
+            timerRef.current = null;
+            if (pressRef.current) pressRef.current.triggered = true;
+            onTogglePin(item.id);
+          }, STAGE_LONG_PRESS_MS);
+        }}
+        onPointerMove={(e) => {
+          const origin = pressRef.current;
+          if (!origin || timerRef.current === null) return;
+          if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 8) {
+            cancelLongPress();
+          }
+        }}
+        onPointerUp={cancelLongPress}
+        onPointerCancel={cancelLongPress}
+        onPointerLeave={cancelLongPress}
+        onClick={() => {
+          if (pressRef.current?.triggered) {
+            pressRef.current = null;
+            return;
+          }
+          pressRef.current = null;
+          if (!item.selected) onSelect(item.id);
+        }}
+      >
+        <span class={"stage-dot stage-dot-" + item.beacon} aria-hidden="true" />
+        <span class="stage-droplet-title">{item.title}</span>
+      </button>
+      {(item.selected || item.pinned) && (
+        <button
+          type="button"
+          class={"stage-pin-btn" + (item.pinned ? " is-pinned" : "")}
+          disabled={disabled}
+          aria-pressed={item.pinned}
+          aria-label={item.pinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin(item.id);
+          }}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.65"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9.5 2.5L13.5 6.5L10.5 9.5L10.5 11.5L4.5 5.5L6.5 5.5Z" />
+            <path d="M7 9L2.5 13.5" />
+          </svg>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function StageStrip({ variant = "detail" }: { variant?: "detail" | "aside" }) {
+  const activeId = selected.value;
+  const items = deriveRemoteStageStripItems({
+    threads: shell.value.threads,
+    hostApprovals: shell.value.hostApprovals,
+    pendingApprovalThreadIds: activeId && thread.value.cards.length > 0 ? [activeId] : undefined,
+    selectedThreadId: activeId,
+    persisted: stageStripState.value,
+  });
+  if (items.length === 0) return null;
+
+  return (
+    <div
+      class={"stage-strip" + (variant === "aside" ? " stage-strip-aside" : "")}
+      data-testid="remote-stage-strip"
+      data-hscroll="true"
+    >
+      <div
+        class="stage-strip-track"
+        data-hscroll="true"
+        role="tablist"
+        aria-label="Active cockpit sessions"
+      >
+        {items.map((item) => (
+          <StageStripDroplet
+            key={item.id}
+            item={item}
+            disabled={switchingHost.value}
+            onSelect={select}
+            onTogglePin={toggleStagePin}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Conversation() {
   const id = selected.value;
   const [quote, setQuote] = useState<string>("");
   const [tiersOpen, setTiersOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  if (!id) return <div class="empty">Select a conversation</div>;
+  if (!id) {
+    return (
+      <>
+        <StageStrip />
+        <div class="empty">Select a conversation</div>
+      </>
+    );
+  }
   const draft = composerDraft.value;
   const threadMeta = shell.value.threads.find((t) => t.id === id);
   const title = threadMeta?.title;
@@ -958,6 +1191,7 @@ function Conversation() {
           ☰
         </button>
       </header>
+      <StageStrip />
       <HostApprovalsBanner />
       {(activeModel || activeCoordinator) && (
         <div class="runtime-strip" data-testid="remote-runtime-strip">
@@ -1683,6 +1917,7 @@ function Workspace() {
             ☰
           </button>
         </header>
+        <StageStrip variant="aside" />
         <div class="project-pills" role="tablist" aria-label="Project filter pills">
           <button
             type="button"

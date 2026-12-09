@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import type {
   CardKpiItem,
@@ -41,28 +41,127 @@ const TEXT_SIZE_CLASSES: Readonly<Record<SemanticSize, string>> = {
   lg: "text-base font-medium",
 };
 
-const TEXT_TONE_CLASSES: Readonly<Record<SemanticTone, string>> = {
-  neutral: "text-foreground",
-  info: "text-info",
-  success: "text-success",
-  warning: "text-warning",
-  error: "text-error",
+const TEXT_TONE_STYLES: Readonly<Record<SemanticTone, CSSProperties>> = {
+  neutral: { color: "var(--ink, var(--foreground))" },
+  info: { color: "var(--think, var(--info))" },
+  success: { color: "var(--ok, var(--success))" },
+  warning: { color: "var(--warn, var(--warning))" },
+  error: { color: "var(--danger, var(--error))" },
 };
 
-const BADGE_TONE_CLASSES: Readonly<Record<SemanticTone, string>> = {
-  neutral: "bg-muted text-muted-foreground border-border",
-  info: "bg-info/10 text-info border-info/20",
-  success: "bg-success/10 text-success border-success/20",
-  warning: "bg-warning-surface text-warning border-warning/20",
-  error: "bg-error-surface text-error border-error/20",
+const BADGE_TONE_STYLES: Readonly<Record<SemanticTone, CSSProperties>> = {
+  neutral: {
+    backgroundColor: "var(--tab-strip-bg, var(--muted))",
+    color: "var(--ink-2, var(--muted-foreground))",
+    boxShadow: "var(--aux-line)",
+  },
+  info: {
+    backgroundColor:
+      "var(--accent-soft, color-mix(in srgb, var(--think, var(--info)) 14%, transparent))",
+    color: "var(--think, var(--info))",
+  },
+  success: {
+    backgroundColor: "color-mix(in srgb, var(--ok, var(--success)) 14%, transparent)",
+    color: "var(--ok, var(--success))",
+  },
+  warning: {
+    backgroundColor: "color-mix(in srgb, var(--warn, var(--warning)) 15%, transparent)",
+    color: "var(--warn, var(--warning))",
+  },
+  error: {
+    backgroundColor: "color-mix(in srgb, var(--danger, var(--error)) 15%, transparent)",
+    color: "var(--danger, var(--error))",
+  },
 };
 
-const PROGRESS_TONE_CLASSES: Readonly<Record<SemanticTone, string>> = {
-  neutral: "bg-foreground/70",
-  info: "bg-info",
-  success: "bg-success",
-  warning: "bg-warning",
-  error: "bg-error",
+const PROGRESS_TONE_COLORS: Readonly<Record<SemanticTone, string>> = {
+  neutral: "var(--ink-2, var(--foreground))",
+  info: "var(--think, var(--info))",
+  success: "var(--ok, var(--success))",
+  warning: "var(--warn, var(--warning))",
+  error: "var(--danger, var(--error))",
+};
+
+const CARD_SURFACE_STYLE: CSSProperties = {
+  backgroundColor: "var(--v2-pg-bg, var(--card))",
+  color: "var(--ink, var(--card-foreground))",
+  boxShadow: "var(--aux-line)",
+  borderRadius: "12px",
+};
+
+const CARD_TITLE_STYLE: CSSProperties = {
+  color: "var(--ink, var(--card-foreground))",
+};
+
+const KPI_CELL_STYLE: CSSProperties = {
+  backgroundColor: "var(--code-bg, var(--muted))",
+  boxShadow: "var(--aux-line)",
+  borderRadius: "9px",
+};
+
+const INK_PRIMARY_STYLE: CSSProperties = {
+  color: "var(--ink, var(--foreground))",
+};
+
+const INK_SECONDARY_STYLE: CSSProperties = {
+  color: "var(--ink-2, var(--muted-foreground))",
+};
+
+const INK_TERTIARY_STYLE: CSSProperties = {
+  color: "var(--ink-3, var(--muted-foreground))",
+};
+
+const PROGRESS_TRACK_STYLE: CSSProperties = {
+  backgroundColor: "var(--tab-strip-bg, var(--muted))",
+};
+
+const TAB_STRIP_STYLE: CSSProperties = {
+  backgroundColor: "var(--tab-strip-bg, var(--muted))",
+  boxShadow: "var(--aux-line)",
+  borderRadius: "9px",
+};
+
+const TAB_ACTIVE_STYLE: CSSProperties = {
+  backgroundColor: "var(--pill-on, var(--background))",
+  color: "var(--pill-on-ink, var(--foreground))",
+  boxShadow: "var(--pill-on-glow)",
+  borderRadius: "7px",
+};
+
+const TAB_INACTIVE_STYLE: CSSProperties = {
+  color: "var(--tab-off, var(--muted-foreground))",
+  borderRadius: "7px",
+};
+
+const BUTTON_SURFACE_STYLE: CSSProperties = {
+  backgroundColor: "var(--pill-glass, var(--secondary))",
+  color: "var(--ink, var(--secondary-foreground))",
+  boxShadow: "var(--aux-line)",
+  borderRadius: "8px",
+};
+
+const TOGGLE_INPUT_STYLE: CSSProperties = {
+  accentColor: "var(--accent, var(--primary))",
+};
+
+const SELECT_SURFACE_STYLE: CSSProperties = {
+  backgroundColor: "var(--code-bg, var(--background))",
+  color: "var(--ink, var(--foreground))",
+  boxShadow: "var(--aux-line)",
+  borderRadius: "8px",
+};
+
+const CODE_SURFACE_STYLE: CSSProperties = {
+  backgroundColor: "var(--code-bg, var(--muted))",
+  color: "var(--ink, var(--foreground))",
+  boxShadow: "var(--aux-line)",
+  borderRadius: "9px",
+};
+
+const STREAM_SENTINEL_STYLE: CSSProperties = {
+  backgroundColor: "color-mix(in srgb, var(--warn, var(--warning)) 15%, transparent)",
+  color: "var(--warn, var(--warning))",
+  borderRadius: "6px",
 };
 
 const KPI_GRID_CLASSES = {
@@ -103,12 +202,14 @@ function StreamLogPrimitive({
     <div
       data-plugin-primitive="StreamLog"
       data-sink-id={sinkId}
-      className="flex max-h-64 flex-col gap-1 overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-xs"
+      style={CODE_SURFACE_STYLE}
+      className="flex max-h-64 flex-col gap-1 overflow-auto p-2 font-mono text-xs"
     >
       {snapshot.droppedOldest > 0 ? (
         <div
           data-plugin-stream-sentinel="dropped"
-          className="rounded bg-warning-surface px-2 py-0.5 text-warning"
+          style={STREAM_SENTINEL_STYLE}
+          className="px-2 py-0.5"
         >
           {translate("… {0} earlier entries truncated (ring capacity 4096)", [
             snapshot.droppedOldest,
@@ -143,11 +244,14 @@ function CardKpiGrid({
           <div
             key={`${item.labelI18n}:${item.detailI18n ?? ""}`}
             data-plugin-kpi-item="true"
-            className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-background/60 p-2.5"
+            style={KPI_CELL_STYLE}
+            className="flex flex-col gap-1.5 p-2.5"
           >
-            <span className="text-xs text-muted-foreground">{t(item.labelI18n)}</span>
+            <span style={INK_SECONDARY_STYLE} className="text-xs">
+              {t(item.labelI18n)}
+            </span>
             {item.value !== undefined ? (
-              <span className={`text-lg font-semibold tabular-nums ${TEXT_TONE_CLASSES[tone]}`}>
+              <span style={TEXT_TONE_STYLES[tone]} className="text-lg font-semibold tabular-nums">
                 {String(item.value)}
               </span>
             ) : null}
@@ -157,16 +261,19 @@ function CardKpiGrid({
                 aria-valuenow={pct}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                style={PROGRESS_TRACK_STYLE}
+                className="h-1.5 w-full overflow-hidden rounded-full"
               >
                 <div
-                  className={`h-full transition-all ${PROGRESS_TONE_CLASSES[tone]}`}
-                  style={{ width: `${pct}%` }}
+                  className="h-full rounded-full transition-all"
+                  style={{ width: `${pct}%`, backgroundColor: PROGRESS_TONE_COLORS[tone] }}
                 />
               </div>
             ) : null}
             {item.detailI18n ? (
-              <span className="text-xs text-muted-foreground">{t(item.detailI18n)}</span>
+              <span style={INK_TERTIARY_STYLE} className="text-xs">
+                {t(item.detailI18n)}
+              </span>
             ) : null}
           </div>
         );
@@ -189,7 +296,7 @@ function childNodeKey(child: JsonNode): string {
 
 /**
  * Host-owned declarative UI renderer for CoByte plugins (ADR-09).
- * Closed 12-branch switch with static theme classes and zero className passthrough.
+ * Closed 12-branch switch with static V2 optical material tokens and zero className passthrough.
  */
 export function PluginNodeRenderer({
   node,
@@ -235,10 +342,11 @@ export function PluginNodeRenderer({
       return (
         <section
           data-plugin-primitive="Card"
-          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-xs"
+          style={CARD_SURFACE_STYLE}
+          className="flex flex-col gap-3 p-3"
         >
           {node.p.titleI18n ? (
-            <h3 className="text-sm font-semibold tracking-tight">
+            <h3 style={CARD_TITLE_STYLE} className="text-sm font-semibold tracking-tight">
               {translate(node.p.titleI18n, node.p.i18nArgs)}
             </h3>
           ) : null}
@@ -252,22 +360,23 @@ export function PluginNodeRenderer({
 
     case "Text": {
       const size = TEXT_SIZE_CLASSES[node.p.size ?? "md"];
-      const tone = TEXT_TONE_CLASSES[node.p.tone ?? "neutral"];
+      const toneStyle = TEXT_TONE_STYLES[node.p.tone ?? "neutral"];
       const label = node.p.i18n ? translate(node.p.i18n, node.p.i18nArgs) : "";
       return (
-        <span data-plugin-primitive="Text" className={`${size} ${tone}`}>
+        <span data-plugin-primitive="Text" style={toneStyle} className={size}>
           {label}
         </span>
       );
     }
 
     case "Badge": {
-      const tone = BADGE_TONE_CLASSES[node.p.tone ?? "neutral"];
+      const toneStyle = BADGE_TONE_STYLES[node.p.tone ?? "neutral"];
       const label = node.p.i18n ? translate(node.p.i18n, node.p.i18nArgs) : "";
       return (
         <span
           data-plugin-primitive="Badge"
-          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${tone}`}
+          style={toneStyle}
+          className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
         >
           {label}
         </span>
@@ -279,10 +388,7 @@ export function PluginNodeRenderer({
       const options = node.p.options ?? [];
       return (
         <div data-plugin-primitive="Tabs" className="flex flex-col gap-2">
-          <div
-            role="tablist"
-            className="inline-flex gap-1 rounded-md border border-border bg-muted p-0.5"
-          >
+          <div role="tablist" style={TAB_STRIP_STYLE} className="inline-flex gap-1 p-0.5">
             {options.map((opt) => {
               const selected = opt.value === activeValue;
               return (
@@ -295,11 +401,8 @@ export function PluginNodeRenderer({
                     node.p.on &&
                     onAction?.({ action: node.p.on.action, ns: node.p.on.ns, value: opt.value })
                   }
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-                    selected
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+                  style={selected ? TAB_ACTIVE_STYLE : TAB_INACTIVE_STYLE}
+                  className="px-2.5 py-1 text-xs font-medium transition-colors hover:opacity-90"
                 >
                   {translate(opt.labelI18n)}
                 </button>
@@ -322,7 +425,8 @@ export function PluginNodeRenderer({
           type="button"
           data-plugin-primitive="Button"
           onClick={() => node.p.on && onAction?.({ action: node.p.on.action, ns: node.p.on.ns })}
-          className="inline-flex items-center justify-center rounded-md border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-secondary/80"
+          style={BUTTON_SURFACE_STYLE}
+          className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium transition-opacity hover:opacity-85"
         >
           {label}
         </button>
@@ -335,6 +439,7 @@ export function PluginNodeRenderer({
       return (
         <label
           data-plugin-primitive="Toggle"
+          style={INK_PRIMARY_STYLE}
           className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium"
         >
           <input
@@ -348,7 +453,8 @@ export function PluginNodeRenderer({
                 value: e.target.checked,
               })
             }
-            className="h-4 w-4 rounded border-border accent-primary"
+            style={TOGGLE_INPUT_STYLE}
+            className="h-4 w-4 rounded-sm"
           />
           <span>{label}</span>
         </label>
@@ -370,7 +476,8 @@ export function PluginNodeRenderer({
               value: e.target.value,
             })
           }
-          className="rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+          style={SELECT_SURFACE_STYLE}
+          className="px-2.5 py-1 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {options.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -383,7 +490,7 @@ export function PluginNodeRenderer({
 
     case "Progress": {
       const pct = Math.max(0, Math.min(100, Number(node.p.value ?? 0)));
-      const tone = PROGRESS_TONE_CLASSES[node.p.tone ?? "info"];
+      const toneColor = PROGRESS_TONE_COLORS[node.p.tone ?? "info"];
       return (
         <div
           data-plugin-primitive="Progress"
@@ -391,9 +498,13 @@ export function PluginNodeRenderer({
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          className="h-2 w-full overflow-hidden rounded-full bg-muted"
+          style={PROGRESS_TRACK_STYLE}
+          className="h-2 w-full overflow-hidden rounded-full"
         >
-          <div className={`h-full transition-all ${tone}`} style={{ width: `${pct}%` }} />
+          <div
+            className="h-full rounded-full transition-all"
+            style={{ width: `${pct}%`, backgroundColor: toneColor }}
+          />
         </div>
       );
     }
@@ -416,12 +527,13 @@ export function PluginNodeRenderer({
         <div
           data-plugin-primitive="TerminalView"
           data-terminal-thread-id={threadId}
-          className="overflow-hidden rounded-md border border-border bg-background"
+          style={CODE_SURFACE_STYLE}
+          className="overflow-hidden"
         >
           {renderTerminal ? (
             renderTerminal(threadId, openOnMount)
           ) : (
-            <div className="p-2 font-mono text-xs text-muted-foreground">
+            <div style={INK_SECONDARY_STYLE} className="p-2 font-mono text-xs">
               {translate("TerminalView({0})", [threadId])}
             </div>
           )}

@@ -3,7 +3,6 @@ import {
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   type ProjectId,
-  ScheduledTaskId,
   type ScheduledTask,
   type ScheduledTaskSchedule,
   type ScheduledTaskThreadMode,
@@ -98,17 +97,6 @@ export function matchesScheduledTaskScope(
     );
   }
   return true;
-}
-
-export function validateScheduledTasksSearch(raw: Record<string, unknown>) {
-  return {
-    ...(typeof raw.environmentId === "string" && raw.environmentId.trim()
-      ? { environmentId: EnvironmentId.make(raw.environmentId) }
-      : {}),
-    ...(typeof raw.taskId === "string" && raw.taskId.trim()
-      ? { taskId: ScheduledTaskId.make(raw.taskId) }
-      : {}),
-  };
 }
 
 export type ScheduleMode = "fixed" | "once" | "interval" | "webhook";

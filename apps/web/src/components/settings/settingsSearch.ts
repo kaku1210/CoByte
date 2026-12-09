@@ -110,64 +110,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/archived": msg("Archive"),
 };
 
-/** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
-export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
-  ...SETTINGS_SECTION_LABELS,
-  "/settings/source-control": msg("Source control & issues", {
-    $context: "settings navigation item",
-  }),
-  "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
-};
-
-type SettingsNavGroup = {
-  readonly heading: string;
-  readonly headingHidden?: true;
-  readonly paths: ReadonlyArray<SettingsPath>;
-};
-
-/** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
-const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
-  {
-    heading: msg("Preferences"),
-    headingHidden: true,
-    paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/diffs",
-      "/settings/keybindings",
-      "/settings/snap-shot",
-    ],
-  },
-  {
-    heading: msg("Agents"),
-    paths: [
-      "/settings/providers",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/scheduled-tasks",
-    ],
-  },
-  {
-    heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
-  },
-  {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/tunnel"],
-  },
-  {
-    heading: msg("More"),
-    headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
-  },
-];
-
-/** Sidebar groups for settings navigation. */
-export function settingsNavGroups() {
-  return ALL_SETTINGS_NAV_GROUPS;
-}
-
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
   return `keybinding-${command}` as const;
 }

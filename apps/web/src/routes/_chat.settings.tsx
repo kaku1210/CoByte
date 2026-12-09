@@ -1,201 +1,148 @@
-import { workspaceAreaProps } from "../lib/workspaceFocus";
-import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { RotateCcwIcon } from "lucide-react";
-import { Button } from "../components/ui/button";
-import { useSettingsRestore } from "../components/settings/SettingsPanels";
+import { EnvironmentId, ProviderInstanceId, ScheduledTaskId } from "@cobyte/contracts";
+import { Outlet, createFileRoute, useLocation } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
 
-import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
-import { SettingsBreadcrumb } from "../components/settings/SettingsBreadcrumb";
-import { SettingsSidebarNav } from "../components/settings/SettingsSidebarNav";
-import {
-  SettingsScopeProvider,
-  useSettingsScope,
-} from "../components/settings/SettingsScopeContext";
-import { useEnvironments } from "../state/environments";
-import { SettingsScopeNotice } from "../components/settings/SettingsScopeNotice";
+import { SettingsScopeProvider } from "../components/settings/SettingsScopeContext";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "../components/settings/SettingsScopeSentence";
-import { SettingsPageContainer } from "../components/settings/settingsLayout";
+import type { SettingsScopeSearch } from "../components/settings/settingsScope";
 import {
   retainSettingsScope,
   validateSettingsRouteSearch,
 } from "../components/settings/settingsScopeNavigation";
-import {
-  getSettingsSearchTargetScope,
-  getThreadAutoSettlementSearchAvailability,
-  isSettingsSearchScopeAvailable,
-  movedSettingsPath,
-} from "../components/settings/settingsSearch";
+import { V2SettingsSurface } from "../components/settings/v2/V2SettingsSurface";
+import { useCloseAppModal } from "../components/sidebar/mainAppLocation";
+import { SidebarInset } from "../components/ui/sidebar";
+import { resolveV2SettingsDeepLink } from "../lib/v2SettingsDeepLinkResolver";
 
-function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void }) {
-  const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored);
-  return (
-    <Button
-      size="xs"
-      variant="ghost"
-      disabled={changedSettingLabels.length === 0}
-      onClick={() => void restoreDefaults()}
-    >
-      <RotateCcwIcon className="size-3.5" />
-      <span className="max-sm:sr-only">
-        <T>Restore device defaults</T>
-      </span>
-    </Button>
-  );
+export interface SettingsRouteSearch extends SettingsScopeSearch {
+  readonly environmentId?: EnvironmentId;
+  readonly instanceId?: ProviderInstanceId;
+  readonly taskId?: ScheduledTaskId;
 }
 
-function SettingsScopeBoundary({ pathname, children }: { pathname: string; children: ReactNode }) {
-  const { scope, connectedEnvironments } = useSettingsScope();
-  const { environments } = useEnvironments();
-  const gt = useGT();
-  const m = useMessages();
-  const hash = useLocation({ select: (location) => location.hash });
-  const searchTarget = getSettingsSearchTargetScope(hash);
-  const targetAvailability = searchTarget?.requiresThreadAutoSettlement
-    ? getThreadAutoSettlementSearchAvailability(environments, scope)
-    : null;
-  if (
-    scope.kind !== "unavailable" &&
-    searchTarget &&
-    targetAvailability &&
-    !targetAvailability.isTargetAvailable
-  ) {
-    return (
-      <SettingsScopeNotice
-        target="environment"
-        targetId={hash}
-        eligibleEnvironmentIds={targetAvailability.eligibleEnvironmentIds}
-      >
-        {targetAvailability.eligibleEnvironmentIds.length > 0
-          ? gt("{title} requires a supporting environment. Choose one to continue.", {
-              title: m(searchTarget.title),
-            })
-          : gt(
-              "{title} requires a supporting environment. Connect or update an environment to continue.",
-              { title: m(searchTarget.title) },
-            )}
-      </SettingsScopeNotice>
-    );
-  }
-  if (
-    scope.kind !== "unavailable" &&
-    searchTarget &&
-    !isSettingsSearchScopeAvailable(searchTarget.scope, scope.kind)
-  ) {
-    const target =
-      searchTarget.scope === "environment" ||
-      searchTarget.scope === "project" ||
-      searchTarget.scope === "checkout"
-        ? searchTarget.scope
-        : "all";
-    return (
-      <SettingsScopeNotice target={target} targetId={hash}>
-        {gt(
-          "{title} is not available for the selected target. Choose its owning scope to continue.",
-          { title: m(searchTarget.title) },
-        )}
-      </SettingsScopeNotice>
-    );
-  }
-  if (SETTINGS_DEVICE_ONLY_PATHS.has(pathname) || pathname === "/settings/projects") {
-    return children;
-  }
-  if (scope.kind === "unavailable")
-    return (
-      <SettingsPageContainer>
-        <p className="text-sm text-muted-foreground">{scope.message}</p>
-      </SettingsPageContainer>
-    );
-  if (scope.kind === "environment" && connectedEnvironments.length === 0) {
-    return (
-      <SettingsPageContainer>
-        <p className="text-sm text-muted-foreground">
-          <T>
-            Reconnect <Var>{scope.label}</Var> to change its settings.
-          </T>
-        </p>
-      </SettingsPageContainer>
-    );
-  }
-  return children;
+function readOptionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function SettingsContentLayout() {
-  const gt = useGT();
-  const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
-  const location = useLocation();
-  const { search, environment } = useSettingsScope();
-  const contentScopeKey =
-    location.pathname === "/settings/diagnostics" || location.pathname === "/settings/providers"
-      ? environment?.environmentId
-      : JSON.stringify(search);
-  const [restoreSignal, setRestoreSignal] = useState(0);
-
-  return (
-    <AppRouteModal label={gt("Settings")}>
-      <div className="relative flex min-h-0 flex-1">
-        <SettingsSidebarNav pathname={location.pathname} />
-        <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
-            <SettingsBreadcrumb pathname={location.pathname} />
-            <div className="ms-auto flex shrink-0 items-center gap-1">
-              {location.pathname === "/settings/general" ? (
-                <RestoreDeviceDefaultsButton
-                  onRestored={() => setRestoreSignal((value) => value + 1)}
-                />
-              ) : null}
-              <AppRouteModalClose />
-            </div>
-          </header>
-          <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
-            <SettingsScopeBoundary pathname={location.pathname}>
-              <Outlet />
-            </SettingsScopeBoundary>
-          </div>
-        </div>
-      </div>
-    </AppRouteModal>
-  );
+function validateV2SettingsRouteSearch(raw: Record<string, unknown>): SettingsRouteSearch {
+  const base = validateSettingsRouteSearch(raw);
+  const environmentId = readOptionalNonEmptyString(raw.environmentId);
+  const instanceId = readOptionalNonEmptyString(raw.instanceId);
+  const taskId = readOptionalNonEmptyString(raw.taskId);
+  return {
+    ...base,
+    ...(environmentId !== undefined ? { environmentId: EnvironmentId.make(environmentId) } : {}),
+    ...(instanceId !== undefined ? { instanceId: ProviderInstanceId.make(instanceId) } : {}),
+    ...(taskId !== undefined ? { taskId: ScheduledTaskId.make(taskId) } : {}),
+  };
 }
 
 function SettingsRouteLayout() {
   const rawSearch = Route.useSearch();
   const navigate = Route.useNavigate();
-  const pathname = useLocation({ select: (location) => location.pathname });
+  const location = useLocation();
+  const closeAppModal = useCloseAppModal();
+
+  const resolved = resolveV2SettingsDeepLink({
+    pathname: location.pathname,
+    search: location.searchStr || rawSearch,
+    hash: location.hash,
+  });
+
+  const activeCategoryRef = useRef(resolved.category);
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- keeps latest resolved category available to synchronous onCategoryChange+onAnchorChange callbacks
+  useEffect(() => {
+    activeCategoryRef.current = resolved.category;
+  }, [resolved.category]);
+
+  const isSingleEnvironment =
+    resolved.category === "models-agents" && resolved.section === "providers";
+  const isDeviceOnly = SETTINGS_DEVICE_ONLY_PATHS.has(resolved.canonicalLegacyPath);
+
+  const resolvedEnvironmentId =
+    rawSearch.environmentId !== undefined
+      ? EnvironmentId.make(rawSearch.environmentId)
+      : resolved.search.environmentId !== undefined
+        ? EnvironmentId.make(resolved.search.environmentId)
+        : undefined;
+  const providerInstanceId =
+    rawSearch.instanceId !== undefined
+      ? ProviderInstanceId.make(rawSearch.instanceId)
+      : resolved.search.instanceId !== undefined
+        ? ProviderInstanceId.make(resolved.search.instanceId)
+        : undefined;
+  const scheduledTaskId =
+    rawSearch.taskId !== undefined ? ScheduledTaskId.make(rawSearch.taskId) : undefined;
+
   return (
-    <SettingsScopeProvider
-      search={rawSearch}
-      singleEnvironment={pathname === "/settings/providers"}
-      deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
-      onChange={(next) => {
-        // Send every axis so retain middleware recognizes "all" as an explicit target.
-        void navigate({
-          to: pathname,
-          search: () => ({
-            project: next.project,
-            machine: next.machine,
-            checkout: next.checkout,
-          }),
-          hash: "",
-          resetScroll: false,
-        });
-      }}
-    >
-      <SettingsContentLayout />
-    </SettingsScopeProvider>
+    <SidebarInset className="h-svh min-h-0 overflow-hidden md:h-dvh">
+      <SettingsScopeProvider
+        search={rawSearch}
+        singleEnvironment={isSingleEnvironment}
+        deviceOnly={isDeviceOnly}
+        onChange={(next) => {
+          void navigate({
+            to: "/settings/$",
+            params: { _splat: activeCategoryRef.current },
+            search: () => ({
+              project: next.project,
+              machine: next.machine,
+              checkout: next.checkout,
+            }),
+            hash: resolved.explicitHash ?? "",
+            resetScroll: false,
+          });
+        }}
+      >
+        <V2SettingsSurface
+          activeCategory={resolved.category}
+          activeAnchor={resolved.hash}
+          onCategoryChange={(nextCategory) => {
+            activeCategoryRef.current = nextCategory;
+            void navigate({
+              to: "/settings/$",
+              params: { _splat: nextCategory },
+              search: (prev) => ({
+                project: prev.project,
+                machine: prev.machine,
+                checkout: prev.checkout,
+              }),
+              hash: "",
+              resetScroll: false,
+            });
+          }}
+          onAnchorChange={(nextAnchor) => {
+            void navigate({
+              to: "/settings/$",
+              params: { _splat: activeCategoryRef.current },
+              search: (prev) => ({
+                project: prev.project,
+                machine: prev.machine,
+                checkout: prev.checkout,
+                ...(prev.environmentId ? { environmentId: prev.environmentId } : {}),
+                ...(prev.instanceId ? { instanceId: prev.instanceId } : {}),
+                ...(prev.taskId ? { taskId: prev.taskId } : {}),
+              }),
+              hash: nextAnchor ?? "",
+              resetScroll: false,
+            });
+          }}
+          onClose={() => void closeAppModal()}
+          environmentId={resolvedEnvironmentId}
+          providerInstanceId={providerInstanceId}
+          scheduledTaskId={scheduledTaskId}
+          className="h-full min-h-0 flex-1"
+        />
+        <Outlet />
+      </SettingsScopeProvider>
+    </SidebarInset>
   );
 }
 
 export const Route = createFileRoute("/_chat/settings")({
-  validateSearch: validateSettingsRouteSearch,
+  validateSearch: validateV2SettingsRouteSearch,
   search: { middlewares: [retainSettingsScope] },
-  beforeLoad: async ({ location }) => {
-    if (location.pathname === "/settings") {
-      throw redirect({ to: "/settings/general", replace: true });
-    }
-    const moved = movedSettingsPath(location.pathname, location.hash);
-    if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });
-  },
   component: SettingsRouteLayout,
 });

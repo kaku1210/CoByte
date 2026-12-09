@@ -278,236 +278,276 @@ export function SettingInheritance({
     if (group) group.push(chain);
     else groups.push([chain]);
   }
+  const isRestingInherited =
+    (state === "default" || state === "inherited" || state === "environment") &&
+    overridingProjects.length === 0;
+  const activeProjectOverrideLabel =
+    state === "overridden" && primary?.target.projectId
+      ? (scopeContext?.scope.members
+          .find(
+            (member) =>
+              member.environmentId === primary.target.environmentId &&
+              member.id === primary.target.projectId,
+          )
+          ?.workspaceRoot.split(/[\\/]/)
+          .filter(Boolean)
+          .at(-1) ?? primary.label)
+      : undefined;
   return (
-    <Popover>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <PopoverTrigger
-              render={
-                <Button
-                  size="icon-micro"
-                  variant="ghost-muted"
-                  aria-label={gt("{overrideSummary}. Show where this value comes from", {
-                    overrideSummary,
-                  })}
-                />
-              }
-            />
-          }
-        >
-          <LayersIcon
-            className={cn(
-              "size-3",
-              state === "overridden" && "text-primary",
-              state === "mixed" && "text-warning",
-            )}
-          />
-        </TooltipTrigger>
-        <TooltipPopup side="top">{overrideSummary}</TooltipPopup>
-      </Tooltip>
-      <PopoverPopup align="start" width="md" padding="none">
-        <div className="divide-y divide-border/60">
-          {groups.map((members) => {
-            const first = members[0];
-            if (!first) return null;
-            const { id, target, machine, layers, winningLayer } = first;
-            const chain = (
-              <ol role="list" className="text-sm">
-                {layers.map((layer) => (
-                  <li
-                    key={layer.key}
-                    className={cn(
-                      "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md px-2 py-1",
-                      layer.effective && "bg-foreground/[0.06]",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "min-w-0 truncate",
-                        layer.effective ? "font-medium text-foreground" : "text-muted-foreground",
-                      )}
-                    >
-                      {layer.key === "environment" ? gt("Environment") : layer.label}
-                    </span>
-                    <span
-                      className={cn(
-                        "flex items-center gap-1.5 tabular-nums",
-                        layer.effective
-                          ? "text-foreground"
-                          : layer.set
-                            ? "text-muted-foreground"
-                            : "text-muted-foreground/60",
-                      )}
-                    >
-                      <span className="max-w-32 truncate">{layer.value}</span>
-                      {layer.effective ? (
-                        <CheckIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
-                      ) : (
-                        <span aria-hidden className="size-3.5 shrink-0" />
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            );
-            return (
-              <section key={id} className="px-3 py-2.5">
-                {!hasMultipleEnvironments ? (
-                  <h4 className="flex items-center gap-1.5 pb-1.5 text-xs font-medium text-muted-foreground">
-                    <EnvironmentMachineIcon
-                      aria-hidden
-                      kind={machine}
-                      className="size-3.5 shrink-0"
-                    />
-                    <span className="min-w-0 truncate">{target.label}</span>
-                  </h4>
-                ) : null}
-                {hasMultipleEnvironments && groups.length > 1 ? (
-                  <Collapsible>
-                    <CollapsibleTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="sm-multiline"
-                          className="w-full justify-start text-left"
-                        />
-                      }
-                    >
-                      <span className="flex w-full min-w-0 flex-col">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span className="min-w-0 flex-1 truncate text-sm text-foreground tabular-nums">
-                            {winningLayer?.value}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {winningLayer?.key === "environment"
-                              ? gt("Environment")
-                              : winningLayer?.label}
-                          </span>
-                          <ChevronRightIcon
-                            aria-hidden
-                            className="size-3 shrink-0 text-muted-foreground [[data-panel-open]_&]:rotate-90"
-                          />
-                        </span>
-                        <span className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
-                          {members.map((member) => (
-                            <span
-                              key={member.id}
-                              className="flex min-w-0 max-w-full items-center gap-1"
-                            >
-                              <EnvironmentMachineIcon
-                                aria-hidden
-                                kind={member.machine}
-                                className="size-3 shrink-0"
-                              />
-                              <span className="truncate">{member.label}</span>
-                            </span>
-                          ))}
-                        </span>
-                      </span>
-                    </CollapsibleTrigger>
-                    <CollapsiblePanel>
-                      <div className="pt-1.5">{chain}</div>
-                    </CollapsiblePanel>
-                  </Collapsible>
-                ) : (
-                  <>
-                    {chain}
-                    {hasMultipleEnvironments ? (
-                      <p className="px-2 pt-1.5 text-xs text-muted-foreground">
-                        <T>Same on all machines</T>
-                      </p>
-                    ) : null}
-                  </>
+    <span
+      data-setting-inheritance-state={state}
+      className={cn(
+        "inline-flex items-center transition-opacity duration-150",
+        isRestingInherited &&
+          "opacity-0 group-hover:opacity-100 group-hover/settings-row:opacity-100 focus-within:opacity-100 has-focus-visible:opacity-100 has-data-popup-open:opacity-100",
+      )}
+    >
+      <Popover>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <PopoverTrigger
+                render={
+                  <Button
+                    size={
+                      state === "overridden" && activeProjectOverrideLabel ? "xs" : "icon-micro"
+                    }
+                    variant="ghost-muted"
+                    aria-label={gt("{overrideSummary}. Show where this value comes from", {
+                      overrideSummary,
+                    })}
+                  />
+                }
+              />
+            }
+          >
+            {state === "overridden" && activeProjectOverrideLabel ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-(--accent,var(--primary))/30 bg-(--accent-soft,color-mix(in_srgb,var(--primary)_12%,transparent)) px-1.5 py-0.5 text-2xs font-medium text-(--accent,var(--primary))">
+                <LayersIcon className="size-3 shrink-0 text-(--accent,var(--primary))" />
+                <span className="max-w-28 truncate">
+                  {gt("Only {project}", { project: activeProjectOverrideLabel })}
+                </span>
+              </span>
+            ) : (
+              <LayersIcon
+                className={cn(
+                  "size-3 shrink-0",
+                  state === "overridden" && "text-(--accent,var(--primary))",
+                  state === "mixed" && "text-warning",
                 )}
-                {(() => {
-                  const overriding = overridingProjects.filter((project) =>
-                    members.some((member) => member.target.environmentId === project.environmentId),
-                  );
-                  if (overriding.length === 0) return null;
-                  const foldOverrides = hasMultipleEnvironments && overriding.length > 3;
-                  const header = (
-                    <div className="flex items-center justify-between gap-3 px-2 text-xs text-muted-foreground">
-                      {foldOverrides ? (
-                        <CollapsibleTrigger render={<InlineButton tone="muted" />}>
-                          <ChevronRightIcon
-                            aria-hidden
-                            className="size-3 [[data-panel-open]_&]:rotate-90"
-                          />
-                          <T>Overridden by</T>
-                        </CollapsibleTrigger>
-                      ) : (
-                        <span>
-                          <T>Overridden by</T>
-                        </span>
+              />
+            )}
+          </TooltipTrigger>
+          <TooltipPopup side="top">{overrideSummary}</TooltipPopup>
+        </Tooltip>
+        <PopoverPopup align="start" width="md" padding="none">
+          <div className="divide-y divide-border/60">
+            {groups.map((members) => {
+              const first = members[0];
+              if (!first) return null;
+              const { id, target, machine, layers, winningLayer } = first;
+              const chain = (
+                <ol role="list" className="text-sm">
+                  {layers.map((layer) => (
+                    <li
+                      key={layer.key}
+                      className={cn(
+                        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md px-2 py-1",
+                        layer.effective && "bg-foreground/[0.06]",
                       )}
-                      {onClearOverrides ? (
-                        <InlineButton onClick={() => onClearOverrides(overriding)}>
-                          {overriding.length === 1 ? gt("Reset it") : gt("Reset all")}
-                        </InlineButton>
-                      ) : null}
-                    </div>
-                  );
-                  const projects = (
-                    <ul
-                      role="list"
-                      className={cn("mt-0.5 text-sm", foldOverrides && "max-h-48 overflow-y-auto")}
                     >
-                      {overriding.map((project) => (
-                        <li
-                          key={`${project.environmentId}:${project.projectId}`}
-                          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1"
-                        >
-                          <span className="flex min-w-0 flex-col items-start">
-                            <InlineButton
-                              className="min-w-0 max-w-full justify-start"
-                              onClick={project.open}
-                            >
-                              <span className="truncate">{project.label}</span>
-                            </InlineButton>
-                            {hasMultipleEnvironments ? (
-                              <span className="max-w-full truncate text-xs text-muted-foreground">
-                                {machineLabelFor(project.environmentId)}
+                      <span
+                        className={cn(
+                          "min-w-0 truncate",
+                          layer.effective ? "font-medium text-foreground" : "text-muted-foreground",
+                        )}
+                      >
+                        {layer.key === "environment" ? gt("Environment") : layer.label}
+                      </span>
+                      <span
+                        className={cn(
+                          "flex items-center gap-1.5 tabular-nums",
+                          layer.effective
+                            ? "text-foreground"
+                            : layer.set
+                              ? "text-muted-foreground"
+                              : "text-muted-foreground/60",
+                        )}
+                      >
+                        <span className="max-w-32 truncate">{layer.value}</span>
+                        {layer.effective ? (
+                          <CheckIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+                        ) : (
+                          <span aria-hidden className="size-3.5 shrink-0" />
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              );
+              return (
+                <section key={id} className="px-3 py-2.5">
+                  {!hasMultipleEnvironments ? (
+                    <h4 className="flex items-center gap-1.5 pb-1.5 text-xs font-medium text-muted-foreground">
+                      <EnvironmentMachineIcon
+                        aria-hidden
+                        kind={machine}
+                        className="size-3.5 shrink-0"
+                      />
+                      <span className="min-w-0 truncate">{target.label}</span>
+                    </h4>
+                  ) : null}
+                  {hasMultipleEnvironments && groups.length > 1 ? (
+                    <Collapsible>
+                      <CollapsibleTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="sm-multiline"
+                            className="w-full justify-start text-left"
+                          />
+                        }
+                      >
+                        <span className="flex w-full min-w-0 flex-col">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate text-sm text-foreground tabular-nums">
+                              {winningLayer?.value}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {winningLayer?.key === "environment"
+                                ? gt("Environment")
+                                : winningLayer?.label}
+                            </span>
+                            <ChevronRightIcon
+                              aria-hidden
+                              className="size-3 shrink-0 text-muted-foreground [[data-panel-open]_&]:rotate-90"
+                            />
+                          </span>
+                          <span className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
+                            {members.map((member) => (
+                              <span
+                                key={member.id}
+                                className="flex min-w-0 max-w-full items-center gap-1"
+                              >
+                                <EnvironmentMachineIcon
+                                  aria-hidden
+                                  kind={member.machine}
+                                  className="size-3 shrink-0"
+                                />
+                                <span className="truncate">{member.label}</span>
                               </span>
-                            ) : null}
+                            ))}
                           </span>
-                          <span className="max-w-32 truncate text-muted-foreground tabular-nums">
-                            {isProjectScopedSettingKey(key)
-                              ? formatValue(
-                                  key,
-                                  members.find(
-                                    (member) =>
-                                      member.target.environmentId === project.environmentId,
-                                  )?.overrides[project.projectId]?.[key],
-                                  messages,
-                                )
-                              : null}
+                        </span>
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel>
+                        <div className="pt-1.5">{chain}</div>
+                      </CollapsiblePanel>
+                    </Collapsible>
+                  ) : (
+                    <>
+                      {chain}
+                      {hasMultipleEnvironments ? (
+                        <p className="px-2 pt-1.5 text-xs text-muted-foreground">
+                          <T>Same on all machines</T>
+                        </p>
+                      ) : null}
+                    </>
+                  )}
+                  {(() => {
+                    const overriding = overridingProjects.filter((project) =>
+                      members.some(
+                        (member) => member.target.environmentId === project.environmentId,
+                      ),
+                    );
+                    if (overriding.length === 0) return null;
+                    const foldOverrides = hasMultipleEnvironments && overriding.length > 3;
+                    const header = (
+                      <div className="flex items-center justify-between gap-3 px-2 text-xs text-muted-foreground">
+                        {foldOverrides ? (
+                          <CollapsibleTrigger render={<InlineButton tone="muted" />}>
+                            <ChevronRightIcon
+                              aria-hidden
+                              className="size-3 [[data-panel-open]_&]:rotate-90"
+                            />
+                            <T>Overridden by</T>
+                          </CollapsibleTrigger>
+                        ) : (
+                          <span>
+                            <T>Overridden by</T>
                           </span>
-                        </li>
-                      ))}
-                    </ul>
-                  );
-                  return (
-                    <div className="mt-2 border-t border-border/60 pt-2">
-                      {foldOverrides ? (
-                        <Collapsible>
-                          {header}
-                          <CollapsiblePanel>{projects}</CollapsiblePanel>
-                        </Collapsible>
-                      ) : (
-                        <>
-                          {header}
-                          {projects}
-                        </>
-                      )}
-                    </div>
-                  );
-                })()}
-              </section>
-            );
-          })}
-        </div>
-      </PopoverPopup>
-    </Popover>
+                        )}
+                        {onClearOverrides ? (
+                          <InlineButton onClick={() => onClearOverrides(overriding)}>
+                            {overriding.length === 1 ? gt("Reset it") : gt("Reset all")}
+                          </InlineButton>
+                        ) : null}
+                      </div>
+                    );
+                    const projects = (
+                      <ul
+                        role="list"
+                        className={cn(
+                          "mt-0.5 text-sm",
+                          foldOverrides && "max-h-48 overflow-y-auto",
+                        )}
+                      >
+                        {overriding.map((project) => (
+                          <li
+                            key={`${project.environmentId}:${project.projectId}`}
+                            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1"
+                          >
+                            <span className="flex min-w-0 flex-col items-start">
+                              <InlineButton
+                                className="min-w-0 max-w-full justify-start"
+                                onClick={project.open}
+                              >
+                                <span className="truncate">{project.label}</span>
+                              </InlineButton>
+                              {hasMultipleEnvironments ? (
+                                <span className="max-w-full truncate text-xs text-muted-foreground">
+                                  {machineLabelFor(project.environmentId)}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="max-w-32 truncate text-muted-foreground tabular-nums">
+                              {isProjectScopedSettingKey(key)
+                                ? formatValue(
+                                    key,
+                                    members.find(
+                                      (member) =>
+                                        member.target.environmentId === project.environmentId,
+                                    )?.overrides[project.projectId]?.[key],
+                                    messages,
+                                  )
+                                : null}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                    return (
+                      <div className="mt-2 border-t border-border/60 pt-2">
+                        {foldOverrides ? (
+                          <Collapsible>
+                            {header}
+                            <CollapsiblePanel>{projects}</CollapsiblePanel>
+                          </Collapsible>
+                        ) : (
+                          <>
+                            {header}
+                            {projects}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </section>
+              );
+            })}
+          </div>
+        </PopoverPopup>
+      </Popover>
+    </span>
   );
 }

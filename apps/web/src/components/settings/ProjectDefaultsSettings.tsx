@@ -187,7 +187,8 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
               onOpenProviderSetup={(instanceId) => {
                 if (representative)
                   void navigate({
-                    to: "/settings/providers",
+                    to: "/settings/$",
+                    params: { _splat: "providers" },
                     search: { environmentId: representative.environmentId, instanceId },
                   });
               }}

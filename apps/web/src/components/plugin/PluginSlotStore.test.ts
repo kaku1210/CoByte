@@ -11,6 +11,7 @@ import {
   isSafeInternalRoutePath,
   openCoByteModal,
   registerCoByteModalHost,
+  registerUiCloseControlCenterHandler,
   registerUiNavigateHandler,
   resetPluginSlotStoreForTest,
   setPendingApprovalCount,
@@ -327,5 +328,43 @@ describe("PluginSlotStore real-time CoByte UI control bus", () => {
     clearEnvironmentPendingApprovals(remoteEnv);
     expect(getPluginSlotSnapshot().pendingApprovalCount).toBe(0);
     expect(getPluginSlotSnapshot().pendingApprovalCountsByEnv[remoteEnv]).toBeUndefined();
+  });
+
+  it("routes open_control_center and openCoByteModal deterministically into Block 7 Settings Categories 4–7 and invokes close handler", () => {
+    const visited: Array<string> = [];
+    let closeCount = 0;
+    const unregisterNav = registerUiNavigateHandler((safePath) => visited.push(safePath));
+    const unregisterClose = registerUiCloseControlCenterHandler(() => {
+      closeCount += 1;
+    });
+
+    try {
+      const envId = EnvironmentId.make("env-v2");
+      openCoByteModal("plugins", "chat", null, envId);
+      openCoByteModal("xray", "chat", null, envId);
+      openCoByteModal("bots", "chat", null, envId);
+      openCoByteModal("sync", "chat", null, envId);
+      openCoByteModal("approvals", "chat", null, envId);
+      openCoByteModal("import", "chat", null, envId);
+
+      expect(visited).toEqual([
+        "/settings/plugins-extensions?machine=env-v2&environmentId=env-v2#plugins",
+        "/settings/plugins-extensions?machine=env-v2&environmentId=env-v2#context-xray",
+        "/settings/bots-remote?machine=env-v2&environmentId=env-v2#bots",
+        "/settings/bots-remote?machine=env-v2&environmentId=env-v2#config-sync",
+        "/settings/privacy-firewall?machine=env-v2&environmentId=env-v2#approvals",
+        "/settings/storage-diagnostics?machine=env-v2&environmentId=env-v2#legacy-import",
+      ]);
+
+      const closed = applyUiControlCommand({
+        commandId: "cmd-close-v2",
+        action: "close_control_center",
+      });
+      expect(closed.applied).toBe(true);
+      expect(closeCount).toBe(1);
+    } finally {
+      unregisterNav();
+      unregisterClose();
+    }
   });
 });

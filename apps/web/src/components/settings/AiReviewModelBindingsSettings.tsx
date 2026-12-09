@@ -592,7 +592,8 @@ export function AiReviewModelBindingsSettings() {
         ? {
             onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
               void navigate({
-                to: "/settings/providers",
+                to: "/settings/$",
+                params: { _splat: "providers" },
                 search: { environmentId, instanceId },
               });
             },

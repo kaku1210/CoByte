@@ -1222,7 +1222,9 @@ export function GeneralSettingsPanel() {
       <SettingsSection id="config-import-export" title={gt("Configuration Import & Export")}>
         <PortableConfigJsonSection
           environmentId={activeEnvironmentId}
-          onNavigateToProviders={() => void navigate({ to: "/settings/providers" })}
+          onNavigateToProviders={() =>
+            void navigate({ to: "/settings/$", params: { _splat: "providers" } })
+          }
           onOpenGitSync={() => openCoByteModal("sync", "settings")}
         />
       </SettingsSection>
@@ -2319,7 +2321,8 @@ export function ThreadsSettingsPanel() {
                     ? {
                         onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
                           void navigate({
-                            to: "/settings/providers",
+                            to: "/settings/$",
+                            params: { _splat: "providers" },
                             search: { environmentId, instanceId },
                           });
                         },
@@ -2575,7 +2578,11 @@ export function MaintenanceSettingsPanel() {
           control={
             <Button
               render={
-                <Link to="/settings/diagnostics" search={{ machine: environmentId ?? undefined }} />
+                <Link
+                  to="/settings/$"
+                  params={{ _splat: "diagnostics" }}
+                  search={{ machine: environmentId ?? undefined }}
+                />
               }
               size="sm"
               variant="outline"
@@ -2642,7 +2649,7 @@ export function AboutSettingsPanel() {
           description={gt("Notices for dependencies, assets, and optional tools used by CoByte.")}
           control={
             <Button
-              render={<Link to="/settings/open-source-licenses" />}
+              render={<Link to="/settings/$" params={{ _splat: "open-source-licenses" }} />}
               size="sm"
               variant="outline"
             >

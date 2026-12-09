@@ -139,14 +139,14 @@
     },
     {
       "id": "ui-slots-v01",
-      "file": "apps/web/src/components/{chat/RightPanelSurfaceContent.tsx,settings/SettingsSidebarNav.tsx,chat/MessagesTimeline.tsx,ChatView.tsx}",
+      "file": "apps/web/src/components/{workspace/WorkspaceDockShell.tsx,settings/v2/V2SettingsSurface.tsx,chat/MessagesTimeline.tsx,ChatView.tsx}",
       "anchor": "both",
       "tagCount": 4,
       "mode": "strict",
       "driftThresholdPct": 3,
       "review": "manual",
       "cutOrder": "W7",
-      "note": "v0.1 仅 4 Slot；composerItem/sidebarView/composerBanner 归 v0.2 子项"
+      "note": "v0.1 仅 4 Slot；dockPanel 已原子迁移至 V2 workspace/WorkspaceDockShell.tsx（Phase 1），settingsSection 已原子迁移至 V2 settings/v2/V2SettingsSurface.tsx（Phase 3）；composerItem/sidebarView/composerBanner 归 v0.2 子项"
     }
   ],
   "totals": {

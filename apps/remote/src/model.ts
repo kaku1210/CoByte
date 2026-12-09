@@ -30,6 +30,13 @@ export interface ShellThreadRow {
   title: string;
   projectId: string;
   running: boolean;
+  updatedAtMs?: number;
+  archived?: boolean;
+  settled?: boolean;
+  isChild?: boolean;
+  sideChat?: boolean;
+  parentThreadId?: string | null;
+  preview?: string | null;
   model?: RelayModelSummary;
   coordinator?: RelayCoordinatorSummary;
   runtimeMode?: string;

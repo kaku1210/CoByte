@@ -507,11 +507,13 @@ export function SettingsRow({
             {renderedInheritance ? (
               <span
                 className={cn(
-                  "inline-flex h-5 w-5 shrink-0 items-center justify-center",
-                  // Values set right here explain nothing new, so their marker waits for hover or focus.
-                  (inheritance.state === "default" || inheritance.state === "environment") &&
+                  "inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center transition-opacity duration-150",
+                  // Resting default / inherited markers stay hidden until row hover or keyboard focus; active project overrides stay visible in accent.
+                  (inheritance.state === "default" ||
+                    inheritance.state === "inherited" ||
+                    inheritance.state === "environment") &&
                     overridingProjects.length === 0 &&
-                    "opacity-0 group-hover/settings-row:opacity-100 has-focus-visible:opacity-100 has-data-popup-open:opacity-100",
+                    "opacity-0 group-hover/settings-row:opacity-100 focus-within:opacity-100 has-focus-visible:opacity-100 has-data-popup-open:opacity-100",
                 )}
               >
                 {renderedInheritance}

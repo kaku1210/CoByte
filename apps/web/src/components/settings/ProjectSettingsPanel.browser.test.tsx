@@ -277,7 +277,13 @@ async function mountSettings(search: SettingsScopeSearch) {
     component: () => (
       <SettingsScopeProvider
         search={route.useSearch()}
-        onChange={(next) => void router.navigate({ to: "/settings/projects", search: () => next })}
+        onChange={(next) =>
+          void router.navigate({
+            to: "/settings/$",
+            params: { _splat: "projects" },
+            search: () => next,
+          })
+        }
       >
         <ProjectsSettings />
       </SettingsScopeProvider>
