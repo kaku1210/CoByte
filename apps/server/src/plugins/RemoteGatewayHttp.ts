@@ -2303,9 +2303,9 @@ const routes = Effect.gen(function* () {
       const liveFirstTry = current !== undefined && !hadPendingInMemory;
       let isRecovering = hadPendingInMemory || marker !== undefined;
       if (!isRecovering) {
-        if (enabled) return;
+        if (enabled) return true;
         if (!liveFirstTry) {
-          if (!(await serializePersistence(hasPersistedDeviceStateUnlocked))) return;
+          if (!(await serializePersistence(hasPersistedDeviceStateUnlocked))) return false;
           isRecovering = true;
         }
       }
@@ -2329,6 +2329,7 @@ const routes = Effect.gen(function* () {
       pendingRevocation = undefined;
       // pause() classifies its attempt before creating its own marker.
       recoveredRevocation ||= recoveringBeforePause ?? isRecovering;
+      return false;
     } catch (error) {
       throw storageUnavailable(error);
     }
@@ -2575,7 +2576,6 @@ const routes = Effect.gen(function* () {
   };
 
   const resumeGatewayIfPending = async (onLocalReady?: () => void) => {
-    await finishRevocationCleanup();
     if (pendingAutoResume) {
       await activateGateway({
         base: "",
@@ -2589,13 +2589,22 @@ const routes = Effect.gen(function* () {
   };
 
   const restoreGatewayForRequest = async () => {
-    await resumeGatewayIfPending();
-    await current?.ensurePersistedDevicesRestored().catch((error: unknown) => {
-      throw storageUnavailable(error);
-    });
-    if (current && (pluginSyncDisabled || !(await isRemotePluginEnabled()))) {
-      await finishRevocationCleanup();
+    if (!(await finishRevocationCleanup())) return current;
+    let restoreError: unknown;
+    try {
+      await resumeGatewayIfPending();
+      await current?.ensurePersistedDevicesRestored();
+    } catch (error) {
+      restoreError = error;
     }
+    if (pluginSyncDisabled || !(await isRemotePluginEnabled())) {
+      pendingAutoResume = false;
+      // Disable raced a live restore, even if activation failed before publishing the gateway.
+      pendingRevocation = { relayUrl: activeRelay?.url ?? null };
+      await finishRevocationCleanup(false);
+      return current;
+    }
+    if (restoreError !== undefined) throw storageUnavailable(restoreError);
     return current;
   };
 
@@ -2621,7 +2630,9 @@ const routes = Effect.gen(function* () {
     startupRestoreReady = new Promise<void>((resolve) => {
       resolveLocalReady = resolve;
     });
-    void withLifecycle(() => resumeGatewayIfPending(resolveLocalReady))
+    void withLifecycle(async () => {
+      if (await finishRevocationCleanup()) await resumeGatewayIfPending(resolveLocalReady);
+    })
       .catch((error: unknown) =>
         run(
           Effect.logError("Failed to auto-resume remote gateway on startup.", {

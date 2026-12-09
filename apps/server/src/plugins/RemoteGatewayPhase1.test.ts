@@ -4646,7 +4646,10 @@ it.effect(
               if (blockedRead?.name === name) {
                 const { wait } = blockedRead;
                 blockedRead = undefined;
-                return Effect.promise(wait).pipe(Effect.flatMap(() => inner.get(name)));
+                return Effect.tryPromise({
+                  try: wait,
+                  catch: (cause) => new SecretStore.SecretStoreReadError({ resource: name, cause }),
+                }).pipe(Effect.flatMap(() => inner.get(name)));
               }
               if (
                 (name === marker && failMarkerRead) ||
@@ -5890,7 +5893,12 @@ it.effect(
       });
       yield* Scope.close(adminRetry.scope, Exit.void);
 
-      for (const endpoint of ["exchange", "events"] as const) {
+      for (const [endpoint, failRead] of [
+        ["exchange", false],
+        ["events", false],
+        ["exchange", true],
+        ["events", true],
+      ] as const) {
         failApnsMetaRead = true;
         const retry = yield* bootInstance(true);
         const probe = (route: "exchange" | "events") =>
@@ -5920,6 +5928,7 @@ it.effect(
             actor: { kind: "host-client", actorId: "disable-test" },
           });
           expect(disabled.status).toBe("applied");
+          if (failRead) resume.reject(new Error("Injected device restore read failure"));
         } finally {
           resume.resolve();
         }
