@@ -29,6 +29,7 @@ public struct ProjectsListView: View {
     public let onOpenWorkbench: ((CoByteWorkbenchTab, ProjectSummary, String?) -> Void)?
     public let onSelectProject: (ProjectSummary) -> Void
 
+    @ObservedObject private var language = AppLanguageController.shared
     @State private var syncedProjects: [ProjectSummary] = []
     @State private var syncedThreads: [ThreadSummary] = []
     @State private var projectDetails: [String: RelayProjectDetailReply] = [:]
@@ -77,7 +78,7 @@ public struct ProjectsListView: View {
                         Text(errorMessage)
                             .font(.footnote)
                             .foregroundStyle(.red)
-                        Button("Retry") {
+                        Button(L10n.tr("Retry", zh: "重试")) {
                             Task { _ = await refreshShellSnapshot() }
                         }
                         .buttonStyle(.bordered)
@@ -89,12 +90,12 @@ public struct ProjectsListView: View {
             if isLoading && displayedProjects.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Loading projects...")
+                    Text(L10n.tr("Loading projects...", zh: "正在加载项目…"))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)
             } else if displayedProjects.isEmpty {
-                Text("No projects available on the paired host.")
+                Text(L10n.tr("No projects available on the paired host.", zh: "已配对主机上暂无可用项目。"))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
             } else {
@@ -103,11 +104,11 @@ public struct ProjectsListView: View {
                 }
             }
         }
-        .navigationTitle("Projects")
+        .navigationTitle(L10n.tr("Projects", zh: "项目"))
         .toolbar {
             if let onUnpair {
                 ToolbarItem(placement: .automatic) {
-                    Button("Unpair", role: .destructive, action: onUnpair)
+                    Button(L10n.tr("Unpair", zh: "取消配对"), role: .destructive, action: onUnpair)
                 }
             }
         }
@@ -178,7 +179,11 @@ public struct ProjectsListView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isExpanded ? "Hide Project Details" : "Show Project Details")
+                    .accessibilityLabel(
+                        isExpanded
+                            ? L10n.tr("Hide Project Details", zh: "收起项目详情")
+                            : L10n.tr("Show Project Details", zh: "展开项目详情")
+                    )
                 }
             }
 
@@ -186,7 +191,7 @@ public struct ProjectsListView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let worktrees = detail.worktrees, !worktrees.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Worktrees")
+                            Text(L10n.tr("Worktrees", zh: "工作树"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             ForEach(worktrees) { wt in
@@ -198,7 +203,7 @@ public struct ProjectsListView: View {
                                         .font(.caption.monospaced())
                                     Spacer()
                                     if onOpenWorkbench != nil {
-                                        Button("Diff") {
+                                        Button(L10n.tr("Diff", zh: "变更")) {
                                             onOpenWorkbench?(.gitDiff, project, wt.path)
                                         }
                                         .font(.caption2)
@@ -212,7 +217,7 @@ public struct ProjectsListView: View {
 
                     if let scripts = detail.scripts, !scripts.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Scripts")
+                            Text(L10n.tr("Scripts", zh: "脚本"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             ScrollView(.horizontal, showsIndicators: false) {

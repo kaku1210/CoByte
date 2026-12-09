@@ -14,11 +14,11 @@ public enum CockpitTab: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
-        case .threads: return "Threads"
-        case .tasks: return "Tasks"
-        case .workbench: return "Workbench"
-        case .hosts: return "Hosts"
-        case .settings: return "Settings"
+        case .threads: return L10n.tr("Threads", zh: "对话")
+        case .tasks: return L10n.tr("Tasks", zh: "任务")
+        case .workbench: return L10n.tr("Workbench", zh: "工作台")
+        case .hosts: return L10n.tr("Hosts", zh: "主机")
+        case .settings: return L10n.tr("Settings", zh: "设置")
         }
     }
 
@@ -36,6 +36,7 @@ public enum CockpitTab: String, CaseIterable, Hashable, Sendable, Identifiable {
 /// L2 Ergonomic 62pt Bottom Thumb Dock for compact iPhone width.
 /// Tapping `Workbench` pops the L3 Persistent Sheet Detent without losing tab context.
 public struct CockpitThumbDock: View {
+    @ObservedObject private var language = AppLanguageController.shared
     @Binding public var activeTab: CockpitTab
     public let tasksBadgeCount: Int
     public let connectionStatus: AppConnectionStatus

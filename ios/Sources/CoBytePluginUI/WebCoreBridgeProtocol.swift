@@ -17,17 +17,35 @@ public enum WebCoreBridgeProtocolError: Swift.Error, Equatable, Sendable, Locali
     public var errorDescription: String? {
         switch self {
         case .invalidEnvelope(let detail):
-            return "Invalid cobyteBridge message envelope: \(detail)"
+            return L10n.tr(
+                "Invalid cobyteBridge message envelope: \(detail)",
+                zh: "无效的 cobyteBridge 消息封装：\(detail)"
+            )
         case .invalidPayload(let detail):
-            return "Invalid cobyteBridge payload: \(detail)"
+            return L10n.tr(
+                "Invalid cobyteBridge payload: \(detail)",
+                zh: "无效的 cobyteBridge 消息负载：\(detail)"
+            )
         case .unsupportedMessageType(let type):
-            return "Unsupported cobyteBridge message type: \(type)"
+            return L10n.tr(
+                "Unsupported cobyteBridge message type: \(type)",
+                zh: "不支持的 cobyteBridge 消息类型：\(type)"
+            )
         case .missingField(let field):
-            return "Missing required cobyteBridge field: \(field)"
+            return L10n.tr(
+                "Missing required cobyteBridge field: \(field)",
+                zh: "缺少必填的 cobyteBridge 字段：\(field)"
+            )
         case .invalidDetentLevel(let raw):
-            return "Invalid detent level: \(raw)"
+            return L10n.tr(
+                "Invalid detent level: \(raw)",
+                zh: "无效的面板展开高度：\(raw)"
+            )
         case .encodingFailed(let detail):
-            return "Failed to encode cobyteBridge payload: \(detail)"
+            return L10n.tr(
+                "Failed to encode cobyteBridge payload: \(detail)",
+                zh: "编码 cobyteBridge 负载失败：\(detail)"
+            )
         }
     }
 }
@@ -105,13 +123,15 @@ public struct WebCoreContextUpdatePayload: Codable, Equatable, Sendable {
     public let initialHtmlPayload: String?
     public let connectionLabel: String
     public let isOnline: Bool
+    public let locale: String?
 
     public init(
         activeTab: CoByteWorkbenchTab,
         detentLevel: CoByteSheetDetentLevel,
         context: CoByteWorkbenchContext,
         connectionLabel: String,
-        isOnline: Bool
+        isOnline: Bool,
+        locale: String? = nil
     ) {
         self.type = "context.update"
         self.activeTab = activeTab.rawValue
@@ -125,6 +145,55 @@ public struct WebCoreContextUpdatePayload: Codable, Equatable, Sendable {
         self.initialHtmlPayload = context.initialHtmlPayload
         self.connectionLabel = connectionLabel
         self.isOnline = isOnline
+        self.locale = locale ?? context.locale
+    }
+
+    private init(
+        type: String,
+        activeTab: String,
+        detentLevel: String,
+        projectId: String?,
+        projectTitle: String?,
+        worktreePath: String?,
+        branch: String?,
+        threadId: String?,
+        initialFilePath: String?,
+        initialHtmlPayload: String?,
+        connectionLabel: String,
+        isOnline: Bool,
+        locale: String?
+    ) {
+        self.type = type
+        self.activeTab = activeTab
+        self.detentLevel = detentLevel
+        self.projectId = projectId
+        self.projectTitle = projectTitle
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.threadId = threadId
+        self.initialFilePath = initialFilePath
+        self.initialHtmlPayload = initialHtmlPayload
+        self.connectionLabel = connectionLabel
+        self.isOnline = isOnline
+        self.locale = locale
+    }
+
+    public func withLocale(_ nextLocale: String) -> WebCoreContextUpdatePayload {
+        WebCoreContextUpdatePayload(
+            type: type,
+            activeTab: activeTab,
+            detentLevel: detentLevel,
+            projectId: projectId,
+            projectTitle: projectTitle,
+            worktreePath: worktreePath,
+            branch: branch,
+            threadId: threadId,
+            initialFilePath: initialFilePath,
+            initialHtmlPayload: initialHtmlPayload,
+            connectionLabel: connectionLabel,
+            isOnline: isOnline,
+            locale: nextLocale
+        )
     }
 
     enum CodingKeys: String, CodingKey {
@@ -140,6 +209,7 @@ public struct WebCoreContextUpdatePayload: Codable, Equatable, Sendable {
         case initialHtmlPayload
         case connectionLabel
         case isOnline
+        case locale
     }
 
     /// Encodes `nil` optional fields as explicit JSON `null` so WebCore `applyContextUpdate` clears stale values.
@@ -157,6 +227,7 @@ public struct WebCoreContextUpdatePayload: Codable, Equatable, Sendable {
         try container.encode(initialHtmlPayload, forKey: .initialHtmlPayload)
         try container.encode(connectionLabel, forKey: .connectionLabel)
         try container.encode(isOnline, forKey: .isOnline)
+        try container.encode(locale, forKey: .locale)
     }
 }
 
@@ -188,6 +259,12 @@ public enum WebCoreBridgeProtocol {
     public static let receiveFunctionName = "__COBYTE_IOS_RECEIVE__"
     public static let envBootstrapScript =
         "window.__COBYTE_IOS_ENV__ = { platform: \"ios-native-cockpit\", version: \"1.0\" };"
+
+    /// Builds the initial `window.__COBYTE_IOS_ENV__` bootstrap script including the active resolved app locale.
+    public static func makeEnvBootstrapScript(locale: String) -> String {
+        let escapedLocale = (try? encodeJSONStringFragment(locale)) ?? "\"en\""
+        return "window.__COBYTE_IOS_ENV__ = { platform: \"ios-native-cockpit\", version: \"1.0\", locale: \(escapedLocale) };"
+    }
 
     /// Parses a `WKScriptMessage.body` dictionary (or JSON string) into a strongly-typed `WebCoreInboundMessage`.
     public static func parseInboundMessage(from rawBody: Any) throws -> WebCoreInboundMessage {

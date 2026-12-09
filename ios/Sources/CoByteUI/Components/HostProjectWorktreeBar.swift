@@ -8,6 +8,7 @@ import SwiftUI
 public struct HostProjectWorktreeBar: View {
     @ObservedObject public var connectionManager: AppConnectionManager
     @ObservedObject public var shellStore: CockpitShellStore
+    @ObservedObject private var language = AppLanguageController.shared
     public let activeThreadBranch: String?
     public let fallbackHostLabel: String?
     public let onContextSwitched: () -> Void
@@ -31,11 +32,11 @@ public struct HostProjectWorktreeBar: View {
     private var hostTitle: String {
         connectionManager.activeHost?.label
             ?? fallbackHostLabel
-            ?? "CoByte Host"
+            ?? L10n.tr("CoByte Host", zh: "CoByte 主机")
     }
 
     private var projectTitle: String {
-        shellStore.activeProject?.title ?? "All Projects"
+        shellStore.activeProject?.title ?? L10n.tr("All Projects", zh: "全部项目")
     }
 
     private var branchTitle: String? {
@@ -106,6 +107,7 @@ public struct HostProjectWorktreeBar: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(L10n.tr("Switch Host, Project, or Branch", zh: "切换主机、项目或分支"))
         .sheet(isPresented: $isSwitcherPresented) {
             ContextQuickSwitcherSheet(
                 connectionManager: connectionManager,
@@ -125,6 +127,7 @@ public struct HostProjectWorktreeBar: View {
 private struct ContextQuickSwitcherSheet: View {
     @ObservedObject var connectionManager: AppConnectionManager
     @ObservedObject var shellStore: CockpitShellStore
+    @ObservedObject private var language = AppLanguageController.shared
     let onDismiss: () -> Void
 
     @State private var isSwitchingHostId: String?
@@ -144,7 +147,7 @@ private struct ContextQuickSwitcherSheet: View {
 
                 // Step 1: Host
                 if !connectionManager.pairedHosts.isEmpty {
-                    Section("1. Active Host") {
+                    Section(L10n.tr("1. Active Host", zh: "1. 当前主机")) {
                         ForEach(connectionManager.pairedHosts) { host in
                             let isActive = connectionManager.activeHost?.hostId == host.hostId
                             Button {
@@ -182,14 +185,14 @@ private struct ContextQuickSwitcherSheet: View {
                 }
 
                 // Step 2: Project
-                Section("2. Project Scope") {
+                Section(L10n.tr("2. Project Scope", zh: "2. 项目范围")) {
                     Button {
                         CoByteHaptics.selection()
                         shellStore.activeProjectId = nil
                         onDismiss()
                     } label: {
                         HStack {
-                            Label("All Projects", systemImage: "square.grid.2x2")
+                            Label(L10n.tr("All Projects", zh: "全部项目"), systemImage: "square.grid.2x2")
                                 .foregroundStyle(.primary)
                             Spacer()
                             if shellStore.activeProjectId == nil {
@@ -231,7 +234,7 @@ private struct ContextQuickSwitcherSheet: View {
                    let detail = shellStore.projectDetailsById[activeProjectId]
                 {
                     if let worktrees = detail.worktrees, !worktrees.isEmpty {
-                        Section("3. Worktrees") {
+                        Section(L10n.tr("3. Worktrees", zh: "3. 工作树")) {
                             ForEach(worktrees) { wt in
                                 let isSelected = shellStore.activeWorktreePath(for: activeProjectId) == wt.path
                                 Button {
@@ -265,7 +268,7 @@ private struct ContextQuickSwitcherSheet: View {
                     }
 
                     if let branches = detail.branches, !branches.isEmpty {
-                        Section("Git Branches") {
+                        Section(L10n.tr("Git Branches", zh: "Git 分支")) {
                             ForEach(branches, id: \.self) { branch in
                                 let isCurrent = shellStore.activeBranch(for: activeProjectId) == branch
                                 Button {
@@ -291,13 +294,13 @@ private struct ContextQuickSwitcherSheet: View {
                     }
                 }
             }
-            .navigationTitle("Switch Context")
+            .navigationTitle(L10n.tr("Switch Context", zh: "切换上下文"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { onDismiss() }
+                    Button(L10n.tr("Done", zh: "完成")) { onDismiss() }
                 }
             }
             .task(id: shellStore.activeProjectId) {
@@ -321,7 +324,7 @@ private struct ContextQuickSwitcherSheet: View {
             CoByteHaptics.success()
             onDismiss()
         } catch {
-            statusError = "Failed to switch host: \(error.localizedDescription)"
+            statusError = L10n.tr("Failed to switch host: \(error.localizedDescription)", zh: "切换主机失败：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
         }
     }
@@ -344,7 +347,7 @@ private struct ContextQuickSwitcherSheet: View {
             CoByteHaptics.success()
             onDismiss()
         } catch {
-            statusError = "Branch checkout failed: \(error.localizedDescription)"
+            statusError = L10n.tr("Branch checkout failed: \(error.localizedDescription)", zh: "切换分支失败：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
         }
     }

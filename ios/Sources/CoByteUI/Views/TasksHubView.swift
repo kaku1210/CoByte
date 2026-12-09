@@ -7,6 +7,7 @@ import SwiftUI
 public struct TasksHubView: View {
     @ObservedObject public var connectionManager: AppConnectionManager
     @ObservedObject public var shellStore: CockpitShellStore
+    @ObservedObject private var language = AppLanguageController.shared
     public let fallbackConnector: RelayClientConnector?
     public let onSelectThread: (ThreadSummary) -> Void
     public let onRefresh: () async -> Void
@@ -55,7 +56,7 @@ public struct TasksHubView: View {
             }
 
             if !shellStore.pendingHostApprovals.isEmpty {
-                Section("Control-Plane Approvals (\(shellStore.pendingHostApprovals.count))") {
+                Section(L10n.tr("Control-Plane Approvals (\(shellStore.pendingHostApprovals.count))", zh: "控制面审批（\(shellStore.pendingHostApprovals.count)）")) {
                     ForEach(shellStore.pendingHostApprovals, id: \.requestId) { item in
                         hostApprovalRow(item)
                     }
@@ -63,7 +64,7 @@ public struct TasksHubView: View {
             }
 
             if !attentionThreads.isEmpty {
-                Section("Needs Your Input (\(attentionThreads.count))") {
+                Section(L10n.tr("Needs Your Input (\(attentionThreads.count))", zh: "等待处理（\(attentionThreads.count)）")) {
                     ForEach(attentionThreads) { thread in
                         taskThreadRow(thread, showStop: false)
                     }
@@ -71,7 +72,7 @@ public struct TasksHubView: View {
             }
 
             if !runningTopLevel.isEmpty {
-                Section("Running Threads (\(runningTopLevel.count))") {
+                Section(L10n.tr("Running Threads (\(runningTopLevel.count))", zh: "运行中的对话（\(runningTopLevel.count)）")) {
                     ForEach(runningTopLevel) { thread in
                         taskThreadRow(thread, showStop: true)
                     }
@@ -79,7 +80,7 @@ public struct TasksHubView: View {
             }
 
             if !runningSubagents.isEmpty {
-                Section("Active Subagents (\(runningSubagents.count))") {
+                Section(L10n.tr("Active Subagents (\(runningSubagents.count))", zh: "活跃子代理（\(runningSubagents.count)）")) {
                     ForEach(runningSubagents) { child in
                         taskThreadRow(child, showStop: true)
                     }
@@ -96,9 +97,9 @@ public struct TasksHubView: View {
                         Image(systemName: "checkmark.seal")
                             .font(.largeTitle)
                             .foregroundStyle(.green)
-                        Text("All Clear")
+                        Text(L10n.tr("All Clear", zh: "全部就绪"))
                             .font(.headline)
-                        Text("No agents are currently running or waiting for approval.")
+                        Text(L10n.tr("No agents are currently running or waiting for approval.", zh: "当前没有运行中或等待审批的智能体。"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -108,7 +109,7 @@ public struct TasksHubView: View {
                 }
             }
         }
-        .navigationTitle("Tasks")
+        .navigationTitle(L10n.tr("Tasks", zh: "任务"))
         .refreshable {
             await onRefresh()
         }
@@ -168,6 +169,7 @@ public struct TasksHubView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(resolvingIds.contains(thread.id))
+                .accessibilityLabel(L10n.tr("Stop Thread", zh: "停止对话"))
             }
         }
         .padding(.vertical, 3)
@@ -179,7 +181,7 @@ public struct TasksHubView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(item.riskLevel.uppercased())
+                Text(Self.localizedRiskLevel(item.riskLevel))
                     .font(.caption2.weight(.bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -206,7 +208,7 @@ public struct TasksHubView: View {
                 Button(role: .destructive) {
                     Task { await respondHostApproval(item, approve: false) }
                 } label: {
-                    Text("Reject")
+                    Text(L10n.tr("Reject", zh: "拒绝"))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -215,7 +217,7 @@ public struct TasksHubView: View {
                 Button {
                     Task { await authenticateAndApproveHost(item) }
                 } label: {
-                    Label("Approve", systemImage: "faceid")
+                    Label(L10n.tr("Approve", zh: "批准"), systemImage: "faceid")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -236,7 +238,7 @@ public struct TasksHubView: View {
             CoByteHaptics.warning()
             await onRefresh()
         } catch {
-            errorMessage = "Failed to stop thread: \(error.localizedDescription)"
+            errorMessage = L10n.tr("Failed to stop thread: \(error.localizedDescription)", zh: "停止对话失败：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
         }
     }
@@ -244,7 +246,7 @@ public struct TasksHubView: View {
     @MainActor
     private func authenticateAndApproveHost(_ item: RelayHostApprovalItem) async {
         let outcome = await BiometricAuthGate.authenticate(
-            reason: "Authorize control-plane action: \(item.summary)"
+            reason: L10n.tr("Authorize control-plane action: \(item.summary)", zh: "授权控制面操作：\(item.summary)")
         )
         switch outcome {
         case .authenticated:
@@ -268,8 +270,18 @@ public struct TasksHubView: View {
             CoByteHaptics.success()
             await onRefresh()
         } catch {
-            errorMessage = "Host approval failed: \(error.localizedDescription)"
+            errorMessage = L10n.tr("Host approval failed: \(error.localizedDescription)", zh: "主机审批失败：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
+        }
+    }
+
+    private static func localizedRiskLevel(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "critical": return L10n.tr("CRITICAL", zh: "极高风险")
+        case "high": return L10n.tr("HIGH", zh: "高风险")
+        case "medium": return L10n.tr("MEDIUM", zh: "中风险")
+        case "low": return L10n.tr("LOW", zh: "低风险")
+        default: return raw.uppercased()
         }
     }
 }

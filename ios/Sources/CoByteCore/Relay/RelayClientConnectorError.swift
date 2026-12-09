@@ -51,50 +51,113 @@ public enum RelayClientConnectorError: Swift.Error, Equatable, Sendable, Localiz
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration(let detail):
-            return "Invalid relay client configuration: \(detail)"
+            return L10n.tr(
+                "Invalid relay client configuration: \(detail)",
+                zh: "中继客户端配置无效：\(detail)"
+            )
         case .notPaired:
-            return "Relay client has no active paired session."
+            return L10n.tr(
+                "Relay client has no active paired session.",
+                zh: "当前没有已配对的活动主机连接。"
+            )
         case .invalidCommandId(let commandId):
-            return "Invalid UUIDv4 commandId: \(commandId)"
+            return L10n.tr(
+                "Invalid UUIDv4 commandId: \(commandId)",
+                zh: "无效的 UUIDv4 命令 ID：\(commandId)"
+            )
         case .pairingRejected(let detail):
-            return "Relay pairing rejected: \(detail)"
+            return L10n.tr(
+                "Relay pairing rejected: \(detail)",
+                zh: "配对请求被拒绝：\(detail)"
+            )
         case .unauthorized:
-            return "Relay route or session temporarily unauthorized (HTTP 401)."
+            return L10n.tr(
+                "Relay route or session temporarily unauthorized (HTTP 401).",
+                zh: "中继路由或会话暂时未授权（HTTP 401）。"
+            )
         case .popSecurityRejection(let code, let detail):
             if let detail, !detail.isEmpty {
-                return "Relay rejected device proof (\(code)): \(detail)"
+                return L10n.tr(
+                    "Relay rejected device proof (\(code)): \(detail)",
+                    zh: "主机拒绝了设备签名证明（\(code)）：\(detail)"
+                )
             }
-            return "Relay rejected device proof (\(code), HTTP 401)."
+            return L10n.tr(
+                "Relay rejected device proof (\(code), HTTP 401).",
+                zh: "主机拒绝了设备签名证明（\(code)，HTTP 401）。"
+            )
         case .forbidden:
-            return "Relay denied access or required permission (HTTP 403)."
+            return L10n.tr(
+                "Relay denied access or required permission (HTTP 403).",
+                zh: "主机拒绝访问或缺少所需权限（HTTP 403）。"
+            )
         case .conflict(let detail):
-            return "Relay conflict (HTTP 409): \(detail)"
+            return L10n.tr(
+                "Relay conflict (HTTP 409): \(detail)",
+                zh: "请求发生冲突（HTTP 409）：\(detail)"
+            )
         case .rateLimited(let retryAfter):
             if let retryAfter {
-                return "Relay rate-limited request (HTTP 429, retry after \(retryAfter)s)."
+                return L10n.tr(
+                    "Relay rate-limited request (HTTP 429, retry after \(retryAfter)s).",
+                    zh: "请求过于频繁（HTTP 429，请在 \(retryAfter) 秒后重试）。"
+                )
             }
-            return "Relay rate-limited request (HTTP 429)."
+            return L10n.tr(
+                "Relay rate-limited request (HTTP 429).",
+                zh: "请求过于频繁，已被限流（HTTP 429）。"
+            )
         case .httpError(let statusCode, let message):
             if let message, !message.isEmpty {
-                return "Relay returned HTTP \(statusCode): \(message)"
+                return L10n.tr(
+                    "Relay returned HTTP \(statusCode): \(message)",
+                    zh: "服务返回 HTTP \(statusCode)：\(message)"
+                )
             }
-            return "Relay returned HTTP \(statusCode)."
+            return L10n.tr(
+                "Relay returned HTTP \(statusCode).",
+                zh: "服务返回 HTTP \(statusCode)。"
+            )
         case .malformedResponse(let detail):
-            return "Malformed relay response: \(detail)"
+            return L10n.tr(
+                "Malformed relay response: \(detail)",
+                zh: "服务端响应格式无效：\(detail)"
+            )
         case .invalidReplyEnvelope:
-            return "Failed to decode or authenticate encrypted relay reply."
+            return L10n.tr(
+                "Failed to decode or authenticate encrypted relay reply.",
+                zh: "解密或验签服务端回复失败。"
+            )
         case .invalidStreamEvent(let detail):
-            return "Malformed SSE event payload: \(detail)"
+            return L10n.tr(
+                "Malformed SSE event payload: \(detail)",
+                zh: "实时事件流数据格式无效：\(detail)"
+            )
         case .streamFrameTooLarge(let limit):
-            return "SSE stream frame exceeded \(limit) bytes."
+            return L10n.tr(
+                "SSE stream frame exceeded \(limit) bytes.",
+                zh: "实时事件流数据帧超过 \(limit) 字节上限。"
+            )
         case .streamDisconnected(let detail):
-            return "SSE event stream disconnected: \(detail)"
+            return L10n.tr(
+                "SSE event stream disconnected: \(detail)",
+                zh: "实时事件流已断开：\(detail)"
+            )
         case .reconnectExhausted(let attempts, let lastReason):
-            return "SSE reconnect exhausted after \(attempts) attempts: \(lastReason)"
+            return L10n.tr(
+                "SSE reconnect exhausted after \(attempts) attempts: \(lastReason)",
+                zh: "尝试重连 \(attempts) 次后仍失败：\(lastReason)"
+            )
         case .outboxFull(let limit):
-            return "In-memory command outbox reached its \(limit)-entry limit."
+            return L10n.tr(
+                "In-memory command outbox reached its \(limit)-entry limit.",
+                zh: "内存命令队列已达到 \(limit) 条上限。"
+            )
         case .cancelled:
-            return "Relay operation was cancelled."
+            return L10n.tr(
+                "Relay operation was cancelled.",
+                zh: "操作已取消。"
+            )
         }
     }
 }

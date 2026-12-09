@@ -48,6 +48,7 @@ public struct CoByteRootView: View {
     @StateObject private var connectionManager: AppConnectionManager
     @StateObject private var shellStore = CockpitShellStore()
     @StateObject private var draftStore = ComposerDraftStore()
+    @ObservedObject private var language = AppLanguageController.shared
 
     // Navigation & Tab State
     @State private var activeTab: CockpitTab = .threads
@@ -184,7 +185,8 @@ public struct CoByteRootView: View {
             threadId: activeThread?.id,
             initialFilePath: workbenchInitialFilePath,
             initialHtmlPayload: workbenchInitialHtmlPayload,
-            quickCommands: shellStore.quickCommands(for: projectId)
+            quickCommands: shellStore.quickCommands(for: projectId),
+            locale: language.resolvedLocale.rawValue
         )
     }
 
@@ -202,6 +204,7 @@ public struct CoByteRootView: View {
             String(latestThread?.updatedAtMs ?? 0),
             activeThread?.id ?? "",
             String(isEffectiveSessionActive),
+            language.resolvedLocale.rawValue,
         ].joined(separator: "|")
     }
 
@@ -248,6 +251,7 @@ public struct CoByteRootView: View {
                                 .font(.caption2.weight(.bold))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr("Dismiss Notice", zh: "关闭提示"))
                     }
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 14)
@@ -315,7 +319,7 @@ public struct CoByteRootView: View {
                     stagedSharePayloadsForCleanup = []
                     pendingShareBatch = nil
                     openThreadPreservingParentStack(thread)
-                    showEcosystemNotice("Shared content inserted into draft.")
+                    showEcosystemNotice(L10n.tr("Shared content inserted into draft.", zh: "已将分享内容插入草稿。"))
                 },
                 onSentToThread: { thread in
                     shellStore.mergeThreadUpdates(
@@ -327,7 +331,7 @@ public struct CoByteRootView: View {
                     stagedSharePayloadsForCleanup = []
                     pendingShareBatch = nil
                     openThreadPreservingParentStack(thread)
-                    showEcosystemNotice("Shared content sent to \(thread.title).")
+                    showEcosystemNotice(L10n.tr("Shared content sent to \(thread.title).", zh: "已将分享内容发送至「\(thread.title)」。"))
                 },
                 onOpenFullNewThreadSheet: { combinedText in
                     if !combinedText.isEmpty {
@@ -426,6 +430,7 @@ public struct CoByteRootView: View {
                     await syncEcosystemSurfaces(isEnteringBackground: true)
                     await connectionManager.suspendForBackground()
                 case .active:
+                    language.syncFromPreferences()
                     guard isEffectiveSessionActive else { return }
                     await connectionManager.resumeFromBackground()
                     await shellStore.refreshShell(
@@ -454,6 +459,7 @@ public struct CoByteRootView: View {
                 await handleDeepLinkToThread(targetThreadId: targetThreadId)
             }
         }
+        .environment(\.locale, language.swiftLocale)
     }
 
     // MARK: - Adaptive Compact (iPhone) vs Regular (iPad / macOS) Shell
@@ -580,11 +586,11 @@ public struct CoByteRootView: View {
                     fallbackHostLabel: connectionManager.cachedConnectionMetadata?.hostLabel
                 )
 
-                Picker("Section", selection: $activeTab) {
-                    Text("Threads").tag(CockpitTab.threads)
-                    Text("Tasks").tag(CockpitTab.tasks)
-                    Text("Hosts").tag(CockpitTab.hosts)
-                    Text("Settings").tag(CockpitTab.settings)
+                Picker(L10n.tr("Section", zh: "栏目"), selection: $activeTab) {
+                    Text(CockpitTab.threads.title).tag(CockpitTab.threads)
+                    Text(CockpitTab.tasks.title).tag(CockpitTab.tasks)
+                    Text(CockpitTab.hosts.title).tag(CockpitTab.hosts)
+                    Text(CockpitTab.settings.title).tag(CockpitTab.settings)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 12)
@@ -648,15 +654,15 @@ public struct CoByteRootView: View {
                         Image(systemName: "bubble.left.and.bubble.right")
                             .font(.system(size: 40))
                             .foregroundStyle(.secondary)
-                        Text("Select a Conversation")
+                        Text(L10n.tr("Select a Conversation", zh: "选择一个对话"))
                             .font(.headline)
-                        Text("Choose a thread from the sidebar or open the Workbench.")
+                        Text(L10n.tr("Choose a thread from the sidebar or open the Workbench.", zh: "从侧边栏选择对话，或打开工作台。"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Button {
                             openWorkbench(tab: .gitDiff, detent: .half)
                         } label: {
-                            Label("Open Workbench", systemImage: "wrench.and.screwdriver")
+                            Label(L10n.tr("Open Workbench", zh: "打开工作台"), systemImage: "wrench.and.screwdriver")
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -1003,7 +1009,7 @@ public struct CoByteRootView: View {
             draftStore.appendSnippet(combinedText, to: currentThread.id)
             ShareInboxQueue.shared.cleanupFiles(for: payloads)
             CoByteHaptics.success()
-            showEcosystemNotice("Shared content added to composer draft.")
+            showEcosystemNotice(L10n.tr("Shared content added to composer draft.", zh: "已将分享内容添加到输入框草稿。"))
             return
         }
 
@@ -1058,7 +1064,7 @@ public struct CoByteRootView: View {
             WidgetThreadEntry(
                 id: thread.id,
                 title: thread.title,
-                projectTitle: projectById[thread.projectId] ?? "Workspace",
+                projectTitle: projectById[thread.projectId] ?? L10n.tr("Workspace", zh: "工作区"),
                 isRunning: thread.isRunning,
                 hasPendingDecision: thread.pendingApprovalCount > 0,
                 updatedAtMs: thread.updatedAtMs
@@ -1081,7 +1087,7 @@ public struct CoByteRootView: View {
         await syncLiveActivity(
             sourceThreads: sourceThreads,
             projectById: projectById,
-            hostLabel: hostLabel ?? "CoByte Host",
+            hostLabel: hostLabel ?? L10n.tr("CoByte Host", zh: "CoByte 主机"),
             transportBadge: transportMode
         )
     }
@@ -1119,12 +1125,12 @@ public struct CoByteRootView: View {
             if pendingCount > 0 {
                 phase = CoByteRunActivityPhase.waitingDecision.rawValue
                 statusLine = pendingCount == 1
-                    ? "Action required: 1 pending decision"
-                    : "Action required: \(pendingCount) pending decisions"
+                    ? L10n.tr("Action required: 1 pending decision", zh: "需要处理：1 项待审批")
+                    : L10n.tr("Action required: \(pendingCount) pending decisions", zh: "需要处理：\(pendingCount) 项待审批")
             } else {
                 phase = CoByteRunActivityPhase.running.rawValue
                 let preview = target.preview.trimmingCharacters(in: .whitespacesAndNewlines)
-                statusLine = preview.isEmpty ? "Agent running..." : preview
+                statusLine = preview.isEmpty ? L10n.tr("Agent running...", zh: "智能体运行中…") : preview
             }
 
             let children = ThreadSummary.childThreads(of: target.id, in: sourceThreads)
@@ -1134,7 +1140,7 @@ public struct CoByteRootView: View {
             let attributes = CoByteRunActivityAttributes(
                 threadId: target.id,
                 hostLabel: hostLabel,
-                projectTitle: projectById[target.projectId] ?? "Workspace"
+                projectTitle: projectById[target.projectId] ?? L10n.tr("Workspace", zh: "工作区")
             )
             let state = CoByteRunActivityAttributes.ContentState(
                 threadTitle: target.title,
@@ -1152,9 +1158,9 @@ public struct CoByteRootView: View {
         if let trackedThreadId = CoByteLiveActivityController.shared.activeThreadId {
             let finishedThread = sourceThreads.first(where: { $0.id == trackedThreadId })
             let finalState = CoByteRunActivityAttributes.ContentState(
-                threadTitle: finishedThread?.title ?? "CoByte Run",
+                threadTitle: finishedThread?.title ?? L10n.tr("CoByte Run", zh: "CoByte 任务"),
                 phase: CoByteRunActivityPhase.completed.rawValue,
-                statusLine: "Run completed",
+                statusLine: L10n.tr("Run completed", zh: "运行已完成"),
                 completedSteps: 1,
                 totalSteps: 1,
                 pendingDecisions: 0,
@@ -1191,6 +1197,7 @@ private struct DeepLinkPairingSheet: View {
     let onRelaySessionEstablished: (RelayClientConnector, RemoteSession, RelayPairingLink) -> Void
     let onDismiss: () -> Void
 
+    @ObservedObject private var language = AppLanguageController.shared
     @State private var inviteLinkInput: String
     @State private var parsedLink: RelayPairingLink?
     @State private var activeConnector: RelayClientConnector?
@@ -1236,7 +1243,7 @@ private struct DeepLinkPairingSheet: View {
                     VStack(alignment: .leading, spacing: 16) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Label("Incoming Pairing Link", systemImage: "link.badge.plus")
+                                Label(L10n.tr("Incoming Pairing Link", zh: "收到配对链接"), systemImage: "link.badge.plus")
                                     .font(.headline)
                                 Spacer()
                                 if let parsedLink {
@@ -1252,7 +1259,7 @@ private struct DeepLinkPairingSheet: View {
                                 }
                             }
 
-                            TextField("Pairing link", text: $inviteLinkInput)
+                            TextField(L10n.tr("Pairing link", zh: "配对链接"), text: $inviteLinkInput)
                                 .textFieldStyle(.roundedBorder)
                                 .autocorrectionDisabled()
                                 #if os(iOS)
@@ -1261,23 +1268,23 @@ private struct DeepLinkPairingSheet: View {
 
                             if let parsedLink {
                                 if let hostLabel = parsedLink.hostLabel, !hostLabel.isEmpty {
-                                    Text("Host: \(hostLabel)")
+                                    Text(L10n.tr("Host: \(hostLabel)", zh: "主机：\(hostLabel)"))
                                         .font(.caption.weight(.medium))
                                 }
-                                Text("Endpoint: \(parsedLink.endpointURL.absoluteString)")
+                                Text(L10n.tr("Endpoint: \(parsedLink.endpointURL.absoluteString)", zh: "端点：\(parsedLink.endpointURL.absoluteString)"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
 
                             HStack(spacing: 10) {
-                                Button("Reconnect Handshake") {
+                                Button(L10n.tr("Reconnect Handshake", zh: "重新握手")) {
                                     Task { await startHandshake() }
                                 }
                                 .buttonStyle(.bordered)
                                 .disabled(isPairing || isConfirming)
 
-                                Button("Open Full Pairing") {
+                                Button(L10n.tr("Open Full Pairing", zh: "打开完整配对页面")) {
                                     showFullPairingView = true
                                 }
                                 .buttonStyle(.borderless)
@@ -1288,7 +1295,7 @@ private struct DeepLinkPairingSheet: View {
                         .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14))
 
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Verify 6-Digit SAS Code")
+                            Text(L10n.tr("Verify 6-Digit SAS Code", zh: "核对 6 位 SAS 验证码"))
                                 .font(.subheadline.weight(.semibold))
 
                             if let pendingPair {
@@ -1307,14 +1314,14 @@ private struct DeepLinkPairingSheet: View {
                             } else if isPairing {
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                    Text("Contacting host over E2EE relay...")
+                                    Text(L10n.tr("Contacting host over E2EE relay...", zh: "正在通过端到端加密中继连接主机…"))
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                             } else {
-                                Text("Tap Reconnect Handshake to derive the 6-digit SAS code.")
+                                Text(L10n.tr("Tap Reconnect Handshake to derive the 6-digit SAS code.", zh: "点击「重新握手」以生成 6 位 SAS 验证码。"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -1326,7 +1333,7 @@ private struct DeepLinkPairingSheet: View {
                                     if isConfirming {
                                         ProgressView().controlSize(.small)
                                     }
-                                    Text("Codes Match — Confirm Pairing")
+                                    Text(L10n.tr("Codes Match — Confirm Pairing", zh: "验证码一致 — 确认配对"))
                                         .font(.subheadline.weight(.semibold))
                                 }
                                 .frame(maxWidth: .infinity)
@@ -1358,10 +1365,10 @@ private struct DeepLinkPairingSheet: View {
                     }
                     .padding(16)
                 }
-                .navigationTitle(isAddingAdditionalHost ? "Add Paired Host" : "Pair Device")
+                .navigationTitle(isAddingAdditionalHost ? L10n.tr("Add Paired Host", zh: "添加已配对主机") : L10n.tr("Pair Device", zh: "配对设备"))
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Close", action: onDismiss)
+                        Button(L10n.tr("Close", zh: "关闭"), action: onDismiss)
                     }
                 }
                 .task {
@@ -1390,12 +1397,15 @@ private struct DeepLinkPairingSheet: View {
             pendingPair = result
             CoByteHaptics.lightImpact()
             let target = link.hostLabel ?? link.endpointURL.host ?? link.endpointURL.absoluteString
-            statusMessage = "PairHello accepted by \(target). Approve the matching SAS on the host, then confirm."
+            statusMessage = L10n.tr(
+                "PairHello accepted by \(target). Approve the matching SAS on the host, then confirm.",
+                zh: "\(target) 已接受配对请求。请在主机端核对并批准一致的 SAS 验证码，然后确认。"
+            )
         } catch {
             parsedLink = nil
             activeConnector = nil
             pendingPair = nil
-            errorMessage = "Pairing failed: \(error.localizedDescription)"
+            errorMessage = L10n.tr("Pairing failed: \(error.localizedDescription)", zh: "配对失败：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
         }
     }
@@ -1419,7 +1429,7 @@ private struct DeepLinkPairingSheet: View {
             }
             let hostLabel = parsedLink.hostLabel
                 ?? parsedLink.endpointURL.host
-                ?? "CoByte Host"
+                ?? L10n.tr("CoByte Host", zh: "CoByte 主机")
 
             let record = VaultHostRecord(
                 hostId: hostId,
@@ -1436,10 +1446,13 @@ private struct DeepLinkPairingSheet: View {
             onCompletePairing(pendingPair.session, parsedLink.invite)
             onDismiss()
         } catch RelayClientConnectorError.conflict(_) {
-            errorMessage = "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again."
+            errorMessage = L10n.tr(
+                "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again.",
+                zh: "请先在电脑主机端确认一致的 6 位 SAS 验证码，然后再点击「确认配对」。"
+            )
             CoByteHaptics.warning()
         } catch {
-            errorMessage = "Confirmation failed: \(error.localizedDescription)"
+            errorMessage = L10n.tr("Confirmation failed: \(error.localizedDescription)", zh: "确认失败：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
         }
     }
@@ -1467,6 +1480,7 @@ private struct ShareInboxComposerSheet: View {
     let onOpenFullNewThreadSheet: (String) -> Void
     let onDiscard: () -> Void
 
+    @ObservedObject private var language = AppLanguageController.shared
     @State private var destinationMode: DestinationMode
     @State private var selectedThreadId: String
     @State private var selectedProjectId: String
@@ -1532,45 +1546,45 @@ private struct ShareInboxComposerSheet: View {
                     }
                 }
 
-                Section("Destination") {
-                    Picker("Target", selection: $destinationMode) {
-                        Text("Existing Thread").tag(DestinationMode.existingThread)
-                        Text("New Thread").tag(DestinationMode.newThread)
+                Section(L10n.tr("Destination", zh: "发送目标")) {
+                    Picker(L10n.tr("Target", zh: "目标类型"), selection: $destinationMode) {
+                        Text(L10n.tr("Existing Thread", zh: "已有对话")).tag(DestinationMode.existingThread)
+                        Text(L10n.tr("New Thread", zh: "新建对话")).tag(DestinationMode.newThread)
                     }
                     .pickerStyle(.segmented)
                     .disabled(threads.isEmpty)
 
                     if destinationMode == .existingThread, !threads.isEmpty {
-                        Picker("Thread", selection: $selectedThreadId) {
+                        Picker(L10n.tr("Thread", zh: "对话"), selection: $selectedThreadId) {
                             ForEach(threads.prefix(20)) { thread in
                                 Text(thread.title).tag(thread.id)
                             }
                         }
                     } else {
                         if !projects.isEmpty {
-                            Picker("Project", selection: $selectedProjectId) {
+                            Picker(L10n.tr("Project", zh: "项目"), selection: $selectedProjectId) {
                                 ForEach(projects) { project in
                                     Text(project.title).tag(project.id)
                                 }
                             }
                         }
-                        TextField("Thread title (optional)", text: $newThreadTitle)
+                        TextField(L10n.tr("Thread title (optional)", zh: "对话标题（可选）"), text: $newThreadTitle)
                         Button {
                             onOpenFullNewThreadSheet(promptText)
                         } label: {
-                            Label("Configure Branch / Worktree in New Thread", systemImage: "arrow.triangle.branch")
+                            Label(L10n.tr("Configure Branch / Worktree in New Thread", zh: "在新建对话中配置分支 / Worktree"), systemImage: "arrow.triangle.branch")
                                 .font(.footnote)
                         }
                     }
                 }
 
-                Section("Shared Prompt") {
-                    TextField("Add instructions for CoByte...", text: $promptText, axis: .vertical)
+                Section(L10n.tr("Shared Prompt", zh: "分享内容")) {
+                    TextField(L10n.tr("Add instructions for CoByte...", zh: "为 CoByte 添加说明…"), text: $promptText, axis: .vertical)
                         .lineLimit(3...8)
                 }
 
                 if !allAttachments.isEmpty {
-                    Section("Shared Attachments (\(allAttachments.count))") {
+                    Section(L10n.tr("Shared Attachments (\(allAttachments.count))", zh: "分享的附件（\(allAttachments.count)）")) {
                         ForEach(allAttachments) { file in
                             HStack(spacing: 10) {
                                 Image(systemName: file.mimeType.hasPrefix("image/") ? "photo.fill" : "doc.fill")
@@ -1608,19 +1622,19 @@ private struct ShareInboxComposerSheet: View {
                         Button {
                             onInsertIntoDraft(thread, promptText)
                         } label: {
-                            Label("Insert into Composer Draft Instead", systemImage: "square.and.pencil")
+                            Label(L10n.tr("Insert into Composer Draft Instead", zh: "改为插入到输入框草稿"), systemImage: "square.and.pencil")
                         }
                         .disabled(isSubmitting || promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
-            .navigationTitle("Shared to CoByte")
+            .navigationTitle(L10n.tr("Shared to CoByte", zh: "分享至 CoByte"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Discard", role: .destructive, action: onDiscard)
+                    Button(L10n.tr("Discard", zh: "丢弃"), role: .destructive, action: onDiscard)
                         .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1630,7 +1644,7 @@ private struct ShareInboxComposerSheet: View {
                         if isSubmitting {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("Send").fontWeight(.semibold)
+                            Text(L10n.tr("Send", zh: "发送")).fontWeight(.semibold)
                         }
                     }
                     .disabled(
@@ -1658,7 +1672,10 @@ private struct ShareInboxComposerSheet: View {
         do {
             var attachmentIds: [String] = []
             for (index, file) in allAttachments.enumerated() {
-                uploadProgressText = "Encrypting & uploading \(file.fileName) (\(index + 1)/\(allAttachments.count))..."
+                uploadProgressText = L10n.tr(
+                    "Encrypting & uploading \(file.fileName) (\(index + 1)/\(allAttachments.count))...",
+                    zh: "正在加密并上传 \(file.fileName)（\(index + 1)/\(allAttachments.count)）…"
+                )
                 let data = try ShareInboxQueue.shared.readAttachmentData(for: file)
                 let result = try await connector.uploadAttachment(
                     fileName: file.fileName,
@@ -1669,10 +1686,12 @@ private struct ShareInboxComposerSheet: View {
             }
 
             let trimmedPrompt = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalText = trimmedPrompt.isEmpty ? "Shared \(allAttachments.count) attachment(s)." : trimmedPrompt
+            let finalText = trimmedPrompt.isEmpty
+                ? L10n.tr("Shared \(allAttachments.count) attachment(s).", zh: "已分享 \(allAttachments.count) 个附件。")
+                : trimmedPrompt
 
             if destinationMode == .existingThread, let thread = selectedThread {
-                uploadProgressText = "Sending message..."
+                uploadProgressText = L10n.tr("Sending message...", zh: "正在发送消息…")
                 _ = try await connector.sendMessage(
                     threadId: thread.id,
                     text: finalText,
@@ -1683,7 +1702,7 @@ private struct ShareInboxComposerSheet: View {
                 return
             }
 
-            uploadProgressText = "Creating thread..."
+            uploadProgressText = L10n.tr("Creating thread...", zh: "正在创建对话…")
             let trimmedTitle = newThreadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let createdReply = try await connector.createThread(
                 projectId: selectedProjectId.isEmpty ? nil : selectedProjectId,
@@ -1697,7 +1716,7 @@ private struct ShareInboxComposerSheet: View {
             let createdSummary = ThreadSummary(
                 id: createdReply.threadId,
                 projectId: createdReply.projectId ?? selectedProjectId,
-                title: createdReply.title ?? (trimmedTitle.isEmpty ? "Shared Thread" : trimmedTitle),
+                title: createdReply.title ?? (trimmedTitle.isEmpty ? L10n.tr("Shared Thread", zh: "分享的对话") : trimmedTitle),
                 preview: finalText,
                 isRunning: true,
                 updatedAtMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)),
@@ -1706,7 +1725,7 @@ private struct ShareInboxComposerSheet: View {
             CoByteHaptics.success()
             onSentToThread(createdSummary)
         } catch {
-            errorMessage = "Could not send shared content: \(error.localizedDescription)"
+            errorMessage = L10n.tr("Could not send shared content: \(error.localizedDescription)", zh: "无法发送分享内容：\(error.localizedDescription)")
             CoByteHaptics.rigidError()
         }
     }

@@ -37,15 +37,17 @@ public enum AppConnectionStatus: Equatable, Sendable {
     public var shortLabel: String {
         switch self {
         case .onlineLan(let ms):
-            return "LAN \(ms)ms"
+            return L10n.tr("LAN \(ms)ms", zh: "局域网 \(ms)ms")
         case .onlineRelay(let ms):
-            return "Relay \(ms)ms"
+            return L10n.tr("Relay \(ms)ms", zh: "中继 \(ms)ms")
         case .reconnecting(let attempt):
-            return attempt > 0 ? "Reconnecting (\(attempt))" : "Connecting..."
+            return attempt > 0
+                ? L10n.tr("Reconnecting (\(attempt))", zh: "正在重连（\(attempt)）")
+                : L10n.tr("Connecting...", zh: "正在连接…")
         case .offlineCached:
-            return "Offline"
+            return L10n.tr("Offline", zh: "离线")
         case .backgroundPaused:
-            return "Paused"
+            return L10n.tr("Paused", zh: "已暂停")
         }
     }
 }
@@ -184,15 +186,19 @@ public final class AppConnectionManager: ObservableObject {
     public var transportStatusLabel: String {
         switch status {
         case .onlineLan(let ms):
-            return "LAN Direct \(ms)ms"
+            return L10n.tr("LAN Direct \(ms)ms", zh: "局域网直连 \(ms)ms")
         case .onlineRelay(let ms):
-            return isCloudDirectHost ? "Cloud \(ms)ms" : "Relay \(ms)ms"
+            return isCloudDirectHost
+                ? L10n.tr("Cloud \(ms)ms", zh: "云端直连 \(ms)ms")
+                : L10n.tr("Relay \(ms)ms", zh: "中继连接 \(ms)ms")
         case .reconnecting(let attempt):
-            return attempt > 0 ? "Reconnecting (\(attempt))" : "Connecting..."
+            return attempt > 0
+                ? L10n.tr("Reconnecting (\(attempt))", zh: "正在重连（\(attempt)）")
+                : L10n.tr("Connecting...", zh: "正在连接…")
         case .offlineCached:
-            return "Offline"
+            return L10n.tr("Offline", zh: "离线")
         case .backgroundPaused:
-            return "Paused"
+            return L10n.tr("Paused", zh: "已暂停")
         }
     }
 
@@ -343,7 +349,7 @@ public final class AppConnectionManager: ObservableObject {
         let trimmedLabel = pairResult.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hostLabel = (trimmedLabel?.isEmpty == false)
             ? trimmedLabel!
-            : (serverURL.host ?? "CoByte Host")
+            : (serverURL.host ?? L10n.tr("CoByte Host", zh: "CoByte 主机"))
 
         let record = VaultHostRecord(
             hostId: hostId,

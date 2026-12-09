@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "CoByte 需要使用相机以扫描 CoByte 桌面端的配对二维码。";
+"NSLocalNetworkUsageDescription" = "CoByte 需要访问本地网络，以便在同一 Wi-Fi 下直连已配对的 CoByte 桌面端主机。";
+"NSMicrophoneUsageDescription" = "CoByte 需要使用麦克风，以便通过语音输入向提示词输入框听写内容。";
+"NSPhotoLibraryUsageDescription" = "CoByte 需要访问你选择的照片，以便在智能体对话中附带截图和图片。";
+"NSSpeechRecognitionUsageDescription" = "CoByte 需要使用语音识别，将你的语音提示词转录为文本。";

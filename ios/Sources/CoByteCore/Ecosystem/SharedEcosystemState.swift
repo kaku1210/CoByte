@@ -91,9 +91,10 @@ public struct WidgetCockpitSnapshot: Codable, Equatable, Sendable {
     }
 
     public static var placeholder: WidgetCockpitSnapshot {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         return WidgetCockpitSnapshot(
-            hostLabel: "Dev Workstation",
+            hostLabel: L10n.tr("Dev Workstation", zh: "开发工作站"),
             transportMode: "LAN",
             latencyMs: 6,
             pendingDecisionCount: 1,
@@ -101,7 +102,7 @@ public struct WidgetCockpitSnapshot: Codable, Equatable, Sendable {
             recentThreads: [
                 WidgetThreadEntry(
                     id: "preview-thread-1",
-                    title: "Implement iOS Widget & Live Activity",
+                    title: L10n.tr("Implement iOS Widget & Live Activity", zh: "实现 iOS 小组件与实时活动"),
                     projectTitle: "CoByte",
                     isRunning: true,
                     hasPendingDecision: true,
@@ -109,7 +110,7 @@ public struct WidgetCockpitSnapshot: Codable, Equatable, Sendable {
                 ),
                 WidgetThreadEntry(
                     id: "preview-thread-2",
-                    title: "Audit Relay E2EE Transport",
+                    title: L10n.tr("Audit Relay E2EE Transport", zh: "审计中继端到端加密传输"),
                     projectTitle: "CoByte",
                     isRunning: true,
                     hasPendingDecision: false,
@@ -350,9 +351,15 @@ public enum ShareInboxQueueError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .emptyPayload:
-            return "Cannot enqueue an empty share payload."
+            return L10n.tr(
+                "Cannot enqueue an empty share payload.",
+                zh: "无法将空的分享内容加入队列。"
+            )
         case .invalidAttachmentPath(let path):
-            return "Invalid share inbox attachment path: \(path)"
+            return L10n.tr(
+                "Invalid share inbox attachment path: \(path)",
+                zh: "无效的分享收件箱附件路径：\(path)"
+            )
         }
     }
 }

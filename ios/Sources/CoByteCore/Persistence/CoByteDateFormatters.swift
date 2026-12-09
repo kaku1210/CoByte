@@ -3,7 +3,7 @@ import Foundation
 /// Shared thread-safe cached date and relative-time formatters so SwiftUI list cells
 /// never allocate expensive `RelativeDateTimeFormatter` / `DateFormatter` instances per row.
 public final class CoByteDateFormatters: @unchecked Sendable {
-    public static let shared = CoByteDateFormatters()
+    public static let shared = CoByteDateFormatters(locale: AppLanguagePreferences.shared.resolvedLocale.locale)
 
     private let lock = NSLock()
     private let abbreviatedRelativeFormatter: RelativeDateTimeFormatter
@@ -45,6 +45,16 @@ public final class CoByteDateFormatters: @unchecked Sendable {
         self.iso8601Basic = isoBasic
     }
 
+    /// Updates cached formatters in place when the active app language changes.
+    public func updateLocale(_ locale: Locale) {
+        lock.lock()
+        abbreviatedRelativeFormatter.locale = locale
+        shortRelativeFormatter.locale = locale
+        shortTimeFormatter.locale = locale
+        shortDateTimeFormatter.locale = locale
+        lock.unlock()
+    }
+
     /// Formats a Unix millisecond timestamp as an abbreviated relative string (e.g. `"2m ago"`).
     public func relativeTime(
         fromMs timestampMs: UInt64,
@@ -83,7 +93,7 @@ public final class CoByteDateFormatters: @unchecked Sendable {
         nowMs: UInt64 = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
     ) -> String {
         guard expiresAtMs > nowMs else {
-            return "Expired"
+            return L10n.tr("Expired", zh: "已过期")
         }
         let remainingSeconds = Int((expiresAtMs - nowMs) / 1000)
         let minutes = remainingSeconds / 60

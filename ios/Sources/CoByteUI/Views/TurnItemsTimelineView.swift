@@ -94,13 +94,13 @@ public enum TurnItemGrouping {
 
         var parts: [String] = []
         if readCount > 0 {
-            parts.append("Read \(readCount) \(readCount == 1 ? "file" : "files")")
+            parts.append(L10n.tr("Read \(readCount) \(readCount == 1 ? "file" : "files")", zh: "已读取 \(readCount) 个文件"))
         }
         if searchCount > 0 {
-            parts.append("Searched \(searchCount) \(searchCount == 1 ? "query" : "queries")")
+            parts.append(L10n.tr("Searched \(searchCount) \(searchCount == 1 ? "query" : "queries")", zh: "已搜索 \(searchCount) 次"))
         }
         if otherCount > 0 {
-            parts.append("Inspected \(otherCount)")
+            parts.append(L10n.tr("Inspected \(otherCount)", zh: "已检查 \(otherCount) 项"))
         }
         if totalMs > 0 {
             let seconds = Double(totalMs) / 1000.0
@@ -113,6 +113,8 @@ public enum TurnItemGrouping {
 /// Full-width transparent agent execution timeline rendering grouped read-only batches,
 /// file edits, shell commands, reasoning blocks, task checklists, checkpoints, and HTML artifacts.
 public struct TurnItemsTimelineView: View {
+    @ObservedObject private var language = AppLanguageController.shared
+
     public let items: [RelayTurnItem]
     public let onOpenGitDiff: (String?) -> Void
     public let onOpenTerminal: () -> Void
@@ -262,7 +264,7 @@ public struct TurnItemsTimelineView: View {
                     Image(systemName: "brain.head.profile")
                         .font(.caption)
                         .foregroundStyle(.purple)
-                    Text(item.title.isEmpty ? "Reasoning" : item.title)
+                    Text(item.title.isEmpty ? L10n.tr("Reasoning", zh: "推理过程") : item.title)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     if let duration = item.durationMs, duration > 0 {
@@ -306,7 +308,7 @@ public struct TurnItemsTimelineView: View {
                     Image(systemName: "checklist")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
-                    Text(item.title.isEmpty ? "Plan Progress" : item.title)
+                    Text(item.title.isEmpty ? L10n.tr("Plan Progress", zh: "计划进度") : item.title)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                     Spacer()
@@ -345,7 +347,7 @@ public struct TurnItemsTimelineView: View {
 
     private func checkpointRow(_ item: RelayTurnItem) -> some View {
         ContextualSwipeRow(
-            actionTitle: "Rollback",
+            actionTitle: L10n.tr("Rollback", zh: "回滚"),
             actionIcon: "arrow.uturn.backward.circle.fill",
             actionTint: .orange,
             onAction: {
@@ -358,7 +360,7 @@ public struct TurnItemsTimelineView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.teal)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title.isEmpty ? "Checkpoint" : item.title)
+                    Text(item.title.isEmpty ? L10n.tr("Checkpoint", zh: "检查点") : item.title)
                         .font(.caption.weight(.semibold))
                     if let summary = item.summary, !summary.isEmpty {
                         Text(summary)
@@ -367,7 +369,7 @@ public struct TurnItemsTimelineView: View {
                     }
                 }
                 Spacer()
-                Button("Rollback") {
+                Button(L10n.tr("Rollback", zh: "回滚")) {
                     CoByteHaptics.warning()
                     onRollbackCheckpoint(item)
                 }
@@ -393,10 +395,10 @@ public struct TurnItemsTimelineView: View {
                     .font(.title3)
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title.isEmpty ? "Interactive HTML Artifact" : item.title)
+                    Text(item.title.isEmpty ? L10n.tr("Interactive HTML Artifact", zh: "交互式 HTML 产物") : item.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(item.summary ?? "Tap to open in Workbench Preview")
+                    Text(item.summary ?? L10n.tr("Tap to open in Workbench Preview", zh: "点击在工作台预览中打开"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -434,7 +436,9 @@ public struct TurnItemsTimelineView: View {
         let hasFile = (item.filePath?.isEmpty == false)
         let isExpanded = expandedIds.contains(item.id)
 
-        let swipeTitle = hasFile ? "Diff" : (isCommand ? "Terminal" : "Quote")
+        let swipeTitle = hasFile
+            ? L10n.tr("Diff", zh: "差异")
+            : (isCommand ? L10n.tr("Terminal", zh: "终端") : L10n.tr("Quote", zh: "引用"))
         let swipeIcon = hasFile ? "arrow.triangle.branch" : (isCommand ? "terminal" : "quote.bubble")
         let swipeTint: Color = hasFile ? .blue : (isCommand ? .green : .accentColor)
 
@@ -486,7 +490,7 @@ public struct TurnItemsTimelineView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Button("Diff") {
+                        Button(L10n.tr("Diff", zh: "差异")) {
                             CoByteHaptics.selection()
                             onOpenGitDiff(filePath)
                         }

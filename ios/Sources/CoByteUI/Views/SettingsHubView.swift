@@ -11,6 +11,7 @@ import UIKit
 public struct SettingsHubView: View {
     @ObservedObject public var connectionManager: AppConnectionManager
     @ObservedObject public var shellStore: CockpitShellStore
+    @ObservedObject private var language = AppLanguageController.shared
     public let snapshotCache: LocalSnapshotCache
     public let cacheScope: String
     public let pushPreferences: PushNotificationPreferences
@@ -46,15 +47,51 @@ public struct SettingsHubView: View {
         _pushNotificationsEnabled = State(initialValue: pushPreferences.isPushEnabled)
     }
 
+    private var languageSectionFooter: String {
+        switch language.setting {
+        case .system:
+            let resolvedEn = language.resolvedLocale == .zhHans ? "Simplified Chinese" : "English"
+            let resolvedZh = language.resolvedLocale == .zhHans ? "简体中文" : "English"
+            return L10n.tr(
+                "Follows iOS system language (currently \(resolvedEn)).",
+                zh: "跟随 iOS 系统语言设置（当前为\(resolvedZh)）。"
+            )
+        case .zhHans:
+            return L10n.tr(
+                "CoByte interface and embedded workbench are set to Simplified Chinese.",
+                zh: "CoByte 界面与内置工作台已固定为简体中文。"
+            )
+        case .en:
+            return L10n.tr(
+                "CoByte interface and embedded workbench are set to English.",
+                zh: "CoByte 界面与内置工作台已固定为 English。"
+            )
+        }
+    }
+
     public var body: some View {
         List {
-            Section("Host Workbench") {
+            Section {
+                Picker(selection: $language.setting) {
+                    ForEach(AppLanguageSetting.allCases) { option in
+                        Text(option.displayName(in: language.resolvedLocale)).tag(option)
+                    }
+                } label: {
+                    Label(L10n.tr("App Language", zh: "应用语言"), systemImage: "globe")
+                }
+            } header: {
+                Text(L10n.tr("Language", zh: "界面语言"))
+            } footer: {
+                Text(languageSectionFooter)
+            }
+
+            Section(L10n.tr("Host Workbench", zh: "主机工作台")) {
                 Button {
                     CoByteHaptics.detentSnap()
                     onOpenWorkbenchTab(.controlCenter)
                 } label: {
                     HStack {
-                        Label("Control Center & Plugins", systemImage: "slider.horizontal.3")
+                        Label(L10n.tr("Control Center & Plugins", zh: "控制中心与插件"), systemImage: "slider.horizontal.3")
                         Spacer()
                         Image(systemName: "arrow.up.right.square")
                             .font(.caption)
@@ -67,7 +104,7 @@ public struct SettingsHubView: View {
                     onOpenWorkbenchTab(.serverSettings)
                 } label: {
                     HStack {
-                        Label("Server Settings", systemImage: "gearshape.2")
+                        Label(L10n.tr("Server Settings", zh: "服务端设置"), systemImage: "gearshape.2")
                         Spacer()
                         Image(systemName: "arrow.up.right.square")
                             .font(.caption)
@@ -84,7 +121,7 @@ public struct SettingsHubView: View {
                     )
                 ) {
                     HStack(spacing: 8) {
-                        Label("Push Notifications", systemImage: "bell.badge")
+                        Label(L10n.tr("Push Notifications", zh: "推送通知"), systemImage: "bell.badge")
                         if isUpdatingPushSetting {
                             ProgressView().controlSize(.small)
                         }
@@ -94,11 +131,11 @@ public struct SettingsHubView: View {
 
                 if pushSystemPermissionDenied {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Notifications are turned off for CoByte in iOS System Settings.")
+                        Text(L10n.tr("Notifications are turned off for CoByte in iOS System Settings.", zh: "iOS 系统设置中已关闭 CoByte 通知权限。"))
                             .font(.footnote)
                             .foregroundStyle(.orange)
                         #if canImport(UIKit) && os(iOS)
-                        Button("Open iOS Settings") {
+                        Button(L10n.tr("Open iOS Settings", zh: "打开 iOS 设置")) {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(url)
                             }
@@ -112,16 +149,22 @@ public struct SettingsHubView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Notifications")
+                Text(L10n.tr("Notifications", zh: "通知"))
             } footer: {
                 Text(
                     pushNotificationsEnabled
-                        ? "Encrypted alerts arrive when tasks finish or need approval. The currently visible conversation is muted automatically."
-                        : "Push notifications are paused and APNs tokens on the desktop host are revoked."
+                        ? L10n.tr(
+                            "Encrypted alerts arrive when tasks finish or need approval. The currently visible conversation is muted automatically.",
+                            zh: "任务完成或需要审批时将收到加密通知；当前正在查看的对话会自动静音。"
+                        )
+                        : L10n.tr(
+                            "Push notifications are paused and APNs tokens on the desktop host are revoked.",
+                            zh: "推送通知已暂停，桌面主机上的 APNs 令牌已吊销。"
+                        )
                 )
             }
 
-            Section("Networking & Storage") {
+            Section(L10n.tr("Networking & Storage", zh: "网络与存储")) {
                 Toggle(
                     isOn: Binding(
                         get: { connectionManager.lanDirectEnabled },
@@ -131,7 +174,7 @@ public struct SettingsHubView: View {
                         }
                     )
                 ) {
-                    Label("Private LAN Direct", systemImage: "wifi")
+                    Label(L10n.tr("Private LAN Direct", zh: "局域网直连优先"), systemImage: "wifi")
                 }
 
                 Button {
@@ -142,10 +185,10 @@ public struct SettingsHubView: View {
                     }
                 } label: {
                     HStack {
-                        Label("Clear Local Snapshot Cache", systemImage: "arrow.triangle.2.circlepath")
+                        Label(L10n.tr("Clear Local Snapshot Cache", zh: "清除本地快照缓存"), systemImage: "arrow.triangle.2.circlepath")
                         Spacer()
                         if cacheClearedNotice {
-                            Text("Cleared")
+                            Text(L10n.tr("Cleared", zh: "已清除"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -153,38 +196,48 @@ public struct SettingsHubView: View {
                 }
             }
 
-            Section("Active Session") {
-                LabeledContent("Status", value: connectionManager.transportStatusLabel)
+            Section(L10n.tr("Active Session", zh: "当前会话")) {
+                LabeledContent(L10n.tr("Status", zh: "状态"), value: connectionManager.transportStatusLabel)
                 if let host = connectionManager.activeHost {
-                    LabeledContent("Host", value: host.label)
+                    LabeledContent(L10n.tr("Host", zh: "主机"), value: host.label)
                     LabeledContent(
-                        connectionManager.isCloudDirectHost ? "Server" : "Relay",
+                        connectionManager.isCloudDirectHost ? L10n.tr("Server", zh: "服务器") : L10n.tr("Relay", zh: "中继"),
                         value: host.relayURL.host ?? host.relayURL.absoluteString
                     )
                 }
                 if let access = shellStore.deviceAccess, !access.isEmpty {
-                    LabeledContent("Scope", value: Self.accessLabel(access))
+                    LabeledContent(L10n.tr("Scope", zh: "权限范围"), value: Self.accessLabel(access))
                 }
             }
 
             Section {
-                Button("Disconnect & Unpair Active Host", role: .destructive) {
+                Button(L10n.tr("Disconnect & Unpair Active Host", zh: "断开并取消配对当前主机"), role: .destructive) {
                     isConfirmingUnpair = true
                 }
             } footer: {
-                Text("Removes the active host's E2EE session keys, local cache, and APNs registration from this device.")
+                Text(
+                    L10n.tr(
+                        "Removes the active host's E2EE session keys, local cache, and APNs registration from this device.",
+                        zh: "将从此设备移除当前主机的端到端加密会话密钥、本地缓存与 APNs 推送注册。"
+                    )
+                )
             }
-            .alert("Disconnect from Host?", isPresented: $isConfirmingUnpair) {
-                Button("Cancel", role: .cancel) {}
-                Button("Disconnect", role: .destructive) {
+            .alert(L10n.tr("Disconnect from Host?", zh: "断开与主机的连接？"), isPresented: $isConfirmingUnpair) {
+                Button(L10n.tr("Cancel", zh: "取消"), role: .cancel) {}
+                Button(L10n.tr("Disconnect", zh: "断开连接"), role: .destructive) {
                     CoByteHaptics.warning()
                     onUnpair()
                 }
             } message: {
-                Text("You will need to scan a new pairing QR code on your PC to reconnect this host.")
+                Text(
+                    L10n.tr(
+                        "You will need to scan a new pairing QR code on your PC to reconnect this host.",
+                        zh: "重新连接此主机时，需要在电脑端重新配对或扫描新的配对二维码。"
+                    )
+                )
             }
         }
-        .navigationTitle("Settings")
+        .navigationTitle(L10n.tr("Settings", zh: "设置"))
         .onAppear {
             pushNotificationsEnabled = pushPreferences.isPushEnabled
         }
@@ -208,7 +261,9 @@ public struct SettingsHubView: View {
             switch outcome {
             case .updated(let enabled):
                 pushNotificationsEnabled = enabled
-                pushStatusNotice = enabled ? "Push notifications enabled." : "Push notifications turned off."
+                pushStatusNotice = enabled
+                    ? L10n.tr("Push notifications enabled.", zh: "推送通知已开启。")
+                    : L10n.tr("Push notifications turned off.", zh: "推送通知已关闭。")
                 CoByteHaptics.success()
             case .systemPermissionDenied:
                 pushNotificationsEnabled = false
@@ -224,9 +279,9 @@ public struct SettingsHubView: View {
 
     private static func accessLabel(_ raw: String) -> String {
         switch raw {
-        case "full": return "Full Control"
-        case "read": return "Read Only"
-        default: return "Supervised Chat"
+        case "full": return L10n.tr("Full Control", zh: "完全控制")
+        case "read": return L10n.tr("Read Only", zh: "仅查看")
+        default: return L10n.tr("Supervised Chat", zh: "受控对话")
         }
     }
 }

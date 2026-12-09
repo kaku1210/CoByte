@@ -1,6 +1,10 @@
 name: CoByte
 options:
   bundleIdPrefix: eat.didyou
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - zh-Hans
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -12,8 +16,9 @@ packages:
 settings:
   base:
     DEVELOPMENT_TEAM: L9NF344PND
+    DEVELOPMENT_LANGUAGE: en
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.6"
+    MARKETING_VERSION: "0.1.7"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO

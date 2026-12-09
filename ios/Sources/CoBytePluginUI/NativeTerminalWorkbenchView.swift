@@ -107,11 +107,14 @@ public final class NativeTerminalSessionController: ObservableObject {
     ) async {
         guard !isConnecting else { return }
         guard let connector = connectionManager.connector else {
-            errorMessage = "Not connected to a CoByte host."
+            errorMessage = L10n.tr("Not connected to a CoByte host.", zh: "尚未连接到 CoByte 主机。")
             return
         }
         guard context.projectId != nil || context.threadId != nil else {
-            errorMessage = "Open a project or thread to start a terminal session."
+            errorMessage = L10n.tr(
+                "Open a project or thread to start a terminal session.",
+                zh: "请先打开一个项目或会话，以启动终端。"
+            )
             return
         }
 
@@ -344,7 +347,10 @@ public final class NativeTerminalSessionController: ObservableObject {
                     if case RelayClientConnectorError.httpError(let status, _) = error, status == 404 {
                         self.isRunning = false
                         self.sessionId = nil
-                        self.errorMessage = "Terminal session expired on host."
+                        self.errorMessage = L10n.tr(
+                            "Terminal session expired on host.",
+                            zh: "主机上的终端会话已过期。"
+                        )
                         self.pollTaskBox.cancel()
                         return
                     }
@@ -385,6 +391,7 @@ public final class NativeTerminalSessionController: ObservableObject {
 public struct NativeTerminalWorkbenchView: View {
     @ObservedObject private var connectionManager: AppConnectionManager
     @ObservedObject private var controller: NativeTerminalSessionController
+    @ObservedObject private var language = AppLanguageController.shared
     private let context: CoByteWorkbenchContext
     @Binding private var detentLevel: CoByteSheetDetentLevel
     private let onClose: () -> Void
@@ -446,7 +453,7 @@ public struct NativeTerminalWorkbenchView: View {
                     .truncationMode(.head)
 
                 if let exitCode = controller.exitCode, !controller.isRunning {
-                    Text("exit \(exitCode)")
+                    Text(L10n.tr("exit \(exitCode)", zh: "退出 \(exitCode)"))
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(exitCode == 0 ? Color.green : Color.red)
                         .padding(.horizontal, 6)
@@ -468,7 +475,7 @@ public struct NativeTerminalWorkbenchView: View {
                             .background(Capsule().fill(Color.red.opacity(0.22)))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Send Ctrl+C Interrupt")
+                    .accessibilityLabel(L10n.tr("Send Ctrl+C Interrupt", zh: "发送 Ctrl+C 中断信号"))
                 }
 
                 Button {
@@ -479,7 +486,7 @@ public struct NativeTerminalWorkbenchView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 10, weight: .bold))
-                        Text("Expand")
+                        Text(L10n.tr("Expand", zh: "展开"))
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -496,13 +503,19 @@ public struct NativeTerminalWorkbenchView: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close Workbench")
+                .accessibilityLabel(L10n.tr("Close Workbench", zh: "关闭工作台"))
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 let tailLines = controller.lastTwoNonEmptyLines
                 if tailLines.isEmpty {
-                    Text(controller.errorMessage ?? (controller.isConnecting ? "Opening remote PTY session..." : "Terminal ready — tap Expand to interact"))
+                    Text(
+                        controller.errorMessage ?? (
+                            controller.isConnecting
+                                ? L10n.tr("Opening remote PTY session...", zh: "正在打开远程终端会话…")
+                                : L10n.tr("Terminal ready — tap Expand to interact", zh: "终端已就绪 — 轻点展开以交互")
+                        )
+                    )
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(controller.errorMessage != nil ? Color.orange : Color.white.opacity(0.5))
                         .lineLimit(2)
@@ -546,7 +559,7 @@ public struct NativeTerminalWorkbenchView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.down")
                                 .font(.system(size: 11, weight: .bold))
-                            Text("Live")
+                            Text(L10n.tr("Live", zh: "实时"))
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(.white)
@@ -572,7 +585,7 @@ public struct NativeTerminalWorkbenchView: View {
                         .foregroundStyle(Color.orange.opacity(0.95))
                         .lineLimit(2)
                     Spacer()
-                    Button("Retry") {
+                    Button(L10n.tr("Retry", zh: "重试")) {
                         Task {
                             await controller.restartSession(
                                 connectionManager: connectionManager,
@@ -655,7 +668,7 @@ public struct NativeTerminalWorkbenchView: View {
                 .truncationMode(.head)
 
             if let exitCode = controller.exitCode, !controller.isRunning {
-                Text("exit \(exitCode)")
+                Text(L10n.tr("exit \(exitCode)", zh: "退出 \(exitCode)"))
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(exitCode == 0 ? .green : .red)
             }
@@ -663,7 +676,9 @@ public struct NativeTerminalWorkbenchView: View {
             Spacer(minLength: 4)
 
             toolbarIconButton(
-                title: copiedFeedback ? "Copied" : "Copy",
+                title: copiedFeedback
+                    ? L10n.tr("Copied", zh: "已复制")
+                    : L10n.tr("Copy", zh: "复制"),
                 systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
             ) {
                 controller.copyAllOutput()
@@ -674,11 +689,11 @@ public struct NativeTerminalWorkbenchView: View {
                 }
             }
 
-            toolbarIconButton(title: "Clear", systemImage: "trash") {
+            toolbarIconButton(title: L10n.tr("Clear", zh: "清屏"), systemImage: "trash") {
                 controller.clearOutput()
             }
 
-            toolbarIconButton(title: "Restart", systemImage: "arrow.clockwise") {
+            toolbarIconButton(title: L10n.tr("Restart", zh: "重启"), systemImage: "arrow.clockwise") {
                 Task {
                     await controller.restartSession(
                         connectionManager: connectionManager,
@@ -782,7 +797,7 @@ public struct NativeTerminalWorkbenchView: View {
                 .font(.system(size: 13, weight: .bold, design: .monospaced))
                 .foregroundStyle(Color(red: 0.35, green: 0.80, blue: 0.45))
 
-            TextField("Type command or key...", text: $inputDraft)
+            TextField(L10n.tr("Type command or key...", zh: "输入命令或按键…"), text: $inputDraft)
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundStyle(.white)
                 .autocorrectionDisabled(true)
@@ -823,7 +838,7 @@ public struct NativeTerminalWorkbenchView: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Send Command")
+            .accessibilityLabel(L10n.tr("Send Command", zh: "发送命令"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -846,9 +861,10 @@ public struct NativeTerminalWorkbenchView: View {
     }
 
     private var shortCwdLabel: String {
-        let raw = controller.sessionCwd ?? context.worktreePath ?? context.projectTitle ?? "Terminal"
+        let fallback = L10n.tr("Terminal", zh: "终端")
+        let raw = controller.sessionCwd ?? context.worktreePath ?? context.projectTitle ?? fallback
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "Terminal" }
+        guard !trimmed.isEmpty else { return fallback }
         let components = trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" })
         if components.count >= 2 {
             return components.suffix(2).joined(separator: "/")

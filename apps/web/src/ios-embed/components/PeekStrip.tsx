@@ -1,4 +1,3 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
 import {
   ChevronUp,
   Code2,
@@ -11,11 +10,8 @@ import {
   Terminal,
   WifiOff,
 } from "lucide-react";
-import {
-  WORKBENCH_TAB_TITLES,
-  type SheetDetentLevel,
-  type WorkbenchContextState,
-} from "../protocol";
+import { getWorkbenchTabTitle, resolveIosEmbedLocale, tr } from "../i18n";
+import type { SheetDetentLevel, WorkbenchContextState } from "../protocol";
 import { PillBadge, TouchButton } from "./UiPrimitives";
 
 export interface WorkbenchPeekSummary {
@@ -39,7 +35,8 @@ export function PeekStrip({
   readonly summary: WorkbenchPeekSummary;
   readonly onExpand: (target: SheetDetentLevel) => void;
 }) {
-  const tabTitle = WORKBENCH_TAB_TITLES[context.activeTab];
+  const locale = resolveIosEmbedLocale(context.locale);
+  const tabTitle = getWorkbenchTabTitle(context.activeTab, locale);
 
   const renderIcon = () => {
     switch (context.activeTab) {
@@ -67,7 +64,7 @@ export function PeekStrip({
       return (
         <PillBadge tone="warning">
           <WifiOff className="h-3 w-3" />
-          Offline
+          {tr(locale, "Offline", "离线")}
         </PillBadge>
       );
     }
@@ -80,7 +77,9 @@ export function PeekStrip({
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <PillBadge tone="info">{branch}</PillBadge>
             <PillBadge tone={dirty > 0 ? "warning" : "success"}>
-              {dirty > 0 ? `${dirty} changed` : "Clean"}
+              {dirty > 0
+                ? tr(locale, `${dirty} changed`, `${dirty} 处变更`)
+                : tr(locale, "Clean", "无变更")}
             </PillBadge>
             {(summary.gitAdditions ?? 0) > 0 ? (
               <PillBadge tone="success">+{summary.gitAdditions}</PillBadge>
@@ -96,11 +95,15 @@ export function PeekStrip({
         const approvals = summary.pendingApprovalsCount ?? 0;
         return (
           <div className="flex items-center gap-1.5 overflow-x-auto">
-            <PillBadge tone="info">{activeCount} plugins active</PillBadge>
+            <PillBadge tone="info">
+              {tr(locale, `${activeCount} plugins active`, `${activeCount} 个插件运行中`)}
+            </PillBadge>
             {approvals > 0 ? (
-              <PillBadge tone="warning">{approvals} pending</PillBadge>
+              <PillBadge tone="warning">
+                {tr(locale, `${approvals} pending`, `${approvals} 项待审批`)}
+              </PillBadge>
             ) : (
-              <PillBadge tone="success">0 approvals</PillBadge>
+              <PillBadge tone="success">{tr(locale, "0 approvals", "无待审批")}</PillBadge>
             )}
           </div>
         );
@@ -124,7 +127,9 @@ export function PeekStrip({
         return (
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <PillBadge tone="info">
-              {summary.openPrCount !== undefined ? `${summary.openPrCount} open PRs` : "Repository"}
+              {summary.openPrCount !== undefined
+                ? tr(locale, `${summary.openPrCount} open PRs`, `${summary.openPrCount} 个开放 PR`)
+                : tr(locale, "Repository", "代码仓库")}
             </PillBadge>
           </div>
         );
@@ -132,7 +137,9 @@ export function PeekStrip({
       case "serverSettings": {
         return (
           <div className="flex items-center gap-1.5 overflow-x-auto">
-            <PillBadge tone="neutral">{context.connectionLabel ?? "Host Settings"}</PillBadge>
+            <PillBadge tone="neutral">
+              {context.connectionLabel ?? tr(locale, "Host Settings", "主机设置")}
+            </PillBadge>
           </div>
         );
       }
@@ -140,7 +147,9 @@ export function PeekStrip({
         return (
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <PillBadge tone="info">
-              {context.initialHtmlPayload ? "Interactive HTML" : "No Artifact"}
+              {context.initialHtmlPayload
+                ? tr(locale, "Interactive HTML", "交互式 HTML")
+                : tr(locale, "No Artifact", "暂无产物")}
             </PillBadge>
           </div>
         );
@@ -149,7 +158,7 @@ export function PeekStrip({
         return (
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <PillBadge tone="neutral">
-              {context.branch ?? context.projectTitle ?? "Shell"}
+              {context.branch ?? context.projectTitle ?? tr(locale, "Shell", "终端")}
             </PillBadge>
           </div>
         );
@@ -177,11 +186,11 @@ export function PeekStrip({
         <TouchButton
           variant="primary"
           compact
-          ariaLabel="Expand workbench"
+          ariaLabel={tr(locale, "Expand workbench", "展开工作台")}
           onClick={() => onExpand("half")}
         >
           <ChevronUp className="h-4 w-4" />
-          Expand
+          {tr(locale, "Expand", "展开")}
         </TouchButton>
       </div>
       <div className="flex items-center justify-between gap-2">{renderChips()}</div>

@@ -1,8 +1,9 @@
-/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained English copy without mutating desktop GT catalogs. */
+/* oxlint-disable cobyte/no-untranslated-copy -- Standalone iOS WebCore embed bundle ships self-contained en/zh-Hans localization without mutating desktop GT catalogs. */
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { Check, Clock, Cpu, Play, RefreshCw, Shield, Sliders, X } from "lucide-react";
 import type { CobyteIosBridge } from "../bridge";
 import type { WorkbenchPeekSummary } from "../components/PeekStrip";
+import { resolveIosEmbedLocale, tr, type IosEmbedLocale } from "../i18n";
 import type { WorkbenchContextState } from "../protocol";
 import {
   EmptyState,
@@ -89,6 +90,93 @@ function pluginStatusTone(status: string): BadgeTone {
   return "neutral";
 }
 
+function formatPluginStatus(status: string, locale: IosEmbedLocale): string {
+  switch (status) {
+    case "active":
+      return tr(locale, "active", "运行中");
+    case "degraded":
+      return tr(locale, "degraded", "降级");
+    case "disabled":
+      return tr(locale, "disabled", "已停用");
+    default:
+      return status;
+  }
+}
+
+function formatPluginTrust(trust: string, locale: IosEmbedLocale): string {
+  switch (trust) {
+    case "builtin":
+      return tr(locale, "builtin", "内置");
+    case "official":
+      return tr(locale, "official", "官方");
+    case "local":
+      return tr(locale, "local", "本地");
+    case "community":
+      return tr(locale, "community", "社区");
+    default:
+      return trust;
+  }
+}
+
+function formatPluginExecution(execution: string, locale: IosEmbedLocale): string {
+  switch (execution) {
+    case "in-process":
+      return tr(locale, "in-process", "进程内");
+    case "worker":
+      return tr(locale, "worker", "独立进程");
+    default:
+      return execution;
+  }
+}
+
+function formatRiskLevel(risk: string | undefined, locale: IosEmbedLocale): string {
+  switch (risk) {
+    case "high-risk":
+    case "high":
+    case undefined:
+      return tr(locale, risk ?? "high-risk", "高风险");
+    case "medium":
+      return tr(locale, "medium", "中风险");
+    case "low":
+      return tr(locale, "low", "低风险");
+    default:
+      return risk;
+  }
+}
+
+function formatEgressMode(mode: string | undefined, locale: IosEmbedLocale): string {
+  switch (mode) {
+    case "strict":
+    case undefined:
+      return tr(locale, "strict", "严格");
+    case "permissive":
+      return tr(locale, "permissive", "宽松");
+    case "audit":
+      return tr(locale, "audit", "审计");
+    case "off":
+      return tr(locale, "off", "关闭");
+    default:
+      return mode;
+  }
+}
+
+function formatScheduleType(type: string | undefined, locale: IosEmbedLocale): string {
+  switch (type) {
+    case "interval":
+      return tr(locale, "interval", "定时轮询");
+    case "fixed_time":
+      return tr(locale, "fixed_time", "固定时间");
+    case "once":
+      return tr(locale, "once", "单次任务");
+    case "webhook":
+      return tr(locale, "webhook", "Webhook");
+    case undefined:
+      return tr(locale, "scheduled", "计划任务");
+    default:
+      return type;
+  }
+}
+
 export function ControlCenterSurface({
   bridge,
   context,
@@ -98,6 +186,7 @@ export function ControlCenterSurface({
   readonly context: WorkbenchContextState;
   readonly onUpdatePeek: Dispatch<SetStateAction<WorkbenchPeekSummary>>;
 }) {
+  const locale = resolveIosEmbedLocale(context.locale);
   const [section, setSection] = useState<ControlSection>("plugins");
   const [snapshot, setSnapshot] = useState<ControlPlaneSnapshot | null>(null);
   const [approvals, setApprovals] = useState<ReadonlyArray<HostApprovalItem>>([]);
@@ -247,7 +336,13 @@ export function ControlCenterSurface({
           ...(snapshot?.mtimeMs !== undefined ? { expectedMtimeMs: snapshot.mtimeMs } : {}),
         },
       });
-      setNotice(`${plugin.name} ${enabled ? "enabled" : "disabled"}.`);
+      setNotice(
+        tr(
+          locale,
+          `${plugin.name} ${enabled ? "enabled" : "disabled"}.`,
+          `已${enabled ? "启用" : "停用"} ${plugin.name}。`,
+        ),
+      );
       await refreshCore();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -261,15 +356,21 @@ export function ControlCenterSurface({
     try {
       parsed = JSON.parse(configDraft);
     } catch {
-      setError("Config patch must be valid JSON.");
+      setError(tr(locale, "Config patch must be valid JSON.", "配置补丁必须是有效的 JSON。"));
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setError("Config patch must be a JSON object.");
+      setError(tr(locale, "Config patch must be a JSON object.", "配置补丁必须是 JSON 对象。"));
       return;
     }
     if (containsPotentialPlaintextSecret(parsed)) {
-      setError("Plaintext secrets are forbidden in plugin config. Use secret references instead.");
+      setError(
+        tr(
+          locale,
+          "Plaintext secrets are forbidden in plugin config. Use secret references instead.",
+          "插件配置禁止明文密钥，请改用密钥引用。",
+        ),
+      );
       return;
     }
     setBusyKey(`patch:${plugin.id}`);
@@ -285,7 +386,7 @@ export function ControlCenterSurface({
           ...(snapshot?.mtimeMs !== undefined ? { expectedMtimeMs: snapshot.mtimeMs } : {}),
         },
       });
-      setNotice(`Patched config for ${plugin.name}.`);
+      setNotice(tr(locale, `Patched config for ${plugin.name}.`, `已更新 ${plugin.name} 的配置。`));
       setExpandedPluginId(null);
       await refreshCore();
     } catch (err) {
@@ -301,7 +402,9 @@ export function ControlCenterSurface({
     setNotice(null);
     try {
       await bridge.rpcCall("plugins.reload");
-      setNotice("Hot-reloaded plugins from plugins.yml.");
+      setNotice(
+        tr(locale, "Hot-reloaded plugins from plugins.yml.", "已从 plugins.yml 热重载插件。"),
+      );
       await refreshCore();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -316,7 +419,13 @@ export function ControlCenterSurface({
     setNotice(null);
     try {
       await bridge.gatewayOp("host.approval.respond", { requestId, decision });
-      setNotice(`Approval ${decision === "approve" ? "approved" : "rejected"}.`);
+      setNotice(
+        tr(
+          locale,
+          `Approval ${decision === "approve" ? "approved" : "rejected"}.`,
+          `审批请求已${decision === "approve" ? "批准" : "拒绝"}。`,
+        ),
+      );
       await refreshCore();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -333,7 +442,13 @@ export function ControlCenterSurface({
         scheduledTaskId: task.id,
         enabled,
       });
-      setNotice(`${task.title} ${enabled ? "enabled" : "paused"}.`);
+      setNotice(
+        tr(
+          locale,
+          `${task.title} ${enabled ? "enabled" : "paused"}.`,
+          `已${enabled ? "启用" : "暂停"}任务“${task.title}”。`,
+        ),
+      );
       await loadSubSection("tasks");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -347,7 +462,13 @@ export function ControlCenterSurface({
     setError(null);
     try {
       await bridge.rpcCall("scheduledTasks.runNow", { taskId: task.id });
-      setNotice(`Started scheduled task "${task.title}".`);
+      setNotice(
+        tr(
+          locale,
+          `Started scheduled task "${task.title}".`,
+          `已立即启动计划任务“${task.title}”。`,
+        ),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -366,12 +487,20 @@ export function ControlCenterSurface({
       <div className="flex items-center justify-between gap-2">
         <SegmentedTabs
           items={[
-            { id: "plugins", label: "Plugins", badge: snapshot?.plugins.length },
-            { id: "approvals", label: "Approvals", badge: pendingApprovals.length },
-            { id: "bots", label: "Bots" },
-            { id: "egress", label: "Egress" },
+            {
+              id: "plugins",
+              label: tr(locale, "Plugins", "插件"),
+              badge: snapshot?.plugins.length,
+            },
+            {
+              id: "approvals",
+              label: tr(locale, "Approvals", "审批"),
+              badge: pendingApprovals.length,
+            },
+            { id: "bots", label: tr(locale, "Bots", "机器人") },
+            { id: "egress", label: tr(locale, "Egress", "出站防护") },
             { id: "xray", label: "X-Ray" },
-            { id: "tasks", label: "Tasks" },
+            { id: "tasks", label: tr(locale, "Tasks", "任务") },
           ]}
           active={section}
           onChange={(next) => {
@@ -383,7 +512,7 @@ export function ControlCenterSurface({
         />
         <TouchButton
           variant="secondary"
-          ariaLabel="Refresh control center"
+          ariaLabel={tr(locale, "Refresh control center", "刷新控制中心")}
           disabled={loading}
           onClick={() => {
             void refreshCore();
@@ -396,7 +525,9 @@ export function ControlCenterSurface({
         </TouchButton>
       </div>
 
-      {error ? <ErrorBanner message={error} onRetry={() => void refreshCore()} /> : null}
+      {error ? (
+        <ErrorBanner locale={locale} message={error} onRetry={() => void refreshCore()} />
+      ) : null}
       {notice ? (
         <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
           {notice}
@@ -409,7 +540,11 @@ export function ControlCenterSurface({
             <div className="flex items-center gap-2">
               <Sliders className="h-4 w-4 text-primary" />
               <span className="text-xs font-medium text-foreground">
-                Revision #{snapshot?.activeRevision ?? 0}
+                {tr(
+                  locale,
+                  `Revision #${snapshot?.activeRevision ?? 0}`,
+                  `版本 #${snapshot?.activeRevision ?? 0}`,
+                )}
               </span>
             </div>
             <TouchButton
@@ -418,14 +553,18 @@ export function ControlCenterSurface({
               disabled={busyKey === "reload"}
               onClick={() => void handleReloadPlugins()}
             >
-              Hot Reload
+              {tr(locale, "Hot Reload", "热重载")}
             </TouchButton>
           </div>
 
           {(snapshot?.plugins ?? []).length === 0 && !loading ? (
             <EmptyState
-              title="No plugins loaded"
-              detail="Host plugin runtime returned an empty list."
+              title={tr(locale, "No plugins loaded", "未加载插件")}
+              detail={tr(
+                locale,
+                "Host plugin runtime returned an empty list.",
+                "主机插件运行时返回了空列表。",
+              )}
             />
           ) : (
             <div className="flex flex-col gap-2">
@@ -443,7 +582,7 @@ export function ControlCenterSurface({
                             {plugin.name}
                           </span>
                           <PillBadge tone={pluginStatusTone(plugin.status)}>
-                            {plugin.status}
+                            {formatPluginStatus(plugin.status, locale)}
                           </PillBadge>
                         </div>
                         <div className="truncate font-mono text-xs text-muted-foreground">
@@ -453,7 +592,7 @@ export function ControlCenterSurface({
                       <ToggleSwitch
                         checked={plugin.enabled}
                         disabled={busyKey !== null}
-                        label={`Toggle ${plugin.name}`}
+                        label={tr(locale, `Toggle ${plugin.name}`, `切换 ${plugin.name}`)}
                         onChange={(next) => void handleTogglePlugin(plugin, next)}
                       />
                     </div>
@@ -464,8 +603,12 @@ export function ControlCenterSurface({
 
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5">
-                        <PillBadge tone="neutral">{plugin.trust}</PillBadge>
-                        <PillBadge tone="neutral">{plugin.execution}</PillBadge>
+                        <PillBadge tone="neutral">
+                          {formatPluginTrust(plugin.trust, locale)}
+                        </PillBadge>
+                        <PillBadge tone="neutral">
+                          {formatPluginExecution(plugin.execution, locale)}
+                        </PillBadge>
                       </div>
                       <TouchButton
                         variant="ghost"
@@ -479,7 +622,9 @@ export function ControlCenterSurface({
                           }
                         }}
                       >
-                        {isExpanded ? "Hide Config" : "Config"}
+                        {isExpanded
+                          ? tr(locale, "Hide Config", "收起配置")
+                          : tr(locale, "Config", "配置")}
                       </TouchButton>
                     </div>
 
@@ -497,7 +642,7 @@ export function ControlCenterSurface({
                           disabled={busyKey !== null}
                           onClick={() => void handlePatchConfig(plugin)}
                         >
-                          Apply Config Patch
+                          {tr(locale, "Apply Config Patch", "应用配置补丁")}
                         </TouchButton>
                       </div>
                     ) : null}
@@ -512,8 +657,12 @@ export function ControlCenterSurface({
       {section === "approvals" ? (
         pendingApprovals.length === 0 ? (
           <EmptyState
-            title="No pending approvals"
-            detail="High-risk plugin or host actions with a 10-minute TTL appear here for review."
+            title={tr(locale, "No pending approvals", "暂无待审批项")}
+            detail={tr(
+              locale,
+              "High-risk plugin or host actions with a 10-minute TTL appear here for review.",
+              "10 分钟有效期内的高风险插件或主机操作会显示在此处等待审批。",
+            )}
           />
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -526,7 +675,7 @@ export function ControlCenterSurface({
                   <span className="text-sm font-semibold text-foreground">
                     {req.summary || req.kind}
                   </span>
-                  <PillBadge tone="warning">{req.riskLevel ?? "high-risk"}</PillBadge>
+                  <PillBadge tone="warning">{formatRiskLevel(req.riskLevel, locale)}</PillBadge>
                 </div>
                 {req.reasons && req.reasons.length > 0 ? (
                   <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -547,7 +696,7 @@ export function ControlCenterSurface({
                     onClick={() => void handleApproval(req.requestId, "approve")}
                   >
                     <Check className="h-4 w-4" />
-                    Approve
+                    {tr(locale, "Approve", "批准")}
                   </TouchButton>
                   <TouchButton
                     variant="danger"
@@ -555,7 +704,7 @@ export function ControlCenterSurface({
                     onClick={() => void handleApproval(req.requestId, "reject")}
                   >
                     <X className="h-4 w-4" />
-                    Reject
+                    {tr(locale, "Reject", "拒绝")}
                   </TouchButton>
                 </div>
               </div>
@@ -566,7 +715,7 @@ export function ControlCenterSurface({
 
       {section === "bots" ? (
         <div className="flex flex-col gap-3">
-          <SectionTitle title="Bot & IM Channels" />
+          <SectionTitle title={tr(locale, "Bot & IM Channels", "机器人与即时通讯通道")} />
           <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
             {botChannelPlugins.map((plugin) => (
               <div
@@ -579,7 +728,9 @@ export function ControlCenterSurface({
                     {plugin.id}
                   </div>
                 </div>
-                <PillBadge tone={pluginStatusTone(plugin.status)}>{plugin.status}</PillBadge>
+                <PillBadge tone={pluginStatusTone(plugin.status)}>
+                  {formatPluginStatus(plugin.status, locale)}
+                </PillBadge>
               </div>
             ))}
           </div>
@@ -596,9 +747,13 @@ export function ControlCenterSurface({
           <div className="flex items-center justify-between rounded-2xl border border-border bg-card p-3.5">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-primary" />
-              <span className="text-sm font-semibold text-foreground">Egress Guard Policy</span>
+              <span className="text-sm font-semibold text-foreground">
+                {tr(locale, "Egress Guard Policy", "出站防护策略")}
+              </span>
             </div>
-            <PillBadge tone="info">{snapshot?.egressPolicy?.mode ?? "strict"}</PillBadge>
+            <PillBadge tone="info">
+              {formatEgressMode(snapshot?.egressPolicy?.mode, locale)}
+            </PillBadge>
           </div>
           <pre className="max-h-72 overflow-auto rounded-2xl border border-border bg-code p-3 font-mono text-xs text-secondary-foreground">
             {JSON.stringify(
@@ -615,7 +770,7 @@ export function ControlCenterSurface({
           <div className="flex items-center gap-2 rounded-2xl border border-border bg-card p-3.5">
             <Cpu className="h-4 w-4 text-primary" />
             <span className="text-sm font-semibold text-foreground">
-              Token Optimizer & Context X-Ray
+              {tr(locale, "Token Optimizer & Context X-Ray", "Token 优化与上下文 X-Ray")}
             </span>
           </div>
           {xrayState ? (
@@ -624,8 +779,12 @@ export function ControlCenterSurface({
             </pre>
           ) : (
             <EmptyState
-              title="No X-Ray telemetry yet"
-              detail="Run an agent turn with Token Optimizer enabled to inspect cache and context budgets."
+              title={tr(locale, "No X-Ray telemetry yet", "暂无 X-Ray 诊断数据")}
+              detail={tr(
+                locale,
+                "Run an agent turn with Token Optimizer enabled to inspect cache and context budgets.",
+                "在启用 Token 优化器后执行一轮对话，即可在此查看缓存与上下文预算分析。",
+              )}
             />
           )}
         </div>
@@ -634,8 +793,12 @@ export function ControlCenterSurface({
       {section === "tasks" ? (
         tasks.length === 0 ? (
           <EmptyState
-            title="No scheduled tasks"
-            detail="Scheduled intervals, fixed-time runs, and webhooks configured on your host appear here."
+            title={tr(locale, "No scheduled tasks", "暂无计划任务")}
+            detail={tr(
+              locale,
+              "Scheduled intervals, fixed-time runs, and webhooks configured on your host appear here.",
+              "主机上配置的定时轮询、固定时间任务与 Webhook 会显示在此处。",
+            )}
           />
         ) : (
           <div className="flex flex-col gap-2">
@@ -649,14 +812,18 @@ export function ControlCenterSurface({
                     <div className="truncate text-sm font-medium text-foreground">{task.title}</div>
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Clock className="h-3 w-3" />
-                      <span>{task.schedule?.type ?? "scheduled"}</span>
-                      {task.nextRunAt ? <span>Next: {task.nextRunAt}</span> : null}
+                      <span>{formatScheduleType(task.schedule?.type, locale)}</span>
+                      {task.nextRunAt ? (
+                        <span>
+                          {tr(locale, `Next: ${task.nextRunAt}`, `下次执行：${task.nextRunAt}`)}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                   <ToggleSwitch
                     checked={task.enabled}
                     disabled={busyKey !== null}
-                    label={`Toggle ${task.title}`}
+                    label={tr(locale, `Toggle ${task.title}`, `切换 ${task.title}`)}
                     onChange={(next) => void handleTaskToggle(task, next)}
                   />
                 </div>
@@ -668,7 +835,7 @@ export function ControlCenterSurface({
                     onClick={() => void handleTaskRunNow(task)}
                   >
                     <Play className="h-3.5 w-3.5" />
-                    Run Now
+                    {tr(locale, "Run Now", "立即执行")}
                   </TouchButton>
                 </div>
               </div>

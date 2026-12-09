@@ -17,21 +17,21 @@ public enum CoByteWorkbenchTab: String, CaseIterable, Codable, Hashable, Sendabl
     public var title: String {
         switch self {
         case .gitDiff:
-            return "Git & Diff"
+            return L10n.tr("Git & Diff", zh: "Git 与变更")
         case .terminal:
-            return "Terminal"
+            return L10n.tr("Terminal", zh: "终端")
         case .files:
-            return "Files"
+            return L10n.tr("Files", zh: "文件")
         case .pullRequests:
-            return "PRs & Issues"
+            return L10n.tr("PRs & Issues", zh: "PR 与议题")
         case .browserPreview:
-            return "Preview"
+            return L10n.tr("Preview", zh: "预览")
         case .controlCenter:
-            return "Control Center"
+            return L10n.tr("Control Center", zh: "控制中心")
         case .serverSettings:
-            return "Server Settings"
+            return L10n.tr("Server Settings", zh: "服务端设置")
         case .htmlArtifact:
-            return "Artifact"
+            return L10n.tr("Artifact", zh: "交互产物")
         }
     }
 
@@ -127,6 +127,7 @@ public struct CoByteWorkbenchContext: Equatable, Sendable {
     public let initialFilePath: String?
     public let initialHtmlPayload: String?
     public let quickCommands: [CoByteQuickCommandItem]
+    public let locale: String
 
     public init(
         projectId: String? = nil,
@@ -136,7 +137,8 @@ public struct CoByteWorkbenchContext: Equatable, Sendable {
         threadId: String? = nil,
         initialFilePath: String? = nil,
         initialHtmlPayload: String? = nil,
-        quickCommands: [CoByteQuickCommandItem] = []
+        quickCommands: [CoByteQuickCommandItem] = [],
+        locale: String = AppLanguagePreferences.shared.resolvedLocale.rawValue
     ) {
         self.projectId = projectId
         self.projectTitle = projectTitle
@@ -146,5 +148,6 @@ public struct CoByteWorkbenchContext: Equatable, Sendable {
         self.initialFilePath = initialFilePath
         self.initialHtmlPayload = initialHtmlPayload
         self.quickCommands = quickCommands
+        self.locale = locale
     }
 }

@@ -1,10 +1,15 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { App } from "./App";
 import { CobyteIosBridge, DEFAULT_BRIDGE_TIMEOUT_MS, type BridgeTransport } from "./bridge";
 import { extractSnippetFromLines, parseUnifiedDiff, toggleLineSelection } from "./diffParser";
+import { getWorkbenchTabTitle, resolveIosEmbedLocale, tr } from "./i18n";
 import {
   detectQuickLookFile,
   formatCitationMention,
   type InboundBridgeMessage,
+  type IosEmbedBootstrapEnv,
   type OutboundBridgeMessage,
 } from "./protocol";
 import { buildSandboxedHtml } from "./surfaces/HtmlArtifactSurface";
@@ -80,7 +85,7 @@ describe("CobyteIosBridge", () => {
   it("cleans up pending gateway.op requests after the 25s timeout", async () => {
     vi.useFakeTimers();
     const { transport } = createMockTransport();
-    const bridge = new CobyteIosBridge({ transport });
+    const bridge = new CobyteIosBridge({ transport, initialContext: { locale: "en" } });
 
     const pending = bridge.gatewayOp("fs.ops", { action: "list", projectId: "proj-1" });
     const caught = pending.catch((err: unknown) => err);
@@ -96,7 +101,7 @@ describe("CobyteIosBridge", () => {
 
   it("updates workbench context via window.__COBYTE_IOS_RECEIVE__ and emits outbound workbench actions", () => {
     const { sent, transport } = createMockTransport();
-    const bridge = new CobyteIosBridge({ transport });
+    const bridge = new CobyteIosBridge({ transport, initialContext: { locale: "en" } });
     const fakeWindow: { __COBYTE_IOS_RECEIVE__?: (msg: InboundBridgeMessage) => void } = {};
     const detach = bridge.attachToWindow(fakeWindow);
     let changeCount = 0;
@@ -131,6 +136,7 @@ describe("CobyteIosBridge", () => {
       initialHtmlPayload: undefined,
       connectionLabel: "LAN Direct",
       isOnline: true,
+      locale: "en",
     });
 
     fakeWindow.__COBYTE_IOS_RECEIVE__?.({
@@ -375,5 +381,117 @@ describe("buildSandboxedHtml", () => {
     expect(openingHtmlTag).not.toMatch(/\bclass\s*=/iu);
     expect(authorDoc).toContain('<html class="report" lang="zh">');
     expect(authorDoc).toContain('classList.add("dark")');
+  });
+});
+
+describe("ios-embed i18n and live locale sync", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("resolves explicit locales and navigator fallback deterministically", () => {
+    vi.stubGlobal("navigator", { language: "en-US", languages: ["en-US"] });
+    expect(resolveIosEmbedLocale("zh")).toBe("zh-Hans");
+    expect(resolveIosEmbedLocale("ZH-CN")).toBe("zh-Hans");
+    expect(resolveIosEmbedLocale("zh-Hans-CN")).toBe("zh-Hans");
+    expect(resolveIosEmbedLocale("en")).toBe("en");
+    expect(resolveIosEmbedLocale("EN-GB")).toBe("en");
+    expect(resolveIosEmbedLocale(undefined)).toBe("en");
+
+    vi.stubGlobal("navigator", { language: "fr-FR", languages: ["fr-FR", "zh-TW"] });
+    expect(resolveIosEmbedLocale(null)).toBe("zh-Hans");
+    expect(resolveIosEmbedLocale("ja-JP")).toBe("zh-Hans");
+
+    vi.stubGlobal("navigator", { language: "zh-CN", languages: [] });
+    expect(resolveIosEmbedLocale()).toBe("zh-Hans");
+
+    vi.stubGlobal("navigator", { language: "de-DE", languages: ["de-DE"] });
+    expect(resolveIosEmbedLocale()).toBe("en");
+
+    vi.stubGlobal("navigator", undefined);
+    expect(resolveIosEmbedLocale()).toBe("en");
+
+    expect(tr("en", "Connected", "已连接")).toBe("Connected");
+    expect(tr("zh-Hans", "Connected", "已连接")).toBe("已连接");
+    expect(getWorkbenchTabTitle("gitDiff", "en")).toBe("Git & Diff");
+    expect(getWorkbenchTabTitle("gitDiff", "zh-Hans")).toBe("Git 与差异");
+    expect(getWorkbenchTabTitle("serverSettings", "zh-Hans")).toBe("服务端设置");
+  });
+
+  it("reads initial locale from window.__COBYTE_IOS_ENV__ and renders English default then switches live to zh-Hans on context.update", () => {
+    vi.stubGlobal("navigator", { language: "en-US", languages: ["en-US"] });
+
+    const { transport } = createMockTransport();
+    const bridge = new CobyteIosBridge({ transport });
+    const fakeWindow: {
+      __COBYTE_IOS_ENV__?: IosEmbedBootstrapEnv;
+      __COBYTE_IOS_RECEIVE__?: (msg: InboundBridgeMessage) => void;
+    } = {
+      __COBYTE_IOS_ENV__: { platform: "ios-native-cockpit", version: "1.0", locale: "en-US" },
+    };
+    const detach = bridge.attachToWindow(fakeWindow);
+    let updates = 0;
+    const unsubscribe = bridge.subscribe(() => {
+      updates += 1;
+    });
+
+    // English default rendering
+    expect(bridge.locale).toBe("en");
+    const enGitHtml = renderToStaticMarkup(createElement(App, { bridge }));
+    expect(enGitHtml).toContain("Git &amp; Diff");
+    expect(enGitHtml).toContain("Connected");
+    expect(enGitHtml).toContain("No active project");
+    expect(enGitHtml).toContain('aria-label="Close workbench"');
+
+    // Live switch to zh-Hans via context.update without reloading
+    fakeWindow.__COBYTE_IOS_RECEIVE__?.({
+      type: "context.update",
+      locale: "zh-Hans",
+    });
+
+    expect(updates).toBe(1);
+    expect(bridge.locale).toBe("zh-Hans");
+    expect(bridge.getContext().locale).toBe("zh-Hans");
+
+    const zhGitHtml = renderToStaticMarkup(createElement(App, { bridge }));
+    expect(zhGitHtml).toContain("Git 与差异");
+    expect(zhGitHtml).toContain("已连接");
+    expect(zhGitHtml).toContain("暂无活动项目");
+    expect(zhGitHtml).toContain('aria-label="关闭工作台"');
+
+    // Verify other surfaces & peek strip reflect live zh-Hans locale immediately
+    fakeWindow.__COBYTE_IOS_RECEIVE__?.({
+      type: "context.update",
+      activeTab: "serverSettings",
+    });
+    const zhSettingsHtml = renderToStaticMarkup(createElement(App, { bridge }));
+    expect(zhSettingsHtml).toContain("服务端设置");
+    expect(zhSettingsHtml).toContain("主机配置");
+    expect(zhSettingsHtml).toContain("模型提供方与自定义端点");
+
+    fakeWindow.__COBYTE_IOS_RECEIVE__?.({
+      type: "context.update",
+      activeTab: "controlCenter",
+      detentLevel: "peek",
+    });
+    const zhPeekHtml = renderToStaticMarkup(createElement(App, { bridge }));
+    expect(zhPeekHtml).toContain("控制中心");
+    expect(zhPeekHtml).toContain("展开");
+    expect(zhPeekHtml).toContain("0 个插件运行中");
+
+    // Verify bootstrap env zh-CN initializes directly to zh-Hans
+    const zhBridge = new CobyteIosBridge({ transport });
+    const zhWindow: {
+      __COBYTE_IOS_ENV__?: IosEmbedBootstrapEnv;
+      __COBYTE_IOS_RECEIVE__?: (msg: InboundBridgeMessage) => void;
+    } = {
+      __COBYTE_IOS_ENV__: { platform: "ios-native-cockpit", locale: "zh-CN" },
+    };
+    const detachZh = zhBridge.attachToWindow(zhWindow);
+    expect(zhBridge.locale).toBe("zh-Hans");
+    detachZh();
+
+    unsubscribe();
+    detach();
   });
 });

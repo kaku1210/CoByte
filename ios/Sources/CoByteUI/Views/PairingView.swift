@@ -11,13 +11,13 @@ public enum PairingInviteError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .emptyInput:
-            return "Pairing link is empty."
+            return L10n.tr("Pairing link is empty.", zh: "配对链接为空。")
         case .missingFragment:
-            return "Pairing link is missing its invite parameters."
+            return L10n.tr("Pairing link is missing its invite parameters.", zh: "配对链接缺少邀请参数。")
         case .incompleteInvite:
-            return "Pairing link is missing required invite fields."
+            return L10n.tr("Pairing link is missing required invite fields.", zh: "配对链接缺少必需的邀请字段。")
         case .sasMismatch:
-            return "Entered SAS does not match the pairing code derived from the host."
+            return L10n.tr("Entered SAS does not match the pairing code derived from the host.", zh: "输入的 SAS 验证码与主机派生的配对码不一致。")
         }
     }
 }
@@ -36,6 +36,7 @@ public struct PairingView: View {
     public let onRelaySessionEstablished: ((RelayClientConnector, RemoteSession, RelayPairingLink) -> Void)?
     public let onDismiss: (() -> Void)?
 
+    @ObservedObject private var language = AppLanguageController.shared
     @State private var selectedMode: PairingMode = .cloudURLAndCode
     @State private var cloudForm = CloudServerPairingFormState()
     @State private var inviteLinkInput = ""
@@ -48,6 +49,7 @@ public struct PairingView: View {
     @State private var isScannerPresented = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @State private var hasOriginConflictError = false
 
     public init(
         sessionKeychain: SessionKeychain = SessionKeychain(),
@@ -74,9 +76,9 @@ public struct PairingView: View {
             VStack(alignment: .leading, spacing: 18) {
                 headerHero
 
-                Picker("Pairing Method", selection: $selectedMode) {
-                    Text("Cloud URL + Code").tag(PairingMode.cloudURLAndCode)
-                    Text("QR / Relay Invite").tag(PairingMode.qrOrRelayInvite)
+                Picker(L10n.tr("Pairing Method", zh: "配对方式"), selection: $selectedMode) {
+                    Text(L10n.tr("Cloud URL + Code", zh: "云端地址 + 配对码")).tag(PairingMode.cloudURLAndCode)
+                    Text(L10n.tr("QR / Relay Invite", zh: "扫码 / 中继邀请")).tag(PairingMode.qrOrRelayInvite)
                 }
                 .pickerStyle(.segmented)
                 .disabled(isPairing || isConfirming)
@@ -116,15 +118,24 @@ public struct PairingView: View {
             }
             .padding(16)
         }
-        .navigationTitle(isAddingAdditionalHost ? "Add Host" : "Pair Device")
+        .navigationTitle(isAddingAdditionalHost ? L10n.tr("Add Host", zh: "添加主机") : L10n.tr("Pair Device", zh: "配对设备"))
         .toolbar {
             if let onDismiss {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
+                    Button(L10n.tr("Close", zh: "关闭")) {
                         onDismiss()
                     }
                 }
             }
+            #if os(iOS)
+            ToolbarItem(placement: .topBarTrailing) {
+                languageSwitcherMenu
+            }
+            #else
+            ToolbarItem(placement: .primaryAction) {
+                languageSwitcherMenu
+            }
+            #endif
         }
         .sheet(isPresented: $isScannerPresented) {
             QRScannerSheetView(
@@ -143,6 +154,23 @@ public struct PairingView: View {
         }
     }
 
+    private var languageSwitcherMenu: some View {
+        Menu {
+            Picker(L10n.tr("Language", zh: "界面语言"), selection: $language.setting) {
+                ForEach(AppLanguageSetting.allCases) { option in
+                    Text(option.displayName(in: language.resolvedLocale)).tag(option)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "globe")
+                Text(language.resolvedLocale.shortBadgeTitle)
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .accessibilityLabel(L10n.tr("Switch Language", zh: "切换语言"))
+    }
+
     private var headerHero: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -150,12 +178,16 @@ public struct PairingView: View {
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isAddingAdditionalHost ? "Pair Another CoByte PC" : "Connect to CoByte Desktop")
+                    Text(
+                        isAddingAdditionalHost
+                            ? L10n.tr("Pair Another CoByte PC", zh: "配对另一台 CoByte 电脑")
+                            : L10n.tr("Connect to CoByte Desktop", zh: "连接至 CoByte 桌面端")
+                    )
                         .font(.headline)
                     Text(
                         selectedMode == .cloudURLAndCode
-                            ? "1-step E2EE pairing with your Cloud Server URL & Pairing Code."
-                            : "End-to-end encrypted relay & private LAN direct pairing."
+                            ? L10n.tr("1-step E2EE pairing with your Cloud Server URL & Pairing Code.", zh: "使用云端服务器地址与配对码一步完成端到端加密配对。")
+                            : L10n.tr("End-to-end encrypted relay & private LAN direct pairing.", zh: "端到端加密中继与局域网直连配对。")
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -167,13 +199,13 @@ public struct PairingView: View {
     private var cloudURLAndCodeCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Cloud Server URL & Pairing Code")
+                Text(L10n.tr("Cloud Server URL & Pairing Code", zh: "云端服务器地址与配对码"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Button {
                     pasteCloudPairingLink()
                 } label: {
-                    Label("Paste Pairing Link", systemImage: "doc.on.clipboard")
+                    Label(L10n.tr("Paste Pairing Link", zh: "粘贴配对链接"), systemImage: "doc.on.clipboard")
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.bordered)
@@ -182,7 +214,7 @@ public struct PairingView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Server URL")
+                Text(L10n.tr("Server URL", zh: "服务器地址"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 TextField("https://your-server.example.com", text: serverURLBinding)
@@ -195,11 +227,11 @@ public struct PairingView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Pairing Code")
+                Text(L10n.tr("Pairing Code", zh: "配对码"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 TextField(
-                    "Paste pairing code or full /pair#token=... link",
+                    L10n.tr("Paste pairing code or full /pair#token=... link", zh: "粘贴配对码或完整的 /pair#token=... 链接"),
                     text: pairingCodeBinding
                 )
                 .font(.system(.body, design: .monospaced))
@@ -222,7 +254,7 @@ public struct PairingView: View {
                     } else {
                         Image(systemName: "bolt.shield.fill")
                     }
-                    Text("Connect with URL & Code")
+                    Text(L10n.tr("Connect with URL & Code", zh: "使用地址与配对码连接"))
                         .font(.subheadline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -236,7 +268,12 @@ public struct PairingView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, 1)
-                Text("Uses LAN Direct automatically on the same network and falls back to your Cloud URL remotely.")
+                Text(
+                    L10n.tr(
+                        "Uses LAN Direct automatically on the same network and falls back to your Cloud URL remotely.",
+                        zh: "同一局域网下自动优先直连，外出时自动回退至云端服务器地址。"
+                    )
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -248,7 +285,7 @@ public struct PairingView: View {
     private var inviteStepCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("1. Scan QR or Paste Invite Link")
+                Text(L10n.tr("1. Scan QR or Paste Invite Link", zh: "1. 扫描二维码或粘贴邀请链接"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let parsedLink {
@@ -261,7 +298,7 @@ public struct PairingView: View {
                     CoByteHaptics.selection()
                     isScannerPresented = true
                 } label: {
-                    Label("Scan QR Code", systemImage: "camera.viewfinder")
+                    Label(L10n.tr("Scan QR Code", zh: "扫描二维码"), systemImage: "camera.viewfinder")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -272,7 +309,7 @@ public struct PairingView: View {
                 Button {
                     pasteFromClipboard()
                 } label: {
-                    Label("Paste", systemImage: "doc.on.clipboard")
+                    Label(L10n.tr("Paste", zh: "粘贴"), systemImage: "doc.on.clipboard")
                         .font(.subheadline.weight(.semibold))
                         .padding(.vertical, 6)
                 }
@@ -281,7 +318,7 @@ public struct PairingView: View {
             }
 
             TextField(
-                "cobyte-relay://pair?endpoint=... or https://...#code=...",
+                L10n.tr("cobyte-relay://pair?endpoint=... or https://...#code=...", zh: "cobyte-relay://pair?endpoint=... 或 https://...#code=..."),
                 text: $inviteLinkInput
             )
             .textFieldStyle(.roundedBorder)
@@ -291,7 +328,7 @@ public struct PairingView: View {
             #endif
 
             HStack(spacing: 12) {
-                Button("Connect & Send PairHello") {
+                Button(L10n.tr("Connect & Send PairHello", zh: "连接并发送配对握手")) {
                     Task {
                         await startPairing()
                     }
@@ -312,10 +349,10 @@ public struct PairingView: View {
             if let parsedLink {
                 VStack(alignment: .leading, spacing: 3) {
                     if let label = parsedLink.hostLabel, !label.isEmpty {
-                        Text("Host: \(label)")
+                        Text(L10n.tr("Host: \(label)", zh: "主机：\(label)"))
                             .font(.caption.weight(.medium))
                     }
-                    Text("Endpoint: \(parsedLink.endpointURL.absoluteString)")
+                    Text(L10n.tr("Endpoint: \(parsedLink.endpointURL.absoluteString)", zh: "端点：\(parsedLink.endpointURL.absoluteString)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -328,10 +365,10 @@ public struct PairingView: View {
 
     private var sasConfirmationCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("2. Verify 6-Digit SAS Code")
+            Text(L10n.tr("2. Verify 6-Digit SAS Code", zh: "2. 核对 6 位 SAS 验证码"))
                 .font(.subheadline.weight(.semibold))
 
-            Text("Confirm this fingerprint matches the prompt on your CoByte desktop host:")
+            Text(L10n.tr("Confirm this fingerprint matches the prompt on your CoByte desktop host:", zh: "请确认以下验证码与 CoByte 桌面主机上的提示一致："))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -356,14 +393,14 @@ public struct PairingView: View {
                 .padding(.vertical, 10)
                 .background(CoByteTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: 10))
             } else {
-                Text("Awaiting PairHello handshake...")
+                Text(L10n.tr("Awaiting PairHello handshake...", zh: "等待配对握手响应…"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 14)
             }
 
-            TextField("Optional: type 6-digit SAS, Base32, or Base64", text: $manualSASInput)
+            TextField(L10n.tr("Optional: type 6-digit SAS, Base32, or Base64", zh: "可选：输入 6 位 SAS、Base32 或 Base64"), text: $manualSASInput)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 #if os(iOS)
@@ -386,7 +423,7 @@ public struct PairingView: View {
                             ProgressView()
                                 .controlSize(.small)
                         }
-                        Text("Codes Match — Confirm Pairing")
+                        Text(L10n.tr("Codes Match — Confirm Pairing", zh: "验证码一致 — 确认配对"))
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -447,20 +484,24 @@ public struct PairingView: View {
     private func handleCloudFieldOutcome(_ outcome: CloudFormFieldEditOutcome) {
         switch outcome {
         case .switchedToRelayInvite(let rawInvite):
+            hasOriginConflictError = false
             selectedMode = .qrOrRelayInvite
             inviteLinkInput = rawInvite
         case .originConflict(let expectedOrigin, let actualOrigin):
+            hasOriginConflictError = true
             errorMessage = RelayPairingLinkError.conflictingServerOrigin(
                 expectedOrigin: expectedOrigin,
                 actualOrigin: actualOrigin
             ).localizedDescription
         case .updated:
             if let conflict = cloudForm.originConflict {
+                hasOriginConflictError = true
                 errorMessage = RelayPairingLinkError.conflictingServerOrigin(
                     expectedOrigin: conflict.expectedOrigin,
                     actualOrigin: conflict.actualOrigin
                 ).localizedDescription
-            } else if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+            } else if hasOriginConflictError {
+                hasOriginConflictError = false
                 errorMessage = nil
             }
         }
@@ -470,35 +511,43 @@ public struct PairingView: View {
         guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {
-            errorMessage = "Clipboard is empty."
+            hasOriginConflictError = false
+            errorMessage = L10n.tr("Clipboard is empty.", zh: "剪贴板为空。")
             CoByteHaptics.warning()
             return
         }
+        hasOriginConflictError = false
         errorMessage = nil
         statusMessage = nil
         CoByteHaptics.selection()
 
         switch cloudForm.applyClipboardText(raw) {
         case .empty:
-            errorMessage = "Clipboard is empty."
+            hasOriginConflictError = false
+            errorMessage = L10n.tr("Clipboard is empty.", zh: "剪贴板为空。")
             CoByteHaptics.warning()
         case .switchedToRelayInvite(let rawInvite):
+            hasOriginConflictError = false
             selectedMode = .qrOrRelayInvite
             inviteLinkInput = rawInvite
             Task {
                 await startPairing()
             }
         case .filledURLAndCode:
-            statusMessage = "Filled Server URL and Pairing Code from clipboard."
+            hasOriginConflictError = false
+            statusMessage = L10n.tr("Filled Server URL and Pairing Code from clipboard.", zh: "已从剪贴板自动填入服务器地址与配对码。")
         case .filledServerURL:
-            if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+            if hasOriginConflictError {
+                hasOriginConflictError = false
                 errorMessage = nil
             }
         case .filledPairingCode:
-            if errorMessage?.hasPrefix("Pairing code belongs to ") == true {
+            if hasOriginConflictError {
+                hasOriginConflictError = false
                 errorMessage = nil
             }
         case .originConflict(let expectedOrigin, let actualOrigin):
+            hasOriginConflictError = true
             errorMessage = RelayPairingLinkError.conflictingServerOrigin(
                 expectedOrigin: expectedOrigin,
                 actualOrigin: actualOrigin
@@ -509,6 +558,7 @@ public struct PairingView: View {
     @MainActor
     private func connectWithServerURLAndCode() async {
         isPairing = true
+        hasOriginConflictError = false
         errorMessage = nil
         statusMessage = nil
         defer { isPairing = false }
@@ -553,7 +603,7 @@ public struct PairingView: View {
                     let resolvedHostId = (hostId?.isEmpty == false) ? hostId! : "host-\(result.deviceId)"
                     let resolvedLabel = (result.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                         ? result.hostLabel!
-                        : (serverURL.host ?? "CoByte Host")
+                        : (serverURL.host ?? L10n.tr("CoByte Host", zh: "CoByte 主机"))
                     let record = VaultHostRecord(
                         hostId: resolvedHostId,
                         label: resolvedLabel,
@@ -577,14 +627,14 @@ public struct PairingView: View {
                 environmentId: pairResult.environmentId
             )
             errorMessage = nil
-            statusMessage = "Connected and saved encrypted E2EE session."
+            statusMessage = L10n.tr("Connected and saved encrypted E2EE session.", zh: "已连接并保存端到端加密会话。")
             CoByteHaptics.success()
             onRelaySessionEstablished?(establishedConnector, pairResult.session, syntheticLink)
             onCompletePairing(pairResult.session, pairResult.invite)
             onDismiss?()
         } catch {
             statusMessage = nil
-            errorMessage = Self.describeError(error, context: "Connection failed")
+            errorMessage = Self.describeError(error, context: L10n.tr("Connection failed", zh: "连接失败"))
             CoByteHaptics.rigidError()
         }
     }
@@ -593,11 +643,13 @@ public struct PairingView: View {
         guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {
-            errorMessage = "Clipboard does not contain a pairing link."
+            hasOriginConflictError = false
+            errorMessage = L10n.tr("Clipboard does not contain a pairing link.", zh: "剪贴板中不包含配对链接。")
             CoByteHaptics.warning()
             return
         }
         inviteLinkInput = raw
+        hasOriginConflictError = false
         errorMessage = nil
         CoByteHaptics.selection()
         if QRScannerSheetView.looksLikePairingLink(raw) {
@@ -628,6 +680,7 @@ public struct PairingView: View {
     @MainActor
     private func startPairing() async {
         isPairing = true
+        hasOriginConflictError = false
         errorMessage = nil
         statusMessage = nil
         defer { isPairing = false }
@@ -647,13 +700,16 @@ public struct PairingView: View {
             errorMessage = nil
             CoByteHaptics.lightImpact()
             let hostTarget = link.hostLabel ?? link.endpointURL.host ?? link.endpointURL.absoluteString
-            statusMessage = "PairHello accepted by \(hostTarget). Approve the matching SAS on the host, then confirm below."
+            statusMessage = L10n.tr(
+                "PairHello accepted by \(hostTarget). Approve the matching SAS on the host, then confirm below.",
+                zh: "\(hostTarget) 已接受配对握手。请在主机端批准一致的 SAS 验证码，然后点击下方确认。"
+            )
         } catch {
             parsedLink = nil
             activeConnector = nil
             pendingPair = nil
             statusMessage = nil
-            errorMessage = Self.describeError(error, context: "Pairing failed")
+            errorMessage = Self.describeError(error, context: L10n.tr("Pairing failed", zh: "配对失败"))
             CoByteHaptics.rigidError()
         }
     }
@@ -691,7 +747,7 @@ public struct PairingView: View {
             }
             let hostLabel = parsedLink.hostLabel
                 ?? parsedLink.endpointURL.host
-                ?? "CoByte Host"
+                ?? L10n.tr("CoByte Host", zh: "CoByte 主机")
 
             let record = VaultHostRecord(
                 hostId: hostId,
@@ -710,27 +766,36 @@ public struct PairingView: View {
             }
 
             errorMessage = nil
-            statusMessage = "Pairing confirmed and saved to encrypted Keychain vault."
+            statusMessage = L10n.tr(
+                "Pairing confirmed and saved to encrypted Keychain vault.",
+                zh: "配对已确认，并安全保存至加密钥匙串。"
+            )
             CoByteHaptics.success()
             onRelaySessionEstablished?(connector, pendingPair.session, parsedLink)
             onCompletePairing(pendingPair.session, parsedLink.invite)
             onDismiss?()
         } catch RelayClientConnectorError.conflict(_) {
-            errorMessage = "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again."
+            errorMessage = L10n.tr(
+                "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again.",
+                zh: "请先在电脑主机端确认一致的 6 位 SAS 验证码，然后再点击「确认配对」。"
+            )
             CoByteHaptics.warning()
         } catch {
-            errorMessage = Self.describeError(error, context: "Confirmation failed")
+            errorMessage = Self.describeError(error, context: L10n.tr("Confirmation failed", zh: "确认失败"))
             CoByteHaptics.rigidError()
         }
     }
 
     private static func describeError(_ error: Error, context: String) -> String {
         if let urlError = error as? URLError, urlError.code == .timedOut {
-            return "\(context): request timed out while contacting the relay."
+            return L10n.tr(
+                "\(context): request timed out while contacting the relay.",
+                zh: "\(context)：连接中继服务器超时。"
+            )
         }
         if let localized = error as? LocalizedError, let description = localized.errorDescription, !description.isEmpty {
-            return "\(context): \(description)"
+            return L10n.tr("\(context): \(description)", zh: "\(context)：\(description)")
         }
-        return "\(context): \(error.localizedDescription)"
+        return L10n.tr("\(context): \(error.localizedDescription)", zh: "\(context)：\(error.localizedDescription)")
     }
 }

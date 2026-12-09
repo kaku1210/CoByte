@@ -1,3 +1,4 @@
+import CoByteCore
 import Combine
 import Foundation
 #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
@@ -25,7 +26,7 @@ public final class SpeechDictationController: ObservableObject {
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private let speechRecognizer: SFSpeechRecognizer? = SFSpeechRecognizer(locale: .current)
+    private var speechRecognizer: SFSpeechRecognizer?
     private var onTranscriptUpdate: ((String) -> Void)?
     #endif
 
@@ -44,27 +45,40 @@ public final class SpeechDictationController: ObservableObject {
     public func start(onTranscript: @escaping (String) -> Void) async {
         errorMessage = nil
         #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            errorMessage = "Speech recognition is currently unavailable on this device."
+        let preferredLocale = Locale(identifier: AppLanguagePreferences.shared.resolvedLocale.speechLocaleIdentifier)
+        guard let recognizer = SFSpeechRecognizer(locale: preferredLocale) ?? SFSpeechRecognizer(),
+              recognizer.isAvailable
+        else {
+            errorMessage = L10n.tr(
+                "Speech recognition is currently unavailable on this device.",
+                zh: "此设备当前无法使用语音识别。"
+            )
             CoByteHaptics.warning()
             return
         }
 
         let authStatus = await requestSpeechAuthorization()
         guard authStatus == .authorized else {
-            errorMessage = "Enable Speech Recognition in iOS Settings to dictate messages."
+            errorMessage = L10n.tr(
+                "Enable Speech Recognition in iOS Settings to dictate messages.",
+                zh: "请在 iOS 设置中开启「语音识别」权限以使用语音输入。"
+            )
             CoByteHaptics.warning()
             return
         }
 
         let micGranted = await requestMicrophonePermission()
         guard micGranted else {
-            errorMessage = "Enable Microphone access in iOS Settings to dictate messages."
+            errorMessage = L10n.tr(
+                "Enable Microphone access in iOS Settings to dictate messages.",
+                zh: "请在 iOS 设置中开启「麦克风」权限以使用语音输入。"
+            )
             CoByteHaptics.warning()
             return
         }
 
         stop()
+        self.speechRecognizer = recognizer
         self.onTranscriptUpdate = onTranscript
 
         do {
@@ -108,13 +122,19 @@ public final class SpeechDictationController: ObservableObject {
                 }
             }
         } catch {
-            errorMessage = "Could not start dictation: \(error.localizedDescription)"
+            errorMessage = L10n.tr(
+                "Could not start dictation: \(error.localizedDescription)",
+                zh: "无法启动语音输入：\(error.localizedDescription)"
+            )
             stop()
             CoByteHaptics.rigidError()
         }
         #else
         _ = onTranscript
-        errorMessage = "Voice dictation is available on iOS devices."
+        errorMessage = L10n.tr(
+            "Voice dictation is available on iOS devices.",
+            zh: "语音输入仅在 iOS 设备上可用。"
+        )
         #endif
     }
 
@@ -128,6 +148,7 @@ public final class SpeechDictationController: ObservableObject {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
+        speechRecognizer = nil
         onTranscriptUpdate = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         #endif

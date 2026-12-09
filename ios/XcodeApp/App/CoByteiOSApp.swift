@@ -173,6 +173,14 @@ actor CoBytePushCoordinator {
 }
 
 final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    private var languageObserver: NSObjectProtocol?
+
+    deinit {
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+        }
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -180,6 +188,13 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerNotificationCategories(center: center)
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: .cobyteLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.registerNotificationCategories(center: UNUserNotificationCenter.current())
+        }
         if PushNotificationPreferences.shared.isPushEnabled {
             center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
                 guard granted, PushNotificationPreferences.shared.isPushEnabled else { return }
@@ -300,15 +315,16 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         completionHandler()
     }
 
-    private func registerNotificationCategories(center: UNUserNotificationCenter) {
+    nonisolated private func registerNotificationCategories(center: UNUserNotificationCenter) {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
         let allowAction = UNNotificationAction(
             identifier: CoBytePushConstants.allowActionIdentifier,
-            title: "Allow",
+            title: L10n.tr("Allow", zh: "允许"),
             options: [.authenticationRequired]
         )
         let denyAction = UNNotificationAction(
             identifier: CoBytePushConstants.denyActionIdentifier,
-            title: "Deny",
+            title: L10n.tr("Deny", zh: "拒绝"),
             options: [.authenticationRequired, .destructive]
         )
         let approvalCategory = UNNotificationCategory(
@@ -354,13 +370,19 @@ struct CoByteiOSApp: App {
                     )
                 } else {
                     restoredSession = nil
-                    initialError = "Saved session is missing relay endpoint metadata. Pair again to reconnect."
+                    initialError = L10n.tr(
+                        "Saved session is missing relay endpoint metadata. Pair again to reconnect.",
+                        zh: "已保存的会话缺少中继端点元数据，请重新配对以恢复连接。"
+                    )
                 }
             }
         } catch {
             restoredSession = nil
             restoredConnector = nil
-            initialError = "Failed to load saved session: \(error.localizedDescription)"
+            initialError = L10n.tr(
+                "Failed to load saved session: \(error.localizedDescription)",
+                zh: "加载已保存的会话失败：\(error.localizedDescription)"
+            )
         }
 
         _activeSession = State(initialValue: restoredSession)
@@ -429,7 +451,10 @@ struct CoByteiOSApp: App {
                 await CoBytePushCoordinator.shared.updateConnector(currentConnector)
             }
         } catch {
-            persistenceError = "Failed to save session to Keychain: \(error.localizedDescription)"
+            persistenceError = L10n.tr(
+                "Failed to save session to Keychain: \(error.localizedDescription)",
+                zh: "保存会话到钥匙串失败：\(error.localizedDescription)"
+            )
         }
     }
 
@@ -452,7 +477,10 @@ struct CoByteiOSApp: App {
             activeSession = nil
             persistenceError = nil
         } catch {
-            persistenceError = "Failed to delete session from Keychain: \(error.localizedDescription)"
+            persistenceError = L10n.tr(
+                "Failed to delete session from Keychain: \(error.localizedDescription)",
+                zh: "从钥匙串删除会话失败：\(error.localizedDescription)"
+            )
         }
     }
 }

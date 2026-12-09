@@ -8,6 +8,21 @@ public enum APNsPushEventType: String, Codable, Equatable, Hashable, Sendable {
     case taskFailed = "task_failed"
     case questionPending = "question_pending"
     case sessionMessage = "session_message"
+
+    public var localizedFallbackTitle: String {
+        switch self {
+        case .approvalRequest:
+            return L10n.tr("Approval Required", zh: "需要审批")
+        case .taskCompleted:
+            return L10n.tr("Task Finished", zh: "任务已完成")
+        case .taskFailed:
+            return L10n.tr("Task Failed", zh: "任务执行失败")
+        case .questionPending:
+            return L10n.tr("Question Pending", zh: "有待回答的问题")
+        case .sessionMessage:
+            return L10n.tr("New Message", zh: "新消息")
+        }
+    }
 }
 
 /// Sensitive notification details decrypted exclusively on the paired iOS device (`c.d`).
@@ -211,8 +226,15 @@ public enum APNsPayloadDecryptor {
         payload: APNsWirePayload,
         session: RemoteSession?
     ) -> DecryptedPushNotification {
-        let redactedTitle = payload.aps.alert.title
-        let redactedBody = payload.aps.alert.body
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+        let rawTitle = payload.aps.alert.title
+        let rawBody = payload.aps.alert.body
+        let redactedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (APNsPushEventType(rawValue: payload.c.eventType)?.localizedFallbackTitle ?? "CoByte")
+            : rawTitle
+        let redactedBody = rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L10n.tr("Open CoByte to view details.", zh: "打开 CoByte 查看详情。")
+            : rawBody
 
         guard
             let session,
@@ -275,13 +297,21 @@ public enum APNsPayloadDecryptor {
     public static func processNotification(
         userInfo: [AnyHashable: Any],
         keychain: SessionKeychain,
-        fallbackTitle: String = "CoByte",
-        fallbackBody: String = "New notification"
+        fallbackTitle: String? = nil,
+        fallbackBody: String? = nil
     ) -> DecryptedPushNotification {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+        let resolvedFallbackTitle = (fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? fallbackTitle!
+            : "CoByte"
+        let resolvedFallbackBody = (fallbackBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? fallbackBody!
+            : L10n.tr("New notification", zh: "新通知")
+
         guard let payload = decodeWirePayload(from: userInfo) else {
             return DecryptedPushNotification(
-                title: fallbackTitle,
-                body: fallbackBody,
+                title: resolvedFallbackTitle,
+                body: resolvedFallbackBody,
                 eventId: "",
                 eventType: "unknown",
                 detail: nil,
@@ -317,13 +347,21 @@ public enum APNsPayloadDecryptor {
     public static func processNotification(
         userInfo: [AnyHashable: Any],
         session: RemoteSession?,
-        fallbackTitle: String = "CoByte",
-        fallbackBody: String = "New notification"
+        fallbackTitle: String? = nil,
+        fallbackBody: String? = nil
     ) -> DecryptedPushNotification {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
+        let resolvedFallbackTitle = (fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? fallbackTitle!
+            : "CoByte"
+        let resolvedFallbackBody = (fallbackBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? fallbackBody!
+            : L10n.tr("New notification", zh: "新通知")
+
         guard let payload = decodeWirePayload(from: userInfo) else {
             return DecryptedPushNotification(
-                title: fallbackTitle,
-                body: fallbackBody,
+                title: resolvedFallbackTitle,
+                body: resolvedFallbackBody,
                 eventId: "",
                 eventType: "unknown",
                 detail: nil,
