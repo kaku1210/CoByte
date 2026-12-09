@@ -6302,11 +6302,20 @@ it.effect(
         const enableBeforeReload = enableSpy.mock.calls.length;
         const enteredLoadDevices = Promise.withResolvers<void>();
         const releaseLoadDevices = Promise.withResolvers<void>();
+        let reloadApnsReads = 0;
         blockedRead = {
           name: apnsMeta,
-          wait: () => {
-            enteredLoadDevices.resolve();
-            return releaseLoadDevices.promise;
+          wait: async () => {
+            reloadApnsReads++;
+            // First apnsMeta read is finishRevocationCleanup's pre-check; arm barrier for loadDevices().
+            blockedRead = {
+              name: apnsMeta,
+              wait: () => {
+                reloadApnsReads++;
+                enteredLoadDevices.resolve();
+                return releaseLoadDevices.promise;
+              },
+            };
           },
         };
         const inFlightReloadPair = fetch(`${reloadHost.origin}/v1/remote/pair`, {
@@ -6320,6 +6329,8 @@ it.effect(
         });
         try {
           yield* Effect.promise(() => enteredLoadDevices.promise);
+          expect(reloadApnsReads).toBe(2);
+          expect(yield* reloadHost.plane.isPluginEnabled("builtin.remote-gateway")).toBe(false);
           yield* reloadHost.plane.reloadFromDisk({ reason: "disabled-reload-during-pair-test" });
           expect(yield* reloadHost.plane.isPluginEnabled("builtin.remote-gateway")).toBe(false);
         } finally {
@@ -6327,6 +6338,7 @@ it.effect(
         }
         const reloadPairResponse = yield* Effect.promise(() => inFlightReloadPair);
         expect(reloadPairResponse.status).toBe(200);
+        expect(reloadApnsReads).toBe(2);
         expect(credentialExchangeCount).toBe(beforeReloadExchange + 1);
         expect(enableSpy.mock.calls.length).toBe(enableBeforeReload + 1);
         yield* Scope.close(reloadHost.scope, Exit.void);
