@@ -5,8 +5,12 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTls from "node:tls";
 
 import {
   DEFAULT_EXTERNAL_TUNNEL_SETTINGS,
@@ -162,6 +166,7 @@ export interface ExternalTunnelServiceOptions {
   readonly nowMs?: () => number;
   readonly maxAutoHealAttempts?: number;
   readonly baseAutoHealCooldownMs?: number;
+  readonly acknowledgedAlertCooldownMs?: number;
   readonly processController?: Partial<ExternalTunnelProcessController>;
 }
 
@@ -183,7 +188,7 @@ $entryPath = ${psEntryPath}
 $taskArg = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $entryPath + '"'
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArg
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$triggerRep = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration ([TimeSpan]::MaxValue)
+$triggerRep = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 Register-ScheduledTask -TaskName 'CoByteExternalTunnel' -Action $action -Trigger @($triggerLogon, $triggerRep) -Settings $settings -Force | Out-Null
 `;
@@ -222,8 +227,10 @@ const MAX_SCAN_DIRS = 4000;
 const MAX_SCAN_CANDIDATES = 60;
 const SCAN_YIELD_EVERY_DIRS = 25;
 const HEALTH_TIMEOUT_MS = 15_000;
+const LOCAL_SOCKS5_CONNECT_TIMEOUT_MS = 2_000;
+const MAX_HEALTH_RESPONSE_BYTES = 1024 * 1024;
 const UNHEALTHY_CONSECUTIVE_FAILURES = 3;
-const ACKNOWLEDGED_ALERT_COOLDOWN_MS = 10 * 60_000;
+const ACKNOWLEDGED_ALERT_COOLDOWN_MS = 60 * 60_000;
 const RECENT_LOG_LINES = 80;
 
 const SKIP_SCAN_DIR_NAMES = new Set([
@@ -848,6 +855,11 @@ function resolveLaunchCommand(
   return { command: entryPath, args: parsedArgs };
 }
 
+export interface LocalSocks5Proxy {
+  readonly host: string;
+  readonly port: number;
+}
+
 export interface HealthProbeResult {
   readonly ok: boolean;
   readonly statusCode: number | null;
@@ -856,15 +868,457 @@ export interface HealthProbeResult {
   readonly errorCode?: "invalid_payload" | "environment_mismatch" | null;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "0.0.0.0" ||
+    normalized === "::" ||
+    /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
+/**
+ * Extracts a loopback `socks5.listen` endpoint from `config/hysteria.yaml`.
+ * Rejects non-loopback hosts so health probes only dial local tunnel proxies.
+ */
+export function parseHysteriaSocks5Listen(yamlText: string): LocalSocks5Proxy | null {
+  const lines = yamlText.split(/\r?\n/);
+  let inSocks5Block = false;
+  let socks5Indent = 0;
+
+  for (const rawLine of lines) {
+    const withoutComment = rawLine.replace(/\s+#.*$/, "");
+    if (!withoutComment.trim()) continue;
+    const indent = withoutComment.length - withoutComment.trimStart().length;
+    const trimmed = withoutComment.trim();
+
+    if (!inSocks5Block) {
+      if (indent === 0 && /^socks5\s*:\s*$/.test(trimmed)) {
+        inSocks5Block = true;
+        socks5Indent = indent;
+      }
+      continue;
+    }
+
+    if (indent <= socks5Indent) {
+      inSocks5Block = false;
+      continue;
+    }
+
+    const listenMatch = /^listen\s*:\s*(.+)$/.exec(trimmed);
+    if (!listenMatch) continue;
+    const rawValue = listenMatch[1]!.trim().replace(/^["']|["']$/g, "");
+    if (!rawValue) return null;
+
+    let rawHost = "";
+    let rawPort = "";
+    const ipv6Match = /^\[([^\]]+)\]:(\d+)$/.exec(rawValue);
+    if (ipv6Match) {
+      rawHost = ipv6Match[1]!.trim();
+      rawPort = ipv6Match[2]!;
+    } else if (rawValue.startsWith(":")) {
+      rawHost = "127.0.0.1";
+      rawPort = rawValue.slice(1);
+    } else {
+      const lastColon = rawValue.lastIndexOf(":");
+      if (lastColon <= 0) return null;
+      rawHost = rawValue.slice(0, lastColon).trim();
+      rawPort = rawValue.slice(lastColon + 1).trim();
+    }
+
+    if (!/^\d+$/.test(rawPort)) return null;
+    const port = Number.parseInt(rawPort, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (!isLoopbackHostname(rawHost)) return null;
+
+    const normalizedHost = rawHost.toLowerCase();
+    const host =
+      normalizedHost === "::1" || normalizedHost === "::"
+        ? "::1"
+        : normalizedHost === "0.0.0.0" || normalizedHost === "localhost"
+          ? "127.0.0.1"
+          : rawHost;
+    return { host, port };
+  }
+
+  return null;
+}
+
+function readHysteriaLocalSocks5Proxy(
+  tunnelRootDir: string,
+  homeDir: string,
+): LocalSocks5Proxy | null {
+  const hy2Path = NodePath.join(tunnelRootDir, "config", "hysteria.yaml");
+  try {
+    assertSafeTunnelSubpath(tunnelRootDir, hy2Path, homeDir, "hysteria.yaml");
+    const stat = NodeFS.lstatSync(hy2Path);
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    return parseHysteriaSocks5Listen(NodeFS.readFileSync(hy2Path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function formatFetchErrorMessage(error: unknown, timeoutMs: number): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  if (msg.includes("aborted")) {
+    return `Request timed out after ${timeoutMs}ms`;
+  }
+  const cause =
+    error instanceof Error && typeof error.cause === "object" && error.cause !== null
+      ? (error.cause as { readonly code?: unknown; readonly message?: unknown })
+      : null;
+  const causeCode =
+    cause && typeof cause.code === "string" && cause.code.trim().length > 0
+      ? cause.code.trim()
+      : null;
+  if (causeCode && !msg.includes(causeCode)) {
+    return `${msg} (${causeCode})`;
+  }
+  return msg;
+}
+
+function evaluateProbeResponse(input: {
+  readonly status: number;
+  readonly statusText: string;
+  readonly contentType: string;
+  readonly bodyText: string;
+  readonly latencyMs: number;
+  readonly requireEnvJson: boolean;
+  readonly expectedEnvironmentId?: string | null | undefined;
+  readonly isLegacyEndpoint?: boolean | undefined;
+}): HealthProbeResult {
+  if (input.requireEnvJson) {
+    if (input.status < 200 || input.status >= 300) {
+      return {
+        ok: false,
+        statusCode: input.status,
+        latencyMs: input.latencyMs,
+        errorMessage: `HTTP ${input.status} ${input.statusText}`.trim(),
+        errorCode: null,
+      };
+    }
+    if (!isJsonMediaType(input.contentType)) {
+      return {
+        ok: false,
+        statusCode: input.status,
+        latencyMs: input.latencyMs,
+        errorMessage: `Unexpected content-type for environment health endpoint: ${input.contentType || "missing"}`,
+        errorCode: "invalid_payload",
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input.bodyText) as unknown;
+    } catch {
+      return {
+        ok: false,
+        statusCode: input.status,
+        latencyMs: input.latencyMs,
+        errorMessage: "Environment health endpoint returned invalid JSON",
+        errorCode: "invalid_payload",
+      };
+    }
+    const validation = validateEnvironmentHealthPayload(parsed, {
+      expectedEnvironmentId: input.expectedEnvironmentId,
+      isLegacyEndpoint: input.isLegacyEndpoint,
+    });
+    return {
+      ok: validation.ok,
+      statusCode: input.status,
+      latencyMs: input.latencyMs,
+      errorMessage: validation.ok ? null : validation.reason,
+      errorCode: validation.ok ? null : validation.code,
+    };
+  }
+
+  const ok = input.status >= 200 && input.status < 400;
+  return {
+    ok,
+    statusCode: input.status,
+    latencyMs: input.latencyMs,
+    errorMessage: ok ? null : `HTTP ${input.status} ${input.statusText}`.trim(),
+    errorCode: null,
+  };
+}
+
+function readExactFromPausedSocket(
+  socket: NodeNet.Socket,
+  length: number,
+  deadlineMs: number,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      reject(new Error("SOCKS5 handshake timed out"));
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let collected = 0;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off("readable", onReadable);
+      socket.off("error", onError);
+      socket.off("end", onClose);
+      socket.off("close", onClose);
+    };
+
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+
+    const onClose = () => {
+      cleanup();
+      reject(new Error("SOCKS5 proxy closed connection during handshake"));
+    };
+
+    const onReadable = () => {
+      while (collected < length) {
+        const chunk = socket.read(length - collected) as Buffer | null;
+        if (chunk === null) break;
+        chunks.push(chunk);
+        collected += chunk.length;
+      }
+      if (collected === length) {
+        cleanup();
+        resolve(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, length));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("SOCKS5 handshake timed out"));
+    }, remaining);
+
+    socket.on("readable", onReadable);
+    socket.once("error", onError);
+    socket.once("end", onClose);
+    socket.once("close", onClose);
+    onReadable();
+  });
+}
+
+async function fetchViaLocalSocks5(
+  targetUrl: string,
+  proxy: LocalSocks5Proxy,
+  timeoutMs: number,
+): Promise<{
+  readonly status: number;
+  readonly statusText: string;
+  readonly contentType: string;
+  readonly bodyText: string;
+}> {
+  const parsedUrl = new URL(targetUrl);
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error(`Unsupported protocol for SOCKS5 health probe: ${parsedUrl.protocol}`);
+  }
+
+  const isHttps = parsedUrl.protocol === "https:";
+  const targetHost = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+  const targetPort = parsedUrl.port ? Number.parseInt(parsedUrl.port, 10) : isHttps ? 443 : 80;
+  const hostBytes = Buffer.from(targetHost, "utf8");
+  if (hostBytes.length === 0 || hostBytes.length > 255) {
+    throw new Error("Invalid hostname length for SOCKS5 CONNECT");
+  }
+
+  const deadlineMs = Date.now() + timeoutMs;
+  const connectTimeoutMs = Math.min(LOCAL_SOCKS5_CONNECT_TIMEOUT_MS, timeoutMs);
+
+  const rawSocket = await new Promise<NodeNet.Socket>((resolve, reject) => {
+    const sock = NodeNet.createConnection({ host: proxy.host, port: proxy.port });
+    sock.pause();
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error("Local SOCKS5 proxy connection timed out"));
+    }, connectTimeoutMs);
+
+    const onConnect = () => {
+      clearTimeout(timer);
+      sock.off("error", onError);
+      resolve(sock);
+    };
+    const onError = (err: Error) => {
+      clearTimeout(timer);
+      sock.off("connect", onConnect);
+      sock.destroy();
+      reject(err);
+    };
+    sock.once("connect", onConnect);
+    sock.once("error", onError);
+  });
+
+  let tunnelSocket: NodeNet.Socket | NodeTls.TLSSocket = rawSocket;
+  try {
+    // RFC 1928 greeting: SOCKS5 + 1 auth method (no auth).
+    rawSocket.write(Buffer.from([0x05, 0x01, 0x00]));
+    const greetingReply = await readExactFromPausedSocket(rawSocket, 2, deadlineMs);
+    if (greetingReply[0] !== 0x05 || greetingReply[1] !== 0x00) {
+      throw new Error(`SOCKS5 proxy rejected no-auth method (0x${greetingReply[1]?.toString(16)})`);
+    }
+
+    // RFC 1928 CONNECT using ATYP 0x03 (remote DNS resolution via tunnel).
+    const connectReq = Buffer.alloc(7 + hostBytes.length);
+    connectReq[0] = 0x05;
+    connectReq[1] = 0x01;
+    connectReq[2] = 0x00;
+    connectReq[3] = 0x03;
+    connectReq[4] = hostBytes.length;
+    hostBytes.copy(connectReq, 5);
+    connectReq.writeUInt16BE(targetPort, 5 + hostBytes.length);
+    rawSocket.write(connectReq);
+
+    const replyHead = await readExactFromPausedSocket(rawSocket, 4, deadlineMs);
+    if (replyHead[0] !== 0x05 || replyHead[1] !== 0x00) {
+      throw new Error(`SOCKS5 CONNECT failed (reply=0x${replyHead[1]?.toString(16)})`);
+    }
+    const atyp = replyHead[3];
+    if (atyp === 0x01) {
+      await readExactFromPausedSocket(rawSocket, 6, deadlineMs);
+    } else if (atyp === 0x03) {
+      const lenBuf = await readExactFromPausedSocket(rawSocket, 1, deadlineMs);
+      await readExactFromPausedSocket(rawSocket, lenBuf[0]! + 2, deadlineMs);
+    } else if (atyp === 0x04) {
+      await readExactFromPausedSocket(rawSocket, 18, deadlineMs);
+    } else {
+      throw new Error(`SOCKS5 CONNECT returned unsupported address type 0x${atyp?.toString(16)}`);
+    }
+
+    if (isHttps) {
+      tunnelSocket = NodeTls.connect({
+        socket: rawSocket,
+        servername: targetHost,
+        rejectUnauthorized: true,
+      });
+    } else {
+      rawSocket.resume();
+    }
+
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    }
+
+    return await new Promise((resolve, reject) => {
+      const requestModule = isHttps ? NodeHttps : NodeHttp;
+      const req = requestModule.request(
+        {
+          protocol: parsedUrl.protocol,
+          hostname: targetHost,
+          port: targetPort,
+          path: `${parsedUrl.pathname}${parsedUrl.search}`,
+          method: "GET",
+          agent: false,
+          headers: {
+            host: parsedUrl.host,
+            "cache-control": "no-cache",
+            connection: "close",
+          },
+          createConnection: () => tunnelSocket,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          res.on("data", (chunk: Buffer | string) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > MAX_HEALTH_RESPONSE_BYTES) {
+              req.destroy(new Error("Health probe response exceeded size limit"));
+              return;
+            }
+            chunks.push(buf);
+          });
+          res.once("end", () => {
+            clearTimeout(reqTimer);
+            const rawCt = res.headers["content-type"];
+            const contentType = Array.isArray(rawCt) ? rawCt.join(", ") : (rawCt ?? "");
+            resolve({
+              status: res.statusCode ?? 0,
+              statusText: res.statusMessage ?? "",
+              contentType,
+              bodyText: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+          res.once("error", (err) => {
+            clearTimeout(reqTimer);
+            reject(err);
+          });
+        },
+      );
+
+      const reqTimer = setTimeout(() => {
+        req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+      }, remainingMs);
+
+      req.once("error", (err) => {
+        clearTimeout(reqTimer);
+        reject(err);
+      });
+      req.end();
+    });
+  } catch (err) {
+    tunnelSocket.destroy();
+    rawSocket.destroy();
+    throw err;
+  }
+}
+
 async function probeSingleHealthUrl(
   targetUrl: string,
   requireEnvJson: boolean,
   options?: {
     readonly expectedEnvironmentId?: string | null | undefined;
     readonly isLegacyEndpoint?: boolean | undefined;
+    readonly localSocks5Proxy?: LocalSocks5Proxy | null | undefined;
+    readonly allowLoopbackProxyTarget?: boolean | undefined;
   },
 ): Promise<HealthProbeResult> {
   const startedAt = Date.now();
+  let shouldTryLocalSocks5 = false;
+  if (options?.localSocks5Proxy) {
+    try {
+      const parsed = new URL(targetUrl);
+      const isHttpLike = parsed.protocol === "http:" || parsed.protocol === "https:";
+      shouldTryLocalSocks5 =
+        isHttpLike &&
+        (options.allowLoopbackProxyTarget === true || !isLoopbackHostname(parsed.hostname));
+    } catch {
+      shouldTryLocalSocks5 = false;
+    }
+  }
+
+  // Prefer the tunnel's own local SOCKS5 proxy for non-loopback targets so switching
+  // system/Clash proxy nodes cannot cause false health-check alerts. Fall back to
+  // standard fetch immediately if the local SOCKS5 transport is unreachable.
+  if (shouldTryLocalSocks5 && options?.localSocks5Proxy) {
+    try {
+      const proxied = await fetchViaLocalSocks5(
+        targetUrl,
+        options.localSocks5Proxy,
+        HEALTH_TIMEOUT_MS,
+      );
+      return evaluateProbeResponse({
+        status: proxied.status,
+        statusText: proxied.statusText,
+        contentType: proxied.contentType,
+        bodyText: proxied.bodyText,
+        latencyMs: Date.now() - startedAt,
+        requireEnvJson,
+        expectedEnvironmentId: options.expectedEnvironmentId,
+        isLegacyEndpoint: options.isLegacyEndpoint,
+      });
+    } catch {
+      // Local SOCKS5 unavailable or handshake failed; fall through to default fetch.
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
   try {
@@ -874,70 +1328,23 @@ async function probeSingleHealthUrl(
       signal: controller.signal,
       headers: { "cache-control": "no-cache" },
     });
-    const latencyMs = Date.now() - startedAt;
-    if (requireEnvJson) {
-      if (response.status < 200 || response.status >= 300) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          errorMessage: `HTTP ${response.status} ${response.statusText}`.trim(),
-          errorCode: null,
-        };
-      }
-      const rawContentType = response.headers.get("content-type") ?? "";
-      if (!isJsonMediaType(rawContentType)) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          errorMessage: `Unexpected content-type for environment health endpoint: ${rawContentType || "missing"}`,
-          errorCode: "invalid_payload",
-        };
-      }
-      let parsed: unknown;
-      try {
-        parsed = await response.json();
-      } catch {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          errorMessage: "Environment health endpoint returned invalid JSON",
-          errorCode: "invalid_payload",
-        };
-      }
-      const validation = validateEnvironmentHealthPayload(parsed, {
-        expectedEnvironmentId: options?.expectedEnvironmentId,
-        isLegacyEndpoint: options?.isLegacyEndpoint,
-      });
-      return {
-        ok: validation.ok,
-        statusCode: response.status,
-        latencyMs,
-        errorMessage: validation.ok ? null : validation.reason,
-        errorCode: validation.ok ? null : validation.code,
-      };
-    }
-
-    const ok = response.status >= 200 && response.status < 400;
-    return {
-      ok,
-      statusCode: response.status,
-      latencyMs,
-      errorMessage: ok ? null : `HTTP ${response.status} ${response.statusText}`.trim(),
-      errorCode: null,
-    };
+    const bodyText = requireEnvJson ? await response.text() : "";
+    return evaluateProbeResponse({
+      status: response.status,
+      statusText: response.statusText,
+      contentType: response.headers.get("content-type") ?? "",
+      bodyText,
+      latencyMs: Date.now() - startedAt,
+      requireEnvJson,
+      expectedEnvironmentId: options?.expectedEnvironmentId,
+      isLegacyEndpoint: options?.isLegacyEndpoint,
+    });
   } catch (error) {
-    const latencyMs = Date.now() - startedAt;
-    const msg = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
       statusCode: null,
-      latencyMs,
-      errorMessage: msg.includes("aborted")
-        ? `Request timed out after ${HEALTH_TIMEOUT_MS}ms`
-        : msg,
+      latencyMs: Date.now() - startedAt,
+      errorMessage: formatFetchErrorMessage(error, HEALTH_TIMEOUT_MS),
       errorCode: null,
     };
   } finally {
@@ -950,6 +1357,8 @@ export async function probeHealthUrl(
   options?: {
     readonly allowLegacyEnvironmentFallback?: boolean | undefined;
     readonly expectedEnvironmentId?: string | null | undefined;
+    readonly localSocks5Proxy?: LocalSocks5Proxy | null | undefined;
+    readonly allowLoopbackProxyTarget?: boolean | undefined;
   },
 ): Promise<HealthProbeResult> {
   const trimmed = url.trim();
@@ -965,6 +1374,8 @@ export async function probeHealthUrl(
     const primary = await probeSingleHealthUrl(primaryUrl, true, {
       expectedEnvironmentId: options?.expectedEnvironmentId,
       isLegacyEndpoint: false,
+      localSocks5Proxy: options?.localSocks5Proxy,
+      allowLoopbackProxyTarget: options?.allowLoopbackProxyTarget,
     });
     if (primary.statusCode !== 404 || !fallbackUrl || fallbackUrl === primaryUrl) {
       return primary;
@@ -972,11 +1383,15 @@ export async function probeHealthUrl(
     return probeSingleHealthUrl(fallbackUrl, true, {
       expectedEnvironmentId: options?.expectedEnvironmentId,
       isLegacyEndpoint: true,
+      localSocks5Proxy: options?.localSocks5Proxy,
+      allowLoopbackProxyTarget: options?.allowLoopbackProxyTarget,
     });
   }
   return probeSingleHealthUrl(trimmed, envEndpoint, {
     expectedEnvironmentId: options?.expectedEnvironmentId,
     isLegacyEndpoint: isLegacyInput,
+    localSocks5Proxy: options?.localSocks5Proxy,
+    allowLoopbackProxyTarget: options?.allowLoopbackProxyTarget,
   });
 }
 
@@ -1458,6 +1873,10 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
   const monitorPollIntervalMs = serviceOptions?.monitorPollIntervalMs;
   const maxAutoHealAttempts = Math.max(1, serviceOptions?.maxAutoHealAttempts ?? 5);
   const baseAutoHealCooldownMs = Math.max(0, serviceOptions?.baseAutoHealCooldownMs ?? 5_000);
+  const acknowledgedAlertCooldownMs = Math.max(
+    0,
+    serviceOptions?.acknowledgedAlertCooldownMs ?? ACKNOWLEDGED_ALERT_COOLDOWN_MS,
+  );
   const homeDir = serviceOptions?.homeDir ?? NodeOS.homedir();
   const currentNowMs = serviceOptions?.nowMs
     ? Effect.sync(serviceOptions.nowMs)
@@ -1918,15 +2337,18 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
     let freshProbeHealthy = false;
 
     if (healthUrl.length > 0 && (options?.runHealthProbe ?? true)) {
+      const hasTunnelRoot = tunnelRootDir !== null && NodeFS.existsSync(tunnelRootDir);
       const allowLegacyFallback =
         settings.allowLegacyHealthFallback ||
-        (tunnelRootDir !== null && NodeFS.existsSync(tunnelRootDir)
-          ? readAllowLegacyFallbackFromMeta(tunnelRootDir, homeDir)
-          : false);
+        (hasTunnelRoot ? readAllowLegacyFallbackFromMeta(tunnelRootDir, homeDir) : false);
+      const localSocks5Proxy = hasTunnelRoot
+        ? readHysteriaLocalSocks5Proxy(tunnelRootDir, homeDir)
+        : null;
       const probe = yield* Effect.promise(() =>
         probeHealthUrl(healthUrl, {
           allowLegacyEnvironmentFallback: allowLegacyFallback,
           expectedEnvironmentId,
+          localSocks5Proxy,
         }),
       );
       healthLatencyMs = probe.latencyMs;
@@ -1993,7 +2415,8 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
       );
     }
 
-    let nextAlert: ExternalTunnelAlert | null = current.status.alert;
+    let nextAlert: ExternalTunnelAlert | null =
+      current.status.alert?.code === "config_missing" ? null : current.status.alert;
     if (!settings.alertOnFailure) {
       nextAlert = null;
     } else if (supervisorRead?.stateCorrupted) {
@@ -2301,7 +2724,9 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
           const child = NodeChildProcess.spawn(command, args, {
             cwd: NodePath.dirname(entryPath),
             env: spawnEnv,
-            detached: true,
+            // On Windows, libuv's `detached: true` uses DETACHED_PROCESS, which causes
+            // PowerShell 5.1 to exit 0 before executing the launcher script.
+            detached: hostPlatform !== "win32",
             windowsHide: true,
             stdio: ["ignore", outFd, outFd],
           });
@@ -2891,7 +3316,7 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
           acknowledgedAlertId: nextAlert.id,
           acknowledgedCodeCooldown: {
             code: nextAlert.code,
-            untilMs: nowMs + ACKNOWLEDGED_ALERT_COOLDOWN_MS,
+            untilMs: nowMs + acknowledgedAlertCooldownMs,
           },
           status: nextStatus,
         },

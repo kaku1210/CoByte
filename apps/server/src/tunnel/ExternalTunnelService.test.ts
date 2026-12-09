@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -39,7 +40,9 @@ import {
   diagnoseTunnelLogs,
   makeLayer as makeExternalTunnelLayer,
   parseCommandArgs,
+  parseHysteriaSocks5Listen,
   probeHealthUrl,
+  type LocalSocks5Proxy,
 } from "./ExternalTunnelService.ts";
 
 describe("ExternalTunnelService helpers", () => {
@@ -1321,6 +1324,7 @@ describe("ExternalTunnelService runtime", () => {
           }),
         ({ fakeHome, server }) =>
           Effect.promise(async () => {
+            server.closeAllConnections();
             await new Promise<void>((resolve) => server.close(() => resolve()));
             await NodeFSP.rm(fakeHome, { recursive: true, force: true }).catch(() => {});
           }),
@@ -2869,6 +2873,308 @@ describe("ExternalTunnelService runtime", () => {
           Effect.promise(async () => {
             await new Promise<void>((resolve) => ctx.server.close(() => resolve()));
             await NodeFSP.rm(ctx.fakeHome, { recursive: true, force: true }).catch(() => {});
+          }),
+      ),
+  );
+
+  it("parses loopback socks5.listen from hysteria.yaml and rejects non-loopback hosts", () => {
+    expect(
+      parseHysteriaSocks5Listen(`server: example.com:443
+socks5:
+  listen: 127.0.0.1:10873 # local proxy
+tcpForwarding:
+  - listen: 127.0.0.1:10222
+`),
+    ).toEqual({ host: "127.0.0.1", port: 10873 });
+
+    expect(parseHysteriaSocks5Listen(`socks5:\n  listen: ":10874"\n`)).toEqual({
+      host: "127.0.0.1",
+      port: 10874,
+    });
+
+    expect(parseHysteriaSocks5Listen(`socks5:\n  listen: "[::1]:10875"\n`)).toEqual({
+      host: "::1",
+      port: 10875,
+    });
+
+    expect(parseHysteriaSocks5Listen(`socks5:\n  listen: 10.0.0.5:10873\n`)).toBeNull();
+    expect(parseHysteriaSocks5Listen(`socks5:\n  listen: proxy.example.com:10873\n`)).toBeNull();
+  });
+
+  it("prefers local tunnel SOCKS5 proxy for health probes and falls back to fetch when SOCKS5 is unavailable", async () => {
+    const httpServer = NodeHttp.createServer((req, res) => {
+      if (req.url === "/.well-known/cobyte/environment") {
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json");
+        res.end(
+          JSON.stringify({
+            environmentId: "env-socks-1",
+            serverVersion: "0.1.0",
+            platform: { os: "linux", arch: "x64" },
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const httpAddr = httpServer.address();
+    if (!httpAddr || typeof httpAddr === "string") {
+      throw new Error("Expected numeric HTTP port");
+    }
+
+    let socksRequests = 0;
+    const activeSocksSockets = new Set<NodeNet.Socket>();
+    const socksServer = NodeNet.createServer((clientSocket) => {
+      activeSocksSockets.add(clientSocket);
+      clientSocket.once("close", () => activeSocksSockets.delete(clientSocket));
+      let stage: "greeting" | "connect" | "piped" = "greeting";
+      let buffer = Buffer.alloc(0);
+
+      clientSocket.on("data", (chunk) => {
+        if (stage === "piped") return;
+        buffer = Buffer.concat([buffer, chunk]);
+
+        if (stage === "greeting") {
+          if (buffer.length < 2) return;
+          const nMethods = buffer[1]!;
+          if (buffer.length < 2 + nMethods) return;
+          buffer = buffer.subarray(2 + nMethods);
+          stage = "connect";
+          clientSocket.write(Buffer.from([0x05, 0x00]));
+        }
+
+        if (stage === "connect") {
+          if (buffer.length < 5) return;
+          const atyp = buffer[3];
+          if (atyp !== 0x03) {
+            clientSocket.end(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+            return;
+          }
+          const hostLen = buffer[4]!;
+          const reqLen = 5 + hostLen + 2;
+          if (buffer.length < reqLen) return;
+          const targetPort = buffer.readUInt16BE(5 + hostLen);
+          const trailing = buffer.subarray(reqLen);
+          buffer = Buffer.alloc(0);
+          stage = "piped";
+          socksRequests += 1;
+
+          const upstream = NodeNet.createConnection({ host: "127.0.0.1", port: targetPort }, () => {
+            clientSocket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+            if (trailing.length > 0) upstream.write(trailing);
+            clientSocket.pipe(upstream);
+            upstream.pipe(clientSocket);
+          });
+          activeSocksSockets.add(upstream);
+          upstream.once("close", () => activeSocksSockets.delete(upstream));
+          upstream.on("error", () => clientSocket.destroy());
+          clientSocket.on("error", () => upstream.destroy());
+        }
+      });
+    });
+    const closeSocksServer = async () => {
+      for (const s of activeSocksSockets) {
+        s.destroy();
+      }
+      activeSocksSockets.clear();
+      await new Promise<void>((resolve) => socksServer.close(() => resolve()));
+    };
+    await new Promise<void>((resolve) => socksServer.listen(0, "127.0.0.1", resolve));
+    const socksAddr = socksServer.address();
+    if (!socksAddr || typeof socksAddr === "string") {
+      throw new Error("Expected numeric SOCKS5 port");
+    }
+
+    const proxy: LocalSocks5Proxy = { host: "127.0.0.1", port: socksAddr.port };
+    const fetchErr = Object.assign(new TypeError("fetch failed"), {
+      cause: { code: "ECONNRESET" },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(fetchErr);
+
+    try {
+      // 1) System proxy / fetch is broken, but local tunnel SOCKS5 succeeds without calling fetch.
+      const proxiedOk = await probeHealthUrl(
+        `http://127.0.0.1:${httpAddr.port}/.well-known/cobyte/environment`,
+        {
+          expectedEnvironmentId: "env-socks-1",
+          localSocks5Proxy: proxy,
+          allowLoopbackProxyTarget: true,
+        },
+      );
+      expect(proxiedOk.ok).toBe(true);
+      expect(proxiedOk.statusCode).toBe(200);
+      expect(socksRequests).toBe(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 2) Loopback healthUrl skips SOCKS5 by default and surfaces cause code on fetch failure.
+      const skippedLoopback = await probeHealthUrl(
+        `http://127.0.0.1:${httpAddr.port}/.well-known/cobyte/environment`,
+        {
+          expectedEnvironmentId: "env-socks-1",
+          localSocks5Proxy: proxy,
+        },
+      );
+      expect(skippedLoopback.ok).toBe(false);
+      expect(skippedLoopback.errorMessage).toContain("ECONNRESET");
+      expect(socksRequests).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // 3) Closed local SOCKS5 port immediately falls back to default fetch.
+      await closeSocksServer();
+      fetchSpy.mockRestore();
+      const fallbackOk = await probeHealthUrl(
+        `http://127.0.0.1:${httpAddr.port}/.well-known/cobyte/environment`,
+        {
+          expectedEnvironmentId: "env-socks-1",
+          localSocks5Proxy: proxy,
+          allowLoopbackProxyTarget: true,
+        },
+      );
+      expect(fallbackOk.ok).toBe(true);
+      expect(fallbackOk.statusCode).toBe(200);
+    } finally {
+      fetchSpy.mockRestore();
+      await closeSocksServer().catch(() => {});
+      httpServer.closeAllConnections();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
+  effectIt.live(
+    "suppresses acknowledged health alerts for 60 minutes across flaps and clears legacy config_missing after migration",
+    () =>
+      Effect.acquireUseRelease(
+        Effect.promise(async () => {
+          const fakeHome = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cobyte-ack-"));
+          const cobyteDir = NodePath.join(fakeHome, ".cobyte");
+          const tunnelDir = NodePath.join(cobyteDir, "tunnel");
+          await NodeFSP.mkdir(tunnelDir, { recursive: true });
+          const migratedEntry = NodePath.join(tunnelDir, "cobyte-tunnel.ps1");
+          await NodeFSP.writeFile(migratedEntry, "# migrated launcher\n", "utf8");
+
+          let statusCode = 502;
+          const server = NodeHttp.createServer((_req, res) => {
+            res.statusCode = statusCode;
+            res.setHeader("content-type", "application/json");
+            res.end(
+              JSON.stringify({
+                environmentId: "env-ack-1",
+                serverVersion: "0.1.0",
+                platform: { os: "linux", arch: "x64" },
+              }),
+            );
+          });
+          await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+          const addr = server.address();
+          if (!addr || typeof addr === "string") {
+            throw new Error("Expected numeric HTTP server port");
+          }
+          return {
+            fakeHome,
+            cobyteDir,
+            migratedEntry,
+            server,
+            healthUrl: `http://127.0.0.1:${addr.port}/.well-known/cobyte/environment`,
+            setStatus: (code: number) => {
+              statusCode = code;
+            },
+          };
+        }),
+        ({ fakeHome, cobyteDir, migratedEntry, healthUrl, setStatus }) =>
+          Effect.gen(function* () {
+            let fakeNowMs = 1_800_000_000_000;
+            let currentSettings: ServerSettingsValue = {
+              ...DEFAULT_SERVER_SETTINGS,
+              externalTunnel: {
+                ...DEFAULT_SERVER_SETTINGS.externalTunnel,
+                enabled: false,
+                entryPath: NodePath.join(fakeHome, ".t3", "tunnel", "t3-tunnel.ps1"),
+                healthUrl,
+                alertOnFailure: true,
+              },
+            };
+
+            const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.sync(() => currentSettings),
+              updateSettings: (patch) =>
+                Effect.sync(() => {
+                  currentSettings = applyServerSettingsPatch(currentSettings, patch);
+                  return currentSettings;
+                }),
+            });
+            const serverConfigLayer = ServerConfig.layerTest(cobyteDir, {
+              prefix: "cobyte-ack-",
+            });
+            const testLayer = makeExternalTunnelLayer({
+              homeDir: fakeHome,
+              expectedEnvironmentId: "env-ack-1",
+              nowMs: () => fakeNowMs,
+              monitorInitialDelayMs: 60_000,
+            }).pipe(
+              Layer.provide(Layer.mergeAll(serverConfigLayer, settingsLayer)),
+              Layer.provide(NodeServices.layer),
+            );
+
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const svc = yield* ExternalTunnelService;
+
+                // 1) Legacy path raises config_missing ("Legacy tunnel path is forbidden").
+                const blocked = yield* svc.action({ action: "check" });
+                expect(blocked.alert?.code).toBe("config_missing");
+
+                // 2) Migrating entryPath into ~/.cobyte/tunnel clears stale config_missing even on first degraded probe.
+                currentSettings = {
+                  ...currentSettings,
+                  externalTunnel: {
+                    ...currentSettings.externalTunnel,
+                    entryPath: migratedEntry,
+                  },
+                };
+                setStatus(502);
+                const firstDegraded = yield* svc.action({ action: "check" });
+                expect(firstDegraded.healthState).toBe("degraded");
+                expect(firstDegraded.alert).toBeNull();
+
+                // 3) 3rd failure raises health_check_failed; acknowledging silences for 60 minutes.
+                yield* svc.action({ action: "check" });
+                const unhealthy = yield* svc.action({ action: "check" });
+                expect(unhealthy.alert?.code).toBe("health_check_failed");
+                expect(unhealthy.alert?.acknowledgedAt).toBeNull();
+
+                yield* svc.action({ action: "acknowledgeAlert" });
+
+                // Recover briefly, advance 59 minutes, then fail 3x -> still acknowledged.
+                setStatus(200);
+                yield* svc.action({ action: "check" });
+                fakeNowMs += 59 * 60_000;
+                setStatus(502);
+                yield* svc.action({ action: "check" });
+                yield* svc.action({ action: "check" });
+                const stillSilenced = yield* svc.action({ action: "check" });
+                expect(stillSilenced.alert?.code).toBe("health_check_failed");
+                expect(stillSilenced.alert?.acknowledgedAt).not.toBeNull();
+
+                // Advance past 60 minutes, recover, and fail 3x -> re-alerts cleanly.
+                setStatus(200);
+                yield* svc.action({ action: "check" });
+                fakeNowMs += 2 * 60_000;
+                setStatus(502);
+                yield* svc.action({ action: "check" });
+                yield* svc.action({ action: "check" });
+                const reAlerted = yield* svc.action({ action: "check" });
+                expect(reAlerted.alert?.code).toBe("health_check_failed");
+                expect(reAlerted.alert?.acknowledgedAt).toBeNull();
+              }).pipe(Effect.provide(testLayer)),
+            );
+          }),
+        ({ fakeHome, server }) =>
+          Effect.promise(async () => {
+            server.closeAllConnections();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+            await NodeFSP.rm(fakeHome, { recursive: true, force: true }).catch(() => {});
           }),
       ),
   );
