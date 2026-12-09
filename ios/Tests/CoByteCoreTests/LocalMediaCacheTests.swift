@@ -316,39 +316,53 @@ final class LocalMediaCacheTests: XCTestCase {
         let trim100 = await cache.trim(scope: scope, toTargetBytes: 100 * mib, context: fullContext)
         XCTAssertLessThanOrEqual(trim100.remainingBytes, 100 * mib)
         XCTAssertGreaterThanOrEqual(trim100.freedBytes, 37 * mib)
-        let hasCold1After100 = await cache.contains(scope: scope, attachmentId: "att-cold-1", kind: .original)
-        let hasFgAfter100 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original)
-        let hasHotActiveAfter100 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original)
-        let hasThumbFgAfter100 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail)
-        let hasThumbHotAfter100 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail)
-        XCTAssertFalse(hasCold1After100)
-        XCTAssertTrue(hasFgAfter100)
-        XCTAssertTrue(hasHotActiveAfter100)
-        XCTAssertTrue(hasThumbFgAfter100)
-        XCTAssertTrue(hasThumbHotAfter100)
+        let after100 = (
+            cold1: await cache.contains(scope: scope, attachmentId: "att-cold-1", kind: .original),
+            fg: await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original),
+            hotActive: await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original),
+            thumbFg: await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail),
+            thumbHot: await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail)
+        )
+        XCTAssertFalse(after100.cold1)
+        XCTAssertTrue(after100.fg && after100.hotActive && after100.thumbFg && after100.thumbHot)
 
         // 2. Trim to 25 MiB: drains Tier A & B, then enters Tier C evicting non-fg hot BEFORE foreground, preserving Tier D thumbs.
         let trim25 = await cache.trim(scope: scope, toTargetBytes: 25 * mib, context: fullContext)
         XCTAssertLessThanOrEqual(trim25.remainingBytes, 25 * mib)
-        let hasHotOldAfter25 = await cache.contains(scope: scope, attachmentId: "att-hot-old-1", kind: .original)
-        let hasHotActiveAfter25 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original)
-        let hasFgAfter25 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original)
-        let hasThumbFgAfter25 = await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail)
-        let hasThumbHotAfter25 = await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail)
-        XCTAssertFalse(hasHotOldAfter25)
-        XCTAssertFalse(hasHotActiveAfter25)
-        XCTAssertTrue(hasFgAfter25)
-        XCTAssertTrue(hasThumbFgAfter25)
-        XCTAssertTrue(hasThumbHotAfter25)
+        let after25 = (
+            hotOld: await cache.contains(scope: scope, attachmentId: "att-hot-old-1", kind: .original),
+            hotActive: await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .original),
+            fg: await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .original),
+            thumbFg: await cache.contains(scope: scope, attachmentId: "att-fg-recent", kind: .thumbnail),
+            thumbHot: await cache.contains(scope: scope, attachmentId: "att-hot-active", kind: .thumbnail)
+        )
+        XCTAssertFalse(after25.hotOld || after25.hotActive)
+        XCTAssertTrue(after25.fg && after25.thumbFg && after25.thumbHot)
 
         // 3. Auto-prefetch must NEVER evict Tier C (Protected Active Window) or Tier D (Thumbnails).
+        // With maxCacheBytes = 32 MiB, protected window cap is 16 MiB so att-fg-recent (15 MiB) stays in Tier C.
         let tightContext = MediaEvictionContext(
             hotThreadIds: ["thr-fg"],
             foregroundThreadId: "thr-fg",
             foregroundRecentAttachmentIds: ["att-fg-recent"],
-            maxCacheBytes: 20 * mib,
+            maxCacheBytes: 32 * mib,
             nowMs: nowMs
         )
+        let storedThumbPad = await cache.store(
+            data: Data(repeating: 0x45, count: Int(14 * mib)),
+            scope: scope,
+            attachmentId: "att-thumb-pad",
+            kind: .thumbnail,
+            threadId: "thr-fg",
+            fileName: "pad.webp",
+            mimeType: "image/webp",
+            reason: .userInitiated,
+            evictionContext: tightContext,
+            nowMs: nowMs
+        )
+        XCTAssertTrue(storedThumbPad)
+        let canAdmit = await cache.canAdmitAutoPrefetch(scope: scope, incomingBytes: 4 * mib, context: tightContext)
+        XCTAssertFalse(canAdmit)
         let admitted = await cache.store(
             data: Data(repeating: 0x55, count: Int(4 * mib)),
             scope: scope,
@@ -513,23 +527,13 @@ final class LocalMediaCacheTests: XCTestCase {
         XCTAssertEqual(CellularPrefetchCapOption.thumbnailsOnly.localizedTitle(in: .en), "Thumbnails Only")
         XCTAssertEqual(CellularPrefetchCapOption.thumbnailsOnly.localizedTitle(in: .zhHans), "仅缩略图")
 
-        let freedResult = MediaTrimResult(
-            freedBytes: 42 * mib,
-            remainingBytes: 98 * mib,
-            evictedCount: 3,
-            deferredPinnedBytes: 0
-        )
+        let freedResult = MediaTrimResult(freedBytes: 42 * mib, remainingBytes: 98 * mib, evictedCount: 3, deferredPinnedBytes: 0)
         let freedBanner = MediaCacheFormatting.trimBannerMessage(result: freedResult, targetBytes: 100 * mib)
         XCTAssertEqual(freedBanner.text(in: .en), "Freed 42 MB · Remaining 98 MB")
         XCTAssertEqual(freedBanner.text(in: .zhHans), "已释放 42 MB · 当前剩余 98 MB")
         XCTAssertEqual(freedBanner.text(in: .en), "Freed 42 MB · Remaining 98 MB")
 
-        let withinResult = MediaTrimResult(
-            freedBytes: 0,
-            remainingBytes: 50 * mib,
-            evictedCount: 0,
-            deferredPinnedBytes: 0
-        )
+        let withinResult = MediaTrimResult(freedBytes: 0, remainingBytes: 50 * mib, evictedCount: 0, deferredPinnedBytes: 0)
         let withinBanner = MediaCacheFormatting.trimBannerMessage(result: withinResult, targetBytes: 100 * mib)
         XCTAssertEqual(withinBanner.text(in: .en), "Already within 100 MB")
         XCTAssertEqual(withinBanner.text(in: .zhHans), "当前占用已在 100 MB 以内，无需清理")
