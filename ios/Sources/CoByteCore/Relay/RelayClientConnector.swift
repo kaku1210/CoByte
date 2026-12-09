@@ -588,7 +588,9 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
               let host = components.host,
               !host.isEmpty
         else {
-            throw RelayClientConnectorError.invalidConfiguration("Invalid SSE stream URL.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("Invalid SSE stream URL.", zh: "无效的 SSE 事件流地址。")
+            )
         }
 
         let urlRequest = Self.buildURLRequest(from: request)
@@ -1381,7 +1383,10 @@ public actor RelayClientConnector {
             || (scheme == "http" && ServerURLAndCodeParser.isStrictLoopbackHost(host))
         else {
             throw RelayClientConnectorError.invalidConfiguration(
-                "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
+                LocalizedText(
+                    "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1]).",
+                    zh: "配对必须使用 https://（仅本地回环 localhost、127.0.0.1 或 [::1] 允许使用 http://）。"
+                )
             )
         }
     }
@@ -1880,7 +1885,9 @@ public actor RelayClientConnector {
         }
         let trimmedThreadId = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedThreadId.isEmpty else {
-            throw RelayClientConnectorError.invalidConfiguration("threadId must not be empty.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("threadId must not be empty.", zh: "threadId 不能为空。")
+            )
         }
 
         let resolvedMode = mode ?? (configuration.preferBinaryTransport ? .binary : .json)

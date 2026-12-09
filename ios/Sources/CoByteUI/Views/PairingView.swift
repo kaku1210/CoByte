@@ -2,22 +2,26 @@ import CoByteCore
 import Foundation
 import SwiftUI
 
-public enum PairingInviteError: Error, Equatable, Sendable, LocalizedError {
+public enum PairingInviteError: Error, Equatable, Sendable, CoByteLocalizableError {
     case emptyInput
     case missingFragment
     case incompleteInvite
     case sasMismatch
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .emptyInput:
-            return L10n.tr("Pairing link is empty.", zh: "配对链接为空。")
+            return L10n.tr("Pairing link is empty.", zh: "配对链接为空。", locale: locale)
         case .missingFragment:
-            return L10n.tr("Pairing link is missing its invite parameters.", zh: "配对链接缺少邀请参数。")
+            return L10n.tr("Pairing link is missing its invite parameters.", zh: "配对链接缺少邀请参数。", locale: locale)
         case .incompleteInvite:
-            return L10n.tr("Pairing link is missing required invite fields.", zh: "配对链接缺少必需的邀请字段。")
+            return L10n.tr("Pairing link is missing required invite fields.", zh: "配对链接缺少必需的邀请字段。", locale: locale)
         case .sasMismatch:
-            return L10n.tr("Entered SAS does not match the pairing code derived from the host.", zh: "输入的 SAS 验证码与主机派生的配对码不一致。")
+            return L10n.tr(
+                "Entered SAS does not match the pairing code derived from the host.",
+                zh: "输入的 SAS 验证码与主机派生的配对码不一致。",
+                locale: locale
+            )
         }
     }
 }
@@ -865,6 +869,12 @@ public struct PairingView: View {
                 zh: "\(contextLabel)：连接中继服务器超时。",
                 locale: locale
             )
+        }
+        if let localizable = error as? CoByteLocalizableError {
+            let description = localizable.errorDescription(in: locale)
+            if !description.isEmpty {
+                return L10n.tr("\(contextLabel): \(description)", zh: "\(contextLabel)：\(description)", locale: locale)
+            }
         }
         if let localized = error as? LocalizedError, let description = localized.errorDescription, !description.isEmpty {
             return L10n.tr("\(contextLabel): \(description)", zh: "\(contextLabel)：\(description)", locale: locale)

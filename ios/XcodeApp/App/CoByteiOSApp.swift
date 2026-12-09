@@ -228,10 +228,9 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let content = notification.request.content
-        let session = try? CoBytePushConstants.makeSharedKeychain().loadCurrentSession()
         let decrypted = APNsPayloadDecryptor.processNotification(
             userInfo: content.userInfo,
-            session: session,
+            keychain: CoBytePushConstants.makeSharedKeychain(),
             fallbackTitle: content.title,
             fallbackBody: content.body
         )
@@ -293,10 +292,9 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         }
 
         let content = response.notification.request.content
-        let session = try? CoBytePushConstants.makeSharedKeychain().loadCurrentSession()
         let decrypted = APNsPayloadDecryptor.processNotification(
             userInfo: content.userInfo,
-            session: session,
+            keychain: CoBytePushConstants.makeSharedKeychain(),
             fallbackTitle: content.title,
             fallbackBody: content.body
         )

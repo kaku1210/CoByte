@@ -24,10 +24,9 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        let session = loadPairedSession()
         let processed = APNsPayloadDecryptor.processNotification(
             userInfo: request.content.userInfo,
-            session: session,
+            keychain: makeSessionKeychain(),
             fallbackTitle: mutableContent.title,
             fallbackBody: mutableContent.body
         )
@@ -43,14 +42,13 @@ final class NotificationService: UNNotificationServiceExtension {
         }
     }
 
-    private func loadPairedSession() -> RemoteSession? {
+    private func makeSessionKeychain() -> SessionKeychain {
         let rawGroup = Bundle.main.object(forInfoDictionaryKey: "CoByteKeychainAccessGroup") as? String
         let trimmed = rawGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
         let accessGroup = (trimmed?.isEmpty == false && trimmed?.contains("$(") == false) ? trimmed : nil
-        let keychain = SessionKeychain(
+        return SessionKeychain(
             accessibility: SessionKeychain.lockScreenAccessibility,
             accessGroup: accessGroup
         )
-        return try? keychain.loadCurrentSession()
     }
 }

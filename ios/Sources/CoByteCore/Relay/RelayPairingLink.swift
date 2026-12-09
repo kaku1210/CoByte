@@ -1,42 +1,49 @@
 import Foundation
 
 /// Errors raised while parsing and validating a CoByte Relay pairing link.
-public enum RelayPairingLinkError: Swift.Error, Equatable, Sendable, LocalizedError {
+public enum RelayPairingLinkError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case emptyInput
     case invalidURL
     case missingEndpoint
-    case invalidEndpoint(String)
+    case invalidEndpoint(LocalizedText)
     case missingRouteToken
     case incompleteInvite
     case expiredInvite
     case conflictingServerOrigin(expectedOrigin: String, actualOrigin: String)
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .emptyInput:
-            return L10n.tr("Pairing link is empty.", zh: "配对链接为空。")
+            return L10n.tr("Pairing link is empty.", zh: "配对链接为空。", locale: locale)
         case .invalidURL:
-            return L10n.tr("Pairing link is not a valid URL.", zh: "配对链接不是有效的 URL。")
+            return L10n.tr("Pairing link is not a valid URL.", zh: "配对链接不是有效的 URL。", locale: locale)
         case .missingEndpoint:
-            return L10n.tr("Pairing link is missing the relay endpoint URL.", zh: "配对链接缺少中继服务端点地址。")
+            return L10n.tr("Pairing link is missing the relay endpoint URL.", zh: "配对链接缺少中继服务端点地址。", locale: locale)
         case .invalidEndpoint(let detail):
-            return L10n.tr("Invalid relay endpoint: \(detail)", zh: "无效的中继端点：\(detail)")
+            return L10n.tr(
+                "Invalid relay endpoint: \(detail.en)",
+                zh: "无效的中继端点：\(detail.zh)",
+                locale: locale
+            )
         case .missingRouteToken:
-            return L10n.tr("Pairing link is missing the relay route token.", zh: "配对链接缺少中继路由令牌。")
+            return L10n.tr("Pairing link is missing the relay route token.", zh: "配对链接缺少中继路由令牌。", locale: locale)
         case .incompleteInvite:
             return L10n.tr(
                 "Pairing link is missing required invite fields (code, hostKey, signingKey, expiresAt).",
-                zh: "配对链接缺少必填邀请字段（code、hostKey、signingKey、expiresAt）。"
+                zh: "配对链接缺少必填邀请字段（code、hostKey、signingKey、expiresAt）。",
+                locale: locale
             )
         case .expiredInvite:
             return L10n.tr(
                 "Pairing link has expired. Generate a new link on the host.",
-                zh: "配对链接已过期，请在主机端重新生成。"
+                zh: "配对链接已过期，请在主机端重新生成。",
+                locale: locale
             )
         case .conflictingServerOrigin(let expectedOrigin, let actualOrigin):
             return L10n.tr(
                 "Pairing code belongs to \(expectedOrigin). Paste a matching code for \(actualOrigin).",
-                zh: "该配对码属于 \(expectedOrigin)，请粘贴与 \(actualOrigin) 匹配的配对码。"
+                zh: "该配对码属于 \(expectedOrigin)，请粘贴与 \(actualOrigin) 匹配的配对码。",
+                locale: locale
             )
         }
     }
@@ -104,7 +111,7 @@ public struct RelayPairingLink: Equatable, Sendable {
             }
             guard let parsedEndpoint = URL(string: endpointValue) else {
                 throw RelayPairingLinkError.invalidEndpoint(
-                    L10n.tr("Malformed endpoint URL.", zh: "端点 URL 格式无效。")
+                    LocalizedText("Malformed endpoint URL.", zh: "端点 URL 格式无效。")
                 )
             }
             rawEndpointURL = try normalizeEndpointURL(parsedEndpoint, stripRemotePath: true)
@@ -112,7 +119,7 @@ public struct RelayPairingLink: Equatable, Sendable {
             if let explicitEndpoint = params["endpoint"], !explicitEndpoint.isEmpty {
                 guard let parsedEndpoint = URL(string: explicitEndpoint) else {
                     throw RelayPairingLinkError.invalidEndpoint(
-                        L10n.tr("Malformed endpoint URL.", zh: "端点 URL 格式无效。")
+                        LocalizedText("Malformed endpoint URL.", zh: "端点 URL 格式无效。")
                     )
                 }
                 rawEndpointURL = try normalizeEndpointURL(parsedEndpoint, stripRemotePath: true)
@@ -124,7 +131,7 @@ public struct RelayPairingLink: Equatable, Sendable {
             }
         } else {
             throw RelayPairingLinkError.invalidEndpoint(
-                L10n.tr("Unsupported URL scheme '\(scheme)'.", zh: "不支持的 URL 协议“\(scheme)”。")
+                LocalizedText("Unsupported URL scheme '\(scheme)'.", zh: "不支持的 URL 协议“\(scheme)”。")
             )
         }
 
@@ -135,7 +142,7 @@ public struct RelayPairingLink: Equatable, Sendable {
               !routeToken.contains("\n")
         else {
             throw RelayPairingLinkError.invalidEndpoint(
-                L10n.tr(
+                LocalizedText(
                     "Route token exceeds limits or contains invalid characters.",
                     zh: "路由令牌超出长度限制或包含无效字符。"
                 )
@@ -158,8 +165,27 @@ public struct RelayPairingLink: Equatable, Sendable {
         // Re-verify against RelayClientConfiguration invariants before returning.
         do {
             try link.makeConfiguration().validate()
+        } catch let error as RelayClientConnectorError {
+            if case .invalidConfiguration(let detail) = error {
+                throw RelayPairingLinkError.invalidEndpoint(detail)
+            }
+            throw RelayPairingLinkError.invalidEndpoint(
+                LocalizedText(
+                    error.errorDescription(in: .en),
+                    zh: error.errorDescription(in: .zhHans)
+                )
+            )
+        } catch let error as CoByteLocalizableError {
+            throw RelayPairingLinkError.invalidEndpoint(
+                LocalizedText(
+                    error.errorDescription(in: .en),
+                    zh: error.errorDescription(in: .zhHans)
+                )
+            )
         } catch {
-            throw RelayPairingLinkError.invalidEndpoint(error.localizedDescription)
+            throw RelayPairingLinkError.invalidEndpoint(
+                LocalizedText(error.localizedDescription, zh: error.localizedDescription)
+            )
         }
         return link
     }
@@ -244,18 +270,18 @@ public struct RelayPairingLink: Equatable, Sendable {
               !host.isEmpty
         else {
             throw RelayPairingLinkError.invalidEndpoint(
-                L10n.tr("Endpoint must include scheme and host.", zh: "端点地址必须包含协议和主机名。")
+                LocalizedText("Endpoint must include scheme and host.", zh: "端点地址必须包含协议和主机名。")
             )
         }
         guard components.user == nil, components.password == nil else {
             throw RelayPairingLinkError.invalidEndpoint(
-                L10n.tr("Endpoint must not embed credentials.", zh: "端点地址不能内嵌账号密码。")
+                LocalizedText("Endpoint must not embed credentials.", zh: "端点地址不能内嵌账号密码。")
             )
         }
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
         guard scheme == "https" || (scheme == "http" && isLoopback) else {
             throw RelayPairingLinkError.invalidEndpoint(
-                L10n.tr(
+                LocalizedText(
                     "Endpoint must use https:// or loopback http://.",
                     zh: "端点地址必须使用 https:// 或本地回环 http://。"
                 )
@@ -275,7 +301,7 @@ public struct RelayPairingLink: Equatable, Sendable {
 
         guard let normalized = components.url else {
             throw RelayPairingLinkError.invalidEndpoint(
-                L10n.tr("Failed to normalize endpoint URL.", zh: "规范化端点 URL 失败。")
+                LocalizedText("Failed to normalize endpoint URL.", zh: "规范化端点 URL 失败。")
             )
         }
         return normalized
@@ -292,28 +318,34 @@ public struct RelayPairingLink: Equatable, Sendable {
 }
 
 /// Errors raised while parsing Cloud Server URL + Pairing Code inputs.
-public enum ServerURLAndCodeError: Swift.Error, Equatable, Sendable, LocalizedError {
+public enum ServerURLAndCodeError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case emptyServerURL
-    case invalidServerURL(String)
+    case invalidServerURL(LocalizedText)
     case emptyPairingCode
     case invalidPairingCode
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .emptyServerURL:
             return L10n.tr(
                 "Enter your CoByte server URL or paste a pairing link.",
-                zh: "请输入 CoByte 服务器地址或粘贴配对链接。"
+                zh: "请输入 CoByte 服务器地址或粘贴配对链接。",
+                locale: locale
             )
         case .invalidServerURL(let detail):
-            return L10n.tr("Invalid server URL: \(detail)", zh: "无效的服务器地址：\(detail)")
+            return L10n.tr(
+                "Invalid server URL: \(detail.en)",
+                zh: "无效的服务器地址：\(detail.zh)",
+                locale: locale
+            )
         case .emptyPairingCode:
             return L10n.tr(
                 "Enter your one-time pairing code from Settings → Sharing & access.",
-                zh: "请输入来自“设置 → 共享与访问”的一次性配对码。"
+                zh: "请输入来自“设置 → 共享与访问”的一次性配对码。",
+                locale: locale
             )
         case .invalidPairingCode:
-            return L10n.tr("Pairing code contains invalid characters.", zh: "配对码包含无效字符。")
+            return L10n.tr("Pairing code contains invalid characters.", zh: "配对码包含无效字符。", locale: locale)
         }
     }
 }
@@ -516,14 +548,14 @@ public enum ServerURLAndCodeParser {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.contains("://") else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Input is not a pairing URL.", zh: "输入内容不是有效的配对链接。")
+                LocalizedText("Input is not a pairing URL.", zh: "输入内容不是有效的配对链接。")
             )
         }
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased()
         else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Malformed pairing URL.", zh: "配对链接格式无效。")
+                LocalizedText("Malformed pairing URL.", zh: "配对链接格式无效。")
             )
         }
 
@@ -549,7 +581,7 @@ public enum ServerURLAndCodeParser {
 
         guard scheme == "https" || scheme == "http" else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Unsupported URL scheme '\(scheme)'.", zh: "不支持的 URL 协议“\(scheme)”。")
+                LocalizedText("Unsupported URL scheme '\(scheme)'.", zh: "不支持的 URL 协议“\(scheme)”。")
             )
         }
         let normalized = try normalizeServerURL(trimmed)
@@ -567,7 +599,7 @@ public enum ServerURLAndCodeParser {
         }
         guard !trimmed.contains("\r"), !trimmed.contains("\n"), !trimmed.contains(" ") else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Server URL must not contain whitespace.", zh: "服务器地址不能包含空格或换行。")
+                LocalizedText("Server URL must not contain whitespace.", zh: "服务器地址不能包含空格或换行。")
             )
         }
 
@@ -580,7 +612,7 @@ public enum ServerURLAndCodeParser {
                 candidateString = "http://\(trimmed)"
             } else if LanDirectController.isPrivateLanAddress(inferredHost) {
                 throw ServerURLAndCodeError.invalidServerURL(
-                    L10n.tr(
+                    LocalizedText(
                         "Use https:// for non-loopback servers. Plaintext private IP pairing is not allowed.",
                         zh: "非本机回环服务器请使用 https://，不允许通过明文私网 IP 配对。"
                     )
@@ -596,18 +628,18 @@ public enum ServerURLAndCodeParser {
               !host.isEmpty
         else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Enter a valid host or URL.", zh: "请输入有效的主机名或 URL。")
+                LocalizedText("Enter a valid host or URL.", zh: "请输入有效的主机名或 URL。")
             )
         }
         guard components.user == nil, components.password == nil else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Server URL must not embed credentials.", zh: "服务器地址不能内嵌账号密码。")
+                LocalizedText("Server URL must not embed credentials.", zh: "服务器地址不能内嵌账号密码。")
             )
         }
         let isLoopback = isStrictLoopbackHost(host)
         guard scheme == "https" || (scheme == "http" && isLoopback) else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr(
+                LocalizedText(
                     "Use https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1]).",
                     zh: "请使用 https://（仅本地回环 localhost、127.0.0.1 或 [::1] 允许使用 http://）。"
                 )
@@ -627,7 +659,7 @@ public enum ServerURLAndCodeParser {
 
         guard let normalized = components.url else {
             throw ServerURLAndCodeError.invalidServerURL(
-                L10n.tr("Failed to construct normalized server URL.", zh: "构造规范化的服务器地址失败。")
+                LocalizedText("Failed to construct normalized server URL.", zh: "构造规范化的服务器地址失败。")
             )
         }
         return normalized
@@ -930,7 +962,10 @@ public struct CloudServerPairingFormState: Sendable, Equatable {
         switch parsed {
         case .relayInvite:
             throw ServerURLAndCodeError.invalidServerURL(
-                "Input is a Relay invite link; switch to QR / Relay Invite mode."
+                LocalizedText(
+                    "Input is a Relay invite link; switch to QR / Relay Invite mode.",
+                    zh: "输入内容是中继邀请链接，请切换到「扫码 / 中继邀请」模式。"
+                )
             )
         case .serverURLAndCode(let serverURL, let pairingCode, let extractedFromFullLinkOrigin):
             return ServerURLAndCode(

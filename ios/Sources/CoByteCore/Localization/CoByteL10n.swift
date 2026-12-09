@@ -248,6 +248,54 @@ public final class AppLanguageController: ObservableObject {
     }
 }
 
+/// Deferred bilingual text that resolves dynamically against the active UI locale on read,
+/// preventing stale translations when errors or messages outlive a live language switch.
+public struct LocalizedText: Equatable, Hashable, Sendable, ExpressibleByStringLiteral, ExpressibleByStringInterpolation, CustomStringConvertible {
+    public let en: String
+    public let zh: String
+
+    public init(_ en: String, zh: String) {
+        self.en = en
+        self.zh = zh
+    }
+
+    public init(stringLiteral value: String) {
+        self.en = value
+        self.zh = value
+    }
+
+    public init(stringInterpolation: DefaultStringInterpolation) {
+        let value = String(stringInterpolation: stringInterpolation)
+        self.en = value
+        self.zh = value
+    }
+
+    @inline(__always)
+    public var localized: String {
+        L10n.tr(en, zh: zh)
+    }
+
+    @inline(__always)
+    public func localized(in locale: ResolvedAppLocale) -> String {
+        L10n.tr(en, zh: zh, locale: locale)
+    }
+
+    public var description: String {
+        localized
+    }
+}
+
+/// Error type whose localized message resolves dynamically for both explicit locales and `L10n.currentLocale`.
+public protocol CoByteLocalizableError: LocalizedError {
+    func errorDescription(in locale: ResolvedAppLocale) -> String
+}
+
+public extension CoByteLocalizableError {
+    var errorDescription: String? {
+        errorDescription(in: L10n.currentLocale)
+    }
+}
+
 /// Compile-time-safe bilingual localization helper keeping English source strings alongside Simplified Chinese copy.
 public enum L10n {
     @inline(__always)
