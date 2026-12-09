@@ -4587,6 +4587,7 @@ it.effect(
       let pauseVaultWrite: "throw" | "ignore" | undefined;
       let ignorePauseMetaDelete = false;
       let failMarkerRead = false;
+      let beforeMarkerRead: (() => Promise<void>) | undefined;
       let failApnsMetaRead = false;
       let ignoreMarkerWrite = false;
       let ignoreMarkerRemoval = false;
@@ -4642,6 +4643,11 @@ it.effect(
           return SecretStore.ServerSecretStore.of({
             ...(inner.directory ? { directory: inner.directory } : {}),
             get: (name) => {
+              if (name === marker && beforeMarkerRead) {
+                const wait = beforeMarkerRead;
+                beforeMarkerRead = undefined;
+                return Effect.promise(wait).pipe(Effect.flatMap(() => inner.get(name)));
+              }
               if (
                 (name === marker && failMarkerRead) ||
                 (name === "remote-gateway-apns-devices-meta" && failApnsMetaRead)
@@ -5851,13 +5857,26 @@ it.effect(
 
       const live = yield* pairBootstrap(origin, "Before control-plane disable");
       if (!live.ok) throw new Error("Expected a paired device before disable.");
-      const disabled = yield* adminRetry.plane.setPluginEnabled({
-        pluginId: "builtin.remote-gateway",
-        enabled: false,
-        actor: { kind: "host-client", actorId: "disable-test" },
-      });
-      expect(disabled.status).toBe("applied");
+      const reading = Promise.withResolvers<void>();
+      const resumeRead = Promise.withResolvers<void>();
+      beforeMarkerRead = () => {
+        reading.resolve();
+        return resumeRead.promise;
+      };
+      const inFlight = heartbeat(origin, live.session);
+      yield* Effect.promise(() => reading.promise);
+      try {
+        const disabled = yield* adminRetry.plane.setPluginEnabled({
+          pluginId: "builtin.remote-gateway",
+          enabled: false,
+          actor: { kind: "host-client", actorId: "disable-test" },
+        });
+        expect(disabled.status).toBe("applied");
+      } finally {
+        resumeRead.resolve();
+      }
       yield* Effect.promise(async () => {
+        expect((await inFlight).status).toBe(403);
         expect((await heartbeat(origin, live.session)).status).toBe(403);
         const events = await fetch(`${origin}/v1/remote/events`, {
           method: "POST",

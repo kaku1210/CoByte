@@ -2289,13 +2289,20 @@ const routes = Effect.gen(function* () {
     }
   };
   let recoveredRevocation = false;
-  const finishRevocationCleanup = async (recovering = true) => {
+  const finishRevocationCleanup = async (recoveringBeforePause?: boolean) => {
     try {
       const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
       const enabled = await run(plane.isPluginEnabled(id));
       if (!enabled) pendingAutoResume = false;
-      if (marker === undefined && !pendingRevocation) {
-        if (enabled || !(await serializePersistence(hasPersistedDeviceStateUnlocked))) return;
+      const hadPendingInMemory = pendingRevocation !== undefined;
+      const liveFirstTry = current !== undefined && !hadPendingInMemory;
+      let isRecovering = hadPendingInMemory || marker !== undefined;
+      if (!isRecovering) {
+        if (enabled) return;
+        if (!liveFirstTry) {
+          if (!(await serializePersistence(hasPersistedDeviceStateUnlocked))) return;
+          isRecovering = true;
+        }
       }
       pendingAutoResume = false;
       pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
@@ -2315,7 +2322,8 @@ const routes = Effect.gen(function* () {
         }
       });
       pendingRevocation = undefined;
-      recoveredRevocation ||= recovering;
+      // pause() classifies its attempt before creating its own marker.
+      recoveredRevocation ||= recoveringBeforePause ?? isRecovering;
     } catch (error) {
       throw storageUnavailable(error);
     }
@@ -2333,6 +2341,10 @@ const routes = Effect.gen(function* () {
 
   const pause = (disablePlugin = false) =>
     withLifecycle(async () => {
+      if (!disablePlugin && !current) {
+        await finishRevocationCleanup();
+        return;
+      }
       epoch++;
       const gateway = current;
       const wasLive = gateway !== undefined;
