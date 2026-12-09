@@ -1529,13 +1529,24 @@ function runWindowsWin32Helper(
     );
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const finish = (result: {
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly code: number | null;
+    }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
     const timer = setTimeout(() => {
       try {
         child.kill();
       } catch {
         // ignore
       }
-      resolve({ stdout, stderr: `${stderr}\nTimed out`, code: -1 });
+      finish({ stdout, stderr: `${stderr}\nTimed out`, code: -1 });
     }, timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
@@ -1544,12 +1555,11 @@ function runWindowsWin32Helper(
       stderr += chunk.toString("utf8");
     });
     child.once("error", (err) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr: err.message, code: -1 });
+      finish({ stdout, stderr: err.message, code: -1 });
     });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr, code });
+    // Wait for "close" rather than "exit" so stdout/stderr pipes fully drain before parsing.
+    child.once("close", (code) => {
+      finish({ stdout, stderr, code });
     });
   });
 }
@@ -1725,6 +1735,106 @@ public static class CoByteTunnelControlWin32 {
 }
 `;
 
+const WIN32_INSPECT_HELPER_HASH = NodeCrypto.createHash("sha256")
+  .update(WIN32_INSPECT_HELPER_CS)
+  .digest("hex")
+  .slice(0, 16);
+
+let win32HelperDllCompileInFlight: Promise<string | null> | null = null;
+
+async function isNonEmptyFile(filePath: string): Promise<boolean> {
+  try {
+    const stat = await NodeFS.promises.stat(filePath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Compiles `WIN32_INSPECT_HELPER_CS` once into a content-hashed temp DLL so repeated
+ * Windows tunnel probes load via `Assembly.LoadFrom` without invoking `csc.exe` every tick.
+ */
+async function ensureWindowsWin32HelperDll(): Promise<string | null> {
+  const dllPath = NodePath.join(
+    NodeOS.tmpdir(),
+    `cobyte-tunnel-win32-${WIN32_INSPECT_HELPER_HASH}.dll`,
+  );
+  if (await isNonEmptyFile(dllPath)) {
+    return dllPath;
+  }
+  if (win32HelperDllCompileInFlight !== null) {
+    return win32HelperDllCompileInFlight;
+  }
+  const compilePromise = (async (): Promise<string | null> => {
+    const tmpDll = `${dllPath}.${process.pid}.${Date.now()}.tmp.dll`;
+    try {
+      const compileScript = `
+Add-Type -TypeDefinition @'
+${WIN32_INSPECT_HELPER_CS}
+'@ -OutputAssembly $env:COBYTE_WIN32_HELPER_OUT
+`;
+      const res = await runWindowsWin32Helper(
+        compileScript,
+        { COBYTE_WIN32_HELPER_OUT: tmpDll },
+        20_000,
+      );
+      if (res.code !== 0 || !(await isNonEmptyFile(tmpDll))) {
+        return null;
+      }
+      try {
+        await NodeFS.promises.rename(tmpDll, dllPath);
+      } catch {
+        // Another process may have already placed or loaded the identical content-hashed DLL.
+      }
+      return (await isNonEmptyFile(dllPath)) ? dllPath : null;
+    } catch {
+      return null;
+    } finally {
+      await NodeFS.promises.rm(tmpDll, { force: true }).catch(() => {});
+    }
+  })();
+  win32HelperDllCompileInFlight = compilePromise;
+  try {
+    return await compilePromise;
+  } finally {
+    if (win32HelperDllCompileInFlight === compilePromise) {
+      win32HelperDllCompileInFlight = null;
+    }
+  }
+}
+
+async function runWindowsWin32HelperWithType(
+  bodyScript: string,
+  envVars: Readonly<Record<string, string>>,
+  timeoutMs = 15_000,
+): Promise<{ readonly stdout: string; readonly stderr: string; readonly code: number | null }> {
+  const dllPath = await ensureWindowsWin32HelperDll();
+  if (dllPath !== null) {
+    const fastScript = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[void][System.Reflection.Assembly]::LoadFrom($env:COBYTE_WIN32_HELPER_DLL)
+${bodyScript}
+`;
+    const fastRes = await runWindowsWin32Helper(
+      fastScript,
+      { ...envVars, COBYTE_WIN32_HELPER_DLL: dllPath },
+      timeoutMs,
+    );
+    if (fastRes.code === 0 || fastRes.stdout.trim().length > 0) {
+      return fastRes;
+    }
+  }
+  const inlineScript = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -TypeDefinition @'
+${WIN32_INSPECT_HELPER_CS}
+'@
+${bodyScript}
+`;
+  return runWindowsWin32Helper(inlineScript, envVars, timeoutMs);
+}
+
 function readMacOsProcPidPathSync(pid: number): string {
   const pyRes = NodeChildProcess.spawnSync(
     "python3",
@@ -1842,13 +1952,10 @@ export async function readProcessIdentity(
 ): Promise<ProcessIdentityInfo | null> {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (platform === "win32") {
-    const ps = `
-Add-Type -TypeDefinition @'
-${WIN32_INSPECT_HELPER_CS}
-'@
-Write-Output ([CoByteTunnelControlWin32]::ReadIdentity([int]$env:COBYTE_PID))
-`;
-    const res = await runWindowsWin32Helper(ps, { COBYTE_PID: String(pid) });
+    const res = await runWindowsWin32HelperWithType(
+      `[Console]::WriteLine([CoByteTunnelControlWin32]::ReadIdentity([int]$env:COBYTE_PID))`,
+      { COBYTE_PID: String(pid) },
+    );
     const line = res.stdout.trim().split(/\r?\n/).at(-1) ?? "";
     const sepIdx = line.indexOf("|");
     if (sepIdx <= 0) return null;
@@ -1869,25 +1976,23 @@ export async function probeSupervisorLifetimeLock(
 ): Promise<boolean> {
   const aliveLockPath = NodePath.join(rootDir, TUNNEL_ALIVE_LOCK_FILENAME);
   if (platform === "win32") {
-    if (NodeFS.existsSync(aliveLockPath)) {
-      try {
-        const fd = NodeFS.openSync(aliveLockPath, NodeFS.constants.O_RDWR | UV_FS_O_EXLOCK);
-        NodeFS.closeSync(fd);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (code === "EBUSY" || code === "EACCES" || code === "EPERM" || code === "EAGAIN") {
-          return true;
-        }
+    try {
+      const handle = await NodeFS.promises.open(
+        aliveLockPath,
+        NodeFS.constants.O_RDWR | UV_FS_O_EXLOCK,
+      );
+      await handle.close().catch(() => {});
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "EBUSY" || code === "EACCES" || code === "EPERM" || code === "EAGAIN") {
+        return true;
       }
     }
     const mutexName = windowsSupervisorMutexName(rootDir);
-    const ps = `
-Add-Type -TypeDefinition @'
-${WIN32_INSPECT_HELPER_CS}
-'@
-if ([CoByteTunnelControlWin32]::IsMutexHeld($env:COBYTE_MUTEX_NAME)) { Write-Output "HELD" } else { Write-Output "FREE" }
-`;
-    const res = await runWindowsWin32Helper(ps, { COBYTE_MUTEX_NAME: mutexName });
+    const res = await runWindowsWin32HelperWithType(
+      `[Console]::WriteLine($(if ([CoByteTunnelControlWin32]::IsMutexHeld($env:COBYTE_MUTEX_NAME)) { "HELD" } else { "FREE" }))`,
+      { COBYTE_MUTEX_NAME: mutexName },
+    );
     return res.stdout.trim().endsWith("HELD");
   }
 
@@ -1936,17 +2041,14 @@ export async function verifyProcessIdentityState(
     return "unknown";
   }
   if (platform === "win32") {
-    const ps = `
-Add-Type -TypeDefinition @'
-${WIN32_INSPECT_HELPER_CS}
-'@
-Write-Output ([CoByteTunnelControlWin32]::VerifyAliveState([int]$env:COBYTE_PID, $env:COBYTE_FT, $env:COBYTE_IMG))
-`;
-    const res = await runWindowsWin32Helper(ps, {
-      COBYTE_PID: String(target.pid),
-      COBYTE_FT: target.creationFileTime,
-      COBYTE_IMG: target.imagePath ?? "",
-    });
+    const res = await runWindowsWin32HelperWithType(
+      `[Console]::WriteLine([CoByteTunnelControlWin32]::VerifyAliveState([int]$env:COBYTE_PID, $env:COBYTE_FT, $env:COBYTE_IMG))`,
+      {
+        COBYTE_PID: String(target.pid),
+        COBYTE_FT: target.creationFileTime,
+        COBYTE_IMG: target.imagePath ?? "",
+      },
+    );
     const out = res.stdout.trim().split(/\r?\n/).at(-1)?.trim();
     if (out === "alive_match" || out === "exited_or_reused" || out === "unknown") {
       return out;
@@ -2141,10 +2243,7 @@ export async function terminateVerifiedProcesses(
         imagePath: t.imagePath ?? "",
       })),
     );
-    const ps = `
-Add-Type -TypeDefinition @'
-${WIN32_INSPECT_HELPER_CS}
-'@
+    const body = `
 $items = ConvertFrom-Json -InputObject $env:COBYTE_TARGETS
 $waitMs = [int]$env:COBYTE_WAIT_MS
 $out = @()
@@ -2152,10 +2251,10 @@ foreach ($item in $items) {
   $status = [CoByteTunnelControlWin32]::TerminateVerified([int]$item.pid, [string]$item.creationFileTime, [string]$item.imagePath, $waitMs)
   $out += [ordered]@{ pid = [int]$item.pid; creationFileTime = [string]$item.creationFileTime; imagePath = [string]$item.imagePath; status = $status }
 }
-ConvertTo-Json -InputObject @($out) -Compress
+[Console]::WriteLine((ConvertTo-Json -InputObject @($out) -Compress))
 `;
-    const res = await runWindowsWin32Helper(
-      ps,
+    const res = await runWindowsWin32HelperWithType(
+      body,
       { COBYTE_TARGETS: payload, COBYTE_WAIT_MS: String(waitMs) },
       Math.max(15_000, targets.length * (waitMs + 2000)),
     );

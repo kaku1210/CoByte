@@ -2127,17 +2127,23 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
   ): Promise<{ readonly alive: boolean; readonly pid: number | null }> => {
     if (tunnelRootDir && NodeFS.existsSync(tunnelRootDir)) {
       const runtime = readRuntimeChildren(tunnelRootDir);
+      let checkedSupervisorTarget: {
+        readonly pid: number;
+        readonly creationFileTime: string;
+        readonly imagePath: string | null;
+      } | null = null;
       if (
         !runtime.corrupted &&
         runtime.record.supervisorPid !== null &&
         runtime.record.supervisorCreationFileTime !== null
       ) {
+        checkedSupervisorTarget = {
+          pid: runtime.record.supervisorPid,
+          creationFileTime: runtime.record.supervisorCreationFileTime,
+          imagePath: runtime.record.supervisorImagePath ?? null,
+        };
         const verified = await processController.verifyIdentity(
-          {
-            pid: runtime.record.supervisorPid,
-            creationFileTime: runtime.record.supervisorCreationFileTime,
-            imagePath: runtime.record.supervisorImagePath ?? null,
-          },
+          checkedSupervisorTarget,
           hostPlatform,
         );
         if (verified) {
@@ -2148,6 +2154,16 @@ const make = Effect.fn("ExternalTunnelService.make")(function* (
       if (lockHeld) {
         const pid = runtime.record.supervisorPid ?? fallback.pid;
         return { alive: true, pid };
+      }
+      if (
+        fallback.pid !== null &&
+        fallback.creationFileTime !== null &&
+        checkedSupervisorTarget !== null &&
+        fallback.pid === checkedSupervisorTarget.pid &&
+        fallback.creationFileTime === checkedSupervisorTarget.creationFileTime &&
+        (fallback.imagePath ?? null) === checkedSupervisorTarget.imagePath
+      ) {
+        return { alive: false, pid: null };
       }
     }
     if (fallback.pid !== null && fallback.creationFileTime !== null) {

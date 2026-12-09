@@ -3178,4 +3178,97 @@ tcpForwarding:
           }),
       ),
   );
+
+  effectIt.live(
+    "deduplicates fallback verifyIdentity probe when runtime-children already checked the same supervisor target",
+    () =>
+      Effect.acquireRelease(
+        Effect.promise(async () => {
+          const fakeHome = await NodeFSP.mkdtemp(
+            NodePath.join(NodeOS.tmpdir(), "cobyte-tunnel-dedupe-verify-"),
+          );
+          const tunnelDir = NodePath.join(fakeHome, ".cobyte", "tunnel");
+          const stateDir = NodePath.join(fakeHome, ".cobyte", "userdata");
+          await NodeFSP.mkdir(tunnelDir, { recursive: true });
+          await NodeFSP.mkdir(stateDir, { recursive: true });
+          const entry = NodePath.join(tunnelDir, "cobyte-tunnel.ps1");
+          await NodeFSP.writeFile(entry, "Write-Output 'ok'\n", "utf8");
+          await NodeFSP.writeFile(
+            NodePath.join(tunnelDir, ".runtime-children.json"),
+            JSON.stringify({
+              supervisorPid: 42424,
+              supervisorCreationFileTime: "134413070475399219",
+              supervisorImagePath: "c:\\windows\\system32\\windowspowershell\\v1.0\\powershell.exe",
+              children: [],
+            }),
+            "utf8",
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(stateDir, "external-tunnel-runtime.json"),
+            JSON.stringify({
+              pid: 42424,
+              creationFileTime: "134413070475399219",
+              imagePath: "c:\\windows\\system32\\windowspowershell\\v1.0\\powershell.exe",
+              startedAt: "2026-12-09T12:00:00.000Z",
+              entryPath: entry,
+              logPath: "",
+            }),
+            "utf8",
+          );
+          return { fakeHome, stateDir, entry };
+        }),
+        ({ fakeHome }) =>
+          Effect.promise(() =>
+            NodeFSP.rm(fakeHome, { recursive: true, force: true }).catch(() => {}),
+          ),
+      ).pipe(
+        Effect.flatMap(({ fakeHome, stateDir, entry }) =>
+          Effect.gen(function* () {
+            const verifyCalls: number[] = [];
+            const settings: ServerSettingsValue = {
+              ...DEFAULT_SERVER_SETTINGS,
+              externalTunnel: {
+                ...DEFAULT_SERVER_SETTINGS.externalTunnel,
+                enabled: false,
+                entryPath: entry,
+                healthUrl: "",
+              },
+            };
+            const testLayer = makeExternalTunnelLayer({
+              homeDir: fakeHome,
+              monitorInitialDelayMs: 60_000,
+              processController: {
+                verifyIdentity: async (target) => {
+                  verifyCalls.push(target.pid);
+                  return false;
+                },
+                probeLifetimeLock: async () => false,
+                terminateVerified: async () => [],
+              },
+            }).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  ServerConfig.layerTest(stateDir, stateDir),
+                  Layer.mock(ServerSettings.ServerSettingsService)({
+                    getSettings: Effect.succeed(settings),
+                    updateSettings: () => Effect.succeed(settings),
+                  }),
+                ),
+              ),
+              Layer.provide(NodeServices.layer),
+            );
+
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const svc = yield* ExternalTunnelService;
+                const status = yield* svc.action({ action: "check" });
+                expect(status.running).toBe(false);
+                expect(verifyCalls).toEqual([42424]);
+              }).pipe(Effect.provide(testLayer)),
+            );
+          }),
+        ),
+        Effect.scoped,
+      ),
+  );
 });
