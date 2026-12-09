@@ -4900,7 +4900,11 @@ it.effect(
           const ctx = yield* Layer.buildWithScope(instanceLayer, scope);
           const address = Context.get(ctx, HttpServer.HttpServer).address;
           if (!("port" in address)) throw new Error("Expected TCP address");
-          return { scope, origin: `http://127.0.0.1:${address.port}` };
+          return {
+            scope,
+            origin: `http://127.0.0.1:${address.port}`,
+            plane: Context.get(ctx, PluginControlPlane),
+          };
         });
 
       const postControl = (origin: string, body: unknown) =>
@@ -5819,6 +5823,48 @@ it.effect(
         expect((await reclaimDevice.post(origin, await reclaimDevice.sign())).status).toBe(401);
         expect((await heartbeat(origin, heartbeatDevice.session)).status).toBe(401);
         expect((await adminPair()).status).toBe(200);
+      });
+
+      const { origin } = adminRetry;
+      const active = yield* pairBootstrap(origin, "Before device-triggered cleanup");
+      if (!active.ok) throw new Error("Expected a paired device before pause.");
+      const afterCleanup = yield* environmentAuth.issuePairingCredential({
+        label: "After cleanup",
+      });
+      yield* Effect.promise(async () => {
+        const pair = () => post(origin, undefined, keys.clientPublicKey, afterCleanup.credential);
+        const reclaim = async () => active.post(origin, await active.sign());
+        pauseVaultWrite = "throw";
+        expect((await adminPause()).status).toBe(503);
+        expect((await pair()).status).toBe(503);
+        pauseVaultWrite = undefined;
+        expect((await heartbeat(origin, active.session)).status).toBe(401);
+        expect((await adminPause()).status).toBe(200);
+        expect(await (await postControl(origin, { action: "status" })).json()).toMatchObject({
+          enabled: false,
+          devices: [],
+        });
+        expect((await reclaim()).status).toBe(401);
+        expect((await heartbeat(origin, active.session)).status).toBe(401);
+        expect((await pair()).status).toBe(200);
+      });
+
+      const live = yield* pairBootstrap(origin, "Before control-plane disable");
+      if (!live.ok) throw new Error("Expected a paired device before disable.");
+      const disabled = yield* adminRetry.plane.setPluginEnabled({
+        pluginId: "builtin.remote-gateway",
+        enabled: false,
+        actor: { kind: "host-client", actorId: "disable-test" },
+      });
+      expect(disabled.status).toBe("applied");
+      yield* Effect.promise(async () => {
+        expect((await heartbeat(origin, live.session)).status).toBe(403);
+        const events = await fetch(`${origin}/v1/remote/events`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(await sealRequest(live.session, "stream.thread", { threadId })),
+        });
+        expect(events.status).toBe(403);
       });
       yield* Scope.close(adminRetry.scope, Exit.void);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))),

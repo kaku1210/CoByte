@@ -2315,7 +2315,7 @@ const routes = Effect.gen(function* () {
         }
       });
       pendingRevocation = undefined;
-      recoveredRevocation = recovering;
+      recoveredRevocation ||= recovering;
     } catch (error) {
       throw storageUnavailable(error);
     }
@@ -2335,6 +2335,7 @@ const routes = Effect.gen(function* () {
     withLifecycle(async () => {
       epoch++;
       const gateway = current;
+      const wasLive = gateway !== undefined;
       const previousRelayUrl = activeRelay?.url ?? null;
       current = undefined;
       apnsWatcherAbort?.abort();
@@ -2351,7 +2352,8 @@ const routes = Effect.gen(function* () {
           recovering =
             pendingRevocation !== undefined ||
             (await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined ||
-            (!(await run(plane.isPluginEnabled(id))) &&
+            (!wasLive &&
+              !(await run(plane.isPluginEnabled(id))) &&
               (await serializePersistence(hasPersistedDeviceStateUnlocked)));
         } finally {
           pendingRevocation ??= { relayUrl: previousRelayUrl };
@@ -2518,6 +2520,7 @@ const routes = Effect.gen(function* () {
     }
     apnsClient = directApnsClient;
     current = gateway;
+    recoveredRevocation = false;
     startApnsEventWatcher(gateway);
     options.onLocalReady?.();
     try {
