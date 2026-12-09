@@ -344,21 +344,23 @@ public struct SharedInboxPayload: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// Errors raised by `ShareInboxQueue` operations.
-public enum ShareInboxQueueError: Error, Equatable, Sendable, LocalizedError {
+public enum ShareInboxQueueError: Error, Equatable, Sendable, CoByteLocalizableError {
     case emptyPayload
     case invalidAttachmentPath(String)
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .emptyPayload:
             return L10n.tr(
                 "Cannot enqueue an empty share payload.",
-                zh: "无法将空的分享内容加入队列。"
+                zh: "无法将空的分享内容加入队列。",
+                locale: locale
             )
         case .invalidAttachmentPath(let path):
             return L10n.tr(
                 "Invalid share inbox attachment path: \(path)",
-                zh: "无效的分享收件箱附件路径：\(path)"
+                zh: "无效的分享收件箱附件路径：\(path)",
+                locale: locale
             )
         }
     }

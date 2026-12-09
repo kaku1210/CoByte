@@ -7,6 +7,14 @@ public enum CoByteUINotifications {
     public static let pushNotificationOpened = Notification.Name("CoBytePushNotificationOpened")
     public static let pushNotificationReceived = Notification.Name("CoBytePushNotificationReceived")
     public static let threadIdUserInfoKey = "threadId"
+    public static let hostIdUserInfoKey = "hostId"
+    public static let deviceIdUserInfoKey = "deviceId"
+}
+
+private struct PendingDeepLinkTarget: Equatable {
+    let threadId: String
+    let hostId: String?
+    let deviceId: String?
 }
 
 public enum PushToggleOutcome: Equatable, Sendable {
@@ -70,7 +78,8 @@ public struct CoByteRootView: View {
     @State private var pendingShareBatch: ShareInboxBatch?
     @State private var stagedSharePayloadsForCleanup: [SharedInboxPayload] = []
     @State private var isNewThreadFromSharePresented = false
-    @State private var pendingDeepLinkThreadId: String?
+    @State private var pendingDeepLinkTarget: PendingDeepLinkTarget?
+    @State private var isHandlingDeepLinkHostSwitch = false
     @State private var pendingShareInboxOpen = false
     @State private var isConsumingShareInbox = false
     @State private var ecosystemNoticeBanner: String?
@@ -417,9 +426,13 @@ public struct CoByteRootView: View {
             }
         }
         .onChange(of: connectionManager.activeHost?.hostId) { _, _ in
+            guard !isHandlingDeepLinkHostSwitch else { return }
             Task { @MainActor in
                 navigationPath = []
                 selectedSplitThread = nil
+                pushPreferences.activeForegroundThreadId = nil
+                pushPreferences.activeForegroundHostId = connectionManager.activeHost?.hostId
+                pushPreferences.activeForegroundDeviceId = connectionManager.activeHost?.deviceId
                 await hydrateAndSyncActiveHost()
             }
         }
@@ -449,14 +462,27 @@ public struct CoByteRootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
-            guard isEffectiveSessionActive else { return }
             guard let targetThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String,
                   !targetThreadId.isEmpty
             else {
                 return
             }
-            Task { @MainActor in
-                await handleDeepLinkToThread(targetThreadId: targetThreadId)
+            let targetHostId = notification.userInfo?[CoByteUINotifications.hostIdUserInfoKey] as? String
+            let targetDeviceId = notification.userInfo?[CoByteUINotifications.deviceIdUserInfoKey] as? String
+            if isEffectiveSessionActive && connectionManager.isBootstrapped {
+                Task { @MainActor in
+                    await handleDeepLinkToThread(
+                        targetThreadId: targetThreadId,
+                        hostId: targetHostId,
+                        deviceId: targetDeviceId
+                    )
+                }
+            } else {
+                pendingDeepLinkTarget = PendingDeepLinkTarget(
+                    threadId: targetThreadId,
+                    hostId: targetHostId,
+                    deviceId: targetDeviceId
+                )
             }
         }
         .environment(\.locale, language.swiftLocale)
@@ -798,9 +824,13 @@ public struct CoByteRootView: View {
         await connectionManager.bootstrap()
         guard isEffectiveSessionActive else { return }
         await hydrateAndSyncActiveHost()
-        if let pendingThreadId = pendingDeepLinkThreadId {
-            pendingDeepLinkThreadId = nil
-            await handleDeepLinkToThread(targetThreadId: pendingThreadId)
+        if let pendingTarget = pendingDeepLinkTarget {
+            pendingDeepLinkTarget = nil
+            await handleDeepLinkToThread(
+                targetThreadId: pendingTarget.threadId,
+                hostId: pendingTarget.hostId,
+                deviceId: pendingTarget.deviceId
+            )
         } else if startInMessageStream,
                   navigationPath.isEmpty,
                   let first = shellStore.threads.first(where: { !$0.isChildThread && !$0.archived }) ?? threads.first
@@ -819,6 +849,8 @@ public struct CoByteRootView: View {
 
     @MainActor
     private func hydrateAndSyncActiveHost() async {
+        pushPreferences.activeForegroundHostId = connectionManager.activeHost?.hostId
+        pushPreferences.activeForegroundDeviceId = connectionManager.activeHost?.deviceId
         let scope = resolvedCacheScope
         await shellStore.hydrateFromCacheAsync(snapshotCache: snapshotCache, scope: scope)
         shellStore.startObservingEvents(
@@ -871,11 +903,47 @@ public struct CoByteRootView: View {
     }
 
     @MainActor
-    private func handleDeepLinkToThread(targetThreadId: String) async {
-        if let current = activeThread, current.id == targetThreadId {
+    private func handleDeepLinkToThread(
+        targetThreadId: String,
+        hostId: String? = nil,
+        deviceId: String? = nil
+    ) async {
+        let trimmedHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDeviceId = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedHostId = (trimmedHostId?.isEmpty == false) ? trimmedHostId : nil
+        let normalizedDeviceId = (trimmedDeviceId?.isEmpty == false) ? trimmedDeviceId : nil
+
+        var switchedHost = false
+        if normalizedHostId != nil || normalizedDeviceId != nil {
+            let active = connectionManager.activeHost
+            let hostAlreadyMatches = normalizedHostId == nil || active?.hostId == normalizedHostId
+            let deviceAlreadyMatches = normalizedDeviceId == nil || active?.deviceId == normalizedDeviceId
+            if !(hostAlreadyMatches && deviceAlreadyMatches) {
+                isHandlingDeepLinkHostSwitch = true
+                defer { isHandlingDeepLinkHostSwitch = false }
+
+                let activation = try? await connectionManager.activateHostMatching(
+                    hostId: normalizedHostId,
+                    deviceId: normalizedDeviceId
+                )
+                guard let activation else {
+                    return
+                }
+                if activation.switchedHost {
+                    switchedHost = true
+                    shellStore.resetStateForHostSwitch()
+                    navigationPath = []
+                    selectedSplitThread = nil
+                    pushPreferences.activeForegroundThreadId = nil
+                    await hydrateAndSyncActiveHost()
+                }
+            }
+        }
+
+        if !switchedHost, let current = activeThread, current.id == targetThreadId {
             return
         }
-        let currentPool = shellStore.threads.isEmpty ? threads : shellStore.threads
+        let currentPool = (switchedHost || !shellStore.threads.isEmpty) ? shellStore.threads : threads
         if let matched = currentPool.first(where: { $0.id == targetThreadId }) {
             openThreadPreservingParentStack(matched)
             return
@@ -951,22 +1019,34 @@ public struct CoByteRootView: View {
         let host = url.host?.lowercased() ?? ""
         let pathSegments = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
 
-        // 2. Widget / Live Activity deep link (`cobyte://thread/<threadId>`)
+        // 2. Widget / Live Activity deep link (`cobyte://thread/<threadId>[?hostId=...&deviceId=...]`)
         if host == "thread" || host == "threads" {
-            let queryId = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?
+            let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let queryId = queryItems?
                 .first(where: { $0.name == "id" || $0.name == "threadId" })?
                 .value
+            let rawHostId = queryItems?.first(where: { $0.name == "hostId" })?.value
+            let rawDeviceId = queryItems?.first(where: { $0.name == "deviceId" })?.value
             let rawThreadId = pathSegments.first ?? queryId
             guard let rawThreadId, !rawThreadId.isEmpty else { return }
             let targetThreadId = rawThreadId.removingPercentEncoding ?? rawThreadId
+            let targetHostId = rawHostId?.removingPercentEncoding ?? rawHostId
+            let targetDeviceId = rawDeviceId?.removingPercentEncoding ?? rawDeviceId
 
             if isEffectiveSessionActive && connectionManager.isBootstrapped {
                 Task { @MainActor in
-                    await handleDeepLinkToThread(targetThreadId: targetThreadId)
+                    await handleDeepLinkToThread(
+                        targetThreadId: targetThreadId,
+                        hostId: targetHostId,
+                        deviceId: targetDeviceId
+                    )
                 }
             } else {
-                pendingDeepLinkThreadId = targetThreadId
+                pendingDeepLinkTarget = PendingDeepLinkTarget(
+                    threadId: targetThreadId,
+                    hostId: targetHostId,
+                    deviceId: targetDeviceId
+                )
             }
             return
         }

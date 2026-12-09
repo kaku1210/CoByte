@@ -38,7 +38,9 @@ actor MediaAttachmentLoader {
             as: RelayMediaChunkReply.self
         )
         guard let bytes = Data(base64URLEncoded: reply.data) ?? Data(base64Encoded: reply.data) else {
-            throw RelayClientConnectorError.malformedResponse(L10n.tr("Invalid base64url thumbnail data.", zh: "缩略图 base64url 数据无效。"))
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("Invalid base64url thumbnail data.", zh: "缩略图 base64url 数据无效。")
+            )
         }
         if thumbCache.count > 120 {
             thumbCache.removeAll(keepingCapacity: true)
@@ -72,7 +74,9 @@ actor MediaAttachmentLoader {
             )
             total = max(1, reply.total)
             guard let chunk = Data(base64URLEncoded: reply.data) ?? Data(base64Encoded: reply.data) else {
-                throw RelayClientConnectorError.malformedResponse(L10n.tr("Invalid base64url media chunk \(index).", zh: "媒体分片 \(index) 的 base64url 数据无效。"))
+                throw RelayClientConnectorError.malformedResponse(
+                    LocalizedText("Invalid base64url media chunk \(index).", zh: "媒体分片 \(index) 的 base64url 数据无效。")
+                )
             }
             assembled.append(chunk)
             index += 1

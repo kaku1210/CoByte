@@ -211,25 +211,33 @@ internal struct HTTPResponseHeadParser: Sendable {
         if let delimiterRange = buffer.range(of: Self.headerDelimiter) {
             let headerBytes = Data(buffer[buffer.startIndex..<delimiterRange.lowerBound])
             guard headerBytes.count <= maxHeaderBytes else {
-                throw RelayClientConnectorError.malformedResponse("HTTP response headers exceed limit.")
+                throw RelayClientConnectorError.malformedResponse(
+                    LocalizedText("HTTP response headers exceed limit.", zh: "HTTP 响应头超出大小上限。")
+                )
             }
             let initialBody = Data(buffer[delimiterRange.upperBound..<buffer.endIndex])
             buffer.removeAll(keepingCapacity: false)
             return try Self.parseHead(headerBytes: headerBytes, initialBody: initialBody)
         }
         guard buffer.count <= maxHeaderBytes else {
-            throw RelayClientConnectorError.malformedResponse("HTTP response headers exceed limit.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("HTTP response headers exceed limit.", zh: "HTTP 响应头超出大小上限。")
+            )
         }
         return nil
     }
 
     private static func parseHead(headerBytes: Data, initialBody: Data) throws -> HTTPResponseHead {
         guard let headText = String(data: headerBytes, encoding: .utf8) else {
-            throw RelayClientConnectorError.malformedResponse("HTTP response headers are not valid UTF-8.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("HTTP response headers are not valid UTF-8.", zh: "HTTP 响应头不是有效的 UTF-8 编码。")
+            )
         }
         let lines = headText.components(separatedBy: "\r\n")
         guard let statusLine = lines.first, !statusLine.isEmpty else {
-            throw RelayClientConnectorError.malformedResponse("Missing HTTP status line.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("Missing HTTP status line.", zh: "缺少 HTTP 状态行。")
+            )
         }
         let statusParts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
         guard statusParts.count >= 2,
@@ -237,13 +245,17 @@ internal struct HTTPResponseHeadParser: Sendable {
               let statusCode = Int(statusParts[1]),
               (100...599).contains(statusCode)
         else {
-            throw RelayClientConnectorError.malformedResponse("Invalid HTTP status line: \(statusLine)")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("Invalid HTTP status line: \(statusLine)", zh: "无效的 HTTP 状态行：\(statusLine)")
+            )
         }
 
         var headers: [String: String] = [:]
         for line in lines.dropFirst() where !line.isEmpty {
             guard let colonIndex = line.firstIndex(of: ":") else {
-                throw RelayClientConnectorError.malformedResponse("Malformed HTTP header line.")
+                throw RelayClientConnectorError.malformedResponse(
+                    LocalizedText("Malformed HTTP header line.", zh: "HTTP 响应头行格式无效。")
+                )
             }
             let name = line[..<colonIndex].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colonIndex)...].trimmingCharacters(in: .whitespaces)
@@ -291,21 +303,27 @@ internal struct HTTPChunkedBodyDecoder: Sendable {
             case .readingSizeLine:
                 guard let lineEnd = buffer.range(of: Self.crlf) else {
                     if buffer.count > Self.maxSizeLineBytes {
-                        throw RelayClientConnectorError.malformedResponse("HTTP chunk size line too large.")
+                        throw RelayClientConnectorError.malformedResponse(
+                            LocalizedText("HTTP chunk size line too large.", zh: "HTTP 分块大小行过长。")
+                        )
                     }
                     break loop
                 }
                 let lineData = Data(buffer[buffer.startIndex..<lineEnd.lowerBound])
                 buffer = Data(buffer[lineEnd.upperBound..<buffer.endIndex])
                 guard let lineText = String(data: lineData, encoding: .ascii) else {
-                    throw RelayClientConnectorError.malformedResponse("Invalid HTTP chunk size encoding.")
+                    throw RelayClientConnectorError.malformedResponse(
+                        LocalizedText("Invalid HTTP chunk size encoding.", zh: "HTTP 分块大小编码无效。")
+                    )
                 }
                 let sizeToken = lineText
                     .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
                     .first?
                     .trimmingCharacters(in: .whitespaces) ?? ""
                 guard !sizeToken.isEmpty, let chunkSize = Int(sizeToken, radix: 16), chunkSize >= 0 else {
-                    throw RelayClientConnectorError.malformedResponse("Invalid HTTP chunk size: \(sizeToken)")
+                    throw RelayClientConnectorError.malformedResponse(
+                        LocalizedText("Invalid HTTP chunk size: \(sizeToken)", zh: "无效的 HTTP 分块大小：\(sizeToken)")
+                    )
                 }
                 if chunkSize == 0 {
                     state = .readingTrailers
@@ -320,7 +338,9 @@ internal struct HTTPChunkedBodyDecoder: Sendable {
                 let payloadEnd = buffer.index(buffer.startIndex, offsetBy: remaining)
                 let crlfEnd = buffer.index(payloadEnd, offsetBy: 2)
                 guard buffer[payloadEnd] == 0x0D, buffer[buffer.index(after: payloadEnd)] == 0x0A else {
-                    throw RelayClientConnectorError.malformedResponse("Missing CRLF after HTTP chunk payload.")
+                    throw RelayClientConnectorError.malformedResponse(
+                        LocalizedText("Missing CRLF after HTTP chunk payload.", zh: "HTTP 分块数据后缺少 CRLF 结束符。")
+                    )
                 }
                 output.append(contentsOf: buffer[buffer.startIndex..<payloadEnd])
                 buffer = Data(buffer[crlfEnd..<buffer.endIndex])
@@ -341,7 +361,9 @@ internal struct HTTPChunkedBodyDecoder: Sendable {
                     break loop
                 }
                 if buffer.count > HTTPResponseHeadParser.defaultMaxHeaderBytes {
-                    throw RelayClientConnectorError.malformedResponse("HTTP chunk trailers exceed limit.")
+                    throw RelayClientConnectorError.malformedResponse(
+                        LocalizedText("HTTP chunk trailers exceed limit.", zh: "HTTP 分块尾部头超出大小上限。")
+                    )
                 }
                 break loop
 
@@ -416,7 +438,9 @@ internal struct SSEEventParser: Sendable {
 
     private mutating func consumeLine(_ lineData: Data) throws -> Data? {
         guard let line = String(data: lineData, encoding: .utf8) else {
-            throw RelayClientConnectorError.invalidStreamEvent("SSE line is not valid UTF-8.")
+            throw RelayClientConnectorError.invalidStreamEvent(
+                LocalizedText("SSE line is not valid UTF-8.", zh: "SSE 事件流数据行不是有效的 UTF-8 编码。")
+            )
         }
         if line.isEmpty {
             guard !dataLines.isEmpty else { return nil }
@@ -569,7 +593,9 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
         let urlRequest = Self.buildURLRequest(from: request)
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw RelayClientConnectorError.malformedResponse("Expected HTTPURLResponse from URLSession.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("Expected HTTPURLResponse from URLSession.", zh: "URLSession 未返回有效的 HTTP 响应。")
+            )
         }
         return RelayHTTPResponse(
             statusCode: httpResponse.statusCode,
@@ -601,7 +627,9 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
 
         guard let httpResponse = response as? HTTPURLResponse else {
             asyncBytes.task.cancel()
-            throw RelayClientConnectorError.malformedResponse("Expected HTTPURLResponse for SSE stream.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText("Expected HTTPURLResponse for SSE stream.", zh: "SSE 事件流未返回有效的 HTTP 响应。")
+            )
         }
 
         let normalizedHeaders = Self.normalizeHeaders(httpResponse)
@@ -623,7 +651,12 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
            !contentType.lowercased().hasPrefix("text/event-stream")
         {
             asyncBytes.task.cancel()
-            throw RelayClientConnectorError.malformedResponse("Expected text/event-stream, got \(contentType).")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText(
+                    "Expected text/event-stream, got \(contentType).",
+                    zh: "期望响应类型为 text/event-stream，实际收到 \(contentType)。"
+                )
+            )
         }
 
         let effectiveIdleTimeout = max(0.1, idleTimeout)
@@ -663,7 +696,10 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
                     if watchdog.didTimeOut {
                         continuation.finish(
                             throwing: RelayClientConnectorError.streamDisconnected(
-                                "SSE stream idle timeout exceeded (\(effectiveIdleTimeout)s)."
+                                LocalizedText(
+                                    "SSE stream idle timeout exceeded (\(effectiveIdleTimeout)s).",
+                                    zh: "SSE 事件流空闲超时（超过 \(effectiveIdleTimeout) 秒）。"
+                                )
                             )
                         )
                     } else {
@@ -673,7 +709,10 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
                     if watchdog.didTimeOut {
                         continuation.finish(
                             throwing: RelayClientConnectorError.streamDisconnected(
-                                "SSE stream idle timeout exceeded (\(effectiveIdleTimeout)s)."
+                                LocalizedText(
+                                    "SSE stream idle timeout exceeded (\(effectiveIdleTimeout)s).",
+                                    zh: "SSE 事件流空闲超时（超过 \(effectiveIdleTimeout) 秒）。"
+                                )
                             )
                         )
                     } else if Task.isCancelled || error is CancellationError {
@@ -682,7 +721,7 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
                         continuation.finish(throwing: connectorError)
                     } else {
                         continuation.finish(
-                            throwing: RelayClientConnectorError.streamDisconnected(error.localizedDescription)
+                            throwing: RelayClientConnectorError.streamDisconnected(.fromError(error))
                         )
                     }
                 }
@@ -711,11 +750,19 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
             group.addTask {
                 try await Task.sleep(nanoseconds: delayNs)
                 throw RelayClientConnectorError.streamDisconnected(
-                    "SSE connect timeout exceeded (\(clampedTimeout)s)."
+                    LocalizedText(
+                        "SSE connect timeout exceeded (\(clampedTimeout)s).",
+                        zh: "SSE 事件流连接超时（超过 \(clampedTimeout) 秒）。"
+                    )
                 )
             }
             guard let result = try await group.next() else {
-                throw RelayClientConnectorError.streamDisconnected("SSE stream terminated before response.")
+                throw RelayClientConnectorError.streamDisconnected(
+                    LocalizedText(
+                        "SSE stream terminated before response.",
+                        zh: "SSE 事件流在收到响应前已终止。"
+                    )
+                )
             }
             group.cancelAll()
             return result
@@ -1155,10 +1202,20 @@ public actor RelayClientConnector {
         do {
             ack = try JSONDecoder().decode(PairAckResponse.self, from: response.body)
         } catch {
-            throw RelayClientConnectorError.pairingRejected("Host did not return a valid PairHello acknowledgment.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host did not return a valid PairHello acknowledgment.",
+                    zh: "主机未返回有效的配对握手（PairHello）确认响应。"
+                )
+            )
         }
         guard ack.ok else {
-            throw RelayClientConnectorError.pairingRejected("Host returned ok=false for PairHello.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host returned ok=false for PairHello.",
+                    zh: "主机拒绝了配对握手（PairHello 返回 ok=false）。"
+                )
+            )
         }
 
         self.session = pairResult.session
@@ -1178,7 +1235,12 @@ public actor RelayClientConnector {
             throw RelayClientConnectorError.notPaired
         }
         guard let resolvedSAS = sas ?? pendingSAS, !resolvedSAS.isEmpty else {
-            throw RelayClientConnectorError.pairingRejected("SAS code is required to confirm pairing.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "SAS code is required to confirm pairing.",
+                    zh: "确认配对需要提供 SAS 验证码。"
+                )
+            )
         }
         let replyData = try await sendRequest(
             op: "pair.confirm",
@@ -1191,10 +1253,20 @@ public actor RelayClientConnector {
         do {
             ack = try JSONDecoder().decode(PairAckResponse.self, from: replyData)
         } catch {
-            throw RelayClientConnectorError.pairingRejected("Invalid pair.confirm reply payload.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Invalid pair.confirm reply payload.",
+                    zh: "配对确认（pair.confirm）响应负载无效。"
+                )
+            )
         }
         guard ack.ok else {
-            throw RelayClientConnectorError.pairingRejected("Host rejected pair.confirm.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host rejected pair.confirm.",
+                    zh: "主机拒绝了配对确认请求（pair.confirm）。"
+                )
+            )
         }
         self.pairingConfirmed = true
         self.pendingSAS = nil
@@ -1230,7 +1302,9 @@ public actor RelayClientConnector {
         latestPairRequest = requestID
         let trimmedCode = attempt.key.code
         guard !trimmedCode.isEmpty else {
-            throw RelayClientConnectorError.pairingRejected("Pairing code is required.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText("Pairing code is required.", zh: "需要提供配对码。")
+            )
         }
         let trimmedLabel = clientLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
@@ -1268,11 +1342,15 @@ public actor RelayClientConnector {
                !message.isEmpty
             {
                 if response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 {
-                    throw RelayClientConnectorError.pairingRejected(message)
+                    throw RelayClientConnectorError.pairingRejected(
+                        RelayClientConnectorError.localizeServerDetail(message)
+                    )
                 }
             }
             if response.statusCode == 401 {
-                throw RelayClientConnectorError.pairingRejected("Invalid or expired pairing code.")
+                throw RelayClientConnectorError.pairingRejected(
+                    LocalizedText("Invalid or expired pairing code.", zh: "配对码无效或已过期。")
+                )
             }
             throw Self.mapHTTPStatusError(
                 statusCode: response.statusCode,
@@ -1286,18 +1364,36 @@ public actor RelayClientConnector {
             reply = try JSONDecoder().decode(ServerCodePairResponse.self, from: response.body)
         } catch {
             throw RelayClientConnectorError.pairingRejected(
-                "Host did not return a valid /v1/remote/pair response."
+                LocalizedText(
+                    "Host did not return a valid /v1/remote/pair response.",
+                    zh: "主机未返回有效的 /v1/remote/pair 配对响应。"
+                )
             )
         }
         guard reply.ok else {
-            throw RelayClientConnectorError.pairingRejected("Host returned ok=false for /v1/remote/pair.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host returned ok=false for /v1/remote/pair.",
+                    zh: "主机拒绝了配对请求（/v1/remote/pair 返回 ok=false）。"
+                )
+            )
         }
         guard Self.isValidUUIDv4(reply.deviceId) else {
-            throw RelayClientConnectorError.pairingRejected("Host returned an invalid deviceId.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host returned an invalid deviceId.",
+                    zh: "主机返回的设备 ID（deviceId）无效。"
+                )
+            )
         }
         let inviteCode = reply.code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !inviteCode.isEmpty else {
-            throw RelayClientConnectorError.pairingRejected("Host response is missing pairing salt code.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host response is missing pairing salt code.",
+                    zh: "主机响应缺少配对盐值代码。"
+                )
+            )
         }
 
         // Validate host ECDH P-256 key and host signing key (Ed25519 SPKI or P-256 SPKI).
@@ -1393,20 +1489,29 @@ public actor RelayClientConnector {
 
     private static func validateHostSigningKey(_ spkiBase64URL: String) throws {
         guard let der = Data(base64URLEncoded: spkiBase64URL) else {
-            throw RelayClientConnectorError.pairingRejected("Host signingKey is not valid base64url.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText("Host signingKey is not valid base64url.", zh: "主机签名公钥（signingKey）不是有效的 base64url。")
+            )
         }
         if der.count == ed25519SPKIPrefix.count + 32, der.starts(with: ed25519SPKIPrefix) {
             do {
                 _ = try Curve25519.Signing.PublicKey(rawRepresentation: der.suffix(32))
                 return
             } catch {
-                throw RelayClientConnectorError.pairingRejected("Host Ed25519 signingKey is invalid.")
+                throw RelayClientConnectorError.pairingRejected(
+                    LocalizedText("Host Ed25519 signingKey is invalid.", zh: "主机 Ed25519 签名公钥无效。")
+                )
             }
         }
         do {
             _ = try P256.Signing.PublicKey(derRepresentation: der)
         } catch {
-            throw RelayClientConnectorError.pairingRejected("Host signingKey is not a valid Ed25519 or P-256 SPKI key.")
+            throw RelayClientConnectorError.pairingRejected(
+                LocalizedText(
+                    "Host signingKey is not a valid Ed25519 or P-256 SPKI key.",
+                    zh: "主机签名公钥不是有效的 Ed25519 或 P-256 SPKI 密钥。"
+                )
+            )
         }
     }
 
@@ -1806,7 +1911,13 @@ public actor RelayClientConnector {
         do {
             return try JSONDecoder().decode(responseType, from: data)
         } catch {
-            throw RelayClientConnectorError.malformedResponse("Failed to decode \(responseType): \(error.localizedDescription)")
+            let reason = LocalizedText.fromError(error)
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText(
+                    "Failed to decode \(responseType): \(reason.en)",
+                    zh: "解码 \(responseType) 失败：\(reason.zh)"
+                )
+            )
         }
     }
 
@@ -1991,7 +2102,7 @@ public actor RelayClientConnector {
                             continuation.finish(
                                 throwing: RelayClientConnectorError.reconnectExhausted(
                                     attempts: reconnectAttempt,
-                                    lastReason: error.localizedDescription
+                                    lastReason: .fromError(error)
                                 )
                             )
                             return
@@ -2421,7 +2532,9 @@ public actor RelayClientConnector {
         do {
             reply = try JSONDecoder().decode(RemoteReply.self, from: frameData)
         } catch {
-            throw RelayClientConnectorError.invalidStreamEvent("SSE frame is not a valid {iv,body} envelope.")
+            throw RelayClientConnectorError.invalidStreamEvent(
+                LocalizedText("SSE frame is not a valid {iv,body} envelope.", zh: "SSE 数据帧不是有效的 {iv,body} 加密信封。")
+            )
         }
         let plaintext: Data
         do {
@@ -2437,7 +2550,9 @@ public actor RelayClientConnector {
         do {
             envelope = try JSONDecoder().decode(StreamSequenceEnvelope.self, from: plaintext)
         } catch {
-            throw RelayClientConnectorError.invalidStreamEvent("Decrypted SSE payload is missing integer seq.")
+            throw RelayClientConnectorError.invalidStreamEvent(
+                LocalizedText("Decrypted SSE payload is missing integer seq.", zh: "解密后的 SSE 负载缺少整数序列号 seq。")
+            )
         }
         return RelayStreamEvent(threadId: threadId, seq: envelope.seq, payload: plaintext)
     }
@@ -2560,18 +2675,28 @@ public actor RelayClientConnector {
         switch statusCode {
         case 401:
             if let rejection = detectPoPSecurityRejection(headers: headers, body: body) {
-                return .popSecurityRejection(code: rejection.code, detail: rejection.detail)
+                let localizedDetail = rejection.detail.flatMap { text -> LocalizedText? in
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : RelayClientConnectorError.localizeServerDetail(trimmed)
+                }
+                return .popSecurityRejection(code: rejection.code, detail: localizedDetail)
             }
             return .unauthorized
         case 403:
             return .forbidden
         case 409:
-            return .conflict(bodyText?.isEmpty == false ? bodyText! : "Host confirmation required.")
+            let conflictDetail = (bodyText?.isEmpty == false)
+                ? RelayClientConnectorError.localizeServerDetail(bodyText!)
+                : LocalizedText("Host confirmation required.", zh: "需要主机端确认。")
+            return .conflict(conflictDetail)
         case 429:
             let retryAfter = headers["retry-after"].flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
             return .rateLimited(retryAfterSeconds: retryAfter)
         default:
-            return .httpError(statusCode: statusCode, message: bodyText?.isEmpty == false ? bodyText : nil)
+            let localizedMessage = (bodyText?.isEmpty == false)
+                ? RelayClientConnectorError.localizeServerDetail(bodyText!)
+                : nil
+            return .httpError(statusCode: statusCode, message: localizedMessage)
         }
     }
 

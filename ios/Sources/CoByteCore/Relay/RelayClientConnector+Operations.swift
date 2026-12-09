@@ -101,7 +101,12 @@ public extension RelayClientConnector {
         }
 
         guard let finalReply = lastReply, finalReply.completed, !finalReply.attachmentId.isEmpty else {
-            throw RelayClientConnectorError.malformedResponse("Host did not finalize media.upload attachment.")
+            throw RelayClientConnectorError.malformedResponse(
+                LocalizedText(
+                    "Host did not finalize media.upload attachment.",
+                    zh: "主机未完成媒体附件上传确认。"
+                )
+            )
         }
         return RelayMediaUploadResult(
             uploadId: finalReply.uploadId ?? uploadId,
@@ -240,8 +245,12 @@ public extension RelayClientConnector {
         do {
             return try JSONDecoder().decode(RelayQueueManageReply.self, from: data)
         } catch {
+            let reason = LocalizedText.fromError(error)
             throw RelayClientConnectorError.malformedResponse(
-                "Failed to decode RelayQueueManageReply: \(error.localizedDescription)"
+                LocalizedText(
+                    "Failed to decode RelayQueueManageReply: \(reason.en)",
+                    zh: "解码队列管理回复失败：\(reason.zh)"
+                )
             )
         }
     }

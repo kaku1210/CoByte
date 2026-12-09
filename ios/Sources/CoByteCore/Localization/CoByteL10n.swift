@@ -271,6 +271,27 @@ public struct LocalizedText: Equatable, Hashable, Sendable, ExpressibleByStringL
     }
 
     @inline(__always)
+    public var isEmpty: Bool {
+        en.isEmpty && zh.isEmpty
+    }
+
+    @inline(__always)
+    public func contains(_ substring: String) -> Bool {
+        localized.contains(substring)
+    }
+
+    public static func fromError(_ error: Swift.Error) -> LocalizedText {
+        if let localizable = error as? CoByteLocalizableError {
+            return LocalizedText(
+                localizable.errorDescription(in: .en),
+                zh: localizable.errorDescription(in: .zhHans)
+            )
+        }
+        let desc = error.localizedDescription
+        return LocalizedText(desc, zh: desc)
+    }
+
+    @inline(__always)
     public var localized: String {
         L10n.tr(en, zh: zh)
     }

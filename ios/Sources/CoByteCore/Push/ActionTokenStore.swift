@@ -8,10 +8,33 @@ public enum PushActionDecision: String, Codable, Equatable, Hashable, Sendable {
 }
 
 /// Errors raised when validating or deduplicating a one-time lock-screen action token.
-public enum PushActionTokenError: Swift.Error, Equatable, Sendable {
+public enum PushActionTokenError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case invalidEventId
     case invalidActionToken
     case alreadyConsumed(eventId: String)
+
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
+        switch self {
+        case .invalidEventId:
+            return L10n.tr(
+                "Invalid push notification event identifier.",
+                zh: "无效的推送通知事件 ID。",
+                locale: locale
+            )
+        case .invalidActionToken:
+            return L10n.tr(
+                "Invalid push notification action token.",
+                zh: "无效的推送通知操作令牌。",
+                locale: locale
+            )
+        case .alreadyConsumed(let eventId):
+            return L10n.tr(
+                "Push action for event \(eventId) has already been handled.",
+                zh: "事件 \(eventId) 的推送操作已处理过。",
+                locale: locale
+            )
+        }
+    }
 }
 
 /// Client-side single-use guard for lock-screen notification quick actions (`push.action.consume`).

@@ -107,22 +107,14 @@ actor CoBytePushCoordinator {
     }
 
     func handleLockScreenAction(
-        eventId: String,
-        actionToken: String,
+        authenticated: AuthenticatedPushAction,
         decision: PushActionDecision
-    ) async {
-        let connector: RelayClientConnector?
-        if let activeConnector {
-            connector = activeConnector
-        } else {
-            connector = Self.restoreConnectorFromKeychain()
-        }
-        guard let connector else { return }
-        _ = try? await connector.consumePushAction(
-            eventId: eventId,
-            actionToken: actionToken,
+    ) async -> PushQuickActionDispatchResult? {
+        try? await PushNotificationActionRouter.dispatchLockScreenAction(
+            authenticated: authenticated,
             decision: decision,
-            store: actionStore
+            activeConnector: activeConnector,
+            actionStore: actionStore
         )
     }
 
@@ -235,10 +227,18 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             fallbackBody: content.body
         )
         let targetThreadId = decrypted.detail?.threadId
+        let matchedHostId = decrypted.matchedHostId
+        let matchedDeviceId = decrypted.matchedDeviceId
         DispatchQueue.main.async {
             var userInfo: [AnyHashable: Any] = [:]
             if let targetThreadId, !targetThreadId.isEmpty {
                 userInfo[CoByteUINotifications.threadIdUserInfoKey] = targetThreadId
+            }
+            if let matchedHostId, !matchedHostId.isEmpty {
+                userInfo[CoByteUINotifications.hostIdUserInfoKey] = matchedHostId
+            }
+            if let matchedDeviceId, !matchedDeviceId.isEmpty {
+                userInfo[CoByteUINotifications.deviceIdUserInfoKey] = matchedDeviceId
             }
             NotificationCenter.default.post(
                 name: CoByteUINotifications.pushNotificationReceived,
@@ -247,7 +247,11 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             )
         }
 
-        if PushNotificationPreferences.shared.shouldPresentForegroundAlert(forThreadId: targetThreadId) {
+        if PushNotificationPreferences.shared.shouldPresentForegroundAlert(
+            forThreadId: targetThreadId,
+            hostId: matchedHostId,
+            deviceId: matchedDeviceId
+        ) {
             completionHandler([.banner, .list, .sound])
         } else {
             completionHandler([])
@@ -269,29 +273,42 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             decision = nil
         }
 
-        if let decision,
-           let custom = response.notification.request.content.userInfo["c"] as? [AnyHashable: Any],
-           let eventId = custom["eventId"] as? String,
-           let actionToken = custom["actionToken"] as? String
-        {
+        let content = response.notification.request.content
+        if let decision {
+            guard let authenticated = PushNotificationActionRouter.resolveAuthenticatedHost(
+                userInfo: content.userInfo,
+                keychain: CoBytePushConstants.makeSharedKeychain()
+            ) else {
+                completionHandler()
+                return
+            }
             Task {
-                await CoBytePushCoordinator.shared.handleLockScreenAction(
-                    eventId: eventId,
-                    actionToken: actionToken,
+                let result = await CoBytePushCoordinator.shared.handleLockScreenAction(
+                    authenticated: authenticated,
                     decision: decision
                 )
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(
-                        name: CoByteUINotifications.pushNotificationReceived,
-                        object: nil
-                    )
+                if let result {
+                    DispatchQueue.main.async {
+                        var postedUserInfo: [AnyHashable: Any] = [:]
+                        if let threadId = result.threadId, !threadId.isEmpty {
+                            postedUserInfo[CoByteUINotifications.threadIdUserInfoKey] = threadId
+                        }
+                        if let hostId = result.hostId, !hostId.isEmpty {
+                            postedUserInfo[CoByteUINotifications.hostIdUserInfoKey] = hostId
+                        }
+                        postedUserInfo[CoByteUINotifications.deviceIdUserInfoKey] = result.deviceId
+                        NotificationCenter.default.post(
+                            name: CoByteUINotifications.pushNotificationReceived,
+                            object: nil,
+                            userInfo: postedUserInfo
+                        )
+                    }
                 }
                 completionHandler()
             }
             return
         }
 
-        let content = response.notification.request.content
         let decrypted = APNsPayloadDecryptor.processNotification(
             userInfo: content.userInfo,
             keychain: CoBytePushConstants.makeSharedKeychain(),
@@ -299,10 +316,18 @@ final class CoByteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             fallbackBody: content.body
         )
         let targetThreadId = decrypted.detail?.threadId
+        let matchedHostId = decrypted.matchedHostId
+        let matchedDeviceId = decrypted.matchedDeviceId
         DispatchQueue.main.async {
             var userInfo: [AnyHashable: Any] = [:]
             if let targetThreadId, !targetThreadId.isEmpty {
                 userInfo[CoByteUINotifications.threadIdUserInfoKey] = targetThreadId
+            }
+            if let matchedHostId, !matchedHostId.isEmpty {
+                userInfo[CoByteUINotifications.hostIdUserInfoKey] = matchedHostId
+            }
+            if let matchedDeviceId, !matchedDeviceId.isEmpty {
+                userInfo[CoByteUINotifications.deviceIdUserInfoKey] = matchedDeviceId
             }
             NotificationCenter.default.post(
                 name: CoByteUINotifications.pushNotificationOpened,

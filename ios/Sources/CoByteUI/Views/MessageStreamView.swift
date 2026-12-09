@@ -784,12 +784,14 @@ public struct MessageStreamView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationOpened)) { notification in
+            guard matchesNotificationHost(notification.userInfo) else { return }
             let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
             if pushedThreadId == nil || pushedThreadId == threadId {
                 Task { _ = await refreshThreadState(forceFull: false) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CoByteUINotifications.pushNotificationReceived)) { notification in
+            guard matchesNotificationHost(notification.userInfo) else { return }
             let pushedThreadId = notification.userInfo?[CoByteUINotifications.threadIdUserInfoKey] as? String
             if pushedThreadId == nil || pushedThreadId == threadId {
                 Task { _ = await refreshThreadState(forceFull: false) }
@@ -1586,12 +1588,40 @@ public struct MessageStreamView: View {
     }
 
     @MainActor
+    private func matchesNotificationHost(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        guard let userInfo else { return true }
+        let targetHostId = (userInfo[CoByteUINotifications.hostIdUserInfoKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetDeviceId = (userInfo[CoByteUINotifications.deviceIdUserInfoKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let targetHostId, !targetHostId.isEmpty {
+            guard let activeHostId = connectionManager?.activeHost?.hostId,
+                  activeHostId == targetHostId
+            else {
+                return false
+            }
+        }
+        if let targetDeviceId, !targetDeviceId.isEmpty {
+            guard let activeDeviceId = connectionManager?.activeHost?.deviceId,
+                  activeDeviceId == targetDeviceId
+            else {
+                return false
+            }
+        }
+        return true
+    }
+
+    @MainActor
     private func updateForegroundPushFocus(isVisible: Bool) {
         guard let threadId, !threadId.isEmpty else { return }
         if isVisible && scenePhase == .active {
-            pushPreferences.activeForegroundThreadId = threadId
-        } else if pushPreferences.activeForegroundThreadId == threadId {
-            pushPreferences.activeForegroundThreadId = nil
+            pushPreferences.setActiveForegroundContext(
+                threadId: threadId,
+                hostId: connectionManager?.activeHost?.hostId,
+                deviceId: connectionManager?.activeHost?.deviceId
+            )
+        } else {
+            pushPreferences.clearActiveForegroundContext(ifThreadId: threadId)
         }
     }
 

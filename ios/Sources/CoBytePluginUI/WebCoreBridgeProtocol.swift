@@ -6,45 +6,51 @@ import CoreFoundation
 #endif
 
 /// Errors produced while parsing or encoding `cobyteBridge` WebCore messages.
-public enum WebCoreBridgeProtocolError: Swift.Error, Equatable, Sendable, LocalizedError {
-    case invalidEnvelope(String)
-    case invalidPayload(String)
+public enum WebCoreBridgeProtocolError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
+    case invalidEnvelope(LocalizedText)
+    case invalidPayload(LocalizedText)
     case unsupportedMessageType(String)
     case missingField(String)
     case invalidDetentLevel(String)
-    case encodingFailed(String)
+    case encodingFailed(LocalizedText)
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .invalidEnvelope(let detail):
             return L10n.tr(
-                "Invalid cobyteBridge message envelope: \(detail)",
-                zh: "无效的 cobyteBridge 消息封装：\(detail)"
+                "Invalid cobyteBridge message envelope: \(detail.en)",
+                zh: "无效的 cobyteBridge 消息封装：\(detail.zh)",
+                locale: locale
             )
         case .invalidPayload(let detail):
             return L10n.tr(
-                "Invalid cobyteBridge payload: \(detail)",
-                zh: "无效的 cobyteBridge 消息负载：\(detail)"
+                "Invalid cobyteBridge payload: \(detail.en)",
+                zh: "无效的 cobyteBridge 消息负载：\(detail.zh)",
+                locale: locale
             )
         case .unsupportedMessageType(let type):
             return L10n.tr(
                 "Unsupported cobyteBridge message type: \(type)",
-                zh: "不支持的 cobyteBridge 消息类型：\(type)"
+                zh: "不支持的 cobyteBridge 消息类型：\(type)",
+                locale: locale
             )
         case .missingField(let field):
             return L10n.tr(
                 "Missing required cobyteBridge field: \(field)",
-                zh: "缺少必填的 cobyteBridge 字段：\(field)"
+                zh: "缺少必填的 cobyteBridge 字段：\(field)",
+                locale: locale
             )
         case .invalidDetentLevel(let raw):
             return L10n.tr(
                 "Invalid detent level: \(raw)",
-                zh: "无效的面板展开高度：\(raw)"
+                zh: "无效的面板展开高度：\(raw)",
+                locale: locale
             )
         case .encodingFailed(let detail):
             return L10n.tr(
-                "Failed to encode cobyteBridge payload: \(detail)",
-                zh: "编码 cobyteBridge 负载失败：\(detail)"
+                "Failed to encode cobyteBridge payload: \(detail.en)",
+                zh: "编码 cobyteBridge 负载失败：\(detail.zh)",
+                locale: locale
             )
         }
     }
@@ -272,7 +278,9 @@ public enum WebCoreBridgeProtocol {
             return try parseInboundMessage(from: Data(jsonString.utf8))
         }
         guard let dictionary = rawBody as? [String: Any] else {
-            throw WebCoreBridgeProtocolError.invalidEnvelope("Expected JSON object dictionary.")
+            throw WebCoreBridgeProtocolError.invalidEnvelope(
+                LocalizedText("Expected JSON object dictionary.", zh: "期望 JSON 对象字典。")
+            )
         }
         let jsonObject = convertDictionaryToRelayJSON(dictionary)
         return try parseInboundObject(jsonObject)
@@ -284,10 +292,12 @@ public enum WebCoreBridgeProtocol {
         do {
             decoded = try JSONDecoder().decode(RelayJSONValue.self, from: data)
         } catch {
-            throw WebCoreBridgeProtocolError.invalidEnvelope(error.localizedDescription)
+            throw WebCoreBridgeProtocolError.invalidEnvelope(.fromError(error))
         }
         guard case .object(let object) = decoded else {
-            throw WebCoreBridgeProtocolError.invalidEnvelope("Top-level payload must be a JSON object.")
+            throw WebCoreBridgeProtocolError.invalidEnvelope(
+                LocalizedText("Top-level payload must be a JSON object.", zh: "顶层负载必须是 JSON 对象。")
+            )
         }
         return try parseInboundObject(object)
     }
@@ -314,7 +324,9 @@ public enum WebCoreBridgeProtocol {
             var params: [String: RelayJSONValue] = [:]
             if let rawParams = object["params"] {
                 guard case .object(let map) = rawParams else {
-                    throw WebCoreBridgeProtocolError.invalidEnvelope("gateway.op params must be an object.")
+                    throw WebCoreBridgeProtocolError.invalidEnvelope(
+                        LocalizedText("gateway.op params must be an object.", zh: "gateway.op 的 params 必须是对象。")
+                    )
                 }
                 params = map
             }
@@ -336,7 +348,10 @@ public enum WebCoreBridgeProtocol {
                 if rawAfterSequence != .null {
                     guard let parsed = uint64Value(rawAfterSequence) else {
                         throw WebCoreBridgeProtocolError.invalidPayload(
-                            "gateway.op afterSequence must be an exact non-negative UInt64."
+                            LocalizedText(
+                                "gateway.op afterSequence must be an exact non-negative UInt64.",
+                                zh: "gateway.op 的 afterSequence 必须是非负整数（UInt64）。"
+                            )
                         )
                     }
                     resolvedAfterSequence = parsed
@@ -345,7 +360,10 @@ public enum WebCoreBridgeProtocol {
                 if rawNestedAfterSequence != .null {
                     guard let parsed = uint64Value(rawNestedAfterSequence) else {
                         throw WebCoreBridgeProtocolError.invalidPayload(
-                            "gateway.op afterSequence must be an exact non-negative UInt64."
+                            LocalizedText(
+                                "gateway.op afterSequence must be an exact non-negative UInt64.",
+                                zh: "gateway.op 的 afterSequence 必须是非负整数（UInt64）。"
+                            )
                         )
                     }
                     resolvedAfterSequence = parsed
@@ -371,7 +389,10 @@ public enum WebCoreBridgeProtocol {
             if let rawStartLine = object["startLine"], rawStartLine != .null {
                 guard let parsed = intValue(rawStartLine), parsed >= 1 else {
                     throw WebCoreBridgeProtocolError.invalidPayload(
-                        "workbench.cite startLine must be an exact integer >= 1."
+                        LocalizedText(
+                            "workbench.cite startLine must be an exact integer >= 1.",
+                            zh: "workbench.cite 的 startLine 必须是大于等于 1 的整数。"
+                        )
                     )
                 }
                 startLine = parsed
@@ -382,7 +403,10 @@ public enum WebCoreBridgeProtocol {
             if let rawEndLine = object["endLine"], rawEndLine != .null {
                 guard let parsed = intValue(rawEndLine), parsed >= 1 else {
                     throw WebCoreBridgeProtocolError.invalidPayload(
-                        "workbench.cite endLine must be an exact integer >= 1."
+                        LocalizedText(
+                            "workbench.cite endLine must be an exact integer >= 1.",
+                            zh: "workbench.cite 的 endLine 必须是大于等于 1 的整数。"
+                        )
                     )
                 }
                 endLine = parsed
@@ -440,7 +464,7 @@ public enum WebCoreBridgeProtocol {
         do {
             return try encoder.encode(payload)
         } catch {
-            throw WebCoreBridgeProtocolError.encodingFailed(error.localizedDescription)
+            throw WebCoreBridgeProtocolError.encodingFailed(.fromError(error))
         }
     }
 
@@ -477,14 +501,16 @@ public enum WebCoreBridgeProtocol {
         do {
             return try encoder.encode(payload)
         } catch {
-            throw WebCoreBridgeProtocolError.encodingFailed(error.localizedDescription)
+            throw WebCoreBridgeProtocolError.encodingFailed(.fromError(error))
         }
     }
 
     /// Wraps UTF-8 JSON bytes into a safe `evaluateJavaScript` invocation targeting `window.__COBYTE_IOS_RECEIVE__`.
     public static func makeReceiveScript(jsonData: Data) throws -> String {
         guard var jsonString = String(data: jsonData, encoding: .utf8) else {
-            throw WebCoreBridgeProtocolError.encodingFailed("Payload is not valid UTF-8.")
+            throw WebCoreBridgeProtocolError.encodingFailed(
+                LocalizedText("Payload is not valid UTF-8.", zh: "负载不是有效的 UTF-8 编码。")
+            )
         }
         // Escape JS line/paragraph separators that are valid JSON but break older JS parsers inside inline literals.
         jsonString = jsonString
@@ -559,7 +585,9 @@ public enum WebCoreBridgeProtocol {
               arrayJSON.hasPrefix("["),
               arrayJSON.hasSuffix("]")
         else {
-            throw WebCoreBridgeProtocolError.encodingFailed("Failed to encode string fragment.")
+            throw WebCoreBridgeProtocolError.encodingFailed(
+                LocalizedText("Failed to encode string fragment.", zh: "编码字符串片段失败。")
+            )
         }
         return String(arrayJSON.dropFirst().dropLast())
     }

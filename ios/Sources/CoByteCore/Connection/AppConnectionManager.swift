@@ -52,6 +52,26 @@ public enum AppConnectionStatus: Equatable, Sendable {
     }
 }
 
+/// Authenticated navigation target resolved when tapping a push notification.
+public struct PushNotificationNavigationTarget: Equatable, Sendable {
+    public let hostId: String?
+    public let deviceId: String?
+    public let threadId: String?
+    public let switchedHost: Bool
+
+    public init(
+        hostId: String?,
+        deviceId: String?,
+        threadId: String?,
+        switchedHost: Bool
+    ) {
+        self.hostId = hostId
+        self.deviceId = deviceId
+        self.threadId = threadId
+        self.switchedHost = switchedHost
+    }
+}
+
 /// Active multiplexed SSE watch target managed by `AppConnectionManager`.
 public enum StreamWatchTarget: Equatable, Hashable, Sendable {
     case none
@@ -397,6 +417,111 @@ public final class AppConnectionManager: ObservableObject {
             await runOnlineHandshakeAndDrain()
             restartActiveWatchIfNeeded()
         }
+    }
+
+    /// Resolves and activates the paired host matching `hostId` or `deviceId` (switching away from
+    /// the currently active host when needed). Returns `(summary, switchedHost)`, or `nil` when no paired host matches.
+    @discardableResult
+    public func activateHostMatching(
+        hostId: String?,
+        deviceId: String?
+    ) async throws -> (host: VaultHostSummary, switchedHost: Bool)? {
+        let trimmedHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDeviceId = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedHostId = (trimmedHostId?.isEmpty == false) ? trimmedHostId : nil
+        let normalizedDeviceId = (trimmedDeviceId?.isEmpty == false) ? trimmedDeviceId : nil
+
+        guard normalizedHostId != nil || normalizedDeviceId != nil else {
+            return activeHost.map { ($0, false) }
+        }
+
+        if let current = activeHost {
+            let hostMatches = normalizedHostId == nil || current.hostId == normalizedHostId
+            let deviceMatches = normalizedDeviceId == nil || current.deviceId == normalizedDeviceId
+            if hostMatches && deviceMatches {
+                return (current, false)
+            }
+        }
+
+        var resolvedHostId: String?
+        if let normalizedHostId {
+            if let summary = pairedHosts.first(where: {
+                $0.hostId == normalizedHostId
+                    && (normalizedDeviceId == nil || $0.deviceId == normalizedDeviceId)
+            }) {
+                resolvedHostId = summary.hostId
+            }
+        }
+        if resolvedHostId == nil, let normalizedDeviceId {
+            if let summary = pairedHosts.first(where: { $0.deviceId == normalizedDeviceId }) {
+                resolvedHostId = summary.hostId
+            }
+        }
+
+        if resolvedHostId == nil {
+            let keychainRef = self.keychain
+            resolvedHostId = await Task.detached(priority: .userInitiated) {
+                if let normalizedHostId,
+                   let record = try? keychainRef.loadHost(hostId: normalizedHostId),
+                   normalizedDeviceId == nil || record.session.deviceId == normalizedDeviceId
+                {
+                    return record.hostId
+                }
+                if let normalizedDeviceId,
+                   let record = try? keychainRef.loadHost(forDeviceId: normalizedDeviceId)
+                {
+                    return record.hostId
+                }
+                return nil
+            }.value
+        }
+
+        guard let targetHostId = resolvedHostId else {
+            return nil
+        }
+
+        if activeHost?.hostId == targetHostId, let current = activeHost {
+            return (current, false)
+        }
+
+        try await switchHost(hostId: targetHostId)
+        guard let activated = activeHost else {
+            return nil
+        }
+        return (activated, true)
+    }
+
+    /// Decrypts a tapped push notification against the multi-host vault, activates the matched paired host
+    /// if it is not currently active, and returns the resolved navigation target (`hostId`, `deviceId`, `threadId`).
+    public func routeNotificationTap(
+        userInfo: [AnyHashable: Any],
+        fallbackTitle: String? = nil,
+        fallbackBody: String? = nil
+    ) async throws -> PushNotificationNavigationTarget? {
+        let decrypted = APNsPayloadDecryptor.processNotification(
+            userInfo: userInfo,
+            keychain: keychain,
+            fallbackTitle: fallbackTitle,
+            fallbackBody: fallbackBody
+        )
+        guard decrypted.didDecrypt else {
+            return nil
+        }
+
+        let activation = try await activateHostMatching(
+            hostId: decrypted.matchedHostId,
+            deviceId: decrypted.matchedDeviceId
+        )
+        guard let activation else {
+            return nil
+        }
+
+        return PushNotificationNavigationTarget(
+            hostId: activation.host.hostId,
+            deviceId: activation.host.deviceId,
+            threadId: decrypted.detail?.threadId,
+            switchedHost: activation.switchedHost
+        )
     }
 
     /// Deletes a paired host from the vault, clears its outbox/cache, and transitions to the next host if needed.

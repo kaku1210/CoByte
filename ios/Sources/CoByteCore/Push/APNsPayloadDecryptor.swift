@@ -139,6 +139,8 @@ public struct DecryptedPushNotification: Equatable, Sendable {
     public let detail: APNsPushDetail?
     public let actionToken: String?
     public let didDecrypt: Bool
+    public let matchedHostId: String?
+    public let matchedDeviceId: String?
 
     public init(
         title: String,
@@ -147,7 +149,9 @@ public struct DecryptedPushNotification: Equatable, Sendable {
         eventType: String,
         detail: APNsPushDetail?,
         actionToken: String?,
-        didDecrypt: Bool
+        didDecrypt: Bool,
+        matchedHostId: String? = nil,
+        matchedDeviceId: String? = nil
     ) {
         self.title = title
         self.body = body
@@ -156,6 +160,8 @@ public struct DecryptedPushNotification: Equatable, Sendable {
         self.detail = detail
         self.actionToken = actionToken
         self.didDecrypt = didDecrypt
+        self.matchedHostId = matchedHostId
+        self.matchedDeviceId = matchedDeviceId
     }
 }
 
@@ -164,11 +170,40 @@ public struct DecryptedPushNotification: Equatable, Sendable {
 public enum APNsPayloadDecryptor {
     public static let cipherVersion = "cobyte.push.v1"
 
-    public enum Error: Swift.Error, Equatable, Sendable {
+    public enum Error: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
         case unsupportedVersion(Int)
         case invalidBase64URL
         case ciphertextTooShort
         case invalidPayloadJSON
+
+        public func errorDescription(in locale: ResolvedAppLocale) -> String {
+            switch self {
+            case .unsupportedVersion(let version):
+                return L10n.tr(
+                    "Unsupported push payload version (\(version)).",
+                    zh: "不支持的推送负载版本（\(version)）。",
+                    locale: locale
+                )
+            case .invalidBase64URL:
+                return L10n.tr(
+                    "Push payload ciphertext is not valid base64url.",
+                    zh: "推送负载密文不是有效的 base64url。",
+                    locale: locale
+                )
+            case .ciphertextTooShort:
+                return L10n.tr(
+                    "Push payload ciphertext is too short.",
+                    zh: "推送负载密文长度不足。",
+                    locale: locale
+                )
+            case .invalidPayloadJSON:
+                return L10n.tr(
+                    "Decrypted push payload is not valid JSON.",
+                    zh: "解密后的推送负载不是有效的 JSON。",
+                    locale: locale
+                )
+            }
+        }
     }
 
     /// Canonical UTF-8 JSON AAD matching `JSON.stringify(["cobyte.push.v1", deviceId, eventId])`.
@@ -227,7 +262,8 @@ public enum APNsPayloadDecryptor {
     /// and returns a sanitized localized fallback alert without leaking errors or action tokens if decryption fails.
     public static func processNotification(
         payload: APNsWirePayload,
-        session: RemoteSession?
+        session: RemoteSession?,
+        hostId: String? = nil
     ) -> DecryptedPushNotification {
         AppLanguagePreferences.shared.refreshResolvedLocale()
         let parsedEventType = APNsPushEventType(rawValue: payload.c.eventType)
@@ -256,12 +292,20 @@ public enum APNsPayloadDecryptor {
                 eventType: payload.c.eventType,
                 detail: nil,
                 actionToken: nil,
-                didDecrypt: false
+                didDecrypt: false,
+                matchedHostId: nil,
+                matchedDeviceId: nil
             )
         }
 
         let resolvedTitle = resolveDecryptedTitle(rawTitle: rawTitle, eventType: detail.eventType)
         let resolvedBody = resolveDecryptedBody(summary: detail.summary, rawBody: rawBody)
+        let trimmedExplicitHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPayloadHostId = payload.c.hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHostId: String? =
+            (trimmedExplicitHostId?.isEmpty == false)
+                ? trimmedExplicitHostId
+                : ((trimmedPayloadHostId?.isEmpty == false) ? trimmedPayloadHostId : nil)
 
         return DecryptedPushNotification(
             title: resolvedTitle,
@@ -270,7 +314,9 @@ public enum APNsPayloadDecryptor {
             eventType: detail.eventType.rawValue,
             detail: detail,
             actionToken: payload.c.actionToken,
-            didDecrypt: true
+            didDecrypt: true,
+            matchedHostId: resolvedHostId,
+            matchedDeviceId: session.deviceId
         )
     }
 
@@ -307,26 +353,55 @@ public enum APNsPayloadDecryptor {
             )
         }
 
-        var candidates: [RemoteSession] = []
+        var candidates: [(hostId: String?, session: RemoteSession)] = []
         var seenDeviceIds: Set<String> = []
-        func appendIfUnique(_ session: RemoteSession?) {
+        func appendIfUnique(hostId: String?, session: RemoteSession?) {
             guard let session, seenDeviceIds.insert(session.deviceId).inserted else { return }
-            candidates.append(session)
+            candidates.append((hostId: hostId, session: session))
+        }
+        func appendHostIfUnique(_ host: VaultHostRecord?) {
+            guard let host else { return }
+            appendIfUnique(hostId: host.hostId, session: host.session)
         }
 
-        if let hostId = payload.c.hostId, !hostId.isEmpty {
-            appendIfUnique(try? keychain.loadSession(forHostId: hostId))
-        }
-        if let deviceId = payload.c.deviceId, !deviceId.isEmpty {
-            appendIfUnique(try? keychain.loadSession(forDeviceId: deviceId))
-        }
-        appendIfUnique(try? keychain.loadCurrentSession())
-        if let allSessions = try? keychain.loadAllSessions() {
-            for session in allSessions {
-                appendIfUnique(session)
+        if let hostId = payload.c.hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !hostId.isEmpty {
+            if let host = try? keychain.loadHost(hostId: hostId) {
+                appendHostIfUnique(host)
+            } else {
+                appendIfUnique(hostId: hostId, session: try? keychain.loadSession(forHostId: hostId))
             }
         }
-        return processNotification(payload: payload, sessions: candidates)
+        if let deviceId = payload.c.deviceId?.trimmingCharacters(in: .whitespacesAndNewlines), !deviceId.isEmpty {
+            if let host = try? keychain.loadHost(forDeviceId: deviceId) {
+                appendHostIfUnique(host)
+            } else {
+                appendIfUnique(hostId: nil, session: try? keychain.loadSession(forDeviceId: deviceId))
+            }
+        }
+        appendHostIfUnique(try? keychain.loadActiveHost())
+        if let allHosts = try? keychain.loadAllHosts() {
+            for host in allHosts {
+                appendHostIfUnique(host)
+            }
+        }
+        appendIfUnique(hostId: nil, session: try? keychain.loadCurrentSession())
+        if let allSessions = try? keychain.loadAllSessions() {
+            for session in allSessions {
+                appendIfUnique(hostId: nil, session: session)
+            }
+        }
+
+        for candidate in candidates {
+            let result = processNotification(
+                payload: payload,
+                session: candidate.session,
+                hostId: candidate.hostId
+            )
+            if result.didDecrypt {
+                return result
+            }
+        }
+        return processNotification(payload: payload, session: nil)
     }
 
     /// Parses an APNs `userInfo` dictionary (e.g. from `UNNotificationRequest.content.userInfo`)
@@ -371,16 +446,24 @@ public enum APNsPayloadDecryptor {
                 if let actionToken = result.actionToken, !actionToken.isEmpty {
                     custom["actionToken"] = actionToken
                 }
+                if let matchedDeviceId = result.matchedDeviceId, !matchedDeviceId.isEmpty {
+                    custom["deviceId"] = matchedDeviceId
+                }
+                if let matchedHostId = result.matchedHostId, !matchedHostId.isEmpty {
+                    custom["hostId"] = matchedHostId
+                }
                 updatedUserInfo["c"] = custom
                 content.userInfo = updatedUserInfo
             }
         } else {
-            // Strip interactive categories, action tokens, and raw ciphertext when decryption fails.
+            // Strip interactive categories, action tokens, unverified host hints, and raw ciphertext when decryption fails.
             content.categoryIdentifier = ""
             var sanitizedUserInfo = content.userInfo
             if var custom = sanitizedUserInfo["c"] as? [AnyHashable: Any] {
                 custom.removeValue(forKey: "actionToken")
                 custom.removeValue(forKey: "d")
+                custom.removeValue(forKey: "hostId")
+                custom.removeValue(forKey: "deviceId")
                 sanitizedUserInfo["c"] = custom
                 content.userInfo = sanitizedUserInfo
             }

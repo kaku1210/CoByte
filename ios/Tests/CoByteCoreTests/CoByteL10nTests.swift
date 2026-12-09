@@ -458,12 +458,16 @@ final class CoByteL10nTests: XCTestCase {
             APNsPayloadDecryptor.apply(processed, to: content)
 
             XCTAssertTrue(processed.didDecrypt)
+            XCTAssertEqual(processed.matchedHostId, "host-a")
+            XCTAssertEqual(processed.matchedDeviceId, sessionA.deviceId)
             XCTAssertEqual(content.title, expectedTitle)
             XCTAssertEqual(content.body, "Host A requests permission to deploy")
             XCTAssertEqual(content.categoryIdentifier, APNsPushEventType.approvalRequest.rawValue)
             let custom = try XCTUnwrap(content.userInfo["c"] as? [AnyHashable: Any])
             XCTAssertEqual(custom["d"] as? String, hostACiphertext)
             XCTAssertEqual(custom["actionToken"] as? String, "tok-host-a-secret")
+            XCTAssertEqual(custom["hostId"] as? String, "host-a")
+            XCTAssertEqual(custom["deviceId"] as? String, sessionA.deviceId)
 
             // Simulates tapping the delivered notification in CoByteiOSApp with Host B still active.
             let reopened = APNsPayloadDecryptor.processNotification(
@@ -473,11 +477,13 @@ final class CoByteL10nTests: XCTestCase {
                 fallbackBody: content.body
             )
             XCTAssertTrue(reopened.didDecrypt)
+            XCTAssertEqual(reopened.matchedHostId, "host-a")
+            XCTAssertEqual(reopened.matchedDeviceId, sessionA.deviceId)
             XCTAssertEqual(reopened.detail?.threadId, "thr-host-a-99")
         }
 
         // 2) Unmatched third-host key and corrupted ciphertext both fail across all stored sessions
-        // and apply sanitized localized fallbacks while stripping categoryIdentifier, actionToken, and d.
+        // and apply sanitized localized fallbacks while stripping categoryIdentifier, actionToken, host hints, and d.
         let unmatchedKey = SymmetricKey(data: Data(repeating: 0x3C, count: 32))
         let unmatchedCiphertext = try APNsPayloadDecryptor.encryptDetail(
             hostADetail,
@@ -504,6 +510,8 @@ final class CoByteL10nTests: XCTestCase {
                 APNsPayloadDecryptor.apply(processed, to: content)
 
                 XCTAssertFalse(processed.didDecrypt)
+                XCTAssertNil(processed.matchedHostId)
+                XCTAssertNil(processed.matchedDeviceId)
                 XCTAssertNil(processed.detail)
                 XCTAssertNil(processed.actionToken)
                 XCTAssertEqual(content.title, expectedTitle)
@@ -512,10 +520,611 @@ final class CoByteL10nTests: XCTestCase {
                 let custom = try XCTUnwrap(content.userInfo["c"] as? [AnyHashable: Any])
                 XCTAssertNil(custom["actionToken"])
                 XCTAssertNil(custom["d"])
+                XCTAssertNil(custom["hostId"])
+                XCTAssertNil(custom["deviceId"])
             }
         }
     }
     #endif
+
+    @MainActor
+    func testMultiHostPushQuickApprovalTapRoutingAndForegroundSuppression() async throws {
+        final class MultiHostMemoryKeychainStorage: KeychainStorage, @unchecked Sendable {
+            private let lock = NSLock()
+            private var store: [String: Data] = [:]
+
+            func save(data: Data, service: String, account: String, accessible: String) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                store["\(service)::\(account)"] = data
+            }
+
+            func load(service: String, account: String) throws -> Data? {
+                lock.lock()
+                defer { lock.unlock() }
+                return store["\(service)::\(account)"]
+            }
+
+            func delete(service: String, account: String) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                store.removeValue(forKey: "\(service)::\(account)")
+            }
+        }
+
+        final class StaticPathMonitor: NetworkPathObserving, @unchecked Sendable {
+            let currentSnapshot = NetworkPathSnapshot(isSatisfied: true, interfaceKind: .cellular)
+            func start(onChange: @escaping @Sendable (NetworkPathSnapshot) -> Void) {}
+            func stop() {}
+        }
+
+        struct RecordedOp: Sendable {
+            let host: String
+            let deviceId: String
+            let op: String
+            let params: [String: String]
+        }
+
+        final class MultiHostMockTransport: RelayTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private let sessionsByHost: [String: RemoteSession]
+            private var _ops: [RecordedOp] = []
+            private var _rawRequests: [RelayHTTPRequest] = []
+
+            init(sessionsByHost: [String: RemoteSession]) {
+                self.sessionsByHost = sessionsByHost
+            }
+
+            var ops: [RecordedOp] {
+                lock.lock()
+                defer { lock.unlock() }
+                return _ops
+            }
+
+            var rawRequests: [RelayHTTPRequest] {
+                lock.lock()
+                defer { lock.unlock() }
+                return _rawRequests
+            }
+
+            func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+                let host = request.url.host ?? ""
+                lock.lock()
+                _rawRequests.append(request)
+                lock.unlock()
+
+                guard let session = sessionsByHost[host] else {
+                    return RelayHTTPResponse(statusCode: 404, body: Data())
+                }
+                let wire: RemoteRequest
+                let compact: Bool
+                if request.body.first == RequestFrame.tag.rawValue {
+                    wire = try FrameDecoder.decodeRequestFrame(from: request.body).toRemoteRequest()
+                    compact = true
+                } else {
+                    wire = try JSONDecoder().decode(RemoteRequest.self, from: request.body)
+                    compact = false
+                }
+                let plaintext = try Envelope.openRequest(
+                    readKey: session.writeKey,
+                    identityPublicKey: session.identity.publicKey,
+                    request: wire
+                )
+                let json = (try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any]) ?? [:]
+                let op = json["op"] as? String ?? ""
+                let rawParams = json["params"] as? [String: Any] ?? [:]
+                var stringParams: [String: String] = [:]
+                for (key, value) in rawParams {
+                    if let str = value as? String {
+                        stringParams[key] = str
+                    }
+                }
+                lock.lock()
+                _ops.append(RecordedOp(host: host, deviceId: wire.deviceId, op: op, params: stringParams))
+                lock.unlock()
+
+                let replyPlaintext: Data
+                switch op {
+                case "hb":
+                    replyPlaintext = Data(#"{"seq":1}"#.utf8)
+                case "push.action.consume":
+                    replyPlaintext = Data(#"{"ok":true,"host":"\#(host)"}"#.utf8)
+                case "sync.thread":
+                    let tid = stringParams["threadId"] ?? ""
+                    replyPlaintext = Data(
+                        #"{"seq":12,"messages":[{"id":"msg-a-1","role":"assistant","text":"Loaded \#(tid) from \#(host)"}]}"#.utf8
+                    )
+                default:
+                    replyPlaintext = Data(#"{"ok":true}"#.utf8)
+                }
+
+                let sealedReply = try Envelope.sealReply(
+                    writeKey: session.readKey,
+                    request: wire,
+                    plaintext: replyPlaintext
+                )
+                let responseBody = compact
+                    ? FrameEncoder.encode(try ReplyFrame(reply: sealedReply))
+                    : try JSONEncoder().encode(sealedReply)
+                return RelayHTTPResponse(
+                    statusCode: 200,
+                    headers: ["content-type": compact ? "application/octet-stream" : "application/json"],
+                    body: responseBody
+                )
+            }
+
+            func openEventStream(
+                _ request: RelayHTTPRequest,
+                idleTimeout: TimeInterval
+            ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        let storage = MultiHostMemoryKeychainStorage()
+        let keychain = SessionKeychain(
+            service: "eat.didyou.cobyte.tests.l10n.multihost-routing.\(UUID().uuidString)",
+            accessibility: SessionKeychain.lockScreenAccessibility,
+            storage: storage
+        )
+
+        let keyA = SymmetricKey(data: Data(repeating: 0x51, count: 32))
+        let keyB = SymmetricKey(data: Data(repeating: 0x62, count: 32))
+        let sessionA = RemoteSession(
+            deviceId: "11111111-1111-4111-8111-111111111111",
+            signingKey: GoldenVector.signingKey,
+            writeKey: keyA,
+            readKey: keyA,
+            identity: P256.Signing.PrivateKey()
+        )
+        let sessionB = RemoteSession(
+            deviceId: "22222222-2222-4222-8222-222222222222",
+            signingKey: GoldenVector.signingKey,
+            writeKey: keyB,
+            readKey: keyB,
+            identity: P256.Signing.PrivateKey()
+        )
+
+        let recordA = VaultHostRecord(
+            hostId: "host-a",
+            label: "Host A",
+            relayURL: URL(string: "https://host-a.cobyte.test")!,
+            routeToken: "cobyte-route-token-host-a-0123456789abcdef",
+            session: sessionA
+        )
+        let recordB = VaultHostRecord(
+            hostId: "host-b",
+            label: "Host B",
+            relayURL: URL(string: "https://host-b.cobyte.test")!,
+            routeToken: "cobyte-route-token-host-b-0123456789abcdef",
+            session: sessionB
+        )
+        try keychain.saveHost(recordA, makeActive: true)
+        try keychain.saveHost(recordB, makeActive: true)
+        XCTAssertEqual(try keychain.activeHostId(), "host-b")
+
+        let hostATransport = MultiHostMockTransport(sessionsByHost: ["host-a.cobyte.test": sessionA])
+        let hostBTransport = MultiHostMockTransport(sessionsByHost: ["host-b.cobyte.test": sessionB])
+        let activeHostBConnector = try RelayClientConnector(
+            configuration: recordB.makeConfiguration(),
+            session: sessionB,
+            transport: hostBTransport
+        )
+
+        // 1) Quick approval on Host A notification while Host B is active routes strictly to Host A (0 requests to Host B).
+        let hostAApprovalDetail = APNsPushDetail(
+            eventType: .approvalRequest,
+            threadId: "thr-host-a-approve",
+            requestId: "req-a-1",
+            summary: "Approve deploy on Host A"
+        )
+        let hostAApprovalCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            hostAApprovalDetail,
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-host-a-approve"
+        )
+        // Include a spoofed hostId hint ("host-b") to verify cryptographic match overrides untrusted hints.
+        let hostAApprovalUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-host-a-approve",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": hostAApprovalCiphertext,
+                "actionToken": "tok-host-a-only",
+                "hostId": "host-b",
+            ],
+        ]
+
+        let actionStore = ActionTokenStore()
+        let quickActionResult = try await PushNotificationActionRouter.dispatchLockScreenAction(
+            userInfo: hostAApprovalUserInfo,
+            decision: .allow,
+            keychain: keychain,
+            activeConnector: activeHostBConnector,
+            activeHostId: "host-b",
+            actionStore: actionStore,
+            transportFactory: { hostATransport }
+        )
+        let dispatched = try XCTUnwrap(quickActionResult)
+        XCTAssertEqual(dispatched.hostId, "host-a")
+        XCTAssertEqual(dispatched.deviceId, sessionA.deviceId)
+        XCTAssertEqual(dispatched.eventId, "evt-host-a-approve")
+        XCTAssertEqual(dispatched.threadId, "thr-host-a-approve")
+        XCTAssertFalse(dispatched.usedActiveConnector)
+        XCTAssertEqual(hostATransport.ops.count, 1)
+        XCTAssertEqual(hostATransport.ops.first?.host, "host-a.cobyte.test")
+        XCTAssertEqual(hostATransport.ops.first?.deviceId, sessionA.deviceId)
+        XCTAssertEqual(hostATransport.ops.first?.op, "push.action.consume")
+        XCTAssertEqual(hostATransport.ops.first?.params["actionToken"], "tok-host-a-only")
+        XCTAssertEqual(hostATransport.ops.first?.params["decision"], "allow")
+        XCTAssertEqual(hostBTransport.rawRequests.count, 0, "Host A actionToken must never be sent to active Host B")
+
+        // 2) Thread notification encrypted with Host A's key activates Host A on AppConnectionManager and loads Host A's thread.
+        let sharedTransport = MultiHostMockTransport(
+            sessionsByHost: [
+                "host-a.cobyte.test": sessionA,
+                "host-b.cobyte.test": sessionB,
+            ]
+        )
+        let outboxFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cobyte-l10n-multihost-outbox-\(UUID().uuidString).json")
+        let manager = AppConnectionManager(
+            keychain: keychain,
+            outbox: PersistentOutbox(storageURL: outboxFile, keychainStorage: MultiHostMemoryKeychainStorage()),
+            snapshotCache: LocalSnapshotCache(rootDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("cobyte-cache-\(UUID().uuidString)")),
+            pathMonitor: StaticPathMonitor(),
+            transportFactory: { sharedTransport },
+            lanDirectEnabled: false
+        )
+        defer { manager.shutdown() }
+
+        await manager.bootstrap()
+        XCTAssertEqual(manager.activeHost?.hostId, "host-b")
+        XCTAssertEqual(manager.activeHost?.deviceId, sessionB.deviceId)
+
+        let hostAThreadDetail = APNsPushDetail(
+            eventType: .taskCompleted,
+            threadId: "thr-host-a-99",
+            summary: "Host A task completed"
+        )
+        let hostAThreadCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            hostAThreadDetail,
+            using: keyA,
+            deviceId: sessionA.deviceId,
+            eventId: "evt-host-a-thread"
+        )
+        let hostAThreadUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-host-a-thread",
+                "eventType": APNsPushEventType.taskCompleted.rawValue,
+                "d": hostAThreadCiphertext,
+            ],
+        ]
+
+        let navTarget = try XCTUnwrap(await manager.routeNotificationTap(userInfo: hostAThreadUserInfo))
+        XCTAssertEqual(navTarget.hostId, "host-a")
+        XCTAssertEqual(navTarget.deviceId, sessionA.deviceId)
+        XCTAssertEqual(navTarget.threadId, "thr-host-a-99")
+        XCTAssertTrue(navTarget.switchedHost)
+        XCTAssertEqual(manager.activeHost?.hostId, "host-a")
+        XCTAssertEqual(manager.activeHost?.deviceId, sessionA.deviceId)
+
+        let activeHostAConnector = try XCTUnwrap(manager.connector)
+        let snapshot = try await activeHostAConnector.fetchThreadSnapshot(threadId: "thr-host-a-99")
+        XCTAssertEqual(snapshot.messages?.first?.text, "Loaded thr-host-a-99 from host-a.cobyte.test")
+        let syncThreadOps = sharedTransport.ops.filter { $0.op == "sync.thread" }
+        XCTAssertEqual(syncThreadOps.count, 1)
+        XCTAssertEqual(syncThreadOps.first?.host, "host-a.cobyte.test")
+        XCTAssertEqual(syncThreadOps.first?.deviceId, sessionA.deviceId)
+
+        // 3) Foreground banner suppression checks both threadId AND matched host/device identity.
+        let prefsDefaults = try XCTUnwrap(isolatedDefaults)
+        let prefs = PushNotificationPreferences(defaults: prefsDefaults)
+        prefs.isPushEnabled = true
+        prefs.setActiveForegroundContext(threadId: "thr-shared", hostId: "host-b", deviceId: sessionB.deviceId)
+        XCTAssertTrue(
+            prefs.shouldPresentForegroundAlert(forThreadId: "thr-shared", hostId: "host-a", deviceId: sessionA.deviceId),
+            "Viewing a thread on Host B must never suppress a foreground alert from Host A"
+        )
+        XCTAssertFalse(
+            prefs.shouldPresentForegroundAlert(forThreadId: "thr-shared", hostId: "host-b", deviceId: sessionB.deviceId),
+            "Viewing the same thread on the matched active Host B should suppress duplicate banner"
+        )
+
+        // 4) Unmatched/corrupt notification fails all candidates and sends 0 approval requests.
+        let unmatchedKey = SymmetricKey(data: Data(repeating: 0x73, count: 32))
+        let unmatchedCiphertext = try APNsPayloadDecryptor.encryptDetail(
+            hostAApprovalDetail,
+            using: unmatchedKey,
+            deviceId: "33333333-3333-4333-8333-333333333333",
+            eventId: "evt-unknown-1"
+        )
+        let unmatchedUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "alert": ["title": "CoByte Update", "body": "New activity on your CoByte host."],
+                "mutable-content": 1,
+                "category": APNsPushEventType.approvalRequest.rawValue,
+            ],
+            "c": [
+                "v": 1,
+                "eventId": "evt-unknown-1",
+                "eventType": APNsPushEventType.approvalRequest.rawValue,
+                "d": unmatchedCiphertext,
+                "actionToken": "tok-should-never-send",
+                "hostId": "host-b",
+            ],
+        ]
+        let hostACountBefore = hostATransport.rawRequests.count
+        let hostBCountBefore = hostBTransport.rawRequests.count
+        let rejectedDispatch = try await PushNotificationActionRouter.dispatchLockScreenAction(
+            userInfo: unmatchedUserInfo,
+            decision: .allow,
+            keychain: keychain,
+            activeConnector: activeHostBConnector,
+            activeHostId: "host-b",
+            actionStore: actionStore,
+            transportFactory: { hostATransport }
+        )
+        XCTAssertNil(rejectedDispatch)
+        XCTAssertEqual(hostATransport.rawRequests.count, hostACountBefore)
+        XCTAssertEqual(hostBTransport.rawRequests.count, hostBCountBefore)
+    }
+
+    func testRelayClientConnectorErrorsReLocalizePrefixAndDetailAcrossLiveLanguageToggles() async throws {
+        final class FixedResponseTransport: RelayTransport, @unchecked Sendable {
+            let statusCode: Int
+            let headers: [String: String]
+            let body: Data
+
+            init(statusCode: Int, headers: [String: String] = [:], body: Data) {
+                self.statusCode = statusCode
+                self.headers = headers
+                self.body = body
+            }
+
+            func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
+                RelayHTTPResponse(statusCode: statusCode, headers: headers, body: body)
+            }
+
+            func openEventStream(
+                _ request: RelayHTTPRequest,
+                idleTimeout: TimeInterval
+            ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        func assertDynamicBilingualSwitch(
+            _ error: Error,
+            enPrefix: String,
+            enDetail: String,
+            zhPrefix: String,
+            zhDetail: String,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) throws {
+            AppLanguagePreferences.shared.setting = .en
+            let enText = try XCTUnwrap((error as? LocalizedError)?.errorDescription, file: file, line: line)
+            XCTAssertEqual(error.localizedDescription, enText, file: file, line: line)
+            XCTAssertTrue(enText.contains(enPrefix), "EN '\(enText)' missing prefix '\(enPrefix)'", file: file, line: line)
+            XCTAssertTrue(enText.contains(enDetail), "EN '\(enText)' missing detail '\(enDetail)'", file: file, line: line)
+
+            AppLanguagePreferences.shared.setting = .zhHans
+            let zhText = try XCTUnwrap((error as? LocalizedError)?.errorDescription, file: file, line: line)
+            XCTAssertEqual(error.localizedDescription, zhText, file: file, line: line)
+            XCTAssertTrue(zhText.contains(zhPrefix), "ZH '\(zhText)' missing prefix '\(zhPrefix)'", file: file, line: line)
+            XCTAssertTrue(zhText.contains(zhDetail), "ZH '\(zhText)' missing detail '\(zhDetail)'", file: file, line: line)
+            XCTAssertFalse(zhText.contains(enDetail), "ZH '\(zhText)' leaked English detail '\(enDetail)'", file: file, line: line)
+
+            AppLanguagePreferences.shared.setting = .en
+            let enAgain = try XCTUnwrap((error as? LocalizedError)?.errorDescription, file: file, line: line)
+            XCTAssertEqual(enAgain, enText, file: file, line: line)
+            XCTAssertEqual(error.localizedDescription, enText, file: file, line: line)
+        }
+
+        // 1) PairHello malformed ack caught ONCE in EN, then toggled EN -> zh-Hans -> EN.
+        AppLanguagePreferences.shared.setting = .en
+        let badPairHelloConnector = try RelayClientConnector(
+            configuration: RelayClientConfiguration(
+                baseURL: URL(string: "https://relay.cobyte.test")!,
+                routeToken: "cobyte-route-token-0123456789abcdef0123456789"
+            ),
+            transport: FixedResponseTransport(statusCode: 200, body: Data("not-json".utf8))
+        )
+        var pairHelloError: Error?
+        do {
+            _ = try await badPairHelloConnector.pair(invite: GoldenVector.invite)
+            XCTFail("Expected invalid PairHello ack to throw pairingRejected")
+        } catch {
+            pairHelloError = error
+        }
+        try assertDynamicBilingualSwitch(
+            try XCTUnwrap(pairHelloError),
+            enPrefix: "Relay pairing rejected:",
+            enDetail: "Host did not return a valid PairHello acknowledgment.",
+            zhPrefix: "配对请求被拒绝：",
+            zhDetail: "主机未返回有效的配对握手（PairHello）确认响应。"
+        )
+
+        // 2) confirmPairing with empty SAS caught ONCE in EN, then toggled EN -> zh-Hans -> EN.
+        let pairedKey = SymmetricKey(data: Data(repeating: 0x11, count: 32))
+        let pairedSession = RemoteSession(
+            deviceId: GoldenVector.deviceId,
+            signingKey: GoldenVector.signingKey,
+            writeKey: pairedKey,
+            readKey: pairedKey,
+            identity: P256.Signing.PrivateKey()
+        )
+        let sasConnector = try RelayClientConnector(
+            configuration: RelayClientConfiguration(
+                baseURL: URL(string: "https://relay.cobyte.test")!,
+                routeToken: "cobyte-route-token-0123456789abcdef0123456789"
+            ),
+            session: pairedSession,
+            transport: FixedResponseTransport(statusCode: 200, body: Data())
+        )
+        var emptySASError: Error?
+        do {
+            try await sasConnector.confirmPairing(sas: "")
+            XCTFail("Expected empty SAS to throw pairingRejected")
+        } catch {
+            emptySASError = error
+        }
+        try assertDynamicBilingualSwitch(
+            try XCTUnwrap(emptySASError),
+            enPrefix: "Relay pairing rejected:",
+            enDetail: "SAS code is required to confirm pairing.",
+            zhPrefix: "配对请求被拒绝：",
+            zhDetail: "确认配对需要提供 SAS 验证码。"
+        )
+
+        // 3) Server-returned pairing errors mapped cleanly into bilingual LocalizedText.
+        let serverErrorCases: [(raw: String, enDetail: String, zhDetail: String)] = [
+            ("Invalid or expired pairing code.", "Invalid or expired pairing code.", "配对码无效或已过期。"),
+            ("Remote gateway paused during pairing; please retry.", "Remote gateway paused during pairing; please retry.", "配对期间远程网关已暂停，请重试。"),
+            ("Invalid bootstrap proof", "Invalid bootstrap proof", "无效的引导签名证明。"),
+        ]
+        for entry in serverErrorCases {
+            let connector = try RelayClientConnector(
+                configuration: RelayClientConfiguration(baseURL: URL(string: "https://cloud.cobyte.test")!),
+                transport: FixedResponseTransport(
+                    statusCode: 401,
+                    body: Data(#"{"error":"\#(entry.raw)"}"#.utf8)
+                )
+            )
+            var caught: Error?
+            do {
+                _ = try await connector.pairWithServerCode(
+                    pairingCode: "CODE-\(UUID().uuidString.prefix(8))",
+                    pendingPairs: PendingServerPairs()
+                )
+                XCTFail("Expected server pairing rejection for '\(entry.raw)'")
+            } catch {
+                caught = error
+            }
+            try assertDynamicBilingualSwitch(
+                try XCTUnwrap(caught),
+                enPrefix: "Relay pairing rejected:",
+                enDetail: entry.enDetail,
+                zhPrefix: "配对请求被拒绝：",
+                zhDetail: entry.zhDetail
+            )
+        }
+
+        // 4) Conflict (HTTP 409) and PoP rejection (HTTP 401) from mapHTTPStatusError re-localize both prefix and detail.
+        let conflictError = RelayClientConnector.mapHTTPStatusError(statusCode: 409, headers: [:], body: Data())
+        try assertDynamicBilingualSwitch(
+            conflictError,
+            enPrefix: "Relay conflict (HTTP 409):",
+            enDetail: "Host confirmation required.",
+            zhPrefix: "请求发生冲突（HTTP 409）：",
+            zhDetail: "需要主机端确认。"
+        )
+
+        let popError = RelayClientConnector.mapHTTPStatusError(
+            statusCode: 401,
+            headers: [:],
+            body: Data(#"{"error":"Invalid device signature"}"#.utf8)
+        )
+        try assertDynamicBilingualSwitch(
+            popError,
+            enPrefix: "Relay rejected device proof (invalid_signature):",
+            enDetail: "Invalid device signature",
+            zhPrefix: "主机拒绝了设备签名证明（invalid_signature）：",
+            zhDetail: "设备签名无效。"
+        )
+
+        // 5) Remaining associated-detail RelayClientConnectorError cases switch both prefix AND detail dynamically.
+        try assertDynamicBilingualSwitch(
+            RelayClientConnectorError.httpError(
+                statusCode: 503,
+                message: RelayClientConnectorError.localizeServerDetail("Remote gateway paused during pairing; please retry.")
+            ),
+            enPrefix: "Relay returned HTTP 503:",
+            enDetail: "Remote gateway paused during pairing; please retry.",
+            zhPrefix: "服务返回 HTTP 503：",
+            zhDetail: "配对期间远程网关已暂停，请重试。"
+        )
+        try assertDynamicBilingualSwitch(
+            RelayClientConnectorError.malformedResponse(
+                LocalizedText("Missing HTTP status line.", zh: "缺少 HTTP 状态行。")
+            ),
+            enPrefix: "Malformed relay response:",
+            enDetail: "Missing HTTP status line.",
+            zhPrefix: "服务端响应格式无效：",
+            zhDetail: "缺少 HTTP 状态行。"
+        )
+        try assertDynamicBilingualSwitch(
+            RelayClientConnectorError.invalidStreamEvent(
+                LocalizedText("SSE line is not valid UTF-8.", zh: "SSE 事件流数据行不是有效的 UTF-8 编码。")
+            ),
+            enPrefix: "Malformed SSE event payload:",
+            enDetail: "SSE line is not valid UTF-8.",
+            zhPrefix: "实时事件流数据格式无效：",
+            zhDetail: "SSE 事件流数据行不是有效的 UTF-8 编码。"
+        )
+        try assertDynamicBilingualSwitch(
+            RelayClientConnectorError.streamDisconnected(
+                LocalizedText("SSE stream terminated before response.", zh: "SSE 事件流在收到响应前已终止。")
+            ),
+            enPrefix: "SSE event stream disconnected:",
+            enDetail: "SSE stream terminated before response.",
+            zhPrefix: "实时事件流已断开：",
+            zhDetail: "SSE 事件流在收到响应前已终止。"
+        )
+        try assertDynamicBilingualSwitch(
+            RelayClientConnectorError.reconnectExhausted(
+                attempts: 3,
+                lastReason: .fromError(RelayClientConnectorError.unauthorized)
+            ),
+            enPrefix: "SSE reconnect exhausted after 3 attempts:",
+            enDetail: "Relay route or session temporarily unauthorized (HTTP 401).",
+            zhPrefix: "尝试重连 3 次后仍失败：",
+            zhDetail: "中继路由或会话暂时未授权（HTTP 401）。"
+        )
+    }
+
+    func testAllCoreErrorEnumsSupportDynamicRenderTimeLocalization() throws {
+        let errors: [any CoByteLocalizableError] = [
+            SessionKeychainError.invalidKeyMaterial,
+            ShareInboxQueueError.emptyPayload,
+            PersistentOutboxError.secretOperationNotPersistable,
+            PushActionTokenError.alreadyConsumed(eventId: "evt-1"),
+            PushRegistrationError.invalidDeviceToken,
+            APNsPayloadDecryptor.Error.ciphertextTooShort,
+            Envelope.Error.invalidSignature,
+            KeyDerivation.Error.invalidPairProof,
+            FrameDecoder.Error.missingTag,
+            FrameValidationError.invalidNonce,
+        ]
+
+        for error in errors {
+            AppLanguagePreferences.shared.setting = .en
+            let enText = error.errorDescription(in: .en)
+            XCTAssertEqual(error.localizedDescription, enText)
+            XCTAssertFalse(enText.isEmpty)
+
+            AppLanguagePreferences.shared.setting = .zhHans
+            let zhText = error.errorDescription(in: .zhHans)
+            XCTAssertEqual(error.localizedDescription, zhText)
+            XCTAssertFalse(zhText.isEmpty)
+            XCTAssertNotEqual(enText, zhText)
+
+            AppLanguagePreferences.shared.setting = .en
+            XCTAssertEqual(error.localizedDescription, enText)
+        }
+    }
 
     func testPairingErrorsReLocalizePrefixAndDetailAcrossLiveLanguageToggles() throws {
         // 1) Catch ServerURLAndCodeError.invalidServerURL ONCE while setting == .en, then toggle EN -> zh-Hans -> EN.

@@ -30,37 +30,41 @@ public struct NativeQuickLookPreviewItem: Identifiable, Equatable, Sendable {
     }
 }
 
-public enum NativeQuickLookError: Swift.Error, LocalizedError {
+public enum NativeQuickLookError: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
     case notConnected
     case missingTarget
     case missingProjectContext
     case emptyPayload
-    case remoteReadFailed(String)
+    case remoteReadFailed(LocalizedText)
 
-    public var errorDescription: String? {
+    public func errorDescription(in locale: ResolvedAppLocale) -> String {
         switch self {
         case .notConnected:
             return L10n.tr(
                 "Connect to a CoByte host to preview files.",
-                zh: "请先连接到 CoByte 主机以预览文件。"
+                zh: "请先连接到 CoByte 主机以预览文件。",
+                locale: locale
             )
         case .missingTarget:
             return L10n.tr(
                 "Quick Look request requires a filePath or attachmentId.",
-                zh: "快速查看请求需要提供文件路径或附件 ID。"
+                zh: "快速查看请求需要提供文件路径或附件 ID。",
+                locale: locale
             )
         case .missingProjectContext:
             return L10n.tr(
                 "Project context is required to read a workspace file.",
-                zh: "读取工作区文件需要项目上下文。"
+                zh: "读取工作区文件需要项目上下文。",
+                locale: locale
             )
         case .emptyPayload:
             return L10n.tr(
                 "The requested file has no previewable content.",
-                zh: "请求的文件没有可预览的内容。"
+                zh: "请求的文件没有可预览的内容。",
+                locale: locale
             )
         case .remoteReadFailed(let detail):
-            return detail
+            return detail.localized(in: locale)
         }
     }
 }
@@ -170,7 +174,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
             if reply.encoding?.lowercased() == "base64" {
                 guard let content = reply.content, let decoded = Data(base64Encoded: content) else {
                     throw NativeQuickLookError.remoteReadFailed(
-                        L10n.tr("Failed to decode base64 file content.", zh: "解码 Base64 文件内容失败。")
+                        LocalizedText("Failed to decode base64 file content.", zh: "解码 Base64 文件内容失败。")
                     )
                 }
                 data = decoded
@@ -194,7 +198,7 @@ public final class NativeQuickLookCoordinator: ObservableObject {
             )
             guard (200...299).contains(reply.status), let data = reply.decodedBodyData() else {
                 throw NativeQuickLookError.remoteReadFailed(
-                    L10n.tr(
+                    LocalizedText(
                         "Attachment preview failed (HTTP \(reply.status)).",
                         zh: "附件预览失败（HTTP \(reply.status)）。"
                     )

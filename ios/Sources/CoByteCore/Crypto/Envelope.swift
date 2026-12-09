@@ -2,12 +2,47 @@ import CryptoKit
 import Foundation
 
 public enum Envelope {
-    public enum Error: Swift.Error, Equatable, Sendable {
+    public enum Error: Swift.Error, Equatable, Sendable, CoByteLocalizableError {
         case requiresAES256Key
         case invalidCiphertext
         case invalidNonce
         case invalidSignature
         case invalidReply
+
+        public func errorDescription(in locale: ResolvedAppLocale) -> String {
+            switch self {
+            case .requiresAES256Key:
+                return L10n.tr(
+                    "Encryption requires a 256-bit AES key.",
+                    zh: "加密操作需要 256 位 AES 密钥。",
+                    locale: locale
+                )
+            case .invalidCiphertext:
+                return L10n.tr(
+                    "Encrypted envelope ciphertext is invalid.",
+                    zh: "加密信封密文无效。",
+                    locale: locale
+                )
+            case .invalidNonce:
+                return L10n.tr(
+                    "Encrypted envelope nonce is invalid.",
+                    zh: "加密信封随机数（nonce）无效。",
+                    locale: locale
+                )
+            case .invalidSignature:
+                return L10n.tr(
+                    "Encrypted envelope signature verification failed.",
+                    zh: "加密信封签名验证失败。",
+                    locale: locale
+                )
+            case .invalidReply:
+                return L10n.tr(
+                    "Encrypted reply envelope could not be authenticated.",
+                    zh: "无法验证加密回复信封。",
+                    locale: locale
+                )
+            }
+        }
     }
 
     public static let nonceByteCount = Nonce.byteCount
