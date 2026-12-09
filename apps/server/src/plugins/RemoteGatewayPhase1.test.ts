@@ -4591,6 +4591,18 @@ it.effect(
       let failApnsMetaRead = false;
       let ignoreMarkerWrite = false;
       let ignoreMarkerRemoval = false;
+      let failRemovalVerification = false;
+      let failCleanVerification = false;
+      const lifecycleState = "remote-gateway-lifecycle-state";
+      const failNextVerification = (name: string) =>
+        Effect.sync(() => {
+          blockedRead = {
+            name,
+            wait: async () => {
+              throw new Error(`Injected verification failure for ${name}`);
+            },
+          };
+        });
       const marker = "remote-gateway-pending-revocation";
       const interceptPauseVaultWrite = () =>
         pauseVaultWrite === "throw"
@@ -4690,6 +4702,14 @@ it.effect(
               return inner.get(name);
             },
             set: (name, value) => {
+              if (
+                name === lifecycleState &&
+                failCleanVerification &&
+                decoder.decode(value) === "paused_clean"
+              ) {
+                failCleanVerification = false;
+                return inner.set(name, value).pipe(Effect.tap(() => failNextVerification(name)));
+              }
               if (name === marker && ignoreMarkerWrite) return Effect.void;
               if (name === "remote-gateway-vault" && pauseVaultWrite)
                 return interceptPauseVaultWrite();
@@ -4785,6 +4805,10 @@ it.effect(
             getOrCreateRandom: inner.getOrCreateRandom,
             remove: (name) => {
               if (name === marker && ignoreMarkerRemoval) return Effect.void;
+              if (name === marker && failRemovalVerification) {
+                failRemovalVerification = false;
+                return inner.remove(name).pipe(Effect.tap(() => failNextVerification(name)));
+              }
               if (name === "remote-gateway-vault" && pauseVaultWrite)
                 return interceptPauseVaultWrite();
               if (name === "remote-gateway-devices-meta" && ignorePauseMetaDelete)
@@ -4894,6 +4918,9 @@ it.effect(
             middleware: (handler) =>
               Effect.gen(function* () {
                 const request = yield* HttpServerRequest.HttpServerRequest;
+                if (notifyNextControlAuth && request.url === "/api/remote/control") {
+                  yield* request.text;
+                }
                 if (pairRequestArrived && request.url === "/v1/remote/pair") {
                   yield* request.json;
                   pairRequestArrived();
@@ -5946,11 +5973,126 @@ it.effect(
         yield* Scope.close(retry.scope, Exit.void);
       }
 
-      for (const [endpoint, failRead] of [
-        ["exchange", false],
-        ["events", false],
-        ["exchange", true],
-        ["events", true],
+      // Disable while the startup marker failure still leaves the gateway unpublished.
+      const beforeProbe = yield* bootInstance();
+      const probeDevice = yield* pairBootstrap(beforeProbe.origin, "Before disabled storage probe");
+      if (!probeDevice.ok) throw new Error("Expected a persisted device.");
+      yield* Scope.close(beforeProbe.scope, Exit.void);
+      blockedRead = {
+        name: marker,
+        wait: async () => {
+          throw new Error("Injected startup marker failure");
+        },
+      };
+      const unpublished = yield* bootInstance(true);
+      const probeCode = yield* environmentAuth.issuePairingCredential({
+        label: "After disabled probe",
+      });
+      const probePair = () =>
+        post(unpublished.origin, undefined, keys.clientPublicKey, probeCode.credential);
+      const beforeProbeExchange = credentialExchangeCount;
+      yield* Effect.promise(() => postControl(unpublished.origin, { action: "status" }));
+      const probing = Promise.withResolvers<void>();
+      const proceed = Promise.withResolvers<void>();
+      blockedRead = {
+        name: marker,
+        wait: () => {
+          probing.resolve();
+          return proceed.promise;
+        },
+      };
+      const pendingPair = probePair();
+      try {
+        yield* Effect.promise(() => probing.promise);
+        const disabled = yield* unpublished.plane.setPluginEnabled({
+          pluginId: "builtin.remote-gateway",
+          enabled: false,
+          actor: { kind: "host-client", actorId: "probe-test" },
+        });
+        expect(disabled.status).toBe("applied");
+        failMetaReadsRemaining = 1;
+      } finally {
+        proceed.resolve();
+      }
+      expect((yield* Effect.promise(() => pendingPair)).status).toBe(503);
+      expect(credentialExchangeCount).toBe(beforeProbeExchange);
+      expect(
+        (yield* Effect.promise(async () =>
+          probeDevice.post(unpublished.origin, await probeDevice.sign()),
+        )).status,
+      ).toBe(401);
+      expect(
+        (yield* Effect.promise(() => heartbeat(unpublished.origin, probeDevice.session))).status,
+      ).toBe(401);
+      expect((yield* Effect.promise(probePair)).status).toBe(200);
+      yield* Scope.close(unpublished.scope, Exit.void);
+
+      for (const failure of ["clean-marker", "recovery-marker", "clean-state"] as const) {
+        for (const adminFirst of [false, true]) {
+          const instance = yield* bootInstance();
+          const old = yield* pairBootstrap(instance.origin, "Before marker removal");
+          if (!old.ok) throw new Error("Expected a persisted device.");
+          const fresh = yield* environmentAuth.issuePairingCredential({
+            label: "After marker removal",
+          });
+          const pair = (origin: string) =>
+            post(origin, undefined, keys.clientPublicKey, fresh.credential);
+          const before = credentialExchangeCount;
+          const pause = () => postControl(instance.origin, { action: "pause" });
+          if (failure === "recovery-marker") {
+            pauseVaultWrite = "throw";
+            expect((yield* Effect.promise(pause)).status).toBe(503);
+            pauseVaultWrite = undefined;
+          }
+          failRemovalVerification = failure !== "clean-state";
+          failCleanVerification = failure === "clean-state";
+          expect(
+            (yield* Effect.promise(
+              failure === "recovery-marker" ? () => pair(instance.origin) : pause,
+            )).status,
+          ).toBe(503);
+          expect(credentialExchangeCount).toBe(before);
+          expect(Option.isNone(yield* secretStore.get(marker))).toBe(true);
+          expect(Option.isNone(yield* secretStore.get(devicesMeta))).toBe(true);
+          const state = yield* secretStore.get(lifecycleState);
+          expect(Option.map(state, (value) => decoder.decode(value))).toEqual(
+            Option.some(failure === "clean-marker" ? "active" : "revoked_recovered"),
+          );
+          yield* Scope.close(instance.scope, Exit.void);
+          const next = yield* bootInstance();
+          if (adminFirst) {
+            expect(
+              (yield* Effect.promise(() => postControl(next.origin, { action: "pause" }))).status,
+            ).toBe(200);
+          }
+          expect((yield* Effect.promise(() => heartbeat(next.origin, old.session))).status).toBe(
+            401,
+          );
+          expect(
+            (yield* Effect.promise(async () => old.post(next.origin, await old.sign()))).status,
+          ).toBe(401);
+          const beforeFreshPair = credentialExchangeCount;
+          expect((yield* Effect.promise(() => pair(next.origin))).status).toBe(200);
+          expect(credentialExchangeCount).toBe(beforeFreshPair + 1);
+          expect(
+            (yield* Effect.promise(() => postControl(next.origin, { action: "pause" }))).status,
+          ).toBe(200);
+          yield* Scope.close(next.scope, Exit.void);
+          const clean = yield* bootInstance();
+          expect((yield* Effect.promise(() => heartbeat(clean.origin, old.session))).status).toBe(
+            403,
+          );
+          yield* Scope.close(clean.scope, Exit.void);
+        }
+      }
+
+      for (const [endpoint, failRead, admin] of [
+        ["exchange", false, false],
+        ["events", false, false],
+        ["exchange", true, false],
+        ["events", true, false],
+        ["exchange", true, true],
+        ["events", true, true],
       ] as const) {
         failApnsMetaRead = true;
         const retry = yield* bootInstance(true);
@@ -5973,18 +6115,32 @@ it.effect(
           },
         };
         const request = probe(endpoint);
+        let adminRequest: Promise<Response> | undefined;
         try {
           yield* Effect.promise(() => restoring.promise);
-          const disabled = yield* retry.plane.setPluginEnabled({
-            pluginId: "builtin.remote-gateway",
-            enabled: false,
-            actor: { kind: "host-client", actorId: "disable-test" },
-          });
-          expect(disabled.status).toBe("applied");
+          if (admin) {
+            notifyNextControlAuth = true;
+            const authEntered = Promise.withResolvers<void>();
+            resolveControlAuthEntered = authEntered.resolve;
+            adminRequest = postControl(retry.origin, { action: "pause" });
+            yield* Effect.promise(() => authEntered.promise);
+            // Complete a separate control round trip while pause waits on the restore permit.
+            expect(
+              (yield* Effect.promise(() => postControl(retry.origin, { action: "status" }))).status,
+            ).toBe(200);
+          } else {
+            const disabled = yield* retry.plane.setPluginEnabled({
+              pluginId: "builtin.remote-gateway",
+              enabled: false,
+              actor: { kind: "host-client", actorId: "disable-test" },
+            });
+            expect(disabled.status).toBe("applied");
+          }
           if (failRead) resume.reject(new Error("Injected device restore read failure"));
         } finally {
           resume.resolve();
         }
+        if (adminRequest) expect((yield* Effect.promise(() => adminRequest!)).status).toBe(200);
         expect((yield* Effect.promise(() => request)).status).toBe(403);
         expect((yield* Effect.promise(() => probe("exchange"))).status).toBe(403);
         expect((yield* Effect.promise(() => probe("events"))).status).toBe(403);

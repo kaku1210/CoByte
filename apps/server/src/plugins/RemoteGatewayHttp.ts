@@ -87,6 +87,7 @@ const LAN_DIRECT_ENABLED_SECRET_NAME = "remote-gateway-lan-direct-enabled";
 const APNS_CONFIG_SECRET_NAME = "remote-gateway-apns-config";
 const APNS_DEVICES_META_SECRET_NAME = "remote-gateway-apns-devices-meta";
 const REMOTE_DEVICES_META_SECRET_NAME = "remote-gateway-devices-meta";
+const REMOTE_LIFECYCLE_STATE_SECRET_NAME = "remote-gateway-lifecycle-state";
 const REMOTE_PENDING_REVOCATION_SECRET_NAME = "remote-gateway-pending-revocation";
 const REMOTE_VAULT_SECRET_NAME = "remote-gateway-vault";
 const REMOTE_VAULT_KEY_SECRET_NAME = "remote-gateway-vault-key";
@@ -2287,36 +2288,47 @@ const routes = Effect.gen(function* () {
   let pendingAutoResume = false;
   // Accessed only with the lifecycle permit held. A failed wipe must precede any restore.
   let pendingRevocation: { relayUrl: string | null } | undefined;
-  const persistRevocation = async () => {
-    await writeSecretString(REMOTE_PENDING_REVOCATION_SECRET_NAME, "pending");
-    if ((await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== "pending") {
-      throw new Error("Remote revocation marker could not be verified.");
+  const writeVerifiedSecret = async (name: string, value: string | null) => {
+    await writeSecretString(name, value);
+    if ((await readSecretStringStrict(name)) !== (value ?? undefined)) {
+      throw new Error(`Remote gateway secret update could not be verified: ${name}.`);
     }
   };
+  const persistRevocation = () =>
+    writeVerifiedSecret(REMOTE_PENDING_REVOCATION_SECRET_NAME, "pending");
+  const clearRevocation = () => writeVerifiedSecret(REMOTE_PENDING_REVOCATION_SECRET_NAME, null);
+  const persistLifecycle = (state: "active" | "paused_clean" | "revoked_recovered") =>
+    writeVerifiedSecret(REMOTE_LIFECYCLE_STATE_SECRET_NAME, state);
   let recoveredRevocation = false;
+  const gatewayPauses = new WeakMap<RemoteGateway, Promise<void>>();
+  let requestedPause: { disablePlugin: boolean; runUnderPermit: () => Promise<void> } | undefined;
   const finishRevocationCleanup = async (
     options: { forceRevoke?: boolean; recoveringBeforePause?: boolean } = {},
   ) => {
+    let disableObserved = options.forceRevoke === true;
     try {
-      const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME).catch(
-        (error: unknown) => {
-          if (options.forceRevoke || pluginSyncDisabled) {
-            activeLifecyclePendingFirstDisable = false;
-            pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
-          }
-          throw error;
-        },
-      );
+      const marker = await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME);
+      disableObserved ||= marker !== undefined;
       const enabled = await isRemotePluginEnabled();
+      disableObserved ||= !enabled;
       if (!enabled) pendingAutoResume = false;
       const hadPendingInMemory = pendingRevocation !== undefined;
       if (!options.forceRevoke && !hadPendingInMemory && marker === undefined) {
         if (enabled) return true;
-        if (!current && !(await serializePersistence(hasPersistedDeviceStateUnlocked)))
+        const state = await readSecretStringStrict(REMOTE_LIFECYCLE_STATE_SECRET_NAME);
+        if (
+          !current &&
+          !(await serializePersistence(hasPersistedDeviceStateUnlocked)) &&
+          (state === undefined || state === "paused_clean" || state === "revoked_recovered")
+        ) {
+          recoveredRevocation = state === "revoked_recovered";
+          activeLifecyclePendingFirstDisable = false;
           return false;
+        }
       }
-      const isFirstTry =
-        activeLifecyclePendingFirstDisable && !hadPendingInMemory && marker === undefined;
+      const recovering =
+        options.recoveringBeforePause ??
+        (!activeLifecyclePendingFirstDisable || hadPendingInMemory || marker !== undefined);
       activeLifecyclePendingFirstDisable = false;
       pendingAutoResume = false;
       pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
@@ -2330,16 +2342,27 @@ const routes = Effect.gen(function* () {
         pendingRevocation.relayUrl ?? (await resolveRelayConfig({ allowMigration: false })).url;
       await withStorageLock(async () => {
         await clearPersistedGatewayState(host.environmentId, relayUrl);
-        await writeSecretString(REMOTE_PENDING_REVOCATION_SECRET_NAME, null);
-        if ((await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined) {
-          throw new Error("Remote revocation marker removal could not be verified.");
+        // Legacy gateways may be paused before startup has written their first active state.
+        await persistLifecycle(recovering ? "revoked_recovered" : "active");
+        await clearRevocation();
+        if (!recovering) {
+          try {
+            await persistLifecycle("paused_clean");
+          } catch (error) {
+            // The clean write may already have landed before verification failed.
+            await persistLifecycle("revoked_recovered");
+            throw error;
+          }
         }
       });
       pendingRevocation = undefined;
-      // pause() classifies its attempt before creating its own marker.
-      recoveredRevocation ||= options.recoveringBeforePause ?? !isFirstTry;
+      recoveredRevocation = recovering;
       return false;
     } catch (error) {
+      if (disableObserved || requestedPause || pluginSyncDisabled) {
+        activeLifecyclePendingFirstDisable = false;
+        pendingRevocation ??= { relayUrl: activeRelay?.url ?? null };
+      }
       throw storageUnavailable(error);
     }
   };
@@ -2354,53 +2377,86 @@ const routes = Effect.gen(function* () {
     }
   };
 
-  const pause = (disablePlugin = false) =>
-    withLifecycle(async () => {
-      if (!disablePlugin && !current) {
-        await finishRevocationCleanup();
-        return;
-      }
-      epoch++;
-      const gateway = current;
-      const previousRelayUrl = activeRelay?.url ?? null;
-      current = undefined;
-      apnsWatcherAbort?.abort();
-      apnsWatcherAbort = undefined;
-      apnsClient?.invalidateJwtCache();
-      apnsClient = undefined;
-      routeToken = "";
-      activeRelay = null;
-      adapter.dispose();
-      pendingAutoResume = false;
+  const performPause = async (disablePlugin: boolean) => {
+    if (!current) {
       try {
-        let recovering = false;
-        // Abort the gateway immediately, but keep its persistent deletes behind the durable marker.
-        pauseRecording = Promise.resolve().then(async () => {
-          try {
-            recovering =
-              pendingRevocation !== undefined ||
-              (await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined ||
-              (!activeLifecyclePendingFirstDisable &&
-                !(await isRemotePluginEnabled()) &&
-                (await serializePersistence(hasPersistedDeviceStateUnlocked)));
-          } finally {
-            activeLifecyclePendingFirstDisable = false;
-            pendingRevocation ??= { relayUrl: previousRelayUrl };
-            await recordPause(disablePlugin);
-          }
-        });
-        const [recorded, stopped] = await Promise.allSettled([pauseRecording, gateway?.pause()]);
-        if (recorded.status === "rejected") throw recorded.reason;
-        if (stopped.status === "rejected") throw stopped.reason;
-        await finishRevocationCleanup({ recoveringBeforePause: recovering });
+        if (
+          disablePlugin &&
+          (await isRemotePluginEnabled()) &&
+          (await setPlugin(false)).status !== "applied"
+        ) {
+          throw new Error("Remote gateway could not be disabled.");
+        }
       } catch (error) {
-        await gateway?.shutdown();
+        activeLifecyclePendingFirstDisable = false;
+        pendingRevocation ??= { relayUrl: null };
+        await persistRevocation().catch(() => undefined);
         throw storageUnavailable(error);
-      } finally {
-        pauseRecording = undefined;
-        epoch++;
       }
-    });
+      await finishRevocationCleanup();
+      return;
+    }
+    epoch++;
+    const gateway = current;
+    const previousRelayUrl = activeRelay?.url ?? null;
+    current = undefined;
+    apnsWatcherAbort?.abort();
+    apnsWatcherAbort = undefined;
+    apnsClient?.invalidateJwtCache();
+    apnsClient = undefined;
+    routeToken = "";
+    activeRelay = null;
+    adapter.dispose();
+    pendingAutoResume = false;
+    try {
+      let recovering = false;
+      // Abort the gateway immediately, but keep its persistent deletes behind the durable marker.
+      pauseRecording = Promise.resolve().then(async () => {
+        try {
+          recovering =
+            pendingRevocation !== undefined ||
+            (await readSecretStringStrict(REMOTE_PENDING_REVOCATION_SECRET_NAME)) !== undefined ||
+            !activeLifecyclePendingFirstDisable;
+        } finally {
+          activeLifecyclePendingFirstDisable = false;
+          pendingRevocation ??= { relayUrl: previousRelayUrl };
+          await recordPause(disablePlugin);
+        }
+      });
+      const [recorded, stopped] = await Promise.allSettled([pauseRecording, gateway.pause()]);
+      if (recorded.status === "rejected") throw recorded.reason;
+      if (stopped.status === "rejected") throw stopped.reason;
+      await finishRevocationCleanup({ recoveringBeforePause: recovering });
+    } catch (error) {
+      await gateway.shutdown();
+      throw storageUnavailable(error);
+    } finally {
+      pauseRecording = undefined;
+      epoch++;
+    }
+  };
+  // A restore holding the permit can finish the same pause that is queued behind it.
+  const pause = (disablePlugin = false) => {
+    if (requestedPause) {
+      requestedPause.disablePlugin ||= disablePlugin;
+      return withLifecycle(requestedPause.runUnderPermit);
+    }
+    let result: Promise<void> | undefined;
+    const request = {
+      disablePlugin,
+      runUnderPermit: (): Promise<void> => {
+        result ??= performPause(request.disablePlugin).finally(() => {
+          requestedPause = undefined;
+        });
+        return result;
+      },
+    };
+    requestedPause = request;
+    const gateway = current;
+    const completion = withLifecycle(request.runUnderPermit);
+    if (gateway) gatewayPauses.set(gateway, completion);
+    return completion;
+  };
   const id = "builtin.remote-gateway";
   const isRemotePluginEnabled = () => run(plane.isPluginEnabled(id));
   const setPlugin = (enabled: boolean) =>
@@ -2549,6 +2605,13 @@ const routes = Effect.gen(function* () {
           }),
         );
       });
+    try {
+      await persistLifecycle("active");
+      await clearRevocation();
+    } catch (error) {
+      await gateway.shutdown();
+      throw storageUnavailable(error);
+    }
     if (generation !== epoch) {
       await gateway.shutdown();
       throw new Error("Superseded.");
@@ -2598,7 +2661,13 @@ const routes = Effect.gen(function* () {
     }
   };
 
+  const finishRequestedPause = async () => {
+    const pause = requestedPause;
+    if (pause) await pause.runUnderPermit();
+    return pause !== undefined;
+  };
   const restoreGatewayForRequest = async () => {
+    if (await finishRequestedPause()) return current;
     if (!(await finishRevocationCleanup())) return current;
     let restoreError: unknown;
     try {
@@ -2607,7 +2676,9 @@ const routes = Effect.gen(function* () {
     } catch (error) {
       restoreError = error;
     }
-    if (pluginSyncDisabled || !(await isRemotePluginEnabled())) {
+    const enabled = await isRemotePluginEnabled();
+    if (await finishRequestedPause()) return current;
+    if (pluginSyncDisabled || !enabled) {
       pendingAutoResume = false;
       // Disable raced a live restore, even if activation failed before publishing the gateway.
       await finishRevocationCleanup({ forceRevoke: true });
@@ -2715,9 +2786,13 @@ const routes = Effect.gen(function* () {
 
   async function control(body: unknown, base: string) {
     activeBaseOrigin = base;
-    await waitForStartupRestore();
     if (!body || typeof body !== "object" || !("action" in body))
       throw new Error("Invalid action.");
+    if (body.action === "pause") {
+      await pause(true);
+      return buildStatus();
+    }
+    await waitForStartupRestore();
     if (body.action === "status") return buildStatus(base);
     if (body.action === "diagnostics") return buildDiagnostics(base);
     if (body.action === "configure-lan-direct") {
@@ -2902,10 +2977,6 @@ const routes = Effect.gen(function* () {
       }
 
       await audit("remote.relay.configured");
-      return buildStatus();
-    }
-    if (body.action === "pause") {
-      await pause(true);
       return buildStatus();
     }
     if (body.action === "enable") {
@@ -3142,7 +3213,19 @@ const routes = Effect.gen(function* () {
       Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4 * 1024 * 1024)),
       Effect.option,
     );
-    if (pluginSyncDisabled || current !== gateway) return json({}, recoveredRevocation ? 401 : 403);
+    const pauseCompletion = gatewayPauses.get(gateway);
+    if (pauseCompletion || requestedPause || pluginSyncDisabled || current !== gateway) {
+      const pause = requestedPause;
+      return yield* Effect.tryPromise({
+        try: async () => {
+          if (pauseCompletion) await pauseCompletion;
+          else if (pause) await withLifecycle(pause.runUnderPermit);
+          else await withLifecycle(finishRevocationCleanup);
+          return json({}, recoveredRevocation ? 401 : 403);
+        },
+        catch: responseError,
+      }).pipe(Effect.catch((e) => Effect.succeed(e)));
+    }
     if (Option.isNone(body)) return json({}, 400);
     if (!stream)
       return yield* Effect.tryPromise({
