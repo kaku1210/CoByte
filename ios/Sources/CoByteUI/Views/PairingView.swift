@@ -27,6 +27,102 @@ public enum PairingMode: Int, CaseIterable, Hashable, Sendable {
     case qrOrRelayInvite = 1
 }
 
+fileprivate enum PairingStatusBanner: Equatable {
+    case filledFromClipboard
+    case connectedAndSavedSession
+    case pairHelloAccepted(hostTarget: String)
+    case pairingConfirmedAndSaved
+
+    func text(in locale: ResolvedAppLocale) -> String {
+        switch self {
+        case .filledFromClipboard:
+            return L10n.tr(
+                "Filled Server URL and Pairing Code from clipboard.",
+                zh: "已从剪贴板自动填入服务器地址与配对码。",
+                locale: locale
+            )
+        case .connectedAndSavedSession:
+            return L10n.tr(
+                "Connected and saved encrypted E2EE session.",
+                zh: "已连接并保存端到端加密会话。",
+                locale: locale
+            )
+        case .pairHelloAccepted(let hostTarget):
+            return L10n.tr(
+                "PairHello accepted by \(hostTarget). Approve the matching SAS on the host, then confirm below.",
+                zh: "\(hostTarget) 已接受配对握手。请在主机端批准一致的 SAS 验证码，然后点击下方确认。",
+                locale: locale
+            )
+        case .pairingConfirmedAndSaved:
+            return L10n.tr(
+                "Pairing confirmed and saved to encrypted Keychain vault.",
+                zh: "配对已确认，并安全保存至加密钥匙串。",
+                locale: locale
+            )
+        }
+    }
+}
+
+fileprivate enum PairingErrorContext: Equatable {
+    case connectionFailed
+    case pairingFailed
+    case confirmationFailed
+
+    func label(in locale: ResolvedAppLocale) -> String {
+        switch self {
+        case .connectionFailed:
+            return L10n.tr("Connection failed", zh: "连接失败", locale: locale)
+        case .pairingFailed:
+            return L10n.tr("Pairing failed", zh: "配对失败", locale: locale)
+        case .confirmationFailed:
+            return L10n.tr("Confirmation failed", zh: "确认失败", locale: locale)
+        }
+    }
+}
+
+fileprivate enum PairingErrorBanner {
+    case clipboardEmpty
+    case clipboardMissingPairingLink
+    case originConflict(expectedOrigin: String, actualOrigin: String)
+    case sasMismatch
+    case confirmSASOnHostFirst
+    case contextualError(context: PairingErrorContext, error: Error)
+
+    var isOriginConflict: Bool {
+        if case .originConflict = self { return true }
+        return false
+    }
+
+    func text(in locale: ResolvedAppLocale) -> String {
+        switch self {
+        case .clipboardEmpty:
+            return L10n.tr("Clipboard is empty.", zh: "剪贴板为空。", locale: locale)
+        case .clipboardMissingPairingLink:
+            return L10n.tr("Clipboard does not contain a pairing link.", zh: "剪贴板中不包含配对链接。", locale: locale)
+        case .originConflict(let expectedOrigin, let actualOrigin):
+            return L10n.tr(
+                "Pairing code belongs to \(expectedOrigin). Paste a matching code for \(actualOrigin).",
+                zh: "该配对码属于 \(expectedOrigin)，请粘贴与 \(actualOrigin) 匹配的配对码。",
+                locale: locale
+            )
+        case .sasMismatch:
+            return L10n.tr(
+                "Entered SAS does not match the pairing code derived from the host.",
+                zh: "输入的 SAS 验证码与主机派生的配对码不一致。",
+                locale: locale
+            )
+        case .confirmSASOnHostFirst:
+            return L10n.tr(
+                "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again.",
+                zh: "请先在电脑主机端确认一致的 6 位 SAS 验证码，然后再点击「确认配对」。",
+                locale: locale
+            )
+        case .contextualError(let context, let error):
+            return PairingView.describeError(error, context: context, locale: locale)
+        }
+    }
+}
+
 public struct PairingView: View {
     public let sessionKeychain: SessionKeychain
     public let connectionManager: AppConnectionManager?
@@ -47,9 +143,8 @@ public struct PairingView: View {
     @State private var isPairing = false
     @State private var isConfirming = false
     @State private var isScannerPresented = false
-    @State private var statusMessage: String?
-    @State private var errorMessage: String?
-    @State private var hasOriginConflictError = false
+    @State private var statusBanner: PairingStatusBanner?
+    @State private var errorBanner: PairingErrorBanner?
 
     public init(
         sessionKeychain: SessionKeychain = SessionKeychain(),
@@ -90,11 +185,11 @@ public struct PairingView: View {
                     sasConfirmationCard
                 }
 
-                if let statusMessage {
+                if let statusBanner {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "info.circle.fill")
                             .foregroundStyle(.blue)
-                        Text(statusMessage)
+                        Text(statusBanner.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -103,11 +198,11 @@ public struct PairingView: View {
                     .background(CoByteTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12))
                 }
 
-                if let errorMessage {
+                if let errorBanner {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
-                        Text(errorMessage)
+                        Text(errorBanner.text(in: language.resolvedLocale))
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -484,25 +579,21 @@ public struct PairingView: View {
     private func handleCloudFieldOutcome(_ outcome: CloudFormFieldEditOutcome) {
         switch outcome {
         case .switchedToRelayInvite(let rawInvite):
-            hasOriginConflictError = false
+            if errorBanner?.isOriginConflict == true {
+                errorBanner = nil
+            }
             selectedMode = .qrOrRelayInvite
             inviteLinkInput = rawInvite
         case .originConflict(let expectedOrigin, let actualOrigin):
-            hasOriginConflictError = true
-            errorMessage = RelayPairingLinkError.conflictingServerOrigin(
-                expectedOrigin: expectedOrigin,
-                actualOrigin: actualOrigin
-            ).localizedDescription
+            errorBanner = .originConflict(expectedOrigin: expectedOrigin, actualOrigin: actualOrigin)
         case .updated:
             if let conflict = cloudForm.originConflict {
-                hasOriginConflictError = true
-                errorMessage = RelayPairingLinkError.conflictingServerOrigin(
+                errorBanner = .originConflict(
                     expectedOrigin: conflict.expectedOrigin,
                     actualOrigin: conflict.actualOrigin
-                ).localizedDescription
-            } else if hasOriginConflictError {
-                hasOriginConflictError = false
-                errorMessage = nil
+                )
+            } else if errorBanner?.isOriginConflict == true {
+                errorBanner = nil
             }
         }
     }
@@ -511,56 +602,44 @@ public struct PairingView: View {
         guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {
-            hasOriginConflictError = false
-            errorMessage = L10n.tr("Clipboard is empty.", zh: "剪贴板为空。")
+            errorBanner = .clipboardEmpty
             CoByteHaptics.warning()
             return
         }
-        hasOriginConflictError = false
-        errorMessage = nil
-        statusMessage = nil
+        errorBanner = nil
+        statusBanner = nil
         CoByteHaptics.selection()
 
         switch cloudForm.applyClipboardText(raw) {
         case .empty:
-            hasOriginConflictError = false
-            errorMessage = L10n.tr("Clipboard is empty.", zh: "剪贴板为空。")
+            errorBanner = .clipboardEmpty
             CoByteHaptics.warning()
         case .switchedToRelayInvite(let rawInvite):
-            hasOriginConflictError = false
             selectedMode = .qrOrRelayInvite
             inviteLinkInput = rawInvite
             Task {
                 await startPairing()
             }
         case .filledURLAndCode:
-            hasOriginConflictError = false
-            statusMessage = L10n.tr("Filled Server URL and Pairing Code from clipboard.", zh: "已从剪贴板自动填入服务器地址与配对码。")
+            statusBanner = .filledFromClipboard
         case .filledServerURL:
-            if hasOriginConflictError {
-                hasOriginConflictError = false
-                errorMessage = nil
+            if errorBanner?.isOriginConflict == true {
+                errorBanner = nil
             }
         case .filledPairingCode:
-            if hasOriginConflictError {
-                hasOriginConflictError = false
-                errorMessage = nil
+            if errorBanner?.isOriginConflict == true {
+                errorBanner = nil
             }
         case .originConflict(let expectedOrigin, let actualOrigin):
-            hasOriginConflictError = true
-            errorMessage = RelayPairingLinkError.conflictingServerOrigin(
-                expectedOrigin: expectedOrigin,
-                actualOrigin: actualOrigin
-            ).localizedDescription
+            errorBanner = .originConflict(expectedOrigin: expectedOrigin, actualOrigin: actualOrigin)
         }
     }
 
     @MainActor
     private func connectWithServerURLAndCode() async {
         isPairing = true
-        hasOriginConflictError = false
-        errorMessage = nil
-        statusMessage = nil
+        errorBanner = nil
+        statusBanner = nil
         defer { isPairing = false }
 
         do {
@@ -626,15 +705,15 @@ public struct PairingView: View {
                 hostLabel: pairResult.hostLabel,
                 environmentId: pairResult.environmentId
             )
-            errorMessage = nil
-            statusMessage = L10n.tr("Connected and saved encrypted E2EE session.", zh: "已连接并保存端到端加密会话。")
+            errorBanner = nil
+            statusBanner = .connectedAndSavedSession
             CoByteHaptics.success()
             onRelaySessionEstablished?(establishedConnector, pairResult.session, syntheticLink)
             onCompletePairing(pairResult.session, pairResult.invite)
             onDismiss?()
         } catch {
-            statusMessage = nil
-            errorMessage = Self.describeError(error, context: L10n.tr("Connection failed", zh: "连接失败"))
+            statusBanner = nil
+            errorBanner = .contextualError(context: .connectionFailed, error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -643,14 +722,12 @@ public struct PairingView: View {
         guard let raw = CoByteClipboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {
-            hasOriginConflictError = false
-            errorMessage = L10n.tr("Clipboard does not contain a pairing link.", zh: "剪贴板中不包含配对链接。")
+            errorBanner = .clipboardMissingPairingLink
             CoByteHaptics.warning()
             return
         }
         inviteLinkInput = raw
-        hasOriginConflictError = false
-        errorMessage = nil
+        errorBanner = nil
         CoByteHaptics.selection()
         if QRScannerSheetView.looksLikePairingLink(raw) {
             Task {
@@ -680,9 +757,8 @@ public struct PairingView: View {
     @MainActor
     private func startPairing() async {
         isPairing = true
-        hasOriginConflictError = false
-        errorMessage = nil
-        statusMessage = nil
+        errorBanner = nil
+        statusBanner = nil
         defer { isPairing = false }
 
         do {
@@ -697,19 +773,16 @@ public struct PairingView: View {
             activeConnector = connector
             pendingPair = result
             manualSASInput = ""
-            errorMessage = nil
+            errorBanner = nil
             CoByteHaptics.lightImpact()
             let hostTarget = link.hostLabel ?? link.endpointURL.host ?? link.endpointURL.absoluteString
-            statusMessage = L10n.tr(
-                "PairHello accepted by \(hostTarget). Approve the matching SAS on the host, then confirm below.",
-                zh: "\(hostTarget) 已接受配对握手。请在主机端批准一致的 SAS 验证码，然后点击下方确认。"
-            )
+            statusBanner = .pairHelloAccepted(hostTarget: hostTarget)
         } catch {
             parsedLink = nil
             activeConnector = nil
             pendingPair = nil
-            statusMessage = nil
-            errorMessage = Self.describeError(error, context: L10n.tr("Pairing failed", zh: "配对失败"))
+            statusBanner = nil
+            errorBanner = .contextualError(context: .pairingFailed, error: error)
             CoByteHaptics.rigidError()
         }
     }
@@ -725,13 +798,13 @@ public struct PairingView: View {
         } else if entered.uppercased() == pendingPair.sasBase32 || entered == pendingPair.sasBase64 {
             resolvedSAS = pendingPair.sas
         } else {
-            errorMessage = PairingInviteError.sasMismatch.localizedDescription
+            errorBanner = .sasMismatch
             CoByteHaptics.rigidError()
             return
         }
 
         isConfirming = true
-        errorMessage = nil
+        errorBanner = nil
         defer { isConfirming = false }
 
         do {
@@ -765,37 +838,41 @@ public struct PairingView: View {
                 try sessionKeychain.saveHost(record, makeActive: true)
             }
 
-            errorMessage = nil
-            statusMessage = L10n.tr(
-                "Pairing confirmed and saved to encrypted Keychain vault.",
-                zh: "配对已确认，并安全保存至加密钥匙串。"
-            )
+            errorBanner = nil
+            statusBanner = .pairingConfirmedAndSaved
             CoByteHaptics.success()
             onRelaySessionEstablished?(connector, pendingPair.session, parsedLink)
             onCompletePairing(pendingPair.session, parsedLink.invite)
             onDismiss?()
         } catch RelayClientConnectorError.conflict(_) {
-            errorMessage = L10n.tr(
-                "Confirm the matching 6-digit SAS on the host PC first, then tap Confirm Pairing again.",
-                zh: "请先在电脑主机端确认一致的 6 位 SAS 验证码，然后再点击「确认配对」。"
-            )
+            errorBanner = .confirmSASOnHostFirst
             CoByteHaptics.warning()
         } catch {
-            errorMessage = Self.describeError(error, context: L10n.tr("Confirmation failed", zh: "确认失败"))
+            errorBanner = .contextualError(context: .confirmationFailed, error: error)
             CoByteHaptics.rigidError()
         }
     }
 
-    private static func describeError(_ error: Error, context: String) -> String {
+    fileprivate static func describeError(
+        _ error: Error,
+        context: PairingErrorContext,
+        locale: ResolvedAppLocale
+    ) -> String {
+        let contextLabel = context.label(in: locale)
         if let urlError = error as? URLError, urlError.code == .timedOut {
             return L10n.tr(
-                "\(context): request timed out while contacting the relay.",
-                zh: "\(context)：连接中继服务器超时。"
+                "\(contextLabel): request timed out while contacting the relay.",
+                zh: "\(contextLabel)：连接中继服务器超时。",
+                locale: locale
             )
         }
         if let localized = error as? LocalizedError, let description = localized.errorDescription, !description.isEmpty {
-            return L10n.tr("\(context): \(description)", zh: "\(context)：\(description)")
+            return L10n.tr("\(contextLabel): \(description)", zh: "\(contextLabel)：\(description)", locale: locale)
         }
-        return L10n.tr("\(context): \(error.localizedDescription)", zh: "\(context)：\(error.localizedDescription)")
+        return L10n.tr(
+            "\(contextLabel): \(error.localizedDescription)",
+            zh: "\(contextLabel)：\(error.localizedDescription)",
+            locale: locale
+        )
     }
 }

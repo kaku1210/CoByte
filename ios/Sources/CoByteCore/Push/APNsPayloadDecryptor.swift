@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(UserNotifications)
+import UserNotifications
+#endif
 
 /// Notification event categories emitted by the PC host direct APNs sender (`plugins/plugin-remote-gateway/src/apns.ts`).
 public enum APNsPushEventType: String, Codable, Equatable, Hashable, Sendable {
@@ -221,20 +224,15 @@ public enum APNsPayloadDecryptor {
     }
 
     /// Fail-safe NSE notification processor: decrypts `c.d` when a valid paired session is present,
-    /// and preserves the redacted `aps.alert` title/body without leaking errors if decryption fails.
+    /// and returns a sanitized localized fallback alert without leaking errors or action tokens if decryption fails.
     public static func processNotification(
         payload: APNsWirePayload,
         session: RemoteSession?
     ) -> DecryptedPushNotification {
         AppLanguagePreferences.shared.refreshResolvedLocale()
+        let parsedEventType = APNsPushEventType(rawValue: payload.c.eventType)
         let rawTitle = payload.aps.alert.title
         let rawBody = payload.aps.alert.body
-        let redactedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (APNsPushEventType(rawValue: payload.c.eventType)?.localizedFallbackTitle ?? "CoByte")
-            : rawTitle
-        let redactedBody = rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? L10n.tr("Open CoByte to view details.", zh: "打开 CoByte 查看详情。")
-            : rawBody
 
         guard
             let session,
@@ -246,28 +244,27 @@ public enum APNsPayloadDecryptor {
                 eventId: payload.c.eventId
             )
         else {
+            let fallback = resolveFailureAlert(
+                rawTitle: rawTitle,
+                rawBody: rawBody,
+                eventType: parsedEventType
+            )
             return DecryptedPushNotification(
-                title: redactedTitle,
-                body: redactedBody,
+                title: fallback.title,
+                body: fallback.body,
                 eventId: payload.c.eventId,
                 eventType: payload.c.eventType,
                 detail: nil,
-                actionToken: payload.c.actionToken,
+                actionToken: nil,
                 didDecrypt: false
             )
         }
 
-        let resolvedBody: String
-        if let summary = detail.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !summary.isEmpty
-        {
-            resolvedBody = summary
-        } else {
-            resolvedBody = redactedBody
-        }
+        let resolvedTitle = resolveDecryptedTitle(rawTitle: rawTitle, eventType: detail.eventType)
+        let resolvedBody = resolveDecryptedBody(summary: detail.summary, rawBody: rawBody)
 
         return DecryptedPushNotification(
-            title: redactedTitle,
+            title: resolvedTitle,
             body: resolvedBody,
             eventId: payload.c.eventId,
             eventType: detail.eventType.rawValue,
@@ -283,6 +280,7 @@ public enum APNsPayloadDecryptor {
         payload: APNsWirePayload,
         sessions: [RemoteSession]
     ) -> DecryptedPushNotification {
+        AppLanguagePreferences.shared.refreshResolvedLocale()
         for candidate in sessions {
             let result = processNotification(payload: payload, session: candidate)
             if result.didDecrypt {
@@ -301,22 +299,11 @@ public enum APNsPayloadDecryptor {
         fallbackBody: String? = nil
     ) -> DecryptedPushNotification {
         AppLanguagePreferences.shared.refreshResolvedLocale()
-        let resolvedFallbackTitle = (fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? fallbackTitle!
-            : "CoByte"
-        let resolvedFallbackBody = (fallbackBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? fallbackBody!
-            : L10n.tr("New notification", zh: "新通知")
 
         guard let payload = decodeWirePayload(from: userInfo) else {
-            return DecryptedPushNotification(
-                title: resolvedFallbackTitle,
-                body: resolvedFallbackBody,
-                eventId: "",
-                eventType: "unknown",
-                detail: nil,
-                actionToken: nil,
-                didDecrypt: false
+            return malformedFallbackNotification(
+                fallbackTitle: fallbackTitle,
+                fallbackBody: fallbackBody
             )
         }
 
@@ -351,25 +338,180 @@ public enum APNsPayloadDecryptor {
         fallbackBody: String? = nil
     ) -> DecryptedPushNotification {
         AppLanguagePreferences.shared.refreshResolvedLocale()
-        let resolvedFallbackTitle = (fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? fallbackTitle!
-            : "CoByte"
-        let resolvedFallbackBody = (fallbackBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? fallbackBody!
-            : L10n.tr("New notification", zh: "新通知")
 
         guard let payload = decodeWirePayload(from: userInfo) else {
-            return DecryptedPushNotification(
-                title: resolvedFallbackTitle,
-                body: resolvedFallbackBody,
-                eventId: "",
-                eventType: "unknown",
-                detail: nil,
-                actionToken: nil,
-                didDecrypt: false
+            return malformedFallbackNotification(
+                fallbackTitle: fallbackTitle,
+                fallbackBody: fallbackBody
             )
         }
         return processNotification(payload: payload, session: session)
+    }
+
+    #if canImport(UserNotifications)
+    /// Applies processed notification content to a `UNMutableNotificationContent`.
+    /// Always updates `title` and `body` (including localized fallbacks when `didDecrypt == false`),
+    /// while gating interactive categories and action tokens strictly on authenticated decryption.
+    public static func apply(
+        _ result: DecryptedPushNotification,
+        to content: UNMutableNotificationContent
+    ) {
+        content.title = result.title
+        content.body = result.body
+
+        if result.didDecrypt {
+            let resolvedEventType = result.detail?.eventType.rawValue ?? result.eventType
+            if !resolvedEventType.isEmpty, resolvedEventType != "unknown" {
+                content.categoryIdentifier = resolvedEventType
+            }
+            var updatedUserInfo = content.userInfo
+            if var custom = updatedUserInfo["c"] as? [AnyHashable: Any] {
+                custom["eventId"] = result.eventId
+                custom["eventType"] = resolvedEventType
+                if let actionToken = result.actionToken, !actionToken.isEmpty {
+                    custom["actionToken"] = actionToken
+                }
+                updatedUserInfo["c"] = custom
+                content.userInfo = updatedUserInfo
+            }
+        } else {
+            // Strip interactive categories, action tokens, and raw ciphertext when decryption fails.
+            content.categoryIdentifier = ""
+            var sanitizedUserInfo = content.userInfo
+            if var custom = sanitizedUserInfo["c"] as? [AnyHashable: Any] {
+                custom.removeValue(forKey: "actionToken")
+                custom.removeValue(forKey: "d")
+                sanitizedUserInfo["c"] = custom
+                content.userInfo = sanitizedUserInfo
+            }
+        }
+    }
+    #endif
+
+    private static let explicitPlaceholderTitles: Set<String> = [
+        "",
+        "cobyte",
+        "cobyte update",
+        "cobyte notification",
+    ]
+
+    private static let genericWakeupTitles: Set<String> = [
+        "",
+        "cobyte",
+        "cobyte update",
+        "cobyte notification",
+        "task finished",
+        "task completed",
+        "task failed",
+        "approval required",
+        "approval requested",
+        "question pending",
+        "new message",
+        "new notification",
+    ]
+
+    private static let genericWakeupBodies: Set<String> = [
+        "",
+        "open cobyte to view details.",
+        "open cobyte to view details",
+        "new activity on your cobyte host.",
+        "new activity on your cobyte host",
+        "new notification",
+        "notification",
+        "task completed",
+        "task finished",
+        "task failed",
+        "approval requested",
+        "approval required",
+        "question waiting for your reply",
+        "question pending",
+        "new message",
+    ]
+
+    private static func normalizedAlertText(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func resolveFailureAlert(
+        rawTitle: String,
+        rawBody: String,
+        eventType: APNsPushEventType?
+    ) -> (title: String, body: String) {
+        if L10n.isChinese {
+            return (
+                title: eventType?.localizedFallbackTitle ?? "CoByte 通知",
+                body: "打开 CoByte 查看详情。"
+            )
+        }
+        let normalizedTitle = normalizedAlertText(rawTitle)
+        let title: String
+        if explicitPlaceholderTitles.contains(normalizedTitle) {
+            title = eventType?.localizedFallbackTitle ?? "CoByte"
+        } else {
+            title = rawTitle
+        }
+        let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Open CoByte to view details."
+            : rawBody
+        return (title: title, body: body)
+    }
+
+    private static func resolveDecryptedTitle(
+        rawTitle: String,
+        eventType: APNsPushEventType
+    ) -> String {
+        let normalizedTitle = normalizedAlertText(rawTitle)
+        if explicitPlaceholderTitles.contains(normalizedTitle) {
+            return eventType.localizedFallbackTitle
+        }
+        if L10n.isChinese && genericWakeupTitles.contains(normalizedTitle) {
+            return eventType.localizedFallbackTitle
+        }
+        return rawTitle
+    }
+
+    private static func resolveDecryptedBody(
+        summary: String?,
+        rawBody: String
+    ) -> String {
+        if let summary = summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty
+        {
+            return summary
+        }
+        let normalizedBody = normalizedAlertText(rawBody)
+        if normalizedBody.isEmpty || (L10n.isChinese && genericWakeupBodies.contains(normalizedBody)) {
+            return L10n.tr("Open CoByte to view details.", zh: "打开 CoByte 查看详情。")
+        }
+        return rawBody
+    }
+
+    private static func malformedFallbackNotification(
+        fallbackTitle: String?,
+        fallbackBody: String?
+    ) -> DecryptedPushNotification {
+        let resolvedTitle: String
+        let resolvedBody: String
+        if L10n.isChinese {
+            resolvedTitle = "CoByte 通知"
+            resolvedBody = "新通知"
+        } else {
+            resolvedTitle = (fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? fallbackTitle!
+                : "CoByte"
+            resolvedBody = (fallbackBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? fallbackBody!
+                : "New notification"
+        }
+        return DecryptedPushNotification(
+            title: resolvedTitle,
+            body: resolvedBody,
+            eventId: "",
+            eventType: "unknown",
+            detail: nil,
+            actionToken: nil,
+            didDecrypt: false
+        )
     }
 
     private static func decodeWirePayload(from userInfo: [AnyHashable: Any]) -> APNsWirePayload? {

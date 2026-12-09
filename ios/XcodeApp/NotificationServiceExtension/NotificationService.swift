@@ -32,10 +32,7 @@ final class NotificationService: UNNotificationServiceExtension {
             fallbackBody: mutableContent.body
         )
 
-        if processed.didDecrypt {
-            mutableContent.title = processed.title
-            mutableContent.body = processed.body
-        }
+        APNsPayloadDecryptor.apply(processed, to: mutableContent)
 
         contentHandler(mutableContent)
     }
